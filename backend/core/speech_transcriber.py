@@ -1,6 +1,15 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
-from typing import List, Dict, Optional, Any
-from faster_whisper import WhisperModel
+from collections import OrderedDict
+from dataclasses import dataclass
+import os
+import threading
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
+
+if TYPE_CHECKING:
+    from core.config_store import ConfigStore
+    from core.hardware_profiler import HardwareProfiler, HostHardwareMetrics
 
 class SpeechTranscriber(ABC):
     def __init__(self):
@@ -14,6 +23,10 @@ class SpeechTranscriber(ABC):
     def clean_text(self, text: str) -> str:
         """Remove commas and trim whitespace."""
         return text.replace(',', '').strip()
+
+    def unload_all(self) -> None:
+        """Release any resident transcription model resources during shutdown."""
+        pass
 
     def transcribe(self, audio_path: str, model_size: Optional[str] = None, language: Optional[str] = None) -> List[Dict[str, Any]]:
         """Transcribe audio and return standard word-level timestamps."""
@@ -127,34 +140,691 @@ class SpeechTranscriber(ABC):
 
 
 
+class TranscriptionDeviceProbe(ABC):
+    """Abstract seam for querying inference device count and supported compute types."""
+
+    @abstractmethod
+    def cuda_device_count(self) -> int:
+        """Return the number of CUDA-capable inference devices available."""
+        pass
+
+    @abstractmethod
+    def supported_compute_types(self, device: str) -> Set[str]:
+        """Return the set of compute types supported for the given device."""
+        pass
+
+
+class CTranslate2DeviceProbe(TranscriptionDeviceProbe):
+    """PyTorch-free device probe backed by lazy ctranslate2 imports."""
+
+    def cuda_device_count(self) -> int:
+        try:
+            import ctranslate2
+
+            return int(ctranslate2.get_cuda_device_count())
+        except Exception:
+            return 0
+
+    def supported_compute_types(self, device: str) -> Set[str]:
+        try:
+            import ctranslate2
+
+            return set(ctranslate2.get_supported_compute_types(device))
+        except Exception:
+            return set()
+
+
+class MockTranscriptionDeviceProbe(TranscriptionDeviceProbe):
+    """In-memory mock device probe for deterministic unit and concurrency tests."""
+
+    def __init__(
+        self,
+        cuda_count: int = 0,
+        supported: Optional[Dict[str, Set[str]]] = None,
+    ):
+        self._cuda_count = cuda_count
+        self._supported = supported or {
+            "cpu": {"int8", "int8_float32", "float32"},
+            "cuda": {"float16", "int8_float16", "int8", "float32"},
+        }
+        self.cuda_count_calls = 0
+        self.supported_calls: List[str] = []
+
+    def cuda_device_count(self) -> int:
+        self.cuda_count_calls += 1
+        return self._cuda_count
+
+    def supported_compute_types(self, device: str) -> Set[str]:
+        self.supported_calls.append(device)
+        return set(self._supported.get(device, set()))
+
+
+class WhisperModelFactory(ABC):
+    """Abstract seam for loading and unloading Whisper model instances."""
+
+    @abstractmethod
+    def load(self, model_size: str, *, device: str, compute_type: str) -> Any:
+        """Load and return a Whisper model configured for device and compute_type."""
+        pass
+
+    def unload(self, model: Any) -> None:
+        """Release model weights completely rather than offloading to CPU."""
+        pass
+
+
+class FasterWhisperModelFactory(WhisperModelFactory):
+    """Production model factory importing faster_whisper lazily on first load."""
+
+    def load(self, model_size: str, *, device: str, compute_type: str) -> Any:
+        from faster_whisper import WhisperModel
+
+        return WhisperModel(model_size, device=device, compute_type=compute_type)
+
+    def unload(self, model: Any) -> None:
+        inner = getattr(model, "model", None)
+        unload_fn = getattr(inner, "unload_model", None) if inner is not None else getattr(model, "unload_model", None)
+        if not callable(unload_fn):
+            return
+        try:
+            unload_fn(to_cpu=False)
+        except TypeError:
+            try:
+                unload_fn()
+            except Exception as exc:
+                print(f"[whisper-client] Warning: Failed to unload Whisper weights: {exc}")
+        except Exception as exc:
+            print(f"[whisper-client] Warning: Failed to unload Whisper weights: {exc}")
+
+
+class MockWhisperModel:
+    """In-memory fake WhisperModel compatible with MockWhisperModelFactory."""
+
+    def __init__(
+        self,
+        model_size: str,
+        device: str,
+        compute_type: str,
+        event_log: Optional[List[str]] = None,
+        transcribe_fn: Optional[Callable[..., Any]] = None,
+    ):
+        self.model_size = model_size
+        self.device = device
+        self.compute_type = compute_type
+        self._event_log = event_log if event_log is not None else []
+        self._transcribe_fn = transcribe_fn
+        self.unload_calls: List[bool] = []
+
+    def unload_model(self, to_cpu: bool = False) -> None:
+        self.unload_calls.append(to_cpu)
+        self._event_log.append(f"unload:{self.model_size}:{self.device}:to_cpu={to_cpu}")
+
+    def transcribe(self, audio_path: str, **kwargs: Any):
+        self._event_log.append(f"transcribe:{self.model_size}:{self.device}")
+        if self._transcribe_fn is not None:
+            return self._transcribe_fn(self, audio_path, **kwargs)
+        segments = [
+            MockSegment(
+                text="hello",
+                start=0.0,
+                end=0.5,
+                words=[MockWord(word="hello", start=0.0, end=0.5)],
+            )
+        ]
+        return iter(segments), {"language": kwargs.get("language") or "en"}
+
+
+class MockWhisperModelFactory(WhisperModelFactory):
+    """In-memory mock model factory recording load, transcribe, and unload events."""
+
+    def __init__(
+        self,
+        load_fn: Optional[Callable[[str, str, str, List[str]], Any]] = None,
+        transcribe_fn: Optional[Callable[..., Any]] = None,
+    ):
+        self.load_calls: List[Tuple[str, str, str]] = []
+        self.event_log: List[str] = []
+        self.created_models: List[MockWhisperModel] = []
+        self._load_fn = load_fn
+        self._transcribe_fn = transcribe_fn
+        self._lock = threading.Lock()
+
+    def load(self, model_size: str, *, device: str, compute_type: str) -> Any:
+        with self._lock:
+            self.load_calls.append((model_size, device, compute_type))
+            self.event_log.append(f"load:{model_size}:{device}:{compute_type}")
+        if self._load_fn is not None:
+            return self._load_fn(model_size, device, compute_type, self.event_log)
+        model = MockWhisperModel(
+            model_size,
+            device,
+            compute_type,
+            self.event_log,
+            transcribe_fn=self._transcribe_fn,
+        )
+        with self._lock:
+            self.created_models.append(model)
+        return model
+
+    def unload(self, model: Any) -> None:
+        unload_fn = getattr(model, "unload_model", None)
+        if callable(unload_fn):
+            unload_fn(to_cpu=False)
+
+
+_VALID_DEVICE_OVERRIDES = frozenset({"auto", "cpu", "cuda"})
+_CUDA_ONLY_COMPUTE_TYPES = frozenset({"float16", "int8_float16", "bfloat16", "int8_bfloat16"})
+_CUDA_HIGH_VRAM_THRESHOLD_GB = 8.0
+_CUDA_HEAVY_MODEL_VRAM_THRESHOLD_GB = 10.0
+_CUDA_COMPUTE_PREFERENCE_DEFAULT = ("float16", "int8_float16", "int8", "float32")
+_CUDA_COMPUTE_PREFERENCE_CONSTRAINED = ("int8_float16", "float16", "int8", "float32")
+_CPU_COMPUTE_PREFERENCE = ("int8", "int8_float32", "float32")
+
+_NON_CUDA_IO_ERRORS = (
+    FileNotFoundError,
+    IsADirectoryError,
+    PermissionError,
+    NotADirectoryError,
+)
+_CUDA_OOM_ERROR_TOKENS = (
+    "out of memory",
+    "cublas_status_alloc_failed",
+    "cudnn_status_alloc_failed",
+    "insufficient memory",
+    "cuda oom",
+    "gpu oom",
+)
+_CUDA_RUNTIME_ERROR_TOKENS = (
+    "cuda",
+    "cudnn",
+    "cublas",
+    "curand",
+    "cufft",
+    "nvrtc",
+    "nvidia",
+    "libcuda",
+    "libcudnn",
+    "libcublas",
+    "cublas64",
+    "cudnn64",
+    "cudnn_ops",
+    "cudnn_cnn",
+    "driver version is insufficient",
+    "no kernel image is available",
+    "do not support efficient",
+)
+
+
+def _is_heavy_whisper_model(model_size: str) -> bool:
+    normalized = (model_size or "").strip().lower()
+    return normalized.startswith(("medium", "large", "distil-large", "turbo"))
+
+
+def _iter_exception_chain(exc: BaseException) -> List[BaseException]:
+    chain: List[BaseException] = []
+    seen: Set[int] = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _is_non_cuda_io_error(exc: BaseException) -> bool:
+    return any(isinstance(item, _NON_CUDA_IO_ERRORS) for item in _iter_exception_chain(exc))
+
+
+def _exception_chain_matches(
+    exc: BaseException,
+    expected_types: Tuple[type[BaseException], ...],
+    tokens: Tuple[str, ...],
+    *,
+    ignore_text: str = "",
+) -> bool:
+    if _is_non_cuda_io_error(exc):
+        return False
+    chain = _iter_exception_chain(exc)
+    if not any(isinstance(item, expected_types) for item in chain):
+        return False
+    message = " ".join(str(item).lower() for item in chain)
+    if ignore_text:
+        message = message.replace(ignore_text.lower(), "")
+    return any(token in message for token in tokens)
+
+
+def _is_cuda_oom_error(exc: BaseException, *, ignore_text: str = "") -> bool:
+    return _exception_chain_matches(
+        exc,
+        (RuntimeError, OSError, MemoryError),
+        _CUDA_OOM_ERROR_TOKENS,
+        ignore_text=ignore_text,
+    )
+
+
+def _is_cuda_runtime_error(exc: BaseException, *, ignore_text: str = "") -> bool:
+    if _is_cuda_oom_error(exc, ignore_text=ignore_text):
+        return False
+    return _exception_chain_matches(
+        exc,
+        (RuntimeError, OSError, ValueError),
+        _CUDA_RUNTIME_ERROR_TOKENS,
+        ignore_text=ignore_text,
+    )
+
+
+@dataclass(frozen=True)
+class WhisperRuntimeSpec:
+    """Resolved execution device and compute precision for a Whisper model."""
+
+    device: str
+    compute_type: str
+
+
+@dataclass(frozen=True)
+class _ModelCacheKey:
+    """Typed key identifying a cached Whisper model runtime configuration."""
+
+    model_size: str
+    device: str
+    compute_type: str
+
+
+def _is_apple_silicon(hardware_metrics: Optional[HostHardwareMetrics]) -> bool:
+    if hardware_metrics is None:
+        return False
+    gpu_type = (hardware_metrics.gpu.type or "").strip().lower()
+    system_os = (hardware_metrics.cpu.system_os or "").strip().lower()
+    arch = (hardware_metrics.cpu.arch or "").strip().lower()
+    return gpu_type == "apple_silicon" or (
+        system_os == "darwin" and arch in {"arm64", "aarch64"}
+    )
+
+
+def _pick_supported_compute_type(
+    preference: Tuple[str, ...],
+    supported: Set[str],
+) -> str:
+    if not supported:
+        return preference[0]
+    for candidate in preference:
+        if candidate in supported:
+            return candidate
+    return preference[0]
+
+
+def resolve_whisper_runtime(
+    model_size: str,
+    *,
+    requested_device: str,
+    requested_compute_type: str,
+    hardware_metrics: Optional[HostHardwareMetrics],
+    cuda_device_count_fn: Callable[[], int],
+    supported_compute_types_fn: Callable[[str], Set[str]],
+    force_cpu: bool = False,
+) -> WhisperRuntimeSpec:
+    """Select Whisper inference device and compute precision from host hardware and overrides."""
+    req_device = (requested_device or "auto").strip().lower() or "auto"
+    if req_device not in _VALID_DEVICE_OVERRIDES:
+        print(f"[whisper-client] Warning: Unknown WHISPER_DEVICE '{requested_device}'; defaulting to auto.")
+        req_device = "auto"
+
+    req_compute = (requested_compute_type or "auto").strip().lower() or "auto"
+
+    if force_cpu or req_device == "cpu":
+        device = "cpu"
+    elif req_device == "cuda":
+        device = "cuda"
+    elif _is_apple_silicon(hardware_metrics):
+        device = "cpu"
+    else:
+        device = "cuda" if cuda_device_count_fn() > 0 else "cpu"
+
+    supported = supported_compute_types_fn(device)
+    if req_compute == "auto":
+        if device == "cuda":
+            vram_gb = hardware_metrics.gpu.vram_gb if hardware_metrics is not None else None
+            constrained = vram_gb is not None and (
+                vram_gb < _CUDA_HIGH_VRAM_THRESHOLD_GB
+                or (
+                    _is_heavy_whisper_model(model_size)
+                    and vram_gb < _CUDA_HEAVY_MODEL_VRAM_THRESHOLD_GB
+                )
+            )
+            preference = (
+                _CUDA_COMPUTE_PREFERENCE_CONSTRAINED
+                if constrained
+                else _CUDA_COMPUTE_PREFERENCE_DEFAULT
+            )
+        else:
+            preference = _CPU_COMPUTE_PREFERENCE
+        compute_type = _pick_supported_compute_type(preference, supported)
+    elif device == "cpu" and force_cpu and req_compute in _CUDA_ONLY_COMPUTE_TYPES:
+        compute_type = _pick_supported_compute_type(_CPU_COMPUTE_PREFERENCE, supported)
+    else:
+        compute_type = req_compute
+
+    return WhisperRuntimeSpec(device=device, compute_type=compute_type)
+
+
+@dataclass
+class _LoadedModelEntry:
+    """Cache slot tracking active transcription leases before eviction/unload."""
+
+    cache_key: _ModelCacheKey
+    model_size: str
+    runtime: WhisperRuntimeSpec
+    model: Any
+    active_leases: int = 0
+    invalidated: bool = False
+
+
 class FasterWhisperSpeechTranscriber(SpeechTranscriber):
-    def __init__(self, model_size="base", device="cpu", compute_type="int8"):
+    def __init__(
+        self,
+        model_size: str = "base",
+        device: str = "auto",
+        compute_type: str = "auto",
+        *,
+        max_loaded_models: int = 1,
+        hardware_profiler: Optional[HardwareProfiler] = None,
+        config_store: Optional[ConfigStore] = None,
+        device_probe: Optional[TranscriptionDeviceProbe] = None,
+        model_factory: Optional[WhisperModelFactory] = None,
+    ):
         super().__init__()
+        if max_loaded_models < 1:
+            raise ValueError("max_loaded_models must be at least 1")
         self.default_model_size = model_size
         self.device = device
         self.compute_type = compute_type
-        # Lazy model cache to avoid reloading
-        self._models: Dict[str, WhisperModel] = {}
+        self.max_loaded_models = max_loaded_models
+        self.hardware_profiler = hardware_profiler
+        self.config_store = config_store
+        self._device_probe: TranscriptionDeviceProbe = device_probe or CTranslate2DeviceProbe()
+        self._model_factory: WhisperModelFactory = model_factory or FasterWhisperModelFactory()
 
-    def get_model(self, model_size: str) -> WhisperModel:
-        if model_size not in self._models:
-            print(f"[whisper-client] Loading Whisper model: {model_size} (device={self.device}, compute_type={self.compute_type})...")
-            self._models[model_size] = WhisperModel(model_size, device=self.device, compute_type=self.compute_type)
-        return self._models[model_size]
+        # Lazy cached hardware/runtime probe state (zero startup work)
+        self._probe_lock = threading.Lock()
+        self._hardware_metrics_probed = False
+        self._cached_hardware_metrics: Optional[HostHardwareMetrics] = None
+        self._cached_cuda_count: Optional[int] = None
+        self._cached_supported_compute_types: Dict[str, Set[str]] = {}
+
+        # Thread-safe LRU cache with active-lease ref-counting and single-flight loading
+        self._condition = threading.Condition(threading.Lock())
+        self._cache: OrderedDict[_ModelCacheKey, _LoadedModelEntry] = OrderedDict()
+        self._loading_keys: Set[_ModelCacheKey] = set()
+        self._draining_entries: int = 0
+        self._unload_epoch: int = 0
+        self._cuda_disabled: bool = False
+        self._cuda_oom_models: Set[str] = set()
+
+    def _get_config_value(self, key: str) -> Optional[str]:
+        raw = self.config_store.get(key) if self.config_store is not None else os.environ.get(key)
+        if raw is None:
+            return None
+        val = str(raw).strip()
+        return val or None
+
+    def _resolve_requested_overrides(self) -> Tuple[str, str]:
+        ctor_device = (self.device or "auto").strip().lower() or "auto"
+        req_device = (
+            ctor_device
+            if ctor_device != "auto"
+            else (self._get_config_value("WHISPER_DEVICE") or "auto")
+        )
+        ctor_compute = (self.compute_type or "auto").strip().lower() or "auto"
+        req_compute = (
+            ctor_compute
+            if ctor_compute != "auto"
+            else (self._get_config_value("WHISPER_COMPUTE_TYPE") or "auto")
+        )
+        return req_device, req_compute
+
+    def _get_hardware_metrics(self) -> Optional[HostHardwareMetrics]:
+        if self.hardware_profiler is None:
+            return None
+        with self._probe_lock:
+            if not self._hardware_metrics_probed:
+                try:
+                    self._cached_hardware_metrics = self.hardware_profiler.metrics_source.probe_metrics()
+                except Exception as exc:
+                    print(f"[whisper-client] Warning: Failed to probe hardware metrics: {exc}")
+                    self._cached_hardware_metrics = None
+                self._hardware_metrics_probed = True
+            return self._cached_hardware_metrics
+
+    def _get_cuda_device_count(self) -> int:
+        with self._probe_lock:
+            if self._cached_cuda_count is None:
+                self._cached_cuda_count = int(self._device_probe.cuda_device_count())
+            return self._cached_cuda_count
+
+    def _get_supported_compute_types(self, device: str) -> Set[str]:
+        with self._probe_lock:
+            cached = self._cached_supported_compute_types.get(device)
+            if cached is None:
+                cached = set(self._device_probe.supported_compute_types(device))
+                self._cached_supported_compute_types[device] = cached
+            return set(cached)
+
+    def _resolve_runtime(self, model_size: str, *, force_cpu: bool = False) -> WhisperRuntimeSpec:
+        req_device, req_compute = self._resolve_requested_overrides()
+        needs_metrics = not force_cpu and req_device != "cpu" and (
+            req_device == "auto" or req_compute == "auto"
+        )
+        hardware_metrics = self._get_hardware_metrics() if needs_metrics else None
+        return resolve_whisper_runtime(
+            model_size,
+            requested_device=req_device,
+            requested_compute_type=req_compute,
+            hardware_metrics=hardware_metrics,
+            cuda_device_count_fn=self._get_cuda_device_count,
+            supported_compute_types_fn=self._get_supported_compute_types,
+            force_cpu=force_cpu,
+        )
+
+    def _is_cpu_forced_locked(self, model_size: str) -> bool:
+        return self._cuda_disabled or model_size in self._cuda_oom_models
+
+    def _record_cuda_failure_locked(
+        self,
+        model_size: str,
+        exc: BaseException,
+        *,
+        ignore_text: str = "",
+    ) -> bool:
+        if _is_cuda_oom_error(exc, ignore_text=ignore_text):
+            self._cuda_oom_models.add(model_size)
+            print(
+                f"[whisper-client] CUDA out of memory for '{model_size}'; "
+                f"falling back to CPU for this model ({exc})."
+            )
+            return True
+        if _is_cuda_runtime_error(exc, ignore_text=ignore_text):
+            self._cuda_disabled = True
+            print(
+                f"[whisper-client] CUDA runtime error encountered; "
+                f"disabling CUDA and falling back to CPU ({exc})."
+            )
+            return True
+        return False
+
+    def _find_evictable_lru_entry_locked(self) -> Optional[_LoadedModelEntry]:
+        for key, candidate in self._cache.items():
+            if candidate.active_leases == 0:
+                del self._cache[key]
+                candidate.invalidated = True
+                return candidate
+        return None
+
+    def _finalize_drain(self, entry: _LoadedModelEntry) -> None:
+        try:
+            print(f"[whisper-client] Unloading Whisper model: {entry.model_size}...")
+            self._model_factory.unload(entry.model)
+        finally:
+            with self._condition:
+                self._draining_entries -= 1
+                self._condition.notify_all()
+
+    def _acquire_entry(self, model_size: str) -> _LoadedModelEntry:
+        while True:
+            with self._condition:
+                snapshot_force_cpu = self._is_cpu_forced_locked(model_size)
+
+            # Perform lazy hardware and CTranslate2 probing outside _condition lock
+            runtime = self._resolve_runtime(model_size, force_cpu=snapshot_force_cpu)
+            cache_key = _ModelCacheKey(
+                model_size=model_size,
+                device=runtime.device,
+                compute_type=runtime.compute_type,
+            )
+
+            evicted: Optional[_LoadedModelEntry] = None
+            with self._condition:
+                if self._is_cpu_forced_locked(model_size) != snapshot_force_cpu:
+                    continue
+
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    self._cache.move_to_end(cache_key)
+                    cached.active_leases += 1
+                    return cached
+
+                if cache_key in self._loading_keys:
+                    self._condition.wait()
+                    continue
+
+                occupied = len(self._cache) + len(self._loading_keys) + self._draining_entries
+                if occupied >= self.max_loaded_models:
+                    evicted = self._find_evictable_lru_entry_locked()
+                    if evicted is None:
+                        self._condition.wait()
+                        continue
+
+                self._loading_keys.add(cache_key)
+                load_epoch = self._unload_epoch
+
+            # Release evicted weights and drop reference before loading replacement weights
+            if evicted is not None:
+                try:
+                    print(f"[whisper-client] Unloading LRU Whisper model: {evicted.model_size}...")
+                    self._model_factory.unload(evicted.model)
+                except BaseException:
+                    with self._condition:
+                        self._loading_keys.discard(cache_key)
+                        self._condition.notify_all()
+                    raise
+                evicted = None
+
+            try:
+                print(
+                    f"[whisper-client] Loading Whisper model: {model_size} "
+                    f"(device={runtime.device}, compute_type={runtime.compute_type})..."
+                )
+                loaded_model = self._model_factory.load(
+                    model_size,
+                    device=runtime.device,
+                    compute_type=runtime.compute_type,
+                )
+            except BaseException as exc:
+                retry_cpu = False
+                with self._condition:
+                    if runtime.device == "cuda":
+                        retry_cpu = self._record_cuda_failure_locked(model_size, exc)
+                    self._loading_keys.discard(cache_key)
+                    self._condition.notify_all()
+                if retry_cpu:
+                    continue
+                raise
+
+            with self._condition:
+                self._loading_keys.discard(cache_key)
+                entry = _LoadedModelEntry(
+                    cache_key=cache_key,
+                    model_size=model_size,
+                    runtime=runtime,
+                    model=loaded_model,
+                    active_leases=1,
+                )
+                if load_epoch == self._unload_epoch:
+                    self._cache[cache_key] = entry
+                else:
+                    entry.invalidated = True
+                    self._draining_entries += 1
+                self._condition.notify_all()
+                return entry
+
+    def _release_entry(self, entry: _LoadedModelEntry, *, invalidate: bool = False) -> None:
+        should_unload = False
+        with self._condition:
+            entry.active_leases -= 1
+            if invalidate and not entry.invalidated:
+                entry.invalidated = True
+                if self._cache.get(entry.cache_key) is entry:
+                    del self._cache[entry.cache_key]
+                self._draining_entries += 1
+            should_unload = entry.invalidated and entry.active_leases == 0
+            if not should_unload:
+                self._condition.notify_all()
+
+        if should_unload:
+            self._finalize_drain(entry)
+
+    def get_model(self, model_size: str) -> Any:
+        """Load and return a cached model handle. Prefer transcribe() for lease-protected eviction."""
+        entry = self._acquire_entry(model_size)
+        try:
+            return entry.model
+        finally:
+            self._release_entry(entry)
+
+    def unload_all(self) -> None:
+        """Unload idle Whisper models immediately and mark active ones for unload on lease release."""
+        idle_to_unload: List[_LoadedModelEntry] = []
+        with self._condition:
+            self._unload_epoch += 1
+            while self._cache:
+                _, entry = self._cache.popitem(last=False)
+                entry.invalidated = True
+                self._draining_entries += 1
+                if entry.active_leases == 0:
+                    idle_to_unload.append(entry)
+
+        for entry in idle_to_unload:
+            self._finalize_drain(entry)
 
     def _transcribe(self, audio_path: str, model_size: Optional[str] = None, language: Optional[str] = None) -> List[Any]:
         selected_model = model_size or self.default_model_size
-        model = self.get_model(selected_model)
-        
         lang_arg = None if (not language or language.lower() == 'auto') else language
-        print(f"[whisper-client] Transcribing {audio_path} using model {selected_model} (language={lang_arg or 'auto-detect'})...")
-        segments, info = model.transcribe(
-            audio_path, 
-            beam_size=5, 
-            word_timestamps=True,
-            language=lang_arg
-        )
-        return list(segments)
+        for attempt in range(2):
+            entry = self._acquire_entry(selected_model)
+            invalidate_entry = False
+            try:
+                print(f"[whisper-client] Transcribing {audio_path} using model {selected_model} (language={lang_arg or 'auto-detect'})...")
+                segments, _info = entry.model.transcribe(
+                    audio_path,
+                    beam_size=5,
+                    word_timestamps=True,
+                    language=lang_arg,
+                )
+                return list(segments)
+            except Exception as exc:
+                if attempt == 0 and entry.runtime.device == "cuda":
+                    with self._condition:
+                        retry_cpu = self._record_cuda_failure_locked(
+                            selected_model,
+                            exc,
+                            ignore_text=audio_path,
+                        )
+                    if retry_cpu:
+                        invalidate_entry = True
+                        continue
+                raise
+            finally:
+                self._release_entry(entry, invalidate=invalidate_entry)
+
+        raise RuntimeError("Transcription attempts exhausted")
 
 
 class MockWord:
