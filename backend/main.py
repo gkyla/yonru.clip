@@ -29,6 +29,7 @@ async def lifespan(_app: FastAPI):
     finally:
         if hasattr(render_engine, "terminate_all"):
             render_engine.terminate_all()
+        speech_transcriber.unload_all()
 
 
 app = FastAPI(title="Yonru API", version="0.4.0", lifespan=lifespan)
@@ -119,7 +120,11 @@ render_engine = RemotionRenderEngine(
     hardware_profiler=system_repository.hardware_profiler,
 )
 
-speech_transcriber = FasterWhisperSpeechTranscriber(model_size="base")
+speech_transcriber = FasterWhisperSpeechTranscriber(
+    model_size="base",
+    hardware_profiler=system_repository.hardware_profiler,
+    config_store=config_store,
+)
 hook_discovery_engine = HookDiscoveryEngine(
     config_store=config_store,
     prompt_repository=prompt_repository,
