@@ -110,13 +110,18 @@ export default defineNuxtConfig({
       }
     },
     optimizeDeps: {
+      // Pre-bundle lazy route dependencies at dev startup so opening /editor
+      // on a cold Vite cache does not trigger a mid-navigation full reload.
       include: [
         '@tiptap/vue-3',
         '@tiptap/starter-kit',
         '@remotion/player',
         'react',
         'react-dom',
-        'react-dom/client'
+        'react-dom/client',
+        'react/jsx-runtime',
+        'remotion',
+        'vue-konva'
       ]
     }
   }
