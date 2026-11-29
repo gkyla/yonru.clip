@@ -315,7 +315,7 @@ defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 const thumbnailLoadError = ref(false);
 

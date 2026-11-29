@@ -353,7 +353,7 @@ import SidebarNavList from './sidebar/SidebarNavList.vue';
 import SidebarWorkspaceCard from './sidebar/SidebarWorkspaceCard.vue';
 import SidebarUtilityFooter from './sidebar/SidebarUtilityFooter.vue';
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const palette = useCommandPalette();
 const releaseUpdates = useReleaseUpdates();
 

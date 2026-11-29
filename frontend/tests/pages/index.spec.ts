@@ -150,9 +150,9 @@ const mockState = {
   isPolling: vi.fn().mockReturnValue(false)
 };
 
-// Mock useClipperState
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => mockState
+// Mock useWorkspaceShell
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => mockState
 }));
 
 describe('Index Page & Sub-Modules', () => {

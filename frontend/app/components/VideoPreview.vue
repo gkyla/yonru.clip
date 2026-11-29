@@ -850,6 +850,15 @@ import {
   calculateVideoTime,
   getCropEntryAtMediaTime
 } from '../utils/timelineHelpers';
+import {
+  Stage as VStage,
+  Layer as VLayer,
+  Label as VLabel,
+  Tag as VTag,
+  Text as VText,
+  Rect as VRect,
+  Transformer as VTransformer
+} from 'vue-konva';
 import RemotionPlayer from './RemotionPlayer.client.vue';
 import TikTokSafeZoneOverlay from './preview/TikTokSafeZoneOverlay.vue';
 import ReelsSafeZoneOverlay from './preview/ReelsSafeZoneOverlay.vue';

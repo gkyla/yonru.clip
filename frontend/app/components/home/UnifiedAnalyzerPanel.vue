@@ -935,7 +935,7 @@ const emit = defineEmits<{
   (e: 'analyze'): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 
 const isPresetDropdownOpen = ref(false);
 const presetDropdownRef = ref<HTMLElement | null>(null);

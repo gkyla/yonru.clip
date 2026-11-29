@@ -1,0 +1,222 @@
+// @vitest-environment nuxt
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  useWorkspaceShell,
+  registerClipperStateBridge,
+  type ClipperStateBridge
+} from '../../app/composables/useWorkspaceShell';
+
+function makeBridgeStub(
+  overrides: Partial<ClipperStateBridge> = {}
+): ClipperStateBridge {
+  return {
+    openReadyClipInEditor: vi.fn().mockResolvedValue(true),
+    loadReadyClipIntoEditor: vi.fn().mockResolvedValue(undefined),
+    analyzeUrl: vi.fn().mockResolvedValue(undefined),
+    analyzeCached: vi.fn().mockResolvedValue(undefined),
+    retryLastAnalysis: vi.fn().mockResolvedValue(undefined),
+    extractClip: vi.fn().mockResolvedValue(undefined),
+    startPolling: vi.fn(),
+    stopPolling: vi.fn(),
+    isPolling: vi.fn(() => false),
+    resetWorkspace: vi.fn(),
+    ...overrides
+  };
+}
+
+describe('useWorkspaceShell Composable', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    registerClipperStateBridge(null);
+    const shell = useWorkspaceShell();
+    shell.resetWorkspace();
+    shell.isNavigatingToEditor.value = false;
+    shell.dismissToast();
+  });
+
+  afterEach(() => {
+    registerClipperStateBridge(null);
+    vi.restoreAllMocks();
+  });
+
+  it('exposes shell state refs, catalog metadata, and pure helper actions', () => {
+    const shell = useWorkspaceShell();
+
+    expect(shell.whisperModels.length).toBeGreaterThan(0);
+    expect(shell.hookDiscoveryModels.length).toBeGreaterThan(0);
+    expect(shell.formatDuration(125)).toBe('2:05');
+
+    shell.lastAnalysisRequest.value = {
+      type: 'url',
+      force: false,
+      url: 'https://youtube.com/watch?v=dQw4w9WgXcQ'
+    };
+    expect(shell.canRetryLastAnalysis.value).toBe(true);
+
+    shell.setJobError('Network timeout', {
+      origin: 'pipeline',
+      code: 'network_error',
+      title: 'Network Timeout',
+      message: 'Network timeout',
+      hint: 'Check connection',
+      retryable: true
+    });
+    expect(shell.jobError.value).toBe('Network timeout');
+    expect(shell.jobErrorDetail.value?.code).toBe('network_error');
+
+    shell.jobStatus.value = 'error';
+    shell.clearJobError();
+    expect(shell.jobError.value).toBeNull();
+    expect(shell.jobErrorDetail.value).toBeNull();
+    expect(shell.jobStatus.value).toBe('idle');
+
+    shell.hydratedSession.value = {
+      folderName: 'f1',
+      clipId: 'c1',
+      jobId: 'j1'
+    };
+    shell.clearHydratedSession();
+    expect(shell.hydratedSession.value).toBeNull();
+  });
+
+  it('keeps initShellPersistence idempotent across repeated calls', () => {
+    const shell = useWorkspaceShell();
+    localStorage.setItem('yonru_model', 'small');
+
+    shell.initShellPersistence();
+    expect(shell.whisperModel.value).toBe('small');
+
+    localStorage.setItem('yonru_model', 'tiny');
+    shell.initShellPersistence();
+    expect(shell.whisperModel.value).toBe('small');
+  });
+
+  it('executes stopPolling, isPolling, and resetWorkspace synchronously without loading editor state when unregistered', () => {
+    const shell = useWorkspaceShell();
+    shell.jobId.value = 'job-99';
+    shell.jobStatus.value = 'ready';
+    shell.hooks.value = [{ start: 0, end: 10, duration: 10, theme: 'Test' }];
+    shell.videoUrl.value = 'http://localhost:8765/video.mp4';
+    shell.isMediaLoading.value = true;
+    shell.downloadPercent.value = 50;
+    shell.hdReady.value = true;
+
+    expect(shell.isPolling()).toBe(false);
+    shell.stopPolling();
+
+    shell.resetWorkspace();
+    expect(shell.jobId.value).toBeNull();
+    expect(shell.jobStatus.value).toBe('idle');
+    expect(shell.hooks.value).toEqual([]);
+    expect(shell.videoUrl.value).toBeNull();
+    expect(shell.isMediaLoading.value).toBe(false);
+    expect(shell.downloadPercent.value).toBe(0);
+    expect(shell.hdReady.value).toBe(false);
+  });
+
+  it('delegates polling, resetWorkspace, analyzeCached, and openReadyClipInEditor to registered editor bridge', async () => {
+    const shell = useWorkspaceShell();
+    const stopPolling = vi.fn();
+    const isPolling = vi.fn(() => true);
+    const resetWorkspace = vi.fn();
+    const analyzeCached = vi.fn().mockResolvedValue(undefined);
+    const openReadyClipInEditor = vi.fn().mockResolvedValue(true);
+
+    registerClipperStateBridge(
+      makeBridgeStub({
+        stopPolling,
+        isPolling,
+        resetWorkspace,
+        analyzeCached,
+        openReadyClipInEditor
+      })
+    );
+
+    expect(shell.isPolling()).toBe(true);
+    shell.stopPolling();
+    expect(stopPolling).toHaveBeenCalledTimes(1);
+
+    shell.resetWorkspace();
+    expect(resetWorkspace).toHaveBeenCalledTimes(1);
+
+    await shell.analyzeCached('vid-1', false);
+    expect(analyzeCached).toHaveBeenCalledWith('vid-1', false, undefined);
+
+    const clip = { folder_name: 'f1', clip_id: 'c1' };
+    const router = { push: vi.fn() };
+    const ok = await shell.openReadyClipInEditor(clip, router);
+    expect(ok).toBe(true);
+    expect(openReadyClipInEditor).toHaveBeenCalledWith(clip, router, undefined);
+  });
+
+  it('sets isNavigatingToEditor on openReadyClipInEditor and recovers on false return, incomplete clip, or thrown error', async () => {
+    const shell = useWorkspaceShell();
+    const router = { push: vi.fn() };
+
+    // Incomplete clip returns false immediately without latching overlay
+    const incompleteOk = await shell.openReadyClipInEditor(
+      { folder_name: '', clip_id: '' },
+      router
+    );
+    expect(incompleteOk).toBe(false);
+    expect(shell.isNavigatingToEditor.value).toBe(false);
+
+    // Bridge returning false clears overlay cleanly
+    registerClipperStateBridge(
+      makeBridgeStub({
+        openReadyClipInEditor: vi.fn().mockResolvedValue(false)
+      })
+    );
+    const falseOk = await shell.openReadyClipInEditor(
+      { folder_name: 'f1', clip_id: 'c1' },
+      router
+    );
+    expect(falseOk).toBe(false);
+    expect(shell.isNavigatingToEditor.value).toBe(false);
+
+    // Bridge throwing error clears overlay and shows error toast
+    let seenNavigatingFlag = false;
+    registerClipperStateBridge(
+      makeBridgeStub({
+        openReadyClipInEditor: vi.fn().mockImplementation(async () => {
+          seenNavigatingFlag = shell.isNavigatingToEditor.value;
+          throw new Error('Clip load failed');
+        })
+      })
+    );
+
+    const throwOk = await shell.openReadyClipInEditor(
+      { folder_name: 'f1', clip_id: 'c1' },
+      router
+    );
+
+    expect(seenNavigatingFlag).toBe(true);
+    expect(throwOk).toBe(false);
+    expect(shell.isNavigatingToEditor.value).toBe(false);
+    expect(shell.toast.value?.type).toBe('error');
+    expect(shell.toast.value?.message).toBe('Failed to load clip data');
+  });
+
+  it('cancels pending startPolling cleanly if stopPolling runs before lazy load completes', async () => {
+    const shell = useWorkspaceShell();
+    shell.jobId.value = 'job-race';
+
+    const startPollingSpy = vi.fn();
+    vi.doMock('../../app/composables/useClipperState', () => ({
+      useClipperState: () =>
+        makeBridgeStub({
+          startPolling: startPollingSpy
+        })
+    }));
+
+    try {
+      shell.startPolling('analyzing');
+      shell.stopPolling();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(startPollingSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('../../app/composables/useClipperState');
+    }
+  });
+});

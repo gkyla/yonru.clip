@@ -102,7 +102,7 @@ import PromptRevertModal from './prompts/PromptRevertModal.vue';
 import PromptDiscardNewModal from './prompts/PromptDiscardNewModal.vue';
 import PromptDeleteModal from './prompts/PromptDeleteModal.vue';
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const editingId = ref<string | null>(null);

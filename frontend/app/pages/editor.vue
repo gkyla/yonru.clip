@@ -134,6 +134,7 @@
 </template>
 
 <script setup lang="ts">
+import '@yonru/remotion/editor-fonts.css';
 import {
   ref,
   computed,

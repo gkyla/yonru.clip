@@ -43,7 +43,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const route = useRoute();
 const API_BASE = resolveApiBase();
 

@@ -2,9 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import settings from '../../app/pages/settings.vue';
 
-// Mock useClipperState using relative path from tests/pages/
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => ({
+// Mock useWorkspaceShell using relative path from tests/pages/
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     systemHealth: { value: {} },
     settingsScrollTarget: { value: '' },
     whisperModel: { value: 'base' },

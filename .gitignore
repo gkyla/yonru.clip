@@ -30,7 +30,6 @@ frontend/.output/
 frontend/.nitro/
 frontend/.cache/
 frontend/dist/
-frontend/app/assets/fonts/
 bun.lock
 bun.lockb
 **/bun.lock

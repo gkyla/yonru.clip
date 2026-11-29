@@ -9,6 +9,16 @@ import {
   ClipSessionSaveScheduler,
   type ClipSessionSaveDomain
 } from './clipSessionSaveScheduler';
+import {
+  SHELL_STORAGE_KEYS,
+  loadShellSettings,
+  saveShellSetting,
+  bindShellPersistence,
+  parseJsonSetting,
+  type ShellSettingsSchema,
+  type ShellPromptReactivityContext as DomainPromptReactivityContext,
+  type ShellLibraryReactivityContext as DomainLibraryReactivityContext
+} from './shellPersistence';
 import type {
   HookExtractionMode,
   HookIntentPreset,
@@ -20,44 +30,10 @@ import type {
   TranscriptSegment
 } from '../types/clipper';
 
-export interface WorkspaceSettingsSchema {
-  prompt?: string;
-  extractionMode?: HookExtractionMode;
-  presetId?: HookIntentPreset;
-  focusTopic?: string;
-  minDuration?: number;
-  maxDuration?: number;
-  whisperModel?: string;
-  language?: string;
-  lastVideoId?: string;
-  lastVideoStored?: CachedVideo | null;
-  lastClip?: LastAccessedClip | null;
+export type { DomainPromptReactivityContext, DomainLibraryReactivityContext };
+
+export interface WorkspaceSettingsSchema extends ShellSettingsSchema {
   defaultTimelineTextStyle?: Record<string, any> | null;
-}
-
-export interface DomainPromptReactivityContext {
-  selectedPrompt?: Ref<string>;
-  extractionMode?: Ref<HookExtractionMode>;
-  selectedPresetId?: Ref<HookIntentPreset>;
-  focusTopic?: Ref<string>;
-  minDuration?: Ref<number>;
-  maxDuration?: Ref<number>;
-}
-
-export interface DomainLibraryReactivityContext {
-  whisperModel?: Ref<string>;
-  language?: Ref<string>;
-  lastAccessedVideoId?: Ref<string | null>;
-  lastAccessedVideoStored?: Ref<CachedVideo | null>;
-  lastAccessedClip?: Ref<LastAccessedClip | null>;
-  setLastClip?: (
-    folder: string,
-    clipId: string,
-    title?: string,
-    thumbnailUrl?: string,
-    theme?: string,
-    videoTitle?: string
-  ) => void;
 }
 
 export interface DomainEditorSessionReactivityContext {
@@ -235,97 +211,41 @@ export interface WorkspaceReactivityContext {
   saveScheduler?: ClipSessionSaveScheduler;
 }
 
+const DEFAULT_TEXT_STYLE_KEY = 'defaultTimelineTextStyle' as const;
+
+function loadDefaultTimelineTextStyle():
+  Record<string, any> | null | undefined {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return undefined;
+  }
+  try {
+    const savedStyle = localStorage.getItem(DEFAULT_TEXT_STYLE_KEY);
+    if (!savedStyle) return undefined;
+    return parseJsonSetting<Record<string, any>>(savedStyle);
+  } catch (e) {
+    console.warn(
+      '[workspace-persistence] Failed to read defaultTimelineTextStyle:',
+      e
+    );
+    return undefined;
+  }
+}
+
 export class WorkspacePersistenceCoordinator {
   public static readonly KEYS = {
-    PROMPT: 'yonru_prompt',
-    EXTRACTION_MODE: 'yonru_extraction_mode',
-    PRESET_ID: 'yonru_preset_id',
-    FOCUS_TOPIC: 'yonru_focus_topic',
-    MIN_DURATION: 'yonru_min_duration',
-    MAX_DURATION: 'yonru_max_duration',
-    MODEL: 'yonru_model',
-    LANGUAGE: 'yonru_language',
-    LAST_VIDEO: 'yonru_last_video',
-    LAST_VIDEO_STORED: 'yonru_last_video_stored',
-    LAST_CLIP: 'yonru_last_clip',
-    DEFAULT_TEXT_STYLE: 'defaultTimelineTextStyle'
+    ...SHELL_STORAGE_KEYS,
+    DEFAULT_TEXT_STYLE: DEFAULT_TEXT_STYLE_KEY
   } as const;
 
   /**
-   * Safely loads workspace settings from localStorage.
+   * Safely loads all workspace settings (shell + editor defaults) from localStorage.
    */
   public static loadSettings(): WorkspaceSettingsSchema {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return {};
+    const settings: WorkspaceSettingsSchema = { ...loadShellSettings() };
+    const defaultStyle = loadDefaultTimelineTextStyle();
+    if (defaultStyle !== undefined) {
+      settings.defaultTimelineTextStyle = defaultStyle;
     }
-
-    const settings: WorkspaceSettingsSchema = {};
-
-    try {
-      const p = localStorage.getItem(this.KEYS.PROMPT);
-      if (p) settings.prompt = p;
-
-      const em = localStorage.getItem(
-        this.KEYS.EXTRACTION_MODE
-      ) as HookExtractionMode | null;
-      if (em) settings.extractionMode = em;
-
-      const sp = localStorage.getItem(
-        this.KEYS.PRESET_ID
-      ) as HookIntentPreset | null;
-      if (sp) settings.presetId = sp;
-
-      const ft = localStorage.getItem(this.KEYS.FOCUS_TOPIC);
-      if (ft) settings.focusTopic = ft;
-
-      const minD = localStorage.getItem(this.KEYS.MIN_DURATION);
-      if (minD) settings.minDuration = parseInt(minD, 10) || 30;
-
-      const maxD = localStorage.getItem(this.KEYS.MAX_DURATION);
-      if (maxD) settings.maxDuration = parseInt(maxD, 10) || 180;
-
-      const m = localStorage.getItem(this.KEYS.MODEL);
-      if (m) settings.whisperModel = m;
-
-      const lang = localStorage.getItem(this.KEYS.LANGUAGE);
-      if (lang) settings.language = lang;
-
-      const lv = localStorage.getItem(this.KEYS.LAST_VIDEO);
-      if (lv) settings.lastVideoId = lv;
-
-      const lvs = localStorage.getItem(this.KEYS.LAST_VIDEO_STORED);
-      if (lvs) {
-        try {
-          settings.lastVideoStored = JSON.parse(lvs);
-        } catch {
-          settings.lastVideoStored = null;
-        }
-      }
-
-      const lc = localStorage.getItem(this.KEYS.LAST_CLIP);
-      if (lc) {
-        try {
-          settings.lastClip = JSON.parse(lc);
-        } catch {
-          settings.lastClip = null;
-        }
-      }
-
-      const savedStyle = localStorage.getItem(this.KEYS.DEFAULT_TEXT_STYLE);
-      if (savedStyle) {
-        try {
-          settings.defaultTimelineTextStyle = JSON.parse(savedStyle);
-        } catch {
-          settings.defaultTimelineTextStyle = null;
-        }
-      }
-    } catch (e) {
-      console.warn(
-        '[workspace-persistence] Failed to read localStorage settings:',
-        e
-      );
-    }
-
     return settings;
   }
 
@@ -333,54 +253,19 @@ export class WorkspacePersistenceCoordinator {
    * Safely writes a single setting into localStorage.
    */
   public static saveSetting(key: string, value: any): void {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    try {
-      if (value === null || value === undefined) {
-        localStorage.removeItem(key);
-      } else if (typeof value === 'object') {
-        localStorage.setItem(key, JSON.stringify(value));
-      } else {
-        localStorage.setItem(key, String(value));
-      }
-    } catch (e) {
-      console.warn(
-        `[workspace-persistence] Failed to save setting "${key}":`,
-        e
-      );
-    }
+    saveShellSetting(key, value);
   }
 
   /**
-   * Hydrates state refs from storage and sets up all reactive auto-saving watchers
-   * and beforeunload handlers. Supports both domain-scoped contexts and legacy flat contexts.
-   * Returns an unbind cleanup function.
+   * Hydrates editor-specific settings and sets up reactive autosave watchers
+   * and beforeunload lifecycle guards. Returns an unbind cleanup function.
    */
-  public static bindReactivity(ctx: WorkspaceReactivityContext): () => void {
+  public static bindEditorReactivity(
+    ctx: WorkspaceReactivityContext
+  ): () => void {
     if (typeof window === 'undefined') {
       return () => {};
     }
-
-    // 1. Resolve Domain-Scoped Contexts with Flat Fallbacks
-    const promptRepo: DomainPromptReactivityContext = {
-      selectedPrompt: ctx.promptRepo?.selectedPrompt ?? ctx.selectedPrompt,
-      extractionMode: ctx.promptRepo?.extractionMode ?? ctx.extractionMode,
-      selectedPresetId:
-        ctx.promptRepo?.selectedPresetId ?? ctx.selectedPresetId,
-      focusTopic: ctx.promptRepo?.focusTopic ?? ctx.focusTopic,
-      minDuration: ctx.promptRepo?.minDuration ?? ctx.minDuration,
-      maxDuration: ctx.promptRepo?.maxDuration ?? ctx.maxDuration
-    };
-
-    const library: DomainLibraryReactivityContext = {
-      whisperModel: ctx.library?.whisperModel ?? ctx.whisperModel,
-      language: ctx.library?.language ?? ctx.language,
-      lastAccessedVideoId:
-        ctx.library?.lastAccessedVideoId ?? ctx.lastAccessedVideoId,
-      lastAccessedVideoStored:
-        ctx.library?.lastAccessedVideoStored ?? ctx.lastAccessedVideoStored,
-      lastAccessedClip: ctx.library?.lastAccessedClip ?? ctx.lastAccessedClip,
-      setLastClip: ctx.library?.setLastClip ?? ctx.setLastClip
-    };
 
     const editorSession: DomainEditorSessionReactivityContext = {
       folderName: ctx.editorSession?.folderName ?? ctx.folderName,
@@ -473,126 +358,24 @@ export class WorkspacePersistenceCoordinator {
       volume: ctx.subtitleStyle?.volume ?? ctx.volume
     };
 
-    // 2. Hydrate Blacklist & Custom Safety
     if (auditor?.loadBlacklistFromStorage) {
       auditor.loadBlacklistFromStorage();
     }
 
-    // 3. Hydrate Settings into Vue State Refs
-    const saved = this.loadSettings();
-    if (saved.prompt !== undefined && promptRepo.selectedPrompt) {
-      promptRepo.selectedPrompt.value = saved.prompt;
-    }
-    if (saved.extractionMode !== undefined && promptRepo.extractionMode) {
-      promptRepo.extractionMode.value = saved.extractionMode;
-    }
-    if (saved.presetId !== undefined && promptRepo.selectedPresetId) {
-      promptRepo.selectedPresetId.value = saved.presetId;
-    }
-    if (saved.focusTopic !== undefined && promptRepo.focusTopic) {
-      promptRepo.focusTopic.value = saved.focusTopic;
-    }
-    if (saved.minDuration !== undefined && promptRepo.minDuration) {
-      promptRepo.minDuration.value = saved.minDuration;
-    }
-    if (saved.maxDuration !== undefined && promptRepo.maxDuration) {
-      promptRepo.maxDuration.value = saved.maxDuration;
-    }
-    if (saved.whisperModel !== undefined && library.whisperModel) {
-      library.whisperModel.value = saved.whisperModel;
-    }
-    if (saved.language !== undefined && library.language) {
-      library.language.value = saved.language;
-    }
-    if (saved.lastVideoId !== undefined && library.lastAccessedVideoId) {
-      library.lastAccessedVideoId.value = saved.lastVideoId;
-    }
+    const defaultTimelineTextStyle = loadDefaultTimelineTextStyle();
     if (
-      saved.lastVideoStored !== undefined &&
-      saved.lastVideoStored !== null &&
-      library.lastAccessedVideoStored
-    ) {
-      library.lastAccessedVideoStored.value = saved.lastVideoStored;
-    }
-    if (
-      saved.lastClip !== undefined &&
-      saved.lastClip !== null &&
-      library.lastAccessedClip
-    ) {
-      library.lastAccessedClip.value = saved.lastClip;
-    }
-    if (
-      saved.defaultTimelineTextStyle !== undefined &&
-      saved.defaultTimelineTextStyle !== null &&
+      defaultTimelineTextStyle !== undefined &&
+      defaultTimelineTextStyle !== null &&
       timeline?.defaultTimelineTextStyle
     ) {
-      timeline.defaultTimelineTextStyle.value = saved.defaultTimelineTextStyle;
+      timeline.defaultTimelineTextStyle.value = defaultTimelineTextStyle;
     }
 
-    // 4. Hydrate Default Thumbnail Style
     if (thumbnail?.loadDefaultThumbnailStyle) {
       thumbnail.loadDefaultThumbnailStyle();
     }
 
-    // 5. Setup Reactive Watchers
     const unwatchList: Array<() => void> = [];
-
-    if (promptRepo.selectedPrompt) {
-      unwatchList.push(
-        watch(promptRepo.selectedPrompt, val =>
-          this.saveSetting(this.KEYS.PROMPT, val)
-        )
-      );
-    }
-    if (promptRepo.extractionMode) {
-      unwatchList.push(
-        watch(promptRepo.extractionMode, val =>
-          this.saveSetting(this.KEYS.EXTRACTION_MODE, val)
-        )
-      );
-    }
-    if (promptRepo.selectedPresetId) {
-      unwatchList.push(
-        watch(promptRepo.selectedPresetId, val =>
-          this.saveSetting(this.KEYS.PRESET_ID, val)
-        )
-      );
-    }
-    if (promptRepo.focusTopic) {
-      unwatchList.push(
-        watch(promptRepo.focusTopic, val =>
-          this.saveSetting(this.KEYS.FOCUS_TOPIC, val)
-        )
-      );
-    }
-    if (promptRepo.minDuration) {
-      unwatchList.push(
-        watch(promptRepo.minDuration, val =>
-          this.saveSetting(this.KEYS.MIN_DURATION, val)
-        )
-      );
-    }
-    if (promptRepo.maxDuration) {
-      unwatchList.push(
-        watch(promptRepo.maxDuration, val =>
-          this.saveSetting(this.KEYS.MAX_DURATION, val)
-        )
-      );
-    }
-    if (library.whisperModel) {
-      unwatchList.push(
-        watch(library.whisperModel, val =>
-          this.saveSetting(this.KEYS.MODEL, val)
-        )
-      );
-    }
-    if (library.language) {
-      unwatchList.push(
-        watch(library.language, val =>
-          this.saveSetting(this.KEYS.LANGUAGE, val)
-        )
-      );
-    }
 
     const saveTimelineFn =
       editorSession.saveTimelineTracks ?? timeline?.saveTimelineTracks;
@@ -858,7 +641,7 @@ export class WorkspacePersistenceCoordinator {
       );
     }
 
-    // 6. BeforeUnload Guard & Coalesced Flush
+    // BeforeUnload Guard & Coalesced Flush
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (activeScheduler?.hasPendingWork()) {
         activeScheduler.flush();
@@ -873,11 +656,23 @@ export class WorkspacePersistenceCoordinator {
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
 
-    // Return unbind cleanup
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       localFallbackScheduler?.dispose();
       unwatchList.forEach(unwatch => unwatch());
+    };
+  }
+
+  /**
+   * Hydrates both shell and editor refs from storage and sets up all reactive watchers.
+   * Preserved for backward compatibility with unified callers and tests.
+   */
+  public static bindReactivity(ctx: WorkspaceReactivityContext): () => void {
+    const unbindShell = bindShellPersistence(ctx);
+    const unbindEditor = this.bindEditorReactivity(ctx);
+    return () => {
+      unbindShell();
+      unbindEditor();
     };
   }
 }

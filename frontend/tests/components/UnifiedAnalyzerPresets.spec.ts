@@ -143,8 +143,8 @@ const mockState = {
   stopPolling: vi.fn()
 };
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => mockState
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => mockState
 }));
 
 describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
