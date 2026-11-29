@@ -670,7 +670,11 @@ async function loadReadyClip(clip: ReadyClip) {
     clip.folder_name
   );
 
+  const previousHdReady = state.hdReady?.value;
   try {
+    if (state.hdReady) {
+      state.hdReady.value = true;
+    }
     isNavigatingToEditor.value = true;
     const minWait = new Promise(resolve => setTimeout(resolve, 600));
     await state.loadReadyClipIntoEditor(clip.folder_name, clip.clip_id);
@@ -703,6 +707,9 @@ async function loadReadyClip(clip: ReadyClip) {
     });
   } catch (e) {
     console.error('[yonru] Failed to load ready clip:', e);
+    if (state.hdReady && previousHdReady !== undefined) {
+      state.hdReady.value = previousHdReady;
+    }
     isNavigatingToEditor.value = false;
     state.showToast('Failed to load clip data', 'error');
   }

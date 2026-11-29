@@ -212,6 +212,10 @@ function createWorkspaceShell() {
       return false;
     }
 
+    const previousHdReady = hdReady.value;
+    // Mark HD ready before showing the overlay so cold-start lazy loading shows
+    // "Initializing Editor" instead of flashing a 0% HD download bar.
+    hdReady.value = true;
     isNavigatingToEditor.value = true;
     try {
       const editorState = await loadEditorState();
@@ -221,11 +225,13 @@ function createWorkspaceShell() {
         options
       );
       if (!opened) {
+        hdReady.value = previousHdReady;
         isNavigatingToEditor.value = false;
       }
       return opened;
     } catch (e) {
       console.error('[yonru] Failed to load ready clip:', e);
+      hdReady.value = previousHdReady;
       isNavigatingToEditor.value = false;
       notifier.showToast('Failed to load clip data', 'error');
       return false;
