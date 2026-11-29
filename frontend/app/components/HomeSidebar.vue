@@ -614,7 +614,11 @@ async function handleContinueEditingClick() {
     return;
   }
 
+  const previousHdReady = state?.hdReady?.value;
   try {
+    if (state?.hdReady) {
+      state.hdReady.value = true;
+    }
     if (state?.isNavigatingToEditor) {
       state.isNavigatingToEditor.value = true;
     }
@@ -643,6 +647,9 @@ async function handleContinueEditingClick() {
     });
   } catch (e) {
     console.error('[yonru] Failed to continue editing clip:', e);
+    if (state?.hdReady && previousHdReady !== undefined) {
+      state.hdReady.value = previousHdReady;
+    }
     if (state?.isNavigatingToEditor) {
       state.isNavigatingToEditor.value = false;
     }

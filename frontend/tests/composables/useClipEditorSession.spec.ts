@@ -5,6 +5,8 @@ import {
   useClipEditorSession,
   sanitizeTranscript
 } from '../../app/composables/useClipEditorSession';
+import { useClipperJob } from '../../app/composables/useClipperJob';
+import { useCachedLibrary } from '../../app/composables/useCachedLibrary';
 import { resolveApiBase } from '../../app/utils/apiBase';
 import type {
   TranscriptSegment,
@@ -1004,6 +1006,100 @@ describe('useClipEditorSession Composable', () => {
           tab: 'saved'
         }
       });
+    });
+
+    function setupOpenReadySession() {
+      const baseJob = useClipperJob();
+      const baseLibrary = useCachedLibrary();
+      const videoUrl = useState<string | null>('videoUrl', () => null);
+      baseJob.jobId.value = 'job-open-2';
+      baseJob.jobStatus.value = 'idle';
+      baseJob.isMediaLoading.value = false;
+      baseJob.isNavigatingToEditor.value = false;
+      baseJob.hdReady.value = false;
+      baseJob.hydratedSession.value = null;
+      baseLibrary.cachedVideos.value = [];
+      baseLibrary.savedHooks.value = [];
+      videoUrl.value = null;
+
+      const loadReadySpy = vi.fn<typeof baseJob.loadReadyClipIntoEditor>();
+      const setLastClipSpy = vi.fn<typeof baseLibrary.setLastClip>();
+      const pushSpy = vi.fn().mockResolvedValue(undefined);
+      const session = useClipEditorSession({
+        job: { ...baseJob, loadReadyClipIntoEditor: loadReadySpy },
+        library: { ...baseLibrary, setLastClip: setLastClipSpy }
+      });
+
+      return { baseJob, videoUrl, loadReadySpy, pushSpy, session };
+    }
+
+    it('sets job.hdReady synchronously while loadReadyClipIntoEditor is pending and restores false on error', async () => {
+      const { baseJob, loadReadySpy, pushSpy, session } =
+        setupOpenReadySession();
+      let rejectLoad!: (err: Error) => void;
+      loadReadySpy.mockImplementationOnce(
+        () =>
+          new Promise<void>((_, reject) => {
+            rejectLoad = reject;
+          })
+      );
+
+      const pendingOpen = session.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: '8_25_clip' },
+        { push: pushSpy },
+        { minDelayMs: 0 }
+      );
+
+      expect(baseJob.isNavigatingToEditor.value).toBe(true);
+      expect(baseJob.hdReady.value).toBe(true);
+
+      rejectLoad(new Error('network error'));
+      expect(await pendingOpen).toBe(false);
+      expect(baseJob.hdReady.value).toBe(false);
+      expect(baseJob.isNavigatingToEditor.value).toBe(false);
+      expect(pushSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps pre-existing job.hdReady true when openReadyClipInEditor fails', async () => {
+      const { baseJob, loadReadySpy, pushSpy, session } =
+        setupOpenReadySession();
+      baseJob.hdReady.value = true;
+      loadReadySpy.mockRejectedValueOnce(new Error('network error'));
+
+      const ok = await session.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: '8_25_clip' },
+        { push: pushSpy },
+        { minDelayMs: 0 }
+      );
+
+      expect(ok).toBe(false);
+      expect(baseJob.hdReady.value).toBe(true);
+      expect(baseJob.isNavigatingToEditor.value).toBe(false);
+    });
+
+    it('sets job.hdReady synchronously on the already-hydrated fast path without reloading', async () => {
+      const { baseJob, videoUrl, loadReadySpy, pushSpy, session } =
+        setupOpenReadySession();
+      baseJob.hydratedSession.value = {
+        folderName: 'f1',
+        clipId: '8_25_clip',
+        jobId: 'job-open-2'
+      };
+      baseJob.jobStatus.value = 'ready';
+      videoUrl.value =
+        'http://localhost:8000/assets/clips/f1/8_25_clip/video.mp4';
+      baseJob.hdReady.value = false;
+
+      const ok = await session.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: '8_25_clip' },
+        { push: pushSpy },
+        { minDelayMs: 0 }
+      );
+
+      expect(ok).toBe(true);
+      expect(loadReadySpy).not.toHaveBeenCalled();
+      expect(baseJob.hdReady.value).toBe(true);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

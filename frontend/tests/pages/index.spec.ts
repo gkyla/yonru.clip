@@ -144,6 +144,7 @@ const mockState = {
   retryLastAnalysis: vi.fn().mockResolvedValue({}),
   extractClip: vi.fn().mockResolvedValue({}),
   loadReadyClipIntoEditor: vi.fn().mockResolvedValue({}),
+  setLastClip: vi.fn(),
   renderClip: vi.fn().mockResolvedValue({}),
   startPolling: vi.fn(),
   stopPolling: vi.fn(),
@@ -165,11 +166,17 @@ describe('Index Page & Sub-Modules', () => {
     mockState.hooks.value = [];
     mockState.savedHooks.value = [];
     mockState.isCachedAnalysis.value = false;
+    mockState.isNavigatingToEditor.value = false;
+    mockState.downloadPercent.value = 0;
+    mockState.hdReady.value = false;
     mockState.cachedVideos.value = [];
     mockState.cachedVideosHasMore.value = false;
     mockState.fetchCached.mockClear();
     mockState.analyzeCached.mockClear();
     mockState.retryLastAnalysis.mockClear();
+    mockState.loadReadyClipIntoEditor.mockReset();
+    mockState.loadReadyClipIntoEditor.mockResolvedValue({});
+    mockState.setLastClip.mockClear();
 
     vi.stubGlobal(
       '$fetch',
@@ -1065,5 +1072,87 @@ describe('Index Page & Sub-Modules', () => {
     });
     expect(stepper.exists()).toBe(true);
     expect(stepper.props('isReanalyzingCached')).toBe(true);
+  });
+
+  it('sets hdReady synchronously in fallback loadReadyClip flow and restores it on error', async () => {
+    let rejectLoad!: (err: Error) => void;
+    mockState.loadReadyClipIntoEditor.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectLoad = reject;
+        })
+    );
+
+    const wrapper = mount(index, {
+      global: {
+        stubs: {
+          NuxtLayout: { template: '<div><slot /></div>' },
+          NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+          Icon: true,
+          NuxtIcon: true
+        }
+      }
+    });
+
+    await wrapper.vm.$nextTick();
+    expect(mockState.hdReady.value).toBe(false);
+
+    const readySection = wrapper.findComponent({
+      name: 'HomeReadyClipsSection'
+    });
+    expect(readySection.exists()).toBe(true);
+
+    readySection.vm.$emit('load-clip', {
+      folder_name: 'f1',
+      clip_id: '0_30_hook',
+      theme: 'Hook Theme',
+      title: 'Video Title',
+      thumbnail_url: '/thumb.jpg'
+    });
+
+    await wrapper.vm.$nextTick();
+    expect(mockState.isNavigatingToEditor.value).toBe(true);
+    expect(mockState.hdReady.value).toBe(true);
+
+    rejectLoad(new Error('clip load failed'));
+    await vi.waitFor(() => {
+      expect(mockState.isNavigatingToEditor.value).toBe(false);
+    });
+    expect(mockState.hdReady.value).toBe(false);
+  });
+
+  it('preserves pre-existing hdReady true when fallback loadReadyClip fails', async () => {
+    mockState.hdReady.value = true;
+    mockState.loadReadyClipIntoEditor.mockRejectedValueOnce(
+      new Error('clip load failed')
+    );
+
+    const wrapper = mount(index, {
+      global: {
+        stubs: {
+          NuxtLayout: { template: '<div><slot /></div>' },
+          NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+          Icon: true,
+          NuxtIcon: true
+        }
+      }
+    });
+
+    await wrapper.vm.$nextTick();
+    const readySection = wrapper.findComponent({
+      name: 'HomeReadyClipsSection'
+    });
+    readySection.vm.$emit('load-clip', {
+      folder_name: 'f1',
+      clip_id: '0_30_hook',
+      theme: 'Hook Theme',
+      title: 'Video Title',
+      thumbnail_url: '/thumb.jpg'
+    });
+
+    await vi.waitFor(() => {
+      expect(mockState.isNavigatingToEditor.value).toBe(false);
+    });
+    expect(mockState.hdReady.value).toBe(true);
   });
 });

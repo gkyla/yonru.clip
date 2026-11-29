@@ -197,6 +197,113 @@ describe('useWorkspaceShell Composable', () => {
     expect(shell.toast.value?.message).toBe('Failed to load clip data');
   });
 
+  it('leaves hdReady false when openReadyClipInEditor receives incomplete clip metadata', async () => {
+    const shell = useWorkspaceShell();
+    const router = { push: vi.fn() };
+
+    const incompleteOk = await shell.openReadyClipInEditor(
+      { folder_name: '', clip_id: '' },
+      router
+    );
+    expect(incompleteOk).toBe(false);
+    expect(shell.hdReady.value).toBe(false);
+  });
+
+  it('sets hdReady synchronously before lazy-loading editor state on cold start', async () => {
+    const shell = useWorkspaceShell();
+    const router = { push: vi.fn() };
+    expect(shell.hdReady.value).toBe(false);
+    expect(shell.downloadPercent.value).toBe(0);
+
+    let resolveDeferred!: (val: boolean) => void;
+    const deferredBridgeOpen = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveDeferred = resolve;
+        })
+    );
+    vi.doMock('../../app/composables/useClipperState', () => ({
+      useClipperState: () =>
+        makeBridgeStub({
+          openReadyClipInEditor: deferredBridgeOpen
+        })
+    }));
+
+    try {
+      const pendingOpen = shell.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: 'c1' },
+        router
+      );
+      expect(shell.isNavigatingToEditor.value).toBe(true);
+      expect(shell.hdReady.value).toBe(true);
+
+      await vi.waitFor(() => {
+        expect(deferredBridgeOpen).toHaveBeenCalledTimes(1);
+      });
+      resolveDeferred(true);
+      expect(await pendingOpen).toBe(true);
+      expect(shell.hdReady.value).toBe(true);
+    } finally {
+      vi.doUnmock('../../app/composables/useClipperState');
+      registerClipperStateBridge(null);
+    }
+  });
+
+  it('restores hdReady to false when openReadyClipInEditor returns false or throws', async () => {
+    const shell = useWorkspaceShell();
+    const router = { push: vi.fn() };
+
+    registerClipperStateBridge(
+      makeBridgeStub({
+        openReadyClipInEditor: vi.fn().mockResolvedValue(false)
+      })
+    );
+    expect(
+      await shell.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: 'c1' },
+        router
+      )
+    ).toBe(false);
+    expect(shell.hdReady.value).toBe(false);
+    expect(shell.isNavigatingToEditor.value).toBe(false);
+
+    registerClipperStateBridge(
+      makeBridgeStub({
+        openReadyClipInEditor: vi
+          .fn()
+          .mockRejectedValue(new Error('Clip load failed'))
+      })
+    );
+    expect(
+      await shell.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: 'c1' },
+        router
+      )
+    ).toBe(false);
+    expect(shell.hdReady.value).toBe(false);
+    expect(shell.isNavigatingToEditor.value).toBe(false);
+  });
+
+  it('preserves pre-existing hdReady true when openReadyClipInEditor fails', async () => {
+    const shell = useWorkspaceShell();
+    const router = { push: vi.fn() };
+    shell.hdReady.value = true;
+
+    registerClipperStateBridge(
+      makeBridgeStub({
+        openReadyClipInEditor: vi.fn().mockResolvedValue(false)
+      })
+    );
+    expect(
+      await shell.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: 'c1' },
+        router
+      )
+    ).toBe(false);
+    expect(shell.hdReady.value).toBe(true);
+    expect(shell.isNavigatingToEditor.value).toBe(false);
+  });
+
   it('cancels pending startPolling cleanly if stopPolling runs before lazy load completes', async () => {
     const shell = useWorkspaceShell();
     shell.jobId.value = 'job-race';
