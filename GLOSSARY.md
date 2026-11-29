@@ -168,7 +168,6 @@ _Avoid_: Deadzone box, safe zone grid, mock overlay, fake tiktok, watermarked pl
 Transient visual alignment axes and safe zone boundary lines rendered dynamically during drag-and-drop manipulation of **Timeline Text Layers** and Cover Slide text, magnetically snapping text coordinates to canvas centers and platform-safe margins to prevent UI occlusion.
 _Avoid_: Static grid, magnet lines, drag ruler, alignment mesh
 
-
 **Preset Studio Viewport**:
 The cinematic live preview canvas within the active subtitle preset card and Preset Studio Modal that renders real-time typography, kinetic motion simulations (pop, bounce, karaoke, typewriter, slide-up, fade), highlight effects, stroke, and background treatments against a dark studio backdrop simulating actual video output.
 _Avoid_: Preview box, font tester, text demo
@@ -205,14 +204,9 @@ _Avoid_: Export modal, output video popup, finish screen preview
 The matte glassmorphic floating control capsule positioned at the lower tier of the Rendered Clip Preview Canvas, providing clean scrub timeline manipulation, duration readout, audio mute states, keyboard transport shortcuts (Space playback toggle, Escape canvas exit), and cinematic auto-hiding without glow effects or monospace typography.
 _Avoid_: Video bar, player buttons, footer controls, preview scrub strip
 
-
 **Render Output Explorer Reveal**:
 The cross-platform operating system integration service in the backend that opens the host file manager (macOS Finder, Windows File Explorer, or Linux file manager) and selects the specific exported MP4 file on disk.
 _Avoid_: Folder opener, open directory, file link, disk browser
-
-
-
-
 
 **Word-Level Audio Censorship**:
 The surgical audio alteration feature that mutes or replaces specific spoken words with bleep audio presets at millisecond precision without cutting or shifting video timeline frames.
@@ -233,9 +227,6 @@ _Avoid_: Safety sensitivity, censor level, sensitivity mode, manual mode
 **Content Safety Configuration Modal**:
 The modal dialog (`BlacklistSettings.vue`) orchestrating detection thresholds, censoring styles, and dictionary terms. Structured as a thin modal coordinator delegating across four focused pane modules (`SafetyGeneralPane`, `SafetyCategoriesPane`, `SafetyBlacklistPane`, `SafetyWhitelistPane`), isolating audio preview playback, platform category policies, and lexical parsing into testable units.
 _Avoid_: Blacklist popup, censor dialog, safety modal monolith
-
-
-
 
 **Prompt Templates**:
 The dedicated template workspace in Yonru Clip (`/prompts`) for creating, organizing, and editing AI hook detection prompts and extraction instructions.
@@ -274,7 +265,7 @@ The unified backend module responsible for AI-assisted hook detection from speec
 _Avoid_: Hook script, AI helper, hook fetcher, virality detector
 
 **Hook Discovery Model**:
-The curated GenAI model selected for AI-assisted transcript hook discovery and API key validation (defaulting to `gemini-3.5-flash-lite`, with optional `gemini-3.6-flash` and `gemini-3.8-flash` tiers), persisted locally in `.env` as `GEMINI_MODEL` and tagged with a provider identifier for future multi-provider expansion.
+The curated GenAI model selected for AI-assisted transcript hook discovery and API key validation, defaulting to **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) alongside optional 3.x tiers (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`), tagged with a provider identifier for future multi-provider expansion.
 _Avoid_: Hook analysis model, AI model, Gemini tier
 
 **Asset Repository**:
@@ -312,6 +303,3 @@ _Avoid_: Pending patch, remote tag, GitHub commit, auto-update
 **Self-Update**:
 The creator-initiated local upgrade workflow in the **Changelog View** that safely fast-forwards the workspace to the latest **Available Update** release tag, refreshes dependencies and builds, and restarts **Unified Launcher** services while preserving local user data.
 _Avoid_: Auto-update, silent patch, git pull sync, hot reload
-
-
-

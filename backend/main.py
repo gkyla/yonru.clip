@@ -32,7 +32,7 @@ async def lifespan(_app: FastAPI):
         speech_transcriber.unload_all()
 
 
-app = FastAPI(title="Yonru API", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="Yonru API", version="0.5.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
