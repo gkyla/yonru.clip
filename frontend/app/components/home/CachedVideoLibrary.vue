@@ -692,7 +692,7 @@ const emit = defineEmits<{
   (e: 'refresh-cached'): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const viewMode = ref<'grid' | 'list'>('grid');

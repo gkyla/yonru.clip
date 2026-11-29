@@ -230,7 +230,7 @@ import type {
   HookDiscoveryModelId
 } from '../types/clipper';
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const route = useRoute();
 const router = useRouter();
 const API_BASE = resolveApiBase();

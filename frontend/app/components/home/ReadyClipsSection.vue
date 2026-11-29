@@ -127,7 +127,7 @@ const emit = defineEmits<{
   'refresh-clips': [];
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const showLibraryModal = ref(false);

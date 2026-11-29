@@ -262,7 +262,7 @@ const emit = defineEmits<{
   (e: 'detectHardware'): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const modelCardRefs = ref<Array<HTMLButtonElement | null>>([]);
 
 function setModelCardRef(

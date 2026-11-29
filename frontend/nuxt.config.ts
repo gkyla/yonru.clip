@@ -14,7 +14,7 @@ export default defineNuxtConfig({
       typescript: true
     }
   },
-  css: ['~/assets/css/fonts.css', '~/assets/css/main.css'],
+  css: ['@yonru/remotion/ui-fonts.css', '~/assets/css/main.css'],
   app: {
     pageTransition: { name: 'page', mode: 'out-in' },
     head: {

@@ -24,8 +24,8 @@ const mockCachedVideos = ref<any[]>([]);
 const mockIsCachedAnalysis = ref(false);
 const mockLastAnalysisRequest = ref<LastAnalysisRequest | null>(null);
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     jobStatus: mockJobStatus,
     jobId: mockJobId,
     videoTitle: mockVideoTitle,

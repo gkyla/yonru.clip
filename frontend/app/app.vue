@@ -186,31 +186,13 @@
 
     <!-- Global Spotlight Command Palette -->
     <CommandPaletteModal />
-
-    <!-- Hidden Font Preloader -->
-    <div class="font-preloader" aria-hidden="true">
-      <span class="font-p-montserrat">a</span>
-      <span class="font-p-inter">a</span>
-      <span class="font-p-bebas">a</span>
-      <span class="font-p-oswald">a</span>
-      <span class="font-p-poppins">a</span>
-      <span class="font-p-outfit">a</span>
-      <span class="font-p-noto">a</span>
-      <span class="font-p-roboto">a</span>
-      <span class="font-p-playfair">a</span>
-      <span class="font-p-anton">a</span>
-      <span class="font-p-bangers">a</span>
-      <span class="font-p-marker">a</span>
-      <span class="font-p-russo">a</span>
-      <span class="font-p-teko">a</span>
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 const route = useRoute();
 const router = useRouter();
-const state = useClipperState();
+const state = useWorkspaceShell();
 
 // Track unique routes visited in this session to show progress bar only on first visit
 const visitedRoutes = ref(new Set<string>());

@@ -3,7 +3,8 @@ import React from 'react';
 import { Composition, getInputProps } from 'remotion';
 import { YonruClip } from './Composition';
 import type { YonruClipProps } from './types';
-import './fonts.css';
+import './ui-fonts.css';
+import './editor-fonts.css';
 
 export const RemotionRoot: React.FC = () => {
   const inputProps = getInputProps() as any;

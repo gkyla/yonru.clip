@@ -6,7 +6,7 @@ import type {
   Hook,
   CachedVideo
 } from '../types/clipper';
-import { useClipperState } from './useClipperState';
+import { useWorkspaceShell } from './useWorkspaceShell';
 
 let cachedCommandPalette: ReturnType<typeof createCommandPaletteState> | null =
   null;
@@ -30,7 +30,7 @@ function createCommandPaletteState() {
   const paletteCachedVideos = ref<CachedVideo[]>([]);
   const isPaletteCachedLoading = ref(false);
 
-  const state = useClipperState();
+  const state = useWorkspaceShell();
   let searchDebounceTimer: any = null;
   let activeRequestId = 0;
 

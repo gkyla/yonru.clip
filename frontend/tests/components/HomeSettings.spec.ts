@@ -20,8 +20,8 @@ const mockGeminiModel = ref('gemini-3.5-flash-lite');
 const mockShowToast = vi.fn();
 const mockCheckSystemHealth = vi.fn();
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     systemHealth: mockSystemHealth,
     checkingHealth: ref(false),
     healthError: mockHealthError,

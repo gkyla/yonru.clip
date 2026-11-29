@@ -1,0 +1,127 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { nextTick, ref } from 'vue';
+import {
+  SHELL_STORAGE_KEYS,
+  loadShellSettings,
+  saveShellSetting,
+  bindShellPersistence
+} from '../../app/utils/shellPersistence';
+import type { CachedVideo, LastAccessedClip } from '../../app/types/clipper';
+
+describe('shellPersistence Unit Tests', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('loads empty settings when localStorage is empty', () => {
+    expect(loadShellSettings()).toEqual({});
+  });
+
+  it('saves and loads all 11 shell storage keys and recovers from corrupt JSON', () => {
+    saveShellSetting(SHELL_STORAGE_KEYS.PROMPT, 'viral-prompt.json');
+    saveShellSetting(SHELL_STORAGE_KEYS.EXTRACTION_MODE, 'custom');
+    saveShellSetting(SHELL_STORAGE_KEYS.PRESET_ID, 'humor');
+    saveShellSetting(SHELL_STORAGE_KEYS.FOCUS_TOPIC, 'AI hardware');
+    saveShellSetting(SHELL_STORAGE_KEYS.MIN_DURATION, 45);
+    saveShellSetting(SHELL_STORAGE_KEYS.MAX_DURATION, 120);
+    saveShellSetting(SHELL_STORAGE_KEYS.MODEL, 'large-v3');
+    saveShellSetting(SHELL_STORAGE_KEYS.LANGUAGE, 'en');
+    saveShellSetting(SHELL_STORAGE_KEYS.LAST_VIDEO, 'vid-123');
+    saveShellSetting(SHELL_STORAGE_KEYS.LAST_VIDEO_STORED, {
+      folder_name: 'folder-a',
+      video_id: 'vid-123',
+      title: 'Demo Video',
+      duration: 90,
+      has_hooks: true,
+      has_transcript: true
+    });
+    saveShellSetting(SHELL_STORAGE_KEYS.LAST_CLIP, {
+      folder: 'folder-a',
+      clip_id: 'clip-1',
+      title: 'Clip One'
+    });
+
+    const settings = loadShellSettings();
+    expect(settings.prompt).toBe('viral-prompt.json');
+    expect(settings.extractionMode).toBe('custom');
+    expect(settings.presetId).toBe('humor');
+    expect(settings.focusTopic).toBe('AI hardware');
+    expect(settings.minDuration).toBe(45);
+    expect(settings.maxDuration).toBe(120);
+    expect(settings.whisperModel).toBe('large-v3');
+    expect(settings.language).toBe('en');
+    expect(settings.lastVideoId).toBe('vid-123');
+    expect(settings.lastVideoStored?.title).toBe('Demo Video');
+    expect(settings.lastClip?.clip_id).toBe('clip-1');
+
+    // Null/undefined removes key
+    saveShellSetting(SHELL_STORAGE_KEYS.FOCUS_TOPIC, null);
+    expect(localStorage.getItem(SHELL_STORAGE_KEYS.FOCUS_TOPIC)).toBeNull();
+
+    // Corrupt JSON recovers to null rather than throwing
+    localStorage.setItem(SHELL_STORAGE_KEYS.LAST_VIDEO_STORED, '{bad-json');
+    localStorage.setItem(SHELL_STORAGE_KEYS.LAST_CLIP, '{bad-json');
+    const recovered = loadShellSettings();
+    expect(recovered.lastVideoStored).toBeNull();
+    expect(recovered.lastClip).toBeNull();
+  });
+
+  it('hydrates shell refs, persists mutations reactively, and stops on unbind', async () => {
+    localStorage.setItem(SHELL_STORAGE_KEYS.PROMPT, 'saved.json');
+    localStorage.setItem(SHELL_STORAGE_KEYS.MIN_DURATION, '60');
+    localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, 'small');
+    localStorage.setItem(SHELL_STORAGE_KEYS.LANGUAGE, 'id');
+
+    const selectedPrompt = ref('prompt.json');
+    const extractionMode = ref<'preset' | 'custom'>('preset');
+    const selectedPresetId = ref<
+      'auto' | 'humor' | 'educational' | 'storytelling' | 'debate'
+    >('auto');
+    const focusTopic = ref('');
+    const minDuration = ref(30);
+    const maxDuration = ref(180);
+    const whisperModel = ref('base');
+    const language = ref('auto');
+    const lastAccessedVideoId = ref<string | null>(null);
+    const lastAccessedVideoStored = ref<CachedVideo | null>(null);
+    const lastAccessedClip = ref<LastAccessedClip | null>(null);
+
+    const unbind = bindShellPersistence({
+      promptRepo: {
+        selectedPrompt,
+        extractionMode,
+        selectedPresetId,
+        focusTopic,
+        minDuration,
+        maxDuration
+      },
+      library: {
+        whisperModel,
+        language,
+        lastAccessedVideoId,
+        lastAccessedVideoStored,
+        lastAccessedClip
+      }
+    });
+
+    expect(selectedPrompt.value).toBe('saved.json');
+    expect(minDuration.value).toBe(60);
+    expect(whisperModel.value).toBe('small');
+    expect(language.value).toBe('id');
+
+    whisperModel.value = 'medium';
+    focusTopic.value = 'Compilers';
+    await nextTick();
+
+    expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');
+    expect(localStorage.getItem(SHELL_STORAGE_KEYS.FOCUS_TOPIC)).toBe(
+      'Compilers'
+    );
+
+    unbind();
+    whisperModel.value = 'tiny';
+    await nextTick();
+    expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');
+  });
+});

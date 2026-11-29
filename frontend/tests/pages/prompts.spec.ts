@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import prompts from '../../app/pages/prompts.vue';
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     promptsList: { value: [] },
     selectedPrompt: { value: '' },
     showToast: vi.fn()

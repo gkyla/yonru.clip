@@ -14,8 +14,8 @@ const globalMountOptions = {
 };
 
 const mockWhisperModel = ref('base');
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     whisperModel: mockWhisperModel,
     whisperModels: [
       {

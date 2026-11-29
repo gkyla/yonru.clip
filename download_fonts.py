@@ -5,9 +5,11 @@ from abc import ABC, abstractmethod
 
 # Default Configuration
 DEFAULT_MANIFEST_PATH = "shared/fonts_manifest.json"
-DEFAULT_FONT_DIR = "frontend/app/assets/fonts"
-DEFAULT_FRONTEND_CSS = "frontend/app/assets/css/fonts.css"
+DEFAULT_FONT_DIR = "shared/remotion/src/assets/fonts"
+DEFAULT_UI_CSS = "shared/remotion/src/ui-fonts.css"
+DEFAULT_EDITOR_CSS = "shared/remotion/src/editor-fonts.css"
 DEFAULT_REMOTION_CSS = "shared/remotion/src/fonts.css"
+DEFAULT_UI_FONT_IDS = frozenset({"outfit"})
 API_BASE = "https://gwfh.mranftl.com/api/fonts"
 
 
@@ -38,7 +40,7 @@ class ProdFontDownloaderClient(FontDownloaderClient):
         print(f"Downloading {url} to {dest_path}...")
         response = requests.get(url, stream=True, timeout=30)
         response.raise_for_status()
-        
+
         # Absolute path validation to block directory traversals
         dest_abs = os.path.abspath(dest_path)
         base_abs = os.path.abspath(os.path.dirname(dest_path))
@@ -54,19 +56,23 @@ class ProdFontDownloaderClient(FontDownloaderClient):
 class FontManager:
     """
     A deep module that encapsulates the synchronization lifecycle of Google fonts.
-    Reads from a single source manifest and generates synchronized stylesheets for
-    both the Nuxt frontend and Remotion Engine.
+    Reads from a single source manifest, stores woff2 binaries once inside the
+    canonical Remotion asset store, and emits split UI vs. editor stylesheets.
     """
-    def __init__(self, 
+    def __init__(self,
                  manifest_path: str = DEFAULT_MANIFEST_PATH,
                  font_dir: str = DEFAULT_FONT_DIR,
-                 frontend_css: str = DEFAULT_FRONTEND_CSS,
+                 ui_css: str = DEFAULT_UI_CSS,
+                 editor_css: str = DEFAULT_EDITOR_CSS,
                  remotion_css: str = DEFAULT_REMOTION_CSS,
-                 downloader: FontDownloaderClient = None):
+                 ui_font_ids: frozenset[str] = DEFAULT_UI_FONT_IDS,
+                 downloader: FontDownloaderClient | None = None):
         self.manifest_path = manifest_path
         self.font_dir = font_dir
-        self.frontend_css = frontend_css
+        self.ui_css = ui_css
+        self.editor_css = editor_css
         self.remotion_css = remotion_css
+        self.ui_font_ids = ui_font_ids
         self.downloader = downloader or ProdFontDownloaderClient()
 
     def _compile_font_face(self, font_name: str, style: str, weight: str, rel_path: str) -> str:
@@ -78,6 +84,11 @@ class FontManager:
   font-display: swap;
   src: url('{rel_path}') format('woff2');
 }}"""
+
+    @staticmethod
+    def _relative_css_import(from_css: str, target_css: str) -> str:
+        rel = os.path.relpath(target_css, os.path.dirname(os.path.abspath(from_css))).replace("\\", "/")
+        return rel if rel.startswith(".") else f"./{rel}"
 
     def sync(self) -> bool:
         """
@@ -96,8 +107,8 @@ class FontManager:
             return False
 
         fonts_list = manifest_data.get("fonts", [])
-        frontend_css_content = []
-        remotion_css_content = []
+        ui_css_content = []
+        editor_css_content = []
 
         for font in fonts_list:
             font_id = font.get("id")
@@ -111,53 +122,56 @@ class FontManager:
             try:
                 data = self.downloader.fetch_json(url)
                 variants = data.get('variants', [])
-                
+
                 for variant in variants:
                     weight = variant.get('fontWeight')
                     style = variant.get('fontStyle')
                     woff2_url = variant.get('woff2')
-                    
+
                     if not woff2_url:
                         print(f"No woff2 for {font_id} {weight} {style}")
                         continue
-                    
+
                     filename = f"{font_id}-{weight}-{style}.woff2"
-                    
-                    # Local path resolution (for physical downloads)
                     dest_path = os.path.join(self.font_dir, font_id, filename)
-                    
-                    # Check if file exists to skip redundant downloads
+
                     if not os.path.exists(dest_path):
                         self.downloader.download_file(woff2_url, dest_path)
-                    
-                    # Compiles relative stylesheet paths tailored to each deployment target
-                    frontend_rel_path = f"../fonts/{font_id}/{filename}"
-                    remotion_rel_path = f"./assets/fonts/{font_id}/{filename}"
 
-                    frontend_css_content.append(
-                        self._compile_font_face(font_name, style, weight, frontend_rel_path)
-                    )
-                    remotion_css_content.append(
-                        self._compile_font_face(font_name, style, weight, remotion_rel_path)
-                    )
-                    
+                    rel_path = f"./assets/fonts/{font_id}/{filename}"
+                    block = self._compile_font_face(font_name, style, weight, rel_path)
+                    if font_id in self.ui_font_ids:
+                        ui_css_content.append(block)
+                    else:
+                        editor_css_content.append(block)
+
             except Exception as e:
                 print(f"Error processing {font_id}: {e}")
 
-        # Ensure parent paths exist before writing compiled stylesheets
         try:
-            if frontend_css_content:
-                os.makedirs(os.path.dirname(self.frontend_css), exist_ok=True)
-                with open(self.frontend_css, 'w', encoding='utf-8') as f:
-                    f.write("\n".join(frontend_css_content))
-                print(f"Generated Frontend CSS at {self.frontend_css}")
+            if ui_css_content:
+                os.makedirs(os.path.dirname(self.ui_css), exist_ok=True)
+                with open(self.ui_css, 'w', encoding='utf-8') as f:
+                    f.write("\n".join(ui_css_content) + "\n")
+                print(f"Generated UI CSS at {self.ui_css}")
 
-            if remotion_css_content:
+            if editor_css_content:
+                os.makedirs(os.path.dirname(self.editor_css), exist_ok=True)
+                with open(self.editor_css, 'w', encoding='utf-8') as f:
+                    f.write("\n".join(editor_css_content) + "\n")
+                print(f"Generated Editor CSS at {self.editor_css}")
+
+            if ui_css_content or editor_css_content:
                 os.makedirs(os.path.dirname(self.remotion_css), exist_ok=True)
+                imports = []
+                if ui_css_content:
+                    imports.append(f"@import '{self._relative_css_import(self.remotion_css, self.ui_css)}';")
+                if editor_css_content:
+                    imports.append(f"@import '{self._relative_css_import(self.remotion_css, self.editor_css)}';")
                 with open(self.remotion_css, 'w', encoding='utf-8') as f:
-                    f.write("\n".join(remotion_css_content))
-                print(f"Generated Remotion CSS at {self.remotion_css}")
-                
+                    f.write("\n".join(imports) + "\n")
+                print(f"Generated Barrel CSS at {self.remotion_css}")
+
             return True
         except Exception as e:
             print(f"Failed to write CSS outputs: {e}")

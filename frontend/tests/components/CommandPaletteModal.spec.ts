@@ -38,8 +38,8 @@ const mockSavedHooks = ref<any[]>([
 const mockHooks = ref<any[]>([]);
 const mockPromptsList = ref<any[]>([]);
 
-vi.mock('~/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('~/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     activeSafeZone: mockActiveSafeZone,
     isOverlayVisible: mockIsOverlayVisible,
     showToast: mockShowToast,

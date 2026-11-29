@@ -15,7 +15,9 @@
     "./Root": "./src/Root.tsx",
     "./PreviewMediaContext": "./src/PreviewMediaContext.ts",
     "./fonts": "./src/fonts.ts",
-    "./fonts.css": "./src/fonts.css"
+    "./fonts.css": "./src/fonts.css",
+    "./ui-fonts.css": "./src/ui-fonts.css",
+    "./editor-fonts.css": "./src/editor-fonts.css"
   },
   "scripts": {
     "start": "remotion studio",

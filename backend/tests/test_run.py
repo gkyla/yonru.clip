@@ -1153,5 +1153,95 @@ def test_launcher_run_unlocks_interrupted_updating_status_on_startup(mocker, tmp
     assert "interrupted" in recovered["error"].lower()
 
 
+def test_bootstrap_fonts_skips_when_canonical_fonts_and_split_css_exist(mocker, tmp_path, monkeypatch):
+    """Verify _bootstrap_fonts skips downloading when canonical fonts and split CSS already exist."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+    mock_sub_run = mocker.patch("run.subprocess.run")
+    mock_copytree = mocker.patch("run.shutil.copytree")
+
+    remotion_src = tmp_path / "shared" / "remotion" / "src"
+    font_subdir = remotion_src / "assets" / "fonts" / "outfit"
+    font_subdir.mkdir(parents=True)
+    for i in range(10):
+        (font_subdir / f"outfit-{i}.woff2").write_bytes(b"woff2")
+    (remotion_src / "ui-fonts.css").write_text("@font-face {}", encoding="utf-8")
+    (remotion_src / "editor-fonts.css").write_text("@font-face {}", encoding="utf-8")
+
+    launcher = run.BootstrappedLauncher(target="all")
+    launcher._bootstrap_fonts()
+
+    mock_sub_run.assert_not_called()
+    mock_copytree.assert_not_called()
+
+
+def test_bootstrap_fonts_downloads_missing_without_copytree(mocker, tmp_path, monkeypatch):
+    """Verify _bootstrap_fonts runs download_fonts.py directly without shutil.copytree when split CSS or fonts are missing."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+    mock_sub_run = mocker.patch("run.subprocess.run")
+    mock_copytree = mocker.patch("run.shutil.copytree")
+
+    remotion_src = tmp_path / "shared" / "remotion" / "src"
+    font_subdir = remotion_src / "assets" / "fonts" / "outfit"
+    font_subdir.mkdir(parents=True)
+    for i in range(10):
+        (font_subdir / f"outfit-{i}.woff2").write_bytes(b"woff2")
+    # ui-fonts.css / editor-fonts.css missing -> must invoke download_fonts.py
+
+    launcher = run.BootstrappedLauncher(target="all")
+    launcher._bootstrap_fonts()
+
+    mock_sub_run.assert_called_once_with([launcher.venv_python, "download_fonts.py"], check=True)
+    mock_copytree.assert_not_called()
+
+
+def test_bootstrap_fonts_force_fonts_cleans_canonical_and_legacy_dirs(mocker, tmp_path, monkeypatch):
+    """Verify --force-fonts removes both canonical and leftover legacy font dirs and re-downloads."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+    mock_sub_run = mocker.patch("run.subprocess.run")
+
+    canonical_dir = tmp_path / "shared" / "remotion" / "src" / "assets" / "fonts" / "outfit"
+    canonical_dir.mkdir(parents=True)
+    (canonical_dir / "outfit-400-normal.woff2").write_bytes(b"old")
+    legacy_dir = tmp_path / "frontend" / "app" / "assets" / "fonts" / "outfit"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "outfit-400-normal.woff2").write_bytes(b"legacy")
+
+    launcher = run.BootstrappedLauncher(target="all", force_fonts=True)
+    launcher._bootstrap_fonts()
+
+    assert not (tmp_path / "shared" / "remotion" / "src" / "assets" / "fonts").exists()
+    assert not (tmp_path / "frontend" / "app" / "assets" / "fonts").exists()
+    mock_sub_run.assert_called_once_with([launcher.venv_python, "download_fonts.py"], check=True)
+
+
+def test_compute_frontend_hash_detects_shared_font_css_changes(tmp_path):
+    """Verify _compute_frontend_hash invalidates cached frontend build when shared font CSS or manifest changes."""
+    repo_root = tmp_path
+    frontend_dir = repo_root / "frontend"
+    (frontend_dir / "app").mkdir(parents=True)
+    (frontend_dir / "package.json").write_text('{"name": "frontend"}', encoding="utf-8")
+    shared_remotion_src = repo_root / "shared" / "remotion" / "src"
+    shared_remotion_src.mkdir(parents=True)
+    ui_css = shared_remotion_src / "ui-fonts.css"
+    ui_css.write_text("@font-face { font-family: 'Outfit'; }", encoding="utf-8")
+    manifest = repo_root / "shared" / "fonts_manifest.json"
+    manifest.write_text('{"fonts": []}', encoding="utf-8")
+
+    launcher = run.BootstrappedLauncher(target="frontend")
+    h1 = launcher._compute_frontend_hash(str(frontend_dir))
+
+    ui_css.write_text("@font-face { font-family: 'Outfit'; font-weight: 700; }", encoding="utf-8")
+    h2 = launcher._compute_frontend_hash(str(frontend_dir))
+    assert h2 != h1
+
+    manifest.write_text('{"fonts": [{"id": "outfit", "name": "Outfit"}]}', encoding="utf-8")
+    h3 = launcher._compute_frontend_hash(str(frontend_dir))
+    assert h3 != h2
+
+
+
 
 

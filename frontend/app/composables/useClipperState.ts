@@ -18,7 +18,13 @@ import { useCachedLibrary } from './useCachedLibrary';
 import { useClipEditorSession } from './useClipEditorSession';
 import { useAudioLibrary } from './useAudioLibrary';
 import { useReleaseUpdates } from './useReleaseUpdates';
+import {
+  useWorkspaceShell,
+  getWorkspaceShellSubComposables,
+  registerClipperStateBridge
+} from './useWorkspaceShell';
 import { HOOK_DISCOVERY_MODELS } from '../utils/hookDiscoveryModels';
+import { WHISPER_MODELS } from '../utils/whisperModels';
 
 import fontsManifest from '../../../shared/fonts_manifest.json';
 import type {
@@ -32,44 +38,6 @@ import type {
 export const FONT_OPTIONS = fontsManifest.fonts.map(
   (f: { name: string }) => f.name
 );
-
-export const WHISPER_MODELS = [
-  {
-    id: 'tiny',
-    name: 'Tiny',
-    speed: 'Ultra Fast',
-    acc: 'Basic',
-    desc: 'Minimal accuracy, best for quick testing on weak hardware.'
-  },
-  {
-    id: 'base',
-    name: 'Base',
-    speed: 'Very Fast',
-    acc: 'Good',
-    desc: 'Great balance for clear audio. Default choice.'
-  },
-  {
-    id: 'small',
-    name: 'Small',
-    speed: 'Fast',
-    acc: 'Better',
-    desc: 'Significantly better for non-English or noisy audio.'
-  },
-  {
-    id: 'medium',
-    name: 'Medium',
-    speed: 'Moderate',
-    acc: 'Excellent',
-    desc: 'High precision. Requires decent hardware (~5GB VRAM).'
-  },
-  {
-    id: 'large-v3',
-    name: 'Large-v3',
-    speed: 'Slow',
-    acc: 'State-of-the-Art',
-    desc: 'Highest accuracy possible. Best for complex dialogue.'
-  }
-] as const;
 
 let cachedState: ReturnType<typeof createClipperState> | null = null;
 
@@ -85,8 +53,17 @@ export const useClipperState = () => {
 };
 
 function createClipperState() {
-  // Instantiate Sub-composables for separated concerns
-  const diagnostics = useSystemDiagnostics();
+  const shell = useWorkspaceShell();
+  const shellParts = getWorkspaceShellSubComposables(shell);
+
+  // Reuse shell sub-composables so shell and editor views share one lifecycle
+  const diagnostics = shellParts?.diagnostics ?? useSystemDiagnostics();
+  const notifier = shellParts?.notifier ?? useAppNotifier();
+  const promptRepo = shellParts?.promptRepo ?? usePromptRepository(notifier);
+  const library = shellParts?.library ?? useCachedLibrary();
+  const releaseUpdates = shellParts?.releaseUpdates ?? useReleaseUpdates();
+
+  // Instantiate editor-only sub-composables
   const auditor = useSafetyAuditor();
   const timeline = useTimelineState();
   const job = useClipperJob({ timeline });
@@ -97,10 +74,7 @@ function createClipperState() {
   });
   const thumbnailState = coverState;
   const subtitleStyle = useSubtitleStyle();
-  const notifier = useAppNotifier();
-  const promptRepo = usePromptRepository(notifier);
   const audioLib = useAudioLibrary(notifier);
-  const releaseUpdates = useReleaseUpdates();
 
   const {
     audioLibrary,
@@ -129,9 +103,7 @@ function createClipperState() {
     deletePrompt
   } = promptRepo;
 
-  const library = useCachedLibrary();
-
-  // Cached video library & saved hooks state delegated from useCachedLibrary sub-composable
+  // Cached video library & saved hooks state delegated from useWorkspaceShell sub-composable
   const {
     cachedVideos,
     isCachedLoading,
@@ -423,12 +395,12 @@ function createClipperState() {
   }
 
   function initPersistence() {
-    if (import.meta.server || isPersistenceInitialized) return;
+    if (import.meta.server) return;
+    shell.initShellPersistence();
+    if (isPersistenceInitialized) return;
     isPersistenceInitialized = true;
 
-    WorkspacePersistenceCoordinator.bindReactivity({
-      promptRepo,
-      library,
+    WorkspacePersistenceCoordinator.bindEditorReactivity({
       editorSession,
       auditor,
       timeline,
@@ -475,7 +447,7 @@ function createClipperState() {
     auditor.revertMaskedWords();
   }
 
-  return {
+  const stateObj = {
     flaggedSegments: auditor.flaggedSegments,
     contentAudit: auditor.contentAudit,
     customBlacklist: auditor.customBlacklist,
@@ -771,4 +743,10 @@ function createClipperState() {
     latestAvailableVersion: releaseUpdates.latestAvailableVersion,
     checkForUpdates: releaseUpdates.checkForUpdates
   };
+
+  if (!import.meta.server) {
+    registerClipperStateBridge(stateObj);
+  }
+
+  return stateObj;
 }

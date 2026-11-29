@@ -471,7 +471,7 @@ const emit = defineEmits<{
   ): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const isOpen = ref(false);

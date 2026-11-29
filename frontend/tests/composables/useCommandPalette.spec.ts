@@ -20,8 +20,8 @@ const mockExtractionMode = ref('preset');
 const mockSelectedPresetId = ref('auto');
 const mockSelectedPrompt = ref('prompt.json');
 
-vi.mock('~/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('~/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     activeSafeZone: mockActiveSafeZone,
     isOverlayVisible: mockIsOverlayVisible,
     showToast: mockShowToast,

@@ -814,47 +814,36 @@ class BootstrappedLauncher:
         return venv_python
 
     def _bootstrap_fonts(self):
-        frontend_font_dir = "frontend/app/assets/fonts"
         remotion_font_dir = "shared/remotion/src/assets/fonts"
-        fonts_missing = True
-        
+        legacy_frontend_font_dir = "frontend/app/assets/fonts"
+        ui_css_path = "shared/remotion/src/ui-fonts.css"
+        editor_css_path = "shared/remotion/src/editor-fonts.css"
+
         if self.force_fonts:
             log_system("Force-redownload flag detected. Deleting existing offline fonts...")
-            for path in [frontend_font_dir, remotion_font_dir]:
+            for path in [remotion_font_dir, legacy_frontend_font_dir]:
                 if os.path.exists(path):
                     try:
                         shutil.rmtree(path)
                         log_system(f"Cleaned {path} directory.")
                     except Exception as e:
                         log_error(f"Failed to clean {path} directory: {e}")
-                        
-        if os.path.exists(frontend_font_dir) and not self.force_fonts:
-            woff2_count = sum(len([f for f in files if f.endswith('.woff2')]) for r, d, files in os.walk(frontend_font_dir))
-            if woff2_count >= 10:
-                fonts_missing = False
-                
-        if fonts_missing:
-            log_system("Local offline fonts missing. Downloading automatically...")
+
+        has_canonical_fonts = False
+        if os.path.exists(remotion_font_dir) and not self.force_fonts:
+            woff2_count = sum(
+                len([f for f in files if f.endswith(".woff2")])
+                for _, _, files in os.walk(remotion_font_dir)
+            )
+            has_canonical_fonts = (
+                woff2_count >= 10
+                and os.path.isfile(ui_css_path)
+                and os.path.isfile(editor_css_path)
+            )
+
+        if not has_canonical_fonts:
+            log_system("Canonical offline fonts or split CSS missing. Downloading automatically...")
             subprocess.run([self.venv_python, "download_fonts.py"], check=True)
-            
-        remotion_missing = True
-        if os.path.exists(remotion_font_dir):
-            woff2_count = sum(len([f for f in files if f.endswith('.woff2')]) for r, d, files in os.walk(remotion_font_dir))
-            if woff2_count >= 10:
-                remotion_missing = False
-                
-        if remotion_missing:
-            log_system("Synchronizing offline fonts to shared/remotion...")
-            if os.path.exists(remotion_font_dir):
-                try:
-                    shutil.rmtree(remotion_font_dir)
-                except Exception:
-                    pass
-            try:
-                shutil.copytree(frontend_font_dir, remotion_font_dir)
-                log_system("Successfully synchronized offline fonts to shared/remotion.")
-            except Exception as e:
-                log_error(f"Failed to copy fonts to shared/remotion: {e}")
 
     _BUN_LOCK_FILENAMES = ("bun.lock", "bun.lockb")
 
@@ -1109,6 +1098,23 @@ class BootstrappedLauncher:
                 file_entries.sort()
                 for rel_p, size, mtime in file_entries:
                     hasher.update(f"{rel_p}:{size}:{mtime}".encode("utf-8"))
+
+        # 3. Canonical shared font stylesheets & manifest (imported via @yonru/remotion)
+        repo_root = os.path.dirname(os.path.abspath(frontend_dir))
+        for rel_shared in (
+            "shared/fonts_manifest.json",
+            "shared/remotion/src/ui-fonts.css",
+            "shared/remotion/src/editor-fonts.css",
+            "shared/remotion/src/fonts.css",
+        ):
+            shared_path = os.path.join(repo_root, rel_shared)
+            if os.path.isfile(shared_path):
+                hasher.update(rel_shared.encode("utf-8"))
+                try:
+                    with open(shared_path, "rb") as f:
+                        hasher.update(f.read())
+                except Exception:
+                    pass
 
         return hasher.hexdigest()
 

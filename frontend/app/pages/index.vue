@@ -158,7 +158,7 @@ import type {
   PromptTemplate
 } from '../types/clipper';
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const cachedLibraryRef = ref<{

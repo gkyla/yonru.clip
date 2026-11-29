@@ -39,8 +39,8 @@ const mockHasAvailableUpdate = ref(false);
 const mockLatestAvailableVersion = ref<string | null>(null);
 const mockCheckForUpdates = vi.fn();
 
-vi.mock('~/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('~/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     jobStatus: mockJobStatus,
     savedHooks: mockSavedHooks,
     hooks: mockHooks,

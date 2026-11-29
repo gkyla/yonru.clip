@@ -96,6 +96,10 @@ vi.mock('../../app/composables/useClipperState', () => ({
   FONT_OPTIONS: ['Outfit', 'Montserrat', 'Inter', 'Roboto']
 }));
 
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => mockState
+}));
+
 const globalStubs = {
   Icon: {
     template: '<span class="icon-stub" :data-name="$attrs.name"></span>'

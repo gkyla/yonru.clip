@@ -36,13 +36,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -65,13 +65,13 @@ describe('VideoPreview Component', () => {
             props: ['bridge'],
             template: '<div class="remotion-player-stub"></div>'
           },
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -99,13 +99,13 @@ describe('VideoPreview Component', () => {
               '<div class="client-only-fallback"><slot name="fallback" /></div>'
           },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -136,13 +136,13 @@ describe('VideoPreview Component', () => {
             },
             template: '<div class="remotion-player-stub"></div>'
           },
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -182,21 +182,19 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': {
-            name: 'v-stage',
+          Stage: {
             template: '<div data-testid="konva-stage"><slot /></div>'
           },
-          'v-layer': {
+          Layer: {
             template: '<div data-testid="konva-layer"><slot /></div>'
           },
-          'v-label': {
-            name: 'v-label',
+          Label: {
             template: '<div data-testid="konva-label"><slot /></div>'
           },
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -245,13 +243,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -335,13 +333,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -365,13 +363,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -395,13 +393,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -427,13 +425,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -461,13 +459,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -519,13 +517,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -554,13 +552,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -581,13 +579,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -617,13 +615,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -656,13 +654,13 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': true,
-          'v-layer': true,
-          'v-label': true,
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -724,21 +722,19 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': {
-            name: 'v-stage',
+          Stage: {
             template: '<div data-testid="konva-stage"><slot /></div>'
           },
-          'v-layer': {
+          Layer: {
             template: '<div data-testid="konva-layer"><slot /></div>'
           },
-          'v-label': {
-            name: 'v-label',
+          Label: {
             template: '<div data-testid="konva-label"><slot /></div>'
           },
-          'v-tag': true,
-          'v-text': true,
-          'v-rect': true,
-          'v-transformer': true
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -833,11 +829,11 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': { template: '<div><slot /></div>' },
-          'v-layer': { template: '<div><slot /></div>' },
-          'v-label': { template: '<div><slot /></div>' },
-          'v-tag': true,
-          'v-text': {
+          Stage: { template: '<div><slot /></div>' },
+          Layer: { template: '<div><slot /></div>' },
+          Label: { template: '<div><slot /></div>' },
+          Tag: true,
+          Text: {
             props: ['config'],
             setup(props: Record<string, unknown>) {
               capturedConfigs.push(props.config as Record<string, unknown>);
@@ -845,8 +841,8 @@ describe('VideoPreview Component', () => {
             },
             template: '<div data-testid="konva-text-stub" />'
           },
-          'v-rect': true,
-          'v-transformer': true
+          Rect: true,
+          Transformer: true
         }
       }
     });
@@ -943,11 +939,11 @@ describe('VideoPreview Component', () => {
           Icon: true,
           ClientOnly: { template: '<div><slot /></div>' },
           RemotionPlayer: true,
-          'v-stage': { template: '<div><slot /></div>' },
-          'v-layer': { template: '<div><slot /></div>' },
-          'v-label': { template: '<div><slot /></div>' },
-          'v-tag': true,
-          'v-text': {
+          Stage: { template: '<div><slot /></div>' },
+          Layer: { template: '<div><slot /></div>' },
+          Label: { template: '<div><slot /></div>' },
+          Tag: true,
+          Text: {
             props: ['config'],
             setup(props: Record<string, unknown>) {
               capturedConfigs.push(props.config as Record<string, unknown>);
@@ -955,8 +951,8 @@ describe('VideoPreview Component', () => {
             },
             template: '<div data-testid="konva-text-stub" />'
           },
-          'v-rect': true,
-          'v-transformer': true
+          Rect: true,
+          Transformer: true
         }
       }
     });

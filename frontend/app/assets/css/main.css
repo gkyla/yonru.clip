@@ -64,57 +64,6 @@ h6 {
   }
 }
 
-/* Font Preloader - Forces browser to load Google Fonts immediately */
-.font-preloader {
-  position: absolute;
-  top: -9999px;
-  left: -9999px;
-  opacity: 0;
-  pointer-events: none;
-}
-.font-p-montserrat {
-  font-family: 'Montserrat';
-}
-.font-p-inter {
-  font-family: 'Inter';
-}
-.font-p-bebas {
-  font-family: 'Bebas Neue';
-}
-.font-p-oswald {
-  font-family: 'Oswald';
-}
-.font-p-poppins {
-  font-family: 'Poppins';
-}
-.font-p-outfit {
-  font-family: 'Outfit';
-}
-.font-p-noto {
-  font-family: 'Noto Sans';
-}
-.font-p-roboto {
-  font-family: 'Roboto Condensed';
-}
-.font-p-playfair {
-  font-family: 'Playfair Display';
-}
-.font-p-anton {
-  font-family: 'Anton';
-}
-.font-p-bangers {
-  font-family: 'Bangers';
-}
-.font-p-marker {
-  font-family: 'Permanent Marker';
-}
-.font-p-russo {
-  font-family: 'Russo One';
-}
-.font-p-teko {
-  font-family: 'Teko';
-}
-
 /* Route Page Transitions (Pure Fast Fade) */
 .page-enter-active,
 .page-leave-active {

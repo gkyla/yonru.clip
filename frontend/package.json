@@ -36,8 +36,7 @@
     "react-dom": "^18.3.1",
     "vue": "^3.5.32",
     "vue-konva": "^3.4.0",
-    "vue-router": "^5.0.4",
-    "wavesurfer.js": "^7.12.6"
+    "vue-router": "^5.0.4"
   },
   "devDependencies": {
     "@nuxt/eslint": "^1.16.0",

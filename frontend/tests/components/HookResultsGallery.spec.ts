@@ -64,8 +64,8 @@ const mockState = {
   }
 };
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => mockState
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => mockState
 }));
 
 describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {

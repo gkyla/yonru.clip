@@ -28,8 +28,8 @@ const mockEditPrompt = vi.fn().mockResolvedValue(true);
 const mockDeletePrompt = vi.fn().mockResolvedValue(true);
 const mockShowToast = vi.fn();
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => ({
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => ({
     promptsList: mockPromptsList,
     selectedPrompt: mockSelectedPrompt,
     fetchPrompts: mockFetchPrompts,

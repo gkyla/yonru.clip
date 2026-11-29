@@ -17,8 +17,8 @@ const mockState = {
   }
 };
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => mockState
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => mockState
 }));
 
 vi.mock('../../app/utils/apiBase', () => ({

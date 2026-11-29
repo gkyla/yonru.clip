@@ -1,11 +1,11 @@
 /** @jsxImportSource react */
 import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Player, type PlayerRef } from '@remotion/player';
+import { YonruClip } from '@yonru/remotion/Composition';
 import {
-  YonruClip,
   PreviewMediaContext,
   type PreviewMediaCallbacks
-} from '@yonru/remotion';
+} from '@yonru/remotion/PreviewMediaContext';
 import type {
   DirectPlayerBridge,
   PreviewPlayer

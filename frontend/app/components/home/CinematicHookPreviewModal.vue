@@ -524,7 +524,7 @@ const emit = defineEmits<{
   (e: 'removeSavedHook', hook: Hook): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const currentHook = ref<Hook | null>(props.hook);

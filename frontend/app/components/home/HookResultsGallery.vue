@@ -460,7 +460,7 @@ const emit = defineEmits<{
   (e: 'back-to-library'): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const activeTab = ref<'generated' | 'saved'>('generated');

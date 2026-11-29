@@ -18,8 +18,8 @@ const mockState = {
   fetchCached: vi.fn()
 };
 
-vi.mock('../../app/composables/useClipperState', () => ({
-  useClipperState: () => mockState
+vi.mock('../../app/composables/useWorkspaceShell', () => ({
+  useWorkspaceShell: () => mockState
 }));
 
 describe('CachedVideoLibrary Component', () => {

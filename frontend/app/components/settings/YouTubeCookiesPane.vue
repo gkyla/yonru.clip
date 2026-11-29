@@ -314,7 +314,7 @@ const emit = defineEmits<{
   (e: 'deleteCookies'): void;
 }>();
 
-const state = useClipperState();
+const state = useWorkspaceShell();
 const dragOver = ref(false);
 const dropError = ref('');
 const uploadInputId = useId();
