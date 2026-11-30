@@ -178,6 +178,7 @@
             :detecting-hardware="detectingHardware"
             :hardware-error="hardwareError"
             @detect-hardware="handleDetectHardware"
+            @select-model="updateWhisperModel"
           />
 
           <!-- YouTube Cookies Configuration -->
@@ -224,10 +225,20 @@ import {
   getHookDiscoveryModelOption,
   normalizeHookDiscoveryModel
 } from '../utils/hookDiscoveryModels';
+import {
+  getWhisperModelOption,
+  normalizeWhisperModel,
+  parseWhisperModel
+} from '../utils/whisperModels';
+import {
+  SHELL_STORAGE_KEYS,
+  saveShellSetting
+} from '../utils/shellPersistence';
 import type {
   GeminiKeyTestResultStatus,
   GeminiKeyValidationStatus,
-  HookDiscoveryModelId
+  HookDiscoveryModelId,
+  WhisperModelId
 } from '../types/clipper';
 
 const state = useWorkspaceShell();
@@ -336,6 +347,48 @@ const activeWhisperModelLabel = computed(() => {
   );
   return match?.name || currentId;
 });
+
+const whisperModelSyncVersion = useState<number>(
+  'whisperModelSyncVersion',
+  () => 0
+);
+let whisperSaveSeq = 0;
+let lastConfirmedServerSeq = 0;
+let lastRejectedLatestSeq = 0;
+let inFlightWhisperSaves = 0;
+let whisperRollbackModel: WhisperModelId = normalizeWhisperModel(
+  state.whisperModel?.value
+);
+
+function applyLocalWhisperModel(modelId: WhisperModelId) {
+  if (state.whisperModel) {
+    state.whisperModel.value = modelId;
+  }
+  saveShellSetting(SHELL_STORAGE_KEYS.MODEL, modelId);
+}
+
+function extractFetchErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null) {
+    if (
+      'data' in error &&
+      typeof error.data === 'object' &&
+      error.data !== null &&
+      'detail' in error.data &&
+      typeof error.data.detail === 'string' &&
+      error.data.detail.trim()
+    ) {
+      return error.data.detail;
+    }
+    if (
+      'message' in error &&
+      typeof error.message === 'string' &&
+      error.message.trim()
+    ) {
+      return error.message;
+    }
+  }
+  return fallback;
+}
 
 // Sidebar Sections Definition (AI Model -> Transcription -> YouTube Cookies -> System)
 const sections = computed(() => [
@@ -753,6 +806,7 @@ function isPlaceholderKey(val: string | undefined | null): boolean {
 }
 
 async function fetchSettings() {
+  const whisperVersionBeforeFetch = whisperModelSyncVersion.value;
   try {
     const res = await $fetch<{ settings: Record<string, string> }>(
       `${API_BASE}/api/system-settings`
@@ -769,6 +823,15 @@ async function fetchSettings() {
       selectedGeminiModel.value = normalizedModel;
       if (state.geminiModel) {
         state.geminiModel.value = normalizedModel;
+      }
+
+      const configuredWhisper = parseWhisperModel(res.settings.WHISPER_MODEL);
+      if (
+        configuredWhisper &&
+        whisperModelSyncVersion.value === whisperVersionBeforeFetch
+      ) {
+        applyLocalWhisperModel(configuredWhisper);
+        whisperRollbackModel = configuredWhisper;
       }
 
       const rawGemini = res.settings.GEMINI_API_KEY || '';
@@ -873,6 +936,64 @@ async function updateGeminiModel(newModel: HookDiscoveryModelId) {
     );
   } finally {
     savingGeminiModel.value = false;
+  }
+}
+
+async function updateWhisperModel(newModel: WhisperModelId) {
+  const normalizedTarget = normalizeWhisperModel(newModel);
+  if (normalizedTarget === state.whisperModel?.value) {
+    return;
+  }
+
+  if (inFlightWhisperSaves === 0) {
+    whisperRollbackModel = normalizeWhisperModel(state.whisperModel?.value);
+  }
+  inFlightWhisperSaves += 1;
+  const seq = ++whisperSaveSeq;
+  whisperModelSyncVersion.value += 1;
+  applyLocalWhisperModel(normalizedTarget);
+
+  try {
+    await $fetch(`${API_BASE}/api/system-settings`, {
+      method: 'PUT',
+      body: {
+        WHISPER_MODEL: normalizedTarget
+      }
+    });
+
+    if (seq > lastConfirmedServerSeq) {
+      lastConfirmedServerSeq = seq;
+      whisperRollbackModel = normalizedTarget;
+    }
+    if (seq !== whisperSaveSeq) {
+      if (
+        lastRejectedLatestSeq === whisperSaveSeq &&
+        seq === lastConfirmedServerSeq
+      ) {
+        whisperModelSyncVersion.value += 1;
+        applyLocalWhisperModel(normalizedTarget);
+      }
+      return;
+    }
+
+    const label = getWhisperModelOption(normalizedTarget).name;
+    state.showToast?.(`Transcription model switched to ${label}.`, 'success');
+    checkSystemHealth();
+  } catch (e: unknown) {
+    if (seq !== whisperSaveSeq) return;
+    lastRejectedLatestSeq = seq;
+    whisperModelSyncVersion.value += 1;
+    applyLocalWhisperModel(whisperRollbackModel);
+    const errMsg = extractFetchErrorMessage(
+      e,
+      'Failed to save transcription model.'
+    );
+    state.showToast?.(
+      `Failed to switch transcription model: ${errMsg}`,
+      'error'
+    );
+  } finally {
+    inFlightWhisperSaves = Math.max(0, inFlightWhisperSaves - 1);
   }
 }
 

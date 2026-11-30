@@ -160,7 +160,7 @@
             ? 'bg-accent-500/10 border-accent-500'
             : 'bg-surface-dark/50 border-surface-border hover:border-slate-500 hover:bg-surface-dark/70'
         "
-        @click="state.whisperModel.value = model.id"
+        @click="emit('selectModel', model.id)"
         @keydown="onModelKeydown(index, $event)"
       >
         <div class="p-3.5 flex flex-col w-full">
@@ -245,7 +245,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { ComponentPublicInstance } from 'vue';
-import type { HardwareProfile } from '../../types/clipper';
+import type { HardwareProfile, WhisperModelId } from '../../types/clipper';
 
 withDefaults(
   defineProps<{
@@ -260,6 +260,7 @@ withDefaults(
 
 const emit = defineEmits<{
   (e: 'detectHardware'): void;
+  (e: 'selectModel', model: WhisperModelId): void;
 }>();
 
 const state = useWorkspaceShell();
@@ -294,7 +295,7 @@ function onModelKeydown(index: number, event: KeyboardEvent) {
   event.preventDefault();
   const nextModel = models[nextIndex];
   if (nextModel) {
-    state.whisperModel.value = nextModel.id;
+    emit('selectModel', nextModel.id);
     modelCardRefs.value[nextIndex]?.focus();
   }
 }

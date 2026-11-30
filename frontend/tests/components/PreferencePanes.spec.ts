@@ -318,7 +318,8 @@ describe('GeminiKeysPane Component', () => {
 });
 
 describe('TranscriptionEnginePane Component', () => {
-  it('renders calculate speed and accessible radio model cards, emitting detectHardware on click', async () => {
+  it('renders calculate speed and accessible radio model cards, emitting detectHardware and selectModel on click and keydown', async () => {
+    mockWhisperModel.value = 'base';
     const wrapper = mount(TranscriptionEnginePane, {
       props: {
         hardwareProfile: null,
@@ -345,8 +346,10 @@ describe('TranscriptionEnginePane Component', () => {
       .find(b => b.text().includes('Tiny'));
     expect(tinyCard).toBeDefined();
     await tinyCard!.trigger('click');
-    expect(mockWhisperModel.value).toBe('tiny');
-    expect(tinyCard!.attributes('aria-checked')).toBe('true');
+    expect(wrapper.emitted('selectModel')?.[0]).toEqual(['tiny']);
+
+    await tinyCard!.trigger('keydown', { key: 'ArrowRight' });
+    expect(wrapper.emitted('selectModel')?.[1]).toEqual(['base']);
   });
 
   it('renders retryable alert when hardwareError is set', async () => {

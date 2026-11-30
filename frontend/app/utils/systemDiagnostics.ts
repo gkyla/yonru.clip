@@ -5,6 +5,7 @@
 export interface DependencyStatus {
   status: string;
   model?: string;
+  configured?: boolean;
   [key: string]: unknown;
 }
 
@@ -13,6 +14,7 @@ export interface SystemHealth {
   node?: DependencyStatus;
   python_env?: DependencyStatus;
   gemini_api?: DependencyStatus;
+  whisper?: DependencyStatus;
   cookies?: DependencyStatus;
   [key: string]: DependencyStatus | undefined;
 }

@@ -1,10 +1,18 @@
 import { isPrerequisiteMissing } from '../utils/systemDiagnostics';
 import type { SystemHealth } from '../utils/systemDiagnostics';
-import type { HardwareProfile, HookDiscoveryModelId } from '../types/clipper';
+import type {
+  HardwareProfile,
+  HookDiscoveryModelId,
+  WhisperModelId
+} from '../types/clipper';
 import {
   DEFAULT_HOOK_DISCOVERY_MODEL,
   normalizeHookDiscoveryModel
 } from '../utils/hookDiscoveryModels';
+import {
+  DEFAULT_WHISPER_MODEL,
+  parseWhisperModel
+} from '../utils/whisperModels';
 
 export const useSystemDiagnostics = () => {
   const API_BASE = resolveApiBase();
@@ -22,6 +30,14 @@ export const useSystemDiagnostics = () => {
   const geminiModel = useState<HookDiscoveryModelId>(
     'geminiModel',
     () => DEFAULT_HOOK_DISCOVERY_MODEL
+  );
+  const whisperModel = useState<WhisperModelId>(
+    'whisperModel',
+    () => DEFAULT_WHISPER_MODEL
+  );
+  const whisperModelSyncVersion = useState<number>(
+    'whisperModelSyncVersion',
+    () => 0
   );
 
   const hardwareProfile = useState<HardwareProfile | null>(
@@ -50,6 +66,7 @@ export const useSystemDiagnostics = () => {
   async function checkSystemHealth() {
     checkingHealth.value = true;
     healthError.value = null;
+    const whisperVersionBeforeFetch = whisperModelSyncVersion.value;
     try {
       const res = await $fetch<SystemHealth>(`${API_BASE}/api/system-health`);
       if (
@@ -65,6 +82,15 @@ export const useSystemDiagnostics = () => {
       systemHealth.value = res;
       if (res?.gemini_api?.model) {
         geminiModel.value = normalizeHookDiscoveryModel(res.gemini_api.model);
+      }
+      if (
+        res?.whisper?.configured &&
+        whisperModelSyncVersion.value === whisperVersionBeforeFetch
+      ) {
+        const configuredWhisper = parseWhisperModel(res.whisper.model);
+        if (configuredWhisper) {
+          whisperModel.value = configuredWhisper;
+        }
       }
     } catch (e) {
       console.error('Failed to fetch system health', e);
@@ -103,6 +129,8 @@ export const useSystemDiagnostics = () => {
     healthError,
     settingsScrollTarget,
     geminiModel,
+    whisperModel,
+    whisperModelSyncVersion,
     isAnyPrerequisiteMissing,
     checkSystemHealth,
     hardwareProfile,

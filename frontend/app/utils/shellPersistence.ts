@@ -3,7 +3,8 @@
  * non-editor pages without pulling editor engines into the global entry bundle.
  */
 
-import { watch, type Ref } from 'vue';
+import { effectScope, watch, type Ref } from 'vue';
+import { parseWhisperModel } from './whisperModels';
 import type {
   HookExtractionMode,
   HookIntentPreset,
@@ -151,7 +152,9 @@ export function loadShellSettings(): ShellSettingsSchema {
       settings.maxDuration = parseInt(savedMaxDuration, 10) || 180;
     }
 
-    const savedModel = localStorage.getItem(SHELL_STORAGE_KEYS.MODEL);
+    const savedModel = parseWhisperModel(
+      localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)
+    );
     if (savedModel) settings.whisperModel = savedModel;
 
     const savedLanguage = localStorage.getItem(SHELL_STORAGE_KEYS.LANGUAGE);
@@ -202,11 +205,10 @@ export function saveShellSetting(key: string, value: unknown): void {
 
 function bindPersistedRef<T>(
   sourceRef: Ref<T> | undefined,
-  storageKey: ShellStorageKey,
-  unwatchList: Array<() => void>
+  storageKey: ShellStorageKey
 ): void {
   if (!sourceRef) return;
-  unwatchList.push(watch(sourceRef, val => saveShellSetting(storageKey, val)));
+  watch(sourceRef, val => saveShellSetting(storageKey, val));
 }
 
 /**
@@ -280,41 +282,22 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
     library.lastAccessedClip.value = saved.lastClip;
   }
 
-  const unwatchList: Array<() => void> = [];
-  bindPersistedRef(
-    promptRepo.selectedPrompt,
-    SHELL_STORAGE_KEYS.PROMPT,
-    unwatchList
-  );
-  bindPersistedRef(
-    promptRepo.extractionMode,
-    SHELL_STORAGE_KEYS.EXTRACTION_MODE,
-    unwatchList
-  );
-  bindPersistedRef(
-    promptRepo.selectedPresetId,
-    SHELL_STORAGE_KEYS.PRESET_ID,
-    unwatchList
-  );
-  bindPersistedRef(
-    promptRepo.focusTopic,
-    SHELL_STORAGE_KEYS.FOCUS_TOPIC,
-    unwatchList
-  );
-  bindPersistedRef(
-    promptRepo.minDuration,
-    SHELL_STORAGE_KEYS.MIN_DURATION,
-    unwatchList
-  );
-  bindPersistedRef(
-    promptRepo.maxDuration,
-    SHELL_STORAGE_KEYS.MAX_DURATION,
-    unwatchList
-  );
-  bindPersistedRef(library.whisperModel, SHELL_STORAGE_KEYS.MODEL, unwatchList);
-  bindPersistedRef(library.language, SHELL_STORAGE_KEYS.LANGUAGE, unwatchList);
+  const scope = effectScope(true);
+  scope.run(() => {
+    bindPersistedRef(promptRepo.selectedPrompt, SHELL_STORAGE_KEYS.PROMPT);
+    bindPersistedRef(
+      promptRepo.extractionMode,
+      SHELL_STORAGE_KEYS.EXTRACTION_MODE
+    );
+    bindPersistedRef(promptRepo.selectedPresetId, SHELL_STORAGE_KEYS.PRESET_ID);
+    bindPersistedRef(promptRepo.focusTopic, SHELL_STORAGE_KEYS.FOCUS_TOPIC);
+    bindPersistedRef(promptRepo.minDuration, SHELL_STORAGE_KEYS.MIN_DURATION);
+    bindPersistedRef(promptRepo.maxDuration, SHELL_STORAGE_KEYS.MAX_DURATION);
+    bindPersistedRef(library.whisperModel, SHELL_STORAGE_KEYS.MODEL);
+    bindPersistedRef(library.language, SHELL_STORAGE_KEYS.LANGUAGE);
+  });
 
   return () => {
-    unwatchList.forEach(unwatch => unwatch());
+    scope.stop();
   };
 }

@@ -83,6 +83,8 @@ describe('HomeSettings Component', () => {
   let mockEnvConfig = 'key_1, key_2';
 
   beforeEach(() => {
+    localStorage.clear();
+    useState<number>('whisperModelSyncVersion', () => 0).value = 0;
     mockEnvConfig = 'key_1, key_2';
     mockSettingsScrollTarget.value = null;
     mockSystemHealth.value = {};
@@ -1350,5 +1352,352 @@ describe('HomeSettings Component', () => {
       expect.stringContaining('Failed to switch Hook Discovery Model'),
       'error'
     );
+  });
+
+  function buildSystemSettingsResponse(whisperModel: string) {
+    return {
+      settings: {
+        GEMINI_API_KEY: 'AIzaSy_test_key',
+        GEMINI_MODEL: 'gemini-4-hydrogen',
+        WHISPER_MODEL: whisperModel,
+        FFMPEG_PATH: '',
+        NODE_PATH: ''
+      }
+    };
+  }
+
+  async function openTranscriptionTab(
+    wrapper: ReturnType<typeof mount<typeof HomeSettings>>
+  ) {
+    const tabBtn = wrapper
+      .findAll('nav[aria-label="Settings sections"] button')
+      .find(b => b.text().includes('Transcription'));
+    expect(tabBtn).toBeDefined();
+    await tabBtn!.trigger('click');
+    await flushPromises();
+  }
+
+  async function selectWhisperCard(
+    wrapper: ReturnType<typeof mount<typeof HomeSettings>>,
+    modelName: string
+  ) {
+    const card = wrapper
+      .findAll('button[role="radio"]')
+      .find(b => b.text().includes(modelName));
+    expect(card).toBeDefined();
+    await card!.trigger('click');
+  }
+
+  it('hydrates WHISPER_MODEL from GET /api/system-settings and preserves local selection when unset', async () => {
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        if (String(url).includes('/api/system-settings')) {
+          return Promise.resolve(buildSystemSettingsResponse('medium'));
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper1 = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('medium');
+    expect(localStorage.getItem('yonru_model')).toBe('medium');
+    wrapper1.unmount();
+
+    mockWhisperModel.value = 'small';
+    localStorage.setItem('yonru_model', 'small');
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        if (String(url).includes('/api/system-settings')) {
+          return Promise.resolve(buildSystemSettingsResponse(''));
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper2 = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('small');
+    expect(localStorage.getItem('yonru_model')).toBe('small');
+  });
+
+  it('persists selected Whisper model via PUT /api/system-settings, updates localStorage, shows toast, and refreshes health', async () => {
+    const putBodies: unknown[] = [];
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          putBodies.push(options.body);
+          return Promise.resolve({ status: 'ok' });
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve(buildSystemSettingsResponse('base'));
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await openTranscriptionTab(wrapper);
+    mockCheckSystemHealth.mockClear();
+
+    await selectWhisperCard(wrapper, 'Medium');
+    await flushPromises();
+
+    expect(putBodies).toEqual([{ WHISPER_MODEL: 'medium' }]);
+    expect(mockWhisperModel.value).toBe('medium');
+    expect(localStorage.getItem('yonru_model')).toBe('medium');
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Transcription model switched to Medium.',
+      'success'
+    );
+    expect(mockCheckSystemHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back Whisper model and localStorage when PUT /api/system-settings fails', async () => {
+    localStorage.setItem('yonru_model', 'small');
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          return Promise.reject({
+            data: { detail: 'Unsupported Whisper model' }
+          });
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve(buildSystemSettingsResponse('small'));
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+    expect(mockWhisperModel.value).toBe('small');
+
+    await openTranscriptionTab(wrapper);
+    await selectWhisperCard(wrapper, 'Medium');
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('small');
+    expect(localStorage.getItem('yonru_model')).toBe('small');
+    expect(mockShowToast).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to switch transcription model'),
+      'error'
+    );
+  });
+
+  it('keeps latest Whisper selection when an earlier in-flight PUT fails after a newer PUT succeeds', async () => {
+    let rejectSmall!: (err: unknown) => void;
+    let resolveMedium!: (val: unknown) => void;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          if (options.body?.WHISPER_MODEL === 'small') {
+            return new Promise((_resolve, reject) => {
+              rejectSmall = reject;
+            });
+          }
+          if (options.body?.WHISPER_MODEL === 'medium') {
+            return new Promise(resolve => {
+              resolveMedium = resolve;
+            });
+          }
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve(buildSystemSettingsResponse('base'));
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await openTranscriptionTab(wrapper);
+    await selectWhisperCard(wrapper, 'Small');
+    await selectWhisperCard(wrapper, 'Medium');
+
+    resolveMedium({ status: 'ok' });
+    await flushPromises();
+
+    rejectSmall({ data: { detail: 'Transient network error' } });
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('medium');
+    expect(localStorage.getItem('yonru_model')).toBe('medium');
+    expect(mockShowToast).not.toHaveBeenCalledWith(
+      expect.stringContaining('Failed to switch transcription model'),
+      'error'
+    );
+  });
+
+  it('rolls back to the newest server-confirmed Whisper model when an earlier rapid PUT succeeded before a newer PUT failed', async () => {
+    let resolveSmall!: (val: unknown) => void;
+    let rejectMedium!: (err: unknown) => void;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          if (options.body?.WHISPER_MODEL === 'small') {
+            return new Promise(resolve => {
+              resolveSmall = resolve;
+            });
+          }
+          if (options.body?.WHISPER_MODEL === 'medium') {
+            return new Promise((_resolve, reject) => {
+              rejectMedium = reject;
+            });
+          }
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve(buildSystemSettingsResponse('base'));
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await openTranscriptionTab(wrapper);
+    await selectWhisperCard(wrapper, 'Small');
+    await selectWhisperCard(wrapper, 'Medium');
+
+    resolveSmall({ status: 'ok' });
+    await flushPromises();
+
+    rejectMedium({ data: { detail: 'Failed to save medium' } });
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('small');
+    expect(localStorage.getItem('yonru_model')).toBe('small');
+  });
+
+  it('syncs UI and localStorage when an earlier PUT resolves after the newer PUT already failed', async () => {
+    let resolveSmall!: (val: unknown) => void;
+    let rejectMedium!: (err: unknown) => void;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          if (options.body?.WHISPER_MODEL === 'small') {
+            return new Promise(resolve => {
+              resolveSmall = resolve;
+            });
+          }
+          if (options.body?.WHISPER_MODEL === 'medium') {
+            return new Promise((_resolve, reject) => {
+              rejectMedium = reject;
+            });
+          }
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve(buildSystemSettingsResponse('base'));
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await openTranscriptionTab(wrapper);
+    await selectWhisperCard(wrapper, 'Small');
+    await selectWhisperCard(wrapper, 'Medium');
+
+    rejectMedium({ data: { detail: 'Failed to save medium' } });
+    await flushPromises();
+    expect(mockWhisperModel.value).toBe('base');
+
+    resolveSmall({ status: 'ok' });
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('small');
+    expect(localStorage.getItem('yonru_model')).toBe('small');
+  });
+
+  it('does not let a stale GET /api/system-settings response overwrite a newer Whisper selection', async () => {
+    let resolveSettingsGet!: (val: unknown) => void;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          return Promise.resolve({ status: 'ok' });
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return new Promise(resolve => {
+            resolveSettingsGet = resolve;
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await openTranscriptionTab(wrapper);
+    await selectWhisperCard(wrapper, 'Medium');
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('medium');
+
+    resolveSettingsGet(buildSystemSettingsResponse('tiny'));
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('medium');
+    expect(localStorage.getItem('yonru_model')).toBe('medium');
   });
 });

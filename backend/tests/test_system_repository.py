@@ -609,5 +609,127 @@ def test_api_system_settings_and_validate_key_reject_invalid_model(temp_workspac
         assert "Unsupported Hook Discovery Model" in bad_validate.json()["detail"]
 
 
+def test_system_repository_whisper_model_normalization_and_validation(temp_workspace):
+    """Verify WHISPER_MODEL normalization, default behavior, validation, and health payload."""
+    _, cookies_file = temp_workspace
+    config_store = InMemoryConfigStore()
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    assert repo.get_settings()["WHISPER_MODEL"] == ""
+    assert repo.get_whisper_model() == "base"
+    assert repo.check_system_health()["whisper"] == {
+        "status": "Default",
+        "model": "base",
+        "configured": False,
+    }
+
+    invalid_repo = SystemRepository(
+        config_store=InMemoryConfigStore({"WHISPER_MODEL": "broken-model"}),
+        cookies_path=cookies_file,
+    )
+    assert invalid_repo.get_settings()["WHISPER_MODEL"] == ""
+    assert invalid_repo.get_whisper_model() == "base"
+    assert invalid_repo.check_system_health()["whisper"]["configured"] is False
+
+    repo.update_settings(whisper_model=" Medium ")
+    assert repo.get_settings()["WHISPER_MODEL"] == "medium"
+    assert repo.get_whisper_model() == "medium"
+    assert repo.check_system_health()["whisper"] == {
+        "status": "Configured",
+        "model": "medium",
+        "configured": True,
+    }
+
+    repo.update_settings(whisper_model="large-v3")
+    assert repo.get_settings()["WHISPER_MODEL"] == "large-v3"
+    assert repo.get_whisper_model() == "large-v3"
+
+    repo.update_settings(whisper_model="")
+    assert repo.get_settings()["WHISPER_MODEL"] == "base"
+    assert repo.get_whisper_model() == "base"
+    assert repo.check_system_health()["whisper"]["configured"] is True
+
+    with pytest.raises(ValueError, match="Unsupported Whisper model"):
+        repo.update_settings(whisper_model="whisper-unknown")
+
+
+def test_api_system_settings_and_health_persist_whisper_model(temp_workspace):
+    """Verify GET/PUT /api/system-settings and GET /api/system-health persist and validate WHISPER_MODEL."""
+    from fastapi.testclient import TestClient
+    import main
+
+    store = InMemoryConfigStore()
+    test_repo = SystemRepository(config_store=store, cookies_path=temp_workspace[1])
+
+    with patch.object(main, "system_repository", test_repo):
+        client = TestClient(main.app)
+
+        ok_res = client.put("/api/system-settings", json={"WHISPER_MODEL": "medium"})
+        assert ok_res.status_code == 200
+        assert client.get("/api/system-settings").json()["settings"]["WHISPER_MODEL"] == "medium"
+        assert client.get("/api/system-health").json()["whisper"] == {
+            "status": "Configured",
+            "model": "medium",
+            "configured": True,
+        }
+
+        bad_put = client.put("/api/system-settings", json={"WHISPER_MODEL": "invalid-whisper"})
+        assert bad_put.status_code == 400
+        assert "Unsupported Whisper model" in bad_put.json()["detail"]
+
+
+def test_api_extract_and_load_ready_clip_default_to_configured_whisper_model(temp_workspace):
+    """Verify /api/extract-clip and /api/load-ready-clip default to configured WHISPER_MODEL when omitted."""
+    from fastapi.testclient import TestClient
+    import main
+
+    store = InMemoryConfigStore({"WHISPER_MODEL": "small"})
+    test_repo = SystemRepository(config_store=store, cookies_path=temp_workspace[1])
+
+    with patch.object(main, "system_repository", test_repo), \
+         patch.object(main.jobs, "get_job", return_value={"id": "job-1"}), \
+         patch.object(main.workflow_coordinator, "provision_clip", return_value={"status": "queued"}) as mock_provision, \
+         patch.object(
+             main.workflow_coordinator,
+             "load_ready_clip",
+             return_value={
+                 "job_id": "job-2",
+                 "status": "ready",
+                 "job": {"clip": {}, "hooks": [], "fps": 30.0},
+                 "saved_hooks": [],
+                 "session": {},
+             },
+         ) as mock_load_ready:
+        client = TestClient(main.app)
+
+        res_default_extract = client.post(
+            "/api/extract-clip",
+            json={"job_id": "job-1", "start_time": 0.0, "end_time": 15.0},
+        )
+        assert res_default_extract.status_code == 200
+        assert mock_provision.call_args.kwargs["whisper_model"] == "small"
+
+        res_explicit_extract = client.post(
+            "/api/extract-clip",
+            json={"job_id": "job-1", "start_time": 0.0, "end_time": 15.0, "whisper_model": "tiny"},
+        )
+        assert res_explicit_extract.status_code == 200
+        assert mock_provision.call_args.kwargs["whisper_model"] == "tiny"
+
+        res_default_load = client.post(
+            "/api/load-ready-clip",
+            json={"folder_name": "folder-a", "clip_id": "clip-1"},
+        )
+        assert res_default_load.status_code == 200
+        assert mock_load_ready.call_args.kwargs["whisper_model"] == "small"
+
+        res_explicit_load = client.post(
+            "/api/load-ready-clip",
+            json={"folder_name": "folder-a", "clip_id": "clip-1", "whisper_model": "medium"},
+        )
+        assert res_explicit_load.status_code == 200
+        assert mock_load_ready.call_args.kwargs["whisper_model"] == "medium"
+
+
 
 
