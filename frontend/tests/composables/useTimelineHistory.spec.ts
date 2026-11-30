@@ -548,4 +548,99 @@ describe('TimelineTransactionEngine - Deepened Standalone Engine', () => {
     expect(redoPop?.tracks[0]?.hidden).toBe(true);
     expect(redoPop?.tracks[3]?.muted).toBe(true);
   });
+
+  it('commits, clones, undoes, and redoes non-destructive image crop edits without sharing mutable crop objects', async () => {
+    const { TimelineTransactionEngine } =
+      await import('../../app/utils/timelineHistory');
+    const engine = new TimelineTransactionEngine(50);
+
+    const tracksBefore: TimelineTrack[] = [
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [
+          {
+            id: 'img-h1',
+            type: 'image',
+            start: 0,
+            duration: 5,
+            x: 270,
+            y: 690,
+            width: 540,
+            height: 540,
+            crop: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 }
+          }
+        ]
+      },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ];
+
+    expect(engine.commit(tracksBefore, [], 'img-h1')).toBe(true);
+
+    // Changing only crop (leaving x/y/width/height identical) must record a new snapshot
+    const tracksCropped: TimelineTrack[] = [
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [
+          {
+            ...tracksBefore[1]!.items[0]!,
+            crop: { x: 0.25, y: 0.2, width: 0.5, height: 0.5 }
+          }
+        ]
+      },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ];
+
+    // Mutate source crop object in-place after commit to verify snapshot isolation
+    expect(engine.commit(tracksCropped, [], 'img-h1')).toBe(true);
+    expect(engine.undoCount).toBe(2);
+
+    const tracksCurrent: TimelineTrack[] = [
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [
+          {
+            ...tracksBefore[1]!.items[0]!,
+            crop: undefined
+          }
+        ]
+      },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ];
+
+    const poppedCrop = engine.undo(tracksCurrent, [], 'img-h1');
+    expect(poppedCrop?.tracks[1]?.items[0]?.crop).toEqual({
+      x: 0.25,
+      y: 0.2,
+      width: 0.5,
+      height: 0.5
+    });
+
+    const poppedOrig = engine.undo(poppedCrop!.tracks, [], 'img-h1');
+    expect(poppedOrig?.tracks[1]?.items[0]?.crop).toEqual({
+      x: 0.1,
+      y: 0.1,
+      width: 0.5,
+      height: 0.5
+    });
+
+    const redoneCrop = engine.redo(poppedOrig!.tracks, [], 'img-h1');
+    expect(redoneCrop?.tracks[1]?.items[0]?.crop).toEqual({
+      x: 0.25,
+      y: 0.2,
+      width: 0.5,
+      height: 0.5
+    });
+  });
 });

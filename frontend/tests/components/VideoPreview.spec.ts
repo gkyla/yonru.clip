@@ -979,4 +979,182 @@ describe('VideoPreview Component', () => {
       expect.objectContaining({ shadowEnabled: false })
     );
   });
+
+  it('mounts transparent Konva image hitboxes before text nodes with cyan Transformer and no v-image pixel rendering', async () => {
+    const state = useClipperState();
+    state.videoUrl.value = 'http://localhost:8000/sample.mp4';
+    state.currentTime.value = 1;
+    state.selectedTimelineItem.value = null;
+
+    const imageItem = {
+      id: 'img-1',
+      assetId: 'asset-1',
+      type: 'image' as const,
+      name: 'sticker.png',
+      src: '/assets/image_library/sticker.png',
+      start: 0,
+      duration: 5,
+      x: 270,
+      y: 690,
+      width: 540,
+      height: 540,
+      naturalWidth: 540,
+      naturalHeight: 540
+    };
+    const textItem = {
+      id: 'txt-1',
+      type: 'text' as const,
+      start: 0,
+      duration: 5,
+      content: 'ABOVE IMAGE',
+      x: 540,
+      y: 960
+    };
+
+    state.timelineTracks.value = [
+      { id: 'text', name: 'Text 1', type: 'text', items: [textItem] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [imageItem] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ];
+
+    const capturedRectConfigs: Array<Record<string, unknown>> = [];
+    const capturedTransformerConfigs: Array<Record<string, unknown>> = [];
+
+    const wrapper = mount(VideoPreview, {
+      global: {
+        stubs: {
+          Icon: true,
+          ClientOnly: { template: '<div><slot /></div>' },
+          RemotionPlayer: true,
+          Stage: { template: '<div data-testid="konva-stage"><slot /></div>' },
+          Layer: { template: '<div data-testid="konva-layer"><slot /></div>' },
+          Label: {
+            template: '<div data-testid="konva-label-stub"><slot /></div>'
+          },
+          Tag: true,
+          Text: true,
+          Rect: {
+            props: ['config'],
+            setup(props: Record<string, unknown>) {
+              capturedRectConfigs.push(props.config as Record<string, unknown>);
+              return {};
+            },
+            template: '<div data-testid="konva-rect-stub" />'
+          },
+          Transformer: {
+            props: ['config'],
+            setup(props: Record<string, unknown>) {
+              capturedTransformerConfigs.push(
+                props.config as Record<string, unknown>
+              );
+              return {};
+            },
+            template: '<div data-testid="konva-transformer-stub" />'
+          }
+        }
+      }
+    });
+
+    // Hybrid compositing: zero Konva Image nodes (Remotion renders image pixels)
+    expect(wrapper.findAll('v-image').length).toBe(0);
+
+    const hitboxes = wrapper.findAll('[data-testid="image-hitbox"]');
+    expect(hitboxes.length).toBe(1);
+    expect(capturedRectConfigs[0]).toEqual(
+      expect.objectContaining({
+        x: 270,
+        y: 690,
+        width: 540,
+        height: 540,
+        fill: 'rgba(0, 0, 0, 0.001)',
+        name: 'img-img-1',
+        draggable: true
+      })
+    );
+
+    // Hitboxes render BEFORE text labels inside the same Konva layer so text stays above images
+    const layerHtml = wrapper.find('[data-testid="konva-layer"]').html();
+    const hitboxIndex = layerHtml.indexOf('image-hitbox');
+    const labelIndex = layerHtml.indexOf('konva-label-stub');
+    expect(hitboxIndex).toBeGreaterThan(-1);
+    expect(labelIndex).toBeGreaterThan(hitboxIndex);
+
+    // Selecting image item mounts cyan 4-corner proportional Transformer
+    state.selectedTimelineItem.value = imageItem;
+    await nextTick();
+
+    const imgTransformer = wrapper.find('[data-testid="image-transformer"]');
+    expect(imgTransformer.exists()).toBe(true);
+    expect(capturedTransformerConfigs).toContainEqual(
+      expect.objectContaining({
+        rotateEnabled: false,
+        keepRatio: true,
+        borderStroke: '#22d3ee',
+        anchorStroke: '#22d3ee',
+        enabledAnchors: ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+      })
+    );
+  });
+
+  it('mounts pointer-events-auto Konva stage when only Image Track items exist and blocks crop drag while selected', async () => {
+    const state = useClipperState();
+    state.videoUrl.value = 'http://localhost:8000/sample.mp4';
+    state.videoLayout.value = 'vertical';
+    state.cropMode.value = 'manual';
+    state.currentTime.value = 1;
+
+    const imageItem = {
+      id: 'img-only',
+      type: 'image' as const,
+      name: 'badge.png',
+      src: '/assets/image_library/badge.png',
+      start: 0,
+      duration: 5,
+      x: 200,
+      y: 400,
+      width: 300,
+      height: 300
+    };
+    state.timelineTracks.value = [
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [imageItem] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ];
+    state.selectedTimelineItem.value = imageItem;
+
+    const wrapper = mount(VideoPreview, {
+      global: {
+        stubs: {
+          Icon: true,
+          ClientOnly: { template: '<div><slot /></div>' },
+          RemotionPlayer: true,
+          Stage: { template: '<div data-testid="konva-stage"><slot /></div>' },
+          Layer: { template: '<div data-testid="konva-layer"><slot /></div>' },
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: { template: '<div />' },
+          Transformer: { template: '<div />' }
+        }
+      }
+    });
+
+    const stageWrapper = wrapper.find('.z-\\[45\\]');
+    expect(stageWrapper.exists()).toBe(true);
+    expect(stageWrapper.classes()).toContain('pointer-events-auto');
+    expect(wrapper.find('[data-testid="image-hitbox"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="image-transformer"]').exists()).toBe(
+      true
+    );
+
+    // Ensure background crop drag does not hijack dragging when image item is selected
+    state.cropPercentX.value = 50;
+    const panContainer = wrapper.find('.z-30');
+    await panContainer.trigger('mousedown', { clientX: 250 });
+    await panContainer.trigger('mousemove', { clientX: 450 });
+    await panContainer.trigger('mouseup');
+    expect(state.cropPercentX.value).toBe(50);
+  });
 });

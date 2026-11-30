@@ -11,6 +11,7 @@ describe('useTimelineState Multi-Track Behavior', () => {
     const tracks = useState<TimelineTrack[]>('timelineTracks');
     tracks.value = [
       { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
       { id: 'video', name: 'Main Video', type: 'video', items: [] },
       { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
     ];
@@ -19,46 +20,56 @@ describe('useTimelineState Multi-Track Behavior', () => {
     useState<any>('selectedTimelineItem', () => null).value = null;
     useState<Record<string, string>>('activeTrackIds', () => ({
       text: 'text',
+      image: 'image',
       audio: 'audio'
-    })).value = { text: 'text', audio: 'audio' };
+    })).value = { text: 'text', image: 'image', audio: 'audio' };
     useState<boolean>('coverEnabled', () => false).value = false;
     useState<number>('coverDuration', () => 1.0).value = 1.0;
     useState<number>('videoDuration', () => 30).value = 30;
     useState<number>('currentTime', () => 0).value = 0;
   });
 
-  it('adds, deletes, and undoes/redoes Text and Audio tracks while enforcing minimum 1 track per type', () => {
+  it('adds, deletes, and undoes/redoes Text, Image, and Audio tracks while enforcing minimum 1 track per type', () => {
     const timeline = useTimelineState();
 
     expect(timeline.timelineTracks.value.map(t => t.id)).toEqual([
       'text',
+      'image',
       'video',
       'audio'
     ]);
     expect(timeline.canDeleteTrack('text')).toBe(false);
+    expect(timeline.canDeleteTrack('image')).toBe(false);
     expect(timeline.canDeleteTrack('video')).toBe(false);
     expect(timeline.canDeleteTrack('audio')).toBe(false);
 
     const text2 = timeline.addTrack('text');
+    const image2 = timeline.addTrack('image');
     const audio2 = timeline.addTrack('audio');
 
     expect(text2.id).toBe('text-2');
+    expect(image2.id).toBe('image-2');
     expect(audio2.id).toBe('audio-2');
     expect(timeline.timelineTracks.value.map(t => t.id)).toEqual([
       'text-2',
       'text',
+      'image-2',
+      'image',
       'video',
       'audio',
       'audio-2'
     ]);
     expect(timeline.canDeleteTrack('text')).toBe(true);
     expect(timeline.canDeleteTrack('text-2')).toBe(true);
+    expect(timeline.canDeleteTrack('image-2')).toBe(true);
 
     // Undo removing audio-2
     timeline.undo();
     expect(timeline.timelineTracks.value.map(t => t.id)).toEqual([
       'text-2',
       'text',
+      'image-2',
+      'image',
       'video',
       'audio'
     ]);
@@ -68,16 +79,21 @@ describe('useTimelineState Multi-Track Behavior', () => {
     expect(timeline.timelineTracks.value.map(t => t.id)).toEqual([
       'text-2',
       'text',
+      'image-2',
+      'image',
       'video',
       'audio',
       'audio-2'
     ]);
 
-    // Delete text-2 and block deleting last remaining 'text'
+    // Delete text-2 and image-2, block deleting last remaining 'text' and 'image'
     expect(timeline.deleteTrack('text-2')).toBe(true);
     expect(timeline.deleteTrack('text')).toBe(false);
+    expect(timeline.deleteTrack('image-2')).toBe(true);
+    expect(timeline.deleteTrack('image')).toBe(false);
     expect(timeline.timelineTracks.value.map(t => t.id)).toEqual([
       'text',
+      'image',
       'video',
       'audio',
       'audio-2'
@@ -362,5 +378,55 @@ describe('useTimelineState Multi-Track Behavior', () => {
       .find(t => t.id === 'text')
       ?.items.find(i => i.id === 't-default');
     expect(clampedText?.duration).toBe(2);
+  });
+
+  it('inserts Timeline Image Layers in video-relative coordinates after Cover Slide with 5s clamped duration and toggles Image Track visibility', () => {
+    const timeline = useTimelineState();
+    useState<boolean>('coverEnabled').value = true;
+    useState<number>('coverDuration').value = 2.0;
+    useState<number>('videoDuration').value = 12.0;
+    timeline.timelineTracks.value = [
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [{ id: 'v1', start: 0, duration: 12 }]
+      },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ];
+
+    // Playhead inside Cover Slide (t = 0.8s < 2.0s) clamps start to 0.0s video-relative
+    useState<number>('currentTime').value = 0.8;
+    timeline.addTimelineItem('image', {
+      id: 'img-at-cover',
+      name: 'badge.png',
+      src: '/assets/image_library/badge.png',
+      width: 400,
+      height: 200
+    });
+    const insertedAtCover = timeline.timelineTracks.value
+      .find(t => t.id === 'image')
+      ?.items.find(i => i.id === 'img-at-cover');
+    expect(insertedAtCover?.start).toBe(0);
+    expect(insertedAtCover?.duration).toBe(5);
+
+    // Playhead near end (12s video + 2s cover = 14s total; playhead at 11.5s => rel 9.5s, remaining 2.5s)
+    useState<number>('currentTime').value = 11.5;
+    timeline.addTimelineItem('image', {
+      id: 'img-near-end',
+      name: 'outro.png'
+    });
+    const insertedNearEnd = timeline.timelineTracks.value
+      .find(t => t.id === 'image')
+      ?.items.find(i => i.id === 'img-near-end');
+    expect(insertedNearEnd?.start).toBe(9.5);
+    expect(insertedNearEnd?.duration).toBe(2.5);
+
+    expect(timeline.toggleTrackVisibility('image')).toBe(true);
+    expect(
+      timeline.timelineTracks.value.find(t => t.id === 'image')?.hidden
+    ).toBe(true);
   });
 });

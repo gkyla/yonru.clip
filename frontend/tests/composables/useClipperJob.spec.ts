@@ -237,6 +237,7 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
 
     expect(mockTimelineTracks.value.map(t => t.id)).toEqual([
       'text',
+      'image',
       'video',
       'audio'
     ]);

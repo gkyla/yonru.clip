@@ -109,6 +109,9 @@ from core.audio_library_repository import AudioLibraryRepository, DuplicateHandl
 audio_library_repository = AudioLibraryRepository(output_dir="temp_assets", clip_session_store=clip_session_store)
 clip_session_store.audio_library_store = audio_library_repository
 
+from core.image_library_repository import ImageLibraryRepository, MAX_IMAGE_FILE_BYTES
+image_library_repository = ImageLibraryRepository(output_dir="temp_assets", clip_session_store=clip_session_store)
+
 youtube_client = YouTubeClient(cookie_path=cookie_path)
 asset_repository = AssetRepository(output_dir="temp_assets", youtube_client=youtube_client, config_store=config_store, media_transcoder=media_transcoder)
 render_engine = RemotionRenderEngine(
@@ -968,6 +971,51 @@ def delete_audio_library_item(item_id: str):
     """Deletes an item from the Audio Library catalog and cleans up disk file if unreferenced."""
     try:
         return audio_library_repository.delete_item(item_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# --- Workspace Image Library Endpoints ---
+
+@app.get("/api/image-library")
+def list_image_library():
+    """Returns all image items persisted in the workspace Image Library."""
+    items = image_library_repository.list_items()
+    return {"status": "ok", "items": items}
+
+
+@app.post("/api/image-library")
+async def upload_image_library_item(
+    file: UploadFile = File(...),
+    on_duplicate: DuplicateHandlingMode = Form("prompt"),
+):
+    """Validates and saves a static image file to the workspace Image Library."""
+    try:
+        content_bytes = await file.read(MAX_IMAGE_FILE_BYTES + 1)
+        if len(content_bytes) > MAX_IMAGE_FILE_BYTES:
+            raise HTTPException(status_code=400, detail="Image file exceeds the 20 MB limit.")
+        result = await asyncio.to_thread(
+            image_library_repository.save_item,
+            filename=file.filename or "image.png",
+            content_bytes=content_bytes,
+            on_duplicate=on_duplicate,
+        )
+        return result
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/image-library/{item_id}")
+def delete_image_library_item(item_id: str):
+    """Deletes an item from the Image Library catalog and cleans up disk file if unreferenced."""
+    try:
+        return image_library_repository.delete_item(item_id)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

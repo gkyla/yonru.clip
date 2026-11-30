@@ -21,7 +21,12 @@ def test_sync_routes_are_not_coroutines_except_explicit_async_routes():
         for route in main.app.routes
         if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
     }
-    assert async_route_names == {"list_releases", "upload_audio_library_item", "render_clip_stream"}
+    assert async_route_names == {
+        "list_releases",
+        "upload_audio_library_item",
+        "upload_image_library_item",
+        "render_clip_stream",
+    }
 
 
 @pytest.mark.anyio
@@ -42,6 +47,36 @@ async def test_upload_audio_library_item_offloads_save_item_to_thread(monkeypatc
             "/api/audio-library",
             files={"file": ("test.mp3", b"ID3dummy", "audio/mpeg")},
             data={"duration": "1.5", "on_duplicate": "prompt"},
+        )
+
+    assert res.status_code == 200
+    assert len(calls) == 1
+    worker_thread_id = calls[0][0]
+    assert worker_thread_id is not None
+    assert worker_thread_id != loop_thread_id
+
+
+@pytest.mark.anyio
+async def test_upload_image_library_item_offloads_save_item_to_thread(monkeypatch):
+    """POST /api/image-library offloads blocking disk save_item work off the event loop thread."""
+    loop_thread_id = threading.current_thread().ident
+    calls = []
+
+    def fake_save_item(*, filename, content_bytes, on_duplicate="prompt"):
+        calls.append((threading.current_thread().ident, filename, content_bytes, on_duplicate))
+        return {
+            "status": "created",
+            "item": {"id": "img1", "url": "/assets/image_library/test.png", "width": 100, "height": 100},
+        }
+
+    monkeypatch.setattr(main.image_library_repository, "save_item", fake_save_item)
+
+    transport = httpx.ASGITransport(app=main.app, client=("127.0.0.1", 51234))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8765") as client:
+        res = await client.post(
+            "/api/image-library",
+            files={"file": ("test.png", b"\x89PNG\r\n\x1a\ndummy", "image/png")},
+            data={"on_duplicate": "prompt"},
         )
 
     assert res.status_code == 200

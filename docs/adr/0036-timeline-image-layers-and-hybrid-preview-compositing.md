@@ -1,0 +1,17 @@
+# 0036. Timeline Image Layers, Hybrid Preview Compositing, and Non-Destructive Layer Crop
+
+Status: Accepted (extends [ADR 0030](0030-workspace-audio-library-and-safe-reference-cleanup.md) and [ADR 0031](0031-multi-track-timeline-and-nle-stacking.md); preserves [ADR 0028](0028-global-span-audio-and-cover-intro-anchoring.md) coordinate spaces)
+
+In Studio Editor, **Timeline Text Layers** are intentionally excluded from **Preview Projection** and painted directly on Konva above `RemotionPlayer` (`z-[45]`), while `RemotionPlayer` renders both **Main Video** and **Subtitles** inside a single DOM subtree. Because **Timeline Image Layers** must render strictly above **Main Video** (including split seams and blurred letterbox bars) and strictly beneath both **Subtitles** and **Timeline Text Layers** in preview and exported MP4—while still supporting interactive drag and proportional corner resize on the canvas—we adopt **hybrid preview compositing**: image visuals are projected through **Preview Projection** into Remotion (`Composition.tsx`) directly beneath `AdaptiveSubtitleLayer`, whereas Konva renders only transparent hit-boxes (below Text Layers in click priority) and floating selection/resize handles on top when selected. Image assets live in a workspace-wide **Image Library** mirroring [ADR 0030](0030-workspace-audio-library-and-safe-reference-cleanup.md) (static PNG, JPG/JPEG, WebP; duplicate detection; reference-checked deletion; staged copies in `StagedRenderContext`), stacked on multi-track **Image Tracks** between **Text Tracks** and **Main Video** (`[Text..., Image..., Main Video, Audio...]`) in video-relative coordinates after the Cover Slide Intro Zone, and store optional rectangular cropping non-destructively per layer so library files remain intact across clips, splits, and undo/redo.
+
+## Considered Options
+
+- **Paint Timeline Image Layers in Konva (like Timeline Text Layers)**: Simple unified canvas code, but places images above Remotion's `AdaptiveSubtitleLayer` in live preview, breaking preview-to-export z-order parity whenever subtitles overlap an image.
+- **Move Subtitles out of Remotion onto an overlay layer above Konva**: Would allow Konva-painted images beneath subtitles, but duplicates kinetic word-by-word subtitle layout and animation rendering between Vue and Remotion, creating high drift risk.
+- **Destructive file cropping on upload to Image Library**: Eliminates crop metadata on timeline items, but permanently discards pixels, blocks un-cropping or resetting, and forces duplicate library files when reusing different regions of the same screenshot.
+
+## Consequences
+
+- **Preview Projection** (`previewProjection.ts`) watches and pushes active **Timeline Image Layers** (on a `requestAnimationFrame` cadence, not deferred by timeline scrubbing guards during canvas drag) while **Timeline Text Layers** stay excluded from preview projection.
+- `Composition.tsx` reserves explicit z-index bands (`Video < Image Tracks < Subtitles < Text Tracks`) so adding arbitrary **Image Tracks** can never overtake `AdaptiveSubtitleLayer` or **Timeline Text Layers**.
+- Replacing an asset in the **Image Library** keeps existing clips undistorted by preserving natural aspect ratio against stored width/crop metadata, while deleting from the library removes the catalog entry immediately and retains the file on disk until no **Clip Session** references it.

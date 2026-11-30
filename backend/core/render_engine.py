@@ -20,6 +20,7 @@ from core.hardware_profiler import (
     HardwareProfiler,
     HostHardwareMetrics,
 )
+from core.image_library_repository import probe_static_image_bytes
 
 
 _BUNDLE_LOCK = threading.Lock()
@@ -653,17 +654,19 @@ class FakeRemotionAdapter(RemotionProcessAdapter):
 
 
 def _resolve_track_type(track: Any) -> str:
-    """Resolve canonical NLE track type ('text', 'audio', 'video') from track metadata or ID."""
+    """Resolve canonical NLE track type ('text', 'image', 'audio', 'video') from track metadata or ID."""
     if not isinstance(track, dict):
         return ""
     track_type = track.get("type")
-    if track_type in ("text", "audio", "video"):
+    if track_type in ("text", "image", "audio", "video"):
         return str(track_type)
     track_id = str(track.get("id") or "")
     if track_id == "audio" or track_id.startswith("audio-"):
         return "audio"
     if track_id == "text" or track_id.startswith("text-"):
         return "text"
+    if track_id == "image" or track_id.startswith("image-"):
+        return "image"
     if track_id == "video" or track_id.startswith("video-"):
         return "video"
     return ""
@@ -678,7 +681,7 @@ def _compute_timeline_duration(tracks: Optional[List[Dict[str, Any]]]) -> float:
         resolved_type = _resolve_track_type(track)
         if resolved_type == "audio":
             continue
-        if resolved_type == "text" and track.get("hidden"):
+        if resolved_type in ("text", "image") and track.get("hidden"):
             continue
         for item in track.get("items") or []:
             end = float(item.get("start") or 0.0) + float(item.get("duration") or 0.0)
@@ -726,6 +729,7 @@ class RenderComposition:
         self.timeline_tracks = kwargs.get("timeline_tracks")
         self.words_data = kwargs.get("words_data")
         self.timeline_text_items = kwargs.get("timeline_text_items")
+        self.timeline_image_items = kwargs.get("timeline_image_items")
         self.timeline_audio_items = kwargs.get("timeline_audio_items")
         self.timeline_video_items = kwargs.get("timeline_video_items")
         self.position = kwargs.get("position", "bottom")
@@ -957,6 +961,7 @@ class StagedRenderContext:
         public_dir: Optional[str] = None,
         audio_library_dir: Optional[str] = None,
         static_audio_dir: Optional[str] = None,
+        image_library_dir: Optional[str] = None,
     ):
         self.comp = comp
         self.out_filename = out_filename
@@ -966,6 +971,7 @@ class StagedRenderContext:
         )
         self.public_dir = os.path.abspath(public_dir or os.path.join(self.remotion_dir, "public"))
         self.audio_library_dir = os.path.abspath(audio_library_dir or "temp_assets/audio_library")
+        self.image_library_dir = os.path.abspath(image_library_dir or "temp_assets/image_library")
         self.static_audio_dir = (
             os.path.abspath(static_audio_dir)
             if static_audio_dir
@@ -974,8 +980,92 @@ class StagedRenderContext:
         self.public_video_path: Optional[str] = None
         self.thumbnail_image_path: Optional[str] = None
         self.staged_audio_paths: List[str] = []
+        self.staged_image_paths: List[str] = []
         self.props_path: Optional[str] = None
         self.frames: int = 0
+
+    @staticmethod
+    def _resolve_library_file(src: str, prefix: str, source_root: str) -> Optional[Tuple[str, str]]:
+        """Resolve a local library asset path safely against directory traversal and symlinks."""
+        idx = src.find(prefix)
+        if idx < 0:
+            return None
+        rel_part = src[idx + len(prefix):].split("?", 1)[0].split("#", 1)[0]
+        filename = os.path.basename(rel_part)
+        if not rel_part or filename != rel_part or filename in {".", ".."}:
+            return None
+        base_src_dir = os.path.abspath(source_root)
+        local_path = os.path.abspath(os.path.join(base_src_dir, filename))
+        if (
+            os.path.commonpath([base_src_dir, local_path]) != base_src_dir
+            or not os.path.isfile(local_path)
+        ):
+            return None
+        real_src_dir = os.path.realpath(base_src_dir)
+        real_local_path = os.path.realpath(local_path)
+        if os.path.commonpath([real_src_dir, real_local_path]) != real_src_dir:
+            return None
+        return filename, local_path
+
+    def _stage_library_image_item(
+        self,
+        item: Dict[str, Any],
+        idx: int,
+        safe_out_filename: str,
+        base_public_dir: str,
+    ) -> Dict[str, Any]:
+        """Stage a timeline image asset into public/ and reconcile replaced asset proportions."""
+        item_copy = dict(item)
+        src = str(item_copy.get("src") or "").strip()
+        if "/assets/image_library/" not in src:
+            item_copy["src"] = ""
+            return item_copy
+
+        resolved = self._resolve_library_file(src, "/assets/image_library/", self.image_library_dir)
+        if resolved is None:
+            item_copy["src"] = ""
+            return item_copy
+
+        image_filename, local_image_path = resolved
+        try:
+            _, ext = os.path.splitext(image_filename)
+            with open(local_image_path, "rb") as f:
+                raw_bytes = f.read()
+            actual_w, actual_h, _ = probe_static_image_bytes(raw_bytes, ext)
+        except (ValueError, OSError) as exc:
+            print(
+                f"[render-engine] Warning: Invalid or unreadable library image '{image_filename}': {exc}",
+                flush=True,
+            )
+            item_copy["src"] = ""
+            return item_copy
+
+        if actual_w > 0 and actual_h > 0 and (
+            actual_w != item_copy.get("naturalWidth")
+            or actual_h != item_copy.get("naturalHeight")
+        ):
+            crop = item_copy.get("crop") if isinstance(item_copy.get("crop"), dict) else None
+            cw = float(crop.get("width", 1.0)) if crop else 1.0
+            ch = float(crop.get("height", 1.0)) if crop else 1.0
+            cw = cw if 0.0 < cw <= 1.0 else 1.0
+            ch = ch if 0.0 < ch <= 1.0 else 1.0
+            aspect = (actual_w * cw) / (actual_h * ch)
+            cur_width = item_copy.get("width")
+            if isinstance(cur_width, (int, float)) and cur_width > 0 and aspect > 0:
+                item_copy["height"] = round(float(cur_width) / aspect)
+            item_copy["naturalWidth"] = actual_w
+            item_copy["naturalHeight"] = actual_h
+
+        staged_image_name = f"image_{safe_out_filename}_{idx}_{image_filename}"
+        staged_image_dest = os.path.abspath(os.path.join(base_public_dir, staged_image_name))
+        if os.path.commonpath([base_public_dir, staged_image_dest]) != base_public_dir:
+            item_copy["src"] = ""
+            return item_copy
+
+        _stage_file(local_image_path, staged_image_dest)
+        self.staged_image_paths.append(staged_image_dest)
+        item_copy["src"] = staged_image_name
+        return item_copy
 
     def _stage_bleep_audio(
         self,
@@ -1055,6 +1145,7 @@ class StagedRenderContext:
 
     def __enter__(self):
         self.staged_audio_paths = []
+        self.staged_image_paths = []
         os.makedirs(self.public_dir, exist_ok=True)
         os.makedirs(self.output_dir, exist_ok=True)
 
@@ -1124,6 +1215,11 @@ class StagedRenderContext:
                 base_public_dir,
             )
 
+            staged_image_items = [
+                self._stage_library_image_item(item, idx, safe_out_filename, base_public_dir)
+                for idx, item in enumerate(self.comp.timeline_image_items or [])
+            ]
+
             props = {
                 "videoPath": temp_public_video_name,
                 "words": self.comp.words_data or [],
@@ -1140,6 +1236,7 @@ class StagedRenderContext:
                 "durationInFrames": self.frames,
                 "subtitleStyle": self.comp.subtitle_style or {},
                 "timelineTextItems": self.comp.timeline_text_items or [],
+                "timelineImageItems": staged_image_items,
                 "timelineAudioItems": staged_audio_items,
                 "timelineVideoItems": timeline_video_items,
                 "censoredSegments": self.comp.censored_segments or [],
@@ -1184,6 +1281,7 @@ class StagedRenderContext:
             self.public_video_path,
             self.thumbnail_image_path,
             *self.staged_audio_paths,
+            *self.staged_image_paths,
         ]
         for path in paths_to_remove:
             if path and os.path.lexists(path):
@@ -1362,6 +1460,8 @@ class RenderEngine(ABC):
         # Extract tracks and calculate duration override via shared helper
         timeline_text: List[Dict[str, Any]] = []
         timeline_text_tracks: List[List[Dict[str, Any]]] = []
+        timeline_image: List[Dict[str, Any]] = []
+        timeline_image_tracks: List[List[Dict[str, Any]]] = []
         timeline_audio: List[Dict[str, Any]] = []
         timeline_video: List[Dict[str, Any]] = []
 
@@ -1372,15 +1472,20 @@ class RenderEngine(ABC):
                 if resolved_type == "text":
                     if not track.get("hidden"):
                         timeline_text_tracks.append(items)
+                elif resolved_type == "image":
+                    if not track.get("hidden"):
+                        timeline_image_tracks.append(items)
                 elif resolved_type == "audio":
                     if not track.get("muted"):
                         timeline_audio.extend(items)
                 elif resolved_type == "video":
                     timeline_video = items
 
-        # Flatten visible text tracks bottom-to-top so upper tracks paint above lower tracks
+        # Flatten visible overlay tracks bottom-to-top so upper tracks paint above lower tracks
         for text_items in reversed(timeline_text_tracks):
             timeline_text.extend(text_items)
+        for image_items in reversed(timeline_image_tracks):
+            timeline_image.extend(image_items)
 
         max_timeline_end = _compute_timeline_duration(req.timeline_tracks)
         if max_timeline_end > 0.0:
@@ -1555,6 +1660,7 @@ class RenderEngine(ABC):
             timeline_tracks=req.timeline_tracks,
             words_data=words_data,
             timeline_text_items=timeline_text,
+            timeline_image_items=timeline_image,
             timeline_audio_items=timeline_audio,
             timeline_video_items=timeline_video,
             position=req.subtitle_position,
@@ -1609,6 +1715,7 @@ class RenderPipelineCoordinator(RenderEngine):
         remotion_dir: Optional[str] = None,
         audio_library_dir: Optional[str] = None,
         static_audio_dir: Optional[str] = None,
+        image_library_dir: Optional[str] = None,
         process_adapter: Optional[RemotionProcessAdapter] = None,
         hardware_profiler: Optional[HardwareProfiler] = None,
     ):
@@ -1624,6 +1731,7 @@ class RenderPipelineCoordinator(RenderEngine):
         )
         self.audio_library_dir = os.path.abspath(audio_library_dir) if audio_library_dir else None
         self.static_audio_dir = os.path.abspath(static_audio_dir) if static_audio_dir else None
+        self.image_library_dir = os.path.abspath(image_library_dir) if image_library_dir else None
         os.makedirs(output_dir, exist_ok=True)
 
         if config_store is None:
@@ -1805,7 +1913,7 @@ class RenderPipelineCoordinator(RenderEngine):
             except OSError:
                 pass
 
-        transient_prefixes = ("source_", "cover_", "audio_", "bleep_", "props_")
+        transient_prefixes = ("source_", "cover_", "audio_", "image_", "bleep_", "props_")
         for subdir in ("src", "public"):
             dir_path = os.path.join(remotion_dir, subdir)
             if not os.path.isdir(dir_path):
@@ -1956,6 +2064,7 @@ class RenderPipelineCoordinator(RenderEngine):
             public_dir=os.path.join(bundle_dir, "public"),
             audio_library_dir=self.audio_library_dir,
             static_audio_dir=self.static_audio_dir,
+            image_library_dir=self.image_library_dir,
         )
 
     def _build_remotion_cmd(

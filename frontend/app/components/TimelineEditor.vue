@@ -25,7 +25,8 @@
           </button>
           <button
             ref="audioBtnEl"
-            class="px-2 py-1 rounded hover:bg-white/5 text-[9px] font-bold tracking-wider flex items-center gap-1.5 transition-colors"
+            type="button"
+            class="px-2 py-1 rounded hover:bg-white/5 text-[9px] font-bold tracking-wider flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             :class="
               isAudioLibraryOpen
                 ? 'bg-emerald-500/15 text-emerald-300'
@@ -34,6 +35,25 @@
             @click="toggleAudioLibrary"
           >
             <Icon name="ri:music-2-line" class="text-green-400 text-xs" /> AUDIO
+          </button>
+          <button
+            ref="imageBtnEl"
+            type="button"
+            data-testid="toolbar-image-btn"
+            class="px-2 py-1 rounded hover:bg-white/5 text-[9px] font-bold tracking-wider flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            :class="
+              isImageLibraryOpen
+                ? 'bg-cyan-500/15 text-cyan-300'
+                : 'text-slate-300'
+            "
+            @click="toggleImageLibrary"
+          >
+            <Icon
+              name="ri:image-add-line"
+              class="text-cyan-400 text-xs"
+              aria-hidden="true"
+            />
+            <span>IMAGE</span>
           </button>
         </div>
         <div class="h-4 w-px bg-white/10"></div>
@@ -175,26 +195,75 @@
         class="w-40 bg-[#111113] border-r border-white/5 flex flex-col shrink-0 z-40 min-h-0"
       >
         <div
-          class="h-6 shrink-0 border-b border-white/5 bg-[#0d0d0f] px-2 flex items-center justify-between gap-1"
+          ref="addTrackMenuEl"
+          class="relative h-6 shrink-0 border-b border-white/5 bg-[#0d0d0f] px-2 flex items-center justify-between gap-1"
         >
+          <span
+            class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+          >
+            Tracks
+          </span>
           <button
             type="button"
-            data-testid="add-text-track-btn"
-            title="Add Text Track"
-            class="px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 text-[9px] font-bold tracking-wide flex items-center gap-0.5 transition-colors"
-            @click="handleAddTrack('text')"
+            data-testid="add-track-dropdown-btn"
+            :aria-expanded="isAddTrackMenuOpen"
+            aria-controls="add-track-dropdown-panel"
+            title="Add Timeline Track"
+            class="px-2 py-0.5 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 hover:text-white text-[9px] font-bold tracking-wide flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            @click.stop="toggleAddTrackMenu"
           >
-            <Icon name="ri:add-line" class="text-[10px]" /> Text
+            <Icon name="ri:add-line" class="text-[10px]" aria-hidden="true" />
+            <span>Track</span>
+            <Icon
+              name="ri:arrow-down-s-line"
+              class="text-[10px] transition-transform duration-150"
+              :class="{ 'rotate-180': isAddTrackMenuOpen }"
+              aria-hidden="true"
+            />
           </button>
-          <button
-            type="button"
-            data-testid="add-audio-track-btn"
-            title="Add Audio Track"
-            class="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[9px] font-bold tracking-wide flex items-center gap-0.5 transition-colors"
-            @click="handleAddTrack('audio')"
+
+          <div
+            v-if="isAddTrackMenuOpen"
+            id="add-track-dropdown-panel"
+            data-testid="add-track-dropdown-panel"
+            class="absolute left-2 right-2 top-full mt-0.5 bg-[#141418] border border-white/15 shadow-2xl z-50 p-1 flex flex-col gap-0.5"
           >
-            <Icon name="ri:add-line" class="text-[10px]" /> Audio
-          </button>
+            <button
+              type="button"
+              data-testid="add-text-track-btn"
+              class="w-full px-2 py-1 text-left bg-violet-500/10 hover:bg-violet-500/25 text-violet-300 text-[10px] font-bold tracking-wide flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+              @click="selectAddTrack('text')"
+            >
+              <Icon name="ri:text" class="text-[11px]" aria-hidden="true" />
+              <span>Text Track</span>
+            </button>
+            <button
+              type="button"
+              data-testid="add-image-track-btn"
+              class="w-full px-2 py-1 text-left bg-cyan-500/10 hover:bg-cyan-500/25 text-cyan-300 text-[10px] font-bold tracking-wide flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              @click="selectAddTrack('image')"
+            >
+              <Icon
+                name="ri:image-line"
+                class="text-[11px]"
+                aria-hidden="true"
+              />
+              <span>Image Track</span>
+            </button>
+            <button
+              type="button"
+              data-testid="add-audio-track-btn"
+              class="w-full px-2 py-1 text-left bg-emerald-500/10 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold tracking-wide flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              @click="selectAddTrack('audio')"
+            >
+              <Icon
+                name="ri:music-2-line"
+                class="text-[11px]"
+                aria-hidden="true"
+              />
+              <span>Audio Track</span>
+            </button>
+          </div>
         </div>
 
         <div
@@ -262,16 +331,18 @@
                 />
               </button>
               <button
-                v-if="isTextTrack(track)"
+                v-if="isTextTrack(track) || isImageTrack(track)"
                 type="button"
                 :data-testid="'toggle-hide-' + track.id"
                 :aria-label="(track.hidden ? 'Show ' : 'Hide ') + track.name"
                 :aria-pressed="Boolean(track.hidden)"
                 :title="track.hidden ? 'Show Track' : 'Hide Track'"
-                class="p-1 rounded transition-colors"
+                class="p-1 rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                 :class="
                   track.hidden
-                    ? 'text-violet-300 bg-violet-500/15 hover:bg-violet-500/25'
+                    ? isImageTrack(track)
+                      ? 'text-cyan-300 bg-cyan-500/15 hover:bg-cyan-500/25'
+                      : 'text-violet-300 bg-violet-500/15 hover:bg-violet-500/25'
                     : 'text-slate-400 hover:text-white hover:bg-white/10'
                 "
                 @click="handleToggleVisibility(track.id)"
@@ -279,6 +350,7 @@
                 <Icon
                   :name="track.hidden ? 'ri:eye-off-line' : 'ri:eye-line'"
                   class="text-[11px]"
+                  aria-hidden="true"
                 />
               </button>
               <button
@@ -389,6 +461,22 @@
               :style="itemStyle(track, item)"
               @mousedown.stop="startMove($event, track.id, item)"
             >
+              <div
+                v-if="
+                  isImageTrack(track) &&
+                  typeof item.src === 'string' &&
+                  item.src
+                "
+                class="w-[22px] h-[22px] shrink-0 image-checkerboard-sm border border-white/20 overflow-hidden flex items-center justify-center"
+              >
+                <img
+                  :src="item.src"
+                  :alt="item.name || 'Image layer'"
+                  width="22"
+                  height="22"
+                  class="w-full h-full object-contain pointer-events-none"
+                />
+              </div>
               <span class="text-[8px] font-bold truncate opacity-90">{{
                 item.content ||
                 item.name ||
@@ -448,6 +536,7 @@
       :cover-duration="activeCoverDuration"
       @delete="deleteSelected"
       @commit-history="state.commitToHistory"
+      @open-crop="openEditCropModal"
     />
 
     <!-- Workspace Audio Library Popover -->
@@ -466,12 +555,53 @@
       @cancel-duplicate="duplicateAudioPrompt = null"
     />
 
+    <!-- Workspace Image Library Popover -->
+    <ImageLibraryPopover
+      v-model="isImageLibraryOpen"
+      :items="state.imageLibrary?.value || []"
+      :loading="state.isImageLibraryLoading?.value || false"
+      :error="state.imageLibraryError?.value ?? null"
+      :anchor-rect="imageAnchorRect"
+      :duplicate-prompt="duplicateImagePrompt"
+      @close="closeImageLibrary"
+      @insert="insertImageFromLibrary"
+      @crop-and-add="openAddCropModal"
+      @delete="handleDeleteLibraryImage"
+      @trigger-upload="triggerImageUpload"
+      @retry="retryFetchImageLibrary"
+      @confirm-replace="confirmReplaceDuplicateImage"
+      @confirm-use-existing="confirmUseExistingDuplicateImage"
+      @cancel-duplicate="cancelDuplicateImage"
+    />
+
+    <!-- Optional Non-Destructive Image Crop Modal -->
+    <ImageCropModal
+      :open="Boolean(cropModalContext)"
+      :mode="cropModalContext?.mode || 'add'"
+      :image-src="cropModalContext?.imageSrc || ''"
+      :image-name="cropModalContext?.imageName || ''"
+      :natural-width="cropModalContext?.naturalWidth || 540"
+      :natural-height="cropModalContext?.naturalHeight || 540"
+      :initial-crop="cropModalContext?.initialCrop ?? null"
+      @close="closeCropModal"
+      @apply="handleApplyImageCrop"
+    />
+
     <input
       ref="audioInput"
       type="file"
       class="hidden"
       :accept="AUDIO_INPUT_ACCEPT"
       @change="handleAudioFile"
+    />
+    <input
+      ref="imageInput"
+      data-testid="image-file-input"
+      type="file"
+      multiple
+      class="hidden"
+      :accept="IMAGE_INPUT_ACCEPT"
+      @change="handleImageFiles"
     />
   </div>
 </template>
@@ -496,6 +626,7 @@ import {
   canDeleteTimelineTrack,
   hasTrackIntervalOverlap,
   isAudioTrack,
+  isImageTrack,
   isTextTrack,
   isVideoTrack,
   resolveTrackType,
@@ -503,18 +634,29 @@ import {
   isValidAudioFile,
   resolveAudioFileDuration
 } from '../utils/timelineHelpers';
+import {
+  IMAGE_INPUT_ACCEPT,
+  applyCropInPlace,
+  computeInitialImagePlacement,
+  isValidImageFile
+} from '../utils/imageLayerHelpers';
 import type { TrackRef } from '../utils/timelineHelpers';
 import type {
   TimelineTrack,
   TimelineTrackItem,
   TimelineTrackType,
   AudioLibraryItem,
+  ImageLibraryItem,
+  ImageCropRect,
   AnchorRect,
-  DuplicateAudioPrompt
+  DuplicateAudioPrompt,
+  DuplicateImagePrompt
 } from '../types/clipper';
 
 import TimelinePropertiesInspector from './editor/TimelinePropertiesInspector.vue';
 import AudioLibraryPopover from './editor/AudioLibraryPopover.vue';
+import ImageLibraryPopover from './editor/ImageLibraryPopover.vue';
+import ImageCropModal from './editor/ImageCropModal.vue';
 import TimelineTimecode from './editor/TimelineTimecode.vue';
 import TimelinePlayhead from './editor/TimelinePlayhead.vue';
 import TimelineRuler, {
@@ -539,6 +681,29 @@ const audioBtnEl = ref<HTMLElement | null>(null);
 const isAudioLibraryOpen = ref(false);
 const audioAnchorRect = ref<AnchorRect | null>(null);
 const duplicateAudioPrompt = ref<DuplicateAudioPrompt | null>(null);
+
+const imageInput = ref<HTMLInputElement | null>(null);
+const imageBtnEl = ref<HTMLElement | null>(null);
+const isImageLibraryOpen = ref(false);
+const imageAnchorRect = ref<AnchorRect | null>(null);
+const duplicateImagePrompt = ref<DuplicateImagePrompt | null>(null);
+const pendingImageUploadQueue = ref<File[]>([]);
+const pendingAutoInsertOnResolve = ref(false);
+
+interface CropModalContext {
+  mode: 'add' | 'edit';
+  libraryItem?: ImageLibraryItem;
+  trackItem?: TimelineTrackItem;
+  imageSrc: string;
+  imageName: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  initialCrop: ImageCropRect | null;
+}
+const cropModalContext = ref<CropModalContext | null>(null);
+
+const addTrackMenuEl = ref<HTMLElement | null>(null);
+const isAddTrackMenuOpen = ref(false);
 const snapEnabled = ref(true);
 const trackH = 40;
 const isUserScrolling = ref(false);
@@ -639,11 +804,19 @@ interface TrackStyleConfig {
 const TRACK_STYLES: Record<TimelineTrackType, TrackStyleConfig> = {
   video: {
     icon: 'ri:film-line',
-    color: 'text-sky-400',
-    borderColor: 'bg-sky-500',
+    color: 'text-blue-400',
+    borderColor: 'bg-blue-500',
     activeBg: '',
-    itemBg: '#1a365d',
-    itemBorder: '#3182ce'
+    itemBg: '#172554',
+    itemBorder: '#3b82f6'
+  },
+  image: {
+    icon: 'ri:image-line',
+    color: 'text-cyan-400',
+    borderColor: 'bg-cyan-400',
+    activeBg: 'bg-cyan-500/10',
+    itemBg: '#083344',
+    itemBorder: '#22d3ee'
   },
   audio: {
     icon: 'ri:volume-up-line',
@@ -677,7 +850,7 @@ function trackBorderColor(track: TrackRef) {
 }
 function isTrackActive(track: TimelineTrack) {
   const t = trackTypeOf(track);
-  if (t !== 'text' && t !== 'audio') return false;
+  if (t !== 'text' && t !== 'image' && t !== 'audio') return false;
   return state?.activeTrackIds?.value?.[t] === track.id;
 }
 function isTrackDeletable(trackId: string) {
@@ -703,12 +876,57 @@ function trackLaneClass(track: TimelineTrack) {
 }
 function handleSelectTrack(track: TimelineTrack) {
   const t = trackTypeOf(track);
-  if (t === 'text' || t === 'audio') {
+  if (t === 'text' || t === 'image' || t === 'audio') {
     state.setActiveTrack?.(track.id);
   }
 }
-function handleAddTrack(type: 'text' | 'audio') {
+function handleAddTrack(type: 'text' | 'image' | 'audio') {
   state.addTrack?.(type);
+}
+
+let isAddTrackListenersAttached = false;
+function onAddTrackDocumentMouseDown(e: MouseEvent) {
+  if (!isAddTrackMenuOpen.value) return;
+  const target = e.target as Node | null;
+  if (addTrackMenuEl.value && target && addTrackMenuEl.value.contains(target)) {
+    return;
+  }
+  closeAddTrackMenu();
+}
+function onAddTrackEscapeKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && isAddTrackMenuOpen.value) {
+    closeAddTrackMenu();
+  }
+}
+function attachAddTrackListeners() {
+  if (typeof window === 'undefined' || isAddTrackListenersAttached) return;
+  window.addEventListener('mousedown', onAddTrackDocumentMouseDown);
+  window.addEventListener('keydown', onAddTrackEscapeKey);
+  isAddTrackListenersAttached = true;
+}
+function detachAddTrackListeners() {
+  if (typeof window === 'undefined' || !isAddTrackListenersAttached) return;
+  window.removeEventListener('mousedown', onAddTrackDocumentMouseDown);
+  window.removeEventListener('keydown', onAddTrackEscapeKey);
+  isAddTrackListenersAttached = false;
+}
+function closeAddTrackMenu() {
+  isAddTrackMenuOpen.value = false;
+  detachAddTrackListeners();
+}
+function toggleAddTrackMenu() {
+  if (isAddTrackMenuOpen.value) {
+    closeAddTrackMenu();
+    return;
+  }
+  isAudioLibraryOpen.value = false;
+  isImageLibraryOpen.value = false;
+  isAddTrackMenuOpen.value = true;
+  attachAddTrackListeners();
+}
+function selectAddTrack(type: 'text' | 'image' | 'audio') {
+  handleAddTrack(type);
+  closeAddTrackMenu();
 }
 function handleDeleteTrack(trackId: string) {
   if (!isTrackDeletable(trackId)) return;
@@ -1066,6 +1284,8 @@ async function toggleAudioLibrary() {
     closeAudioLibrary();
     return;
   }
+  closeAddTrackMenu();
+  closeImageLibrary();
   updateAudioAnchorRect();
   duplicateAudioPrompt.value = null;
   isAudioLibraryOpen.value = true;
@@ -1167,6 +1387,254 @@ async function handleAudioFile(e: Event) {
   };
   reader.readAsDataURL(file);
   inputEl.value = '';
+}
+
+// --- Image Library & Crop ---
+function updateImageAnchorRect() {
+  if (!imageBtnEl.value) return;
+  const r = imageBtnEl.value.getBoundingClientRect();
+  imageAnchorRect.value = {
+    top: r.top,
+    left: r.left,
+    bottom: r.bottom,
+    right: r.right,
+    width: r.width,
+    height: r.height
+  };
+}
+
+async function toggleImageLibrary() {
+  if (isImageLibraryOpen.value) {
+    closeImageLibrary();
+    return;
+  }
+  closeAddTrackMenu();
+  closeAudioLibrary();
+  updateImageAnchorRect();
+  duplicateImagePrompt.value = null;
+  isImageLibraryOpen.value = true;
+  if (typeof state.fetchImageLibrary === 'function') {
+    await state.fetchImageLibrary();
+  }
+}
+
+async function retryFetchImageLibrary() {
+  if (typeof state.fetchImageLibrary === 'function') {
+    await state.fetchImageLibrary();
+  }
+}
+
+function closeImageLibrary() {
+  isImageLibraryOpen.value = false;
+  duplicateImagePrompt.value = null;
+  pendingImageUploadQueue.value = [];
+  pendingAutoInsertOnResolve.value = false;
+}
+
+function insertImageFromLibrary(
+  item: ImageLibraryItem,
+  crop?: ImageCropRect | null
+) {
+  const natW = item.width || 540;
+  const natH = item.height || 540;
+  const placement = computeInitialImagePlacement(natW, natH, crop);
+  const coverOffset = isCoverActive.value ? activeCoverDuration.value : 0;
+  const videoRelStart = Math.max(
+    0,
+    Number(state.currentTime.value || 0) - coverOffset
+  );
+  const remaining = Math.max(
+    0.5,
+    Math.max(0.5, Number(state.timelineDuration.value || 60) - coverOffset) -
+      videoRelStart
+  );
+  const duration = Math.round(Math.min(5, remaining) * 1000) / 1000;
+
+  state.commitToHistory();
+  state.addTimelineItem('image', {
+    assetId: item.id,
+    name: item.name,
+    src: item.src,
+    duration,
+    x: placement.x,
+    y: placement.y,
+    width: placement.width,
+    height: placement.height,
+    naturalWidth: natW,
+    naturalHeight: natH,
+    opacity: 1,
+    ...(placement.crop ? { crop: placement.crop } : {})
+  });
+  closeImageLibrary();
+}
+
+async function handleDeleteLibraryImage(id: string) {
+  if (typeof state.deleteImageItem === 'function') {
+    await state.deleteImageItem(id);
+  }
+}
+
+function triggerImageUpload() {
+  imageInput.value?.click();
+}
+
+async function processImageUploadQueue(
+  files: File[],
+  autoInsertSingle: boolean
+) {
+  if (typeof state.uploadImageFile !== 'function') return;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    if (!file) continue;
+    const res = await state.uploadImageFile(file, 'prompt');
+    if (!res) continue;
+
+    if (res.status === 'duplicate') {
+      updateImageAnchorRect();
+      pendingImageUploadQueue.value = files.slice(i + 1);
+      pendingAutoInsertOnResolve.value = autoInsertSingle;
+      duplicateImagePrompt.value = {
+        file,
+        existingItem: res.item
+      };
+      isImageLibraryOpen.value = true;
+      return;
+    }
+
+    if (autoInsertSingle) {
+      insertImageFromLibrary(res.item);
+      return;
+    }
+  }
+
+  pendingImageUploadQueue.value = [];
+  pendingAutoInsertOnResolve.value = false;
+  if (!autoInsertSingle) {
+    updateImageAnchorRect();
+    isImageLibraryOpen.value = true;
+  }
+}
+
+async function handleImageFiles(e: Event) {
+  const inputEl = e.target as HTMLInputElement;
+  const rawFiles = Array.from(inputEl.files || []);
+  inputEl.value = '';
+  if (rawFiles.length === 0) return;
+
+  const validFiles = rawFiles.filter(isValidImageFile);
+  if (validFiles.length < rawFiles.length) {
+    state.showToast(
+      'Only static PNG, JPG, and static WebP images up to 20 MB are supported.',
+      'error'
+    );
+  }
+  if (validFiles.length === 0) return;
+
+  const autoInsertSingle = rawFiles.length === 1 && validFiles.length === 1;
+  await processImageUploadQueue(validFiles, autoInsertSingle);
+}
+
+async function confirmReplaceDuplicateImage() {
+  const prompt = duplicateImagePrompt.value;
+  if (!prompt || typeof state.uploadImageFile !== 'function') return;
+  const res = await state.uploadImageFile(prompt.file, 'replace');
+  duplicateImagePrompt.value = null;
+
+  if (pendingAutoInsertOnResolve.value && res?.item) {
+    pendingAutoInsertOnResolve.value = false;
+    pendingImageUploadQueue.value = [];
+    insertImageFromLibrary(res.item);
+    return;
+  }
+
+  const remainingQueue = [...pendingImageUploadQueue.value];
+  pendingImageUploadQueue.value = [];
+  pendingAutoInsertOnResolve.value = false;
+  if (remainingQueue.length > 0) {
+    await processImageUploadQueue(remainingQueue, false);
+  }
+}
+
+async function confirmUseExistingDuplicateImage() {
+  const prompt = duplicateImagePrompt.value;
+  if (!prompt) return;
+  duplicateImagePrompt.value = null;
+
+  if (pendingAutoInsertOnResolve.value) {
+    pendingAutoInsertOnResolve.value = false;
+    pendingImageUploadQueue.value = [];
+    insertImageFromLibrary(prompt.existingItem);
+    return;
+  }
+
+  const remainingQueue = [...pendingImageUploadQueue.value];
+  pendingImageUploadQueue.value = [];
+  pendingAutoInsertOnResolve.value = false;
+  if (remainingQueue.length > 0) {
+    await processImageUploadQueue(remainingQueue, false);
+  }
+}
+
+async function cancelDuplicateImage() {
+  duplicateImagePrompt.value = null;
+  const remainingQueue = [...pendingImageUploadQueue.value];
+  pendingImageUploadQueue.value = [];
+  pendingAutoInsertOnResolve.value = false;
+  if (remainingQueue.length > 0) {
+    await processImageUploadQueue(remainingQueue, false);
+  }
+}
+
+function openAddCropModal(item: ImageLibraryItem) {
+  isImageLibraryOpen.value = false;
+  cropModalContext.value = {
+    mode: 'add',
+    libraryItem: item,
+    imageSrc: item.src,
+    imageName: item.name,
+    naturalWidth: item.width || 540,
+    naturalHeight: item.height || 540,
+    initialCrop: null
+  };
+}
+
+function openEditCropModal(item: TimelineTrackItem) {
+  cropModalContext.value = {
+    mode: 'edit',
+    trackItem: item,
+    imageSrc: typeof item.src === 'string' ? item.src : '',
+    imageName: item.name || 'Image Layer',
+    naturalWidth: Number(item.naturalWidth) || Number(item.width) || 540,
+    naturalHeight: Number(item.naturalHeight) || Number(item.height) || 540,
+    initialCrop: item.crop ? { ...item.crop } : null
+  };
+}
+
+function closeCropModal() {
+  cropModalContext.value = null;
+}
+
+function handleApplyImageCrop(crop: ImageCropRect | null) {
+  const ctx = cropModalContext.value;
+  if (!ctx) return;
+
+  if (ctx.mode === 'add' && ctx.libraryItem) {
+    const libraryItem = ctx.libraryItem;
+    closeCropModal();
+    insertImageFromLibrary(libraryItem, crop);
+    return;
+  }
+
+  if (ctx.mode === 'edit' && ctx.trackItem) {
+    state.commitToHistory();
+    const next = applyCropInPlace(ctx.trackItem, crop);
+    ctx.trackItem.x = next.x;
+    ctx.trackItem.y = next.y;
+    ctx.trackItem.width = next.width;
+    ctx.trackItem.height = next.height;
+    ctx.trackItem.crop = next.crop;
+    closeCropModal();
+  }
 }
 
 // --- Snap logic ---
@@ -1520,6 +1988,7 @@ function splitSelected() {
 function onKeyDown(e: KeyboardEvent) {
   if (
     isOverlayVisible.value ||
+    cropModalContext.value !== null ||
     state?.renderStatus?.value === 'rendering' ||
     state?.isRenderPreviewActive?.value ||
     state?.isEditorLocked?.value
@@ -1583,6 +2052,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   detachKeydown();
+  closeAddTrackMenu();
   if (state?.isPlaying) {
     state.isPlaying.value = false;
   }
@@ -1597,6 +2067,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   detachKeydown();
+  closeAddTrackMenu();
   detachScrollResizeObserver();
   if (typeof window !== 'undefined') {
     window.removeEventListener('mousemove', onDrag);

@@ -37,6 +37,9 @@ import {
   createCensoredAudioIndex,
   mergeCensoredSegments,
   indexTimelineTextLayers,
+  indexTimelineImageLayers,
+  normalizeImageCropRect,
+  computeCroppedImageStyles,
   computeViewportFraming
 } from '@yonru/remotion/TimelineFramingIndex';
 
@@ -576,6 +579,74 @@ describe('TimelineFramingIndex module', () => {
         });
         container.remove();
       }
+    });
+  });
+
+  describe('indexTimelineImageLayers and image crop math', () => {
+    it('indexes valid image layers starting at base zIndex 1, skipping invalid entries', () => {
+      const layers = indexTimelineImageLayers(
+        [
+          { id: 'img-1', start: 0.5, duration: 4 },
+          { id: 'img-skip', start: 1, duration: 0 },
+          { id: '', start: 2, duration: 3 }
+        ],
+        30
+      );
+
+      expect(layers).toHaveLength(2);
+      expect(layers[0]).toEqual({
+        key: 'img-1',
+        item: { id: 'img-1', start: 0.5, duration: 4 },
+        startFrame: 15,
+        durationFrames: 120,
+        zIndex: 1
+      });
+      expect(layers[1]).toEqual({
+        key: 'image-2',
+        item: { id: '', start: 2, duration: 3 },
+        startFrame: 60,
+        durationFrames: 90,
+        zIndex: 3
+      });
+    });
+
+    it('normalizes crop rects and computes non-destructive inner image CSS offsets and scales', () => {
+      expect(normalizeImageCropRect(undefined)).toEqual({
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1
+      });
+      expect(
+        normalizeImageCropRect({ x: 0.25, y: 0.5, width: 0.5, height: 0.5 })
+      ).toEqual({
+        x: 0.25,
+        y: 0.5,
+        width: 0.5,
+        height: 0.5
+      });
+      expect(
+        normalizeImageCropRect({ x: -0.2, y: 0.8, width: 0.9, height: 0.5 })
+      ).toEqual({
+        x: 0,
+        y: 0.8,
+        width: 0.9,
+        height: 0.2
+      });
+
+      expect(
+        computeCroppedImageStyles({
+          x: 0.25,
+          y: 0.5,
+          width: 0.5,
+          height: 0.5
+        })
+      ).toEqual({
+        left: '-50%',
+        top: '-100%',
+        width: '200%',
+        height: '200%'
+      });
     });
   });
 });

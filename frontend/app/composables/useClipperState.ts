@@ -17,6 +17,7 @@ import { usePromptRepository } from './usePromptRepository';
 import { useCachedLibrary } from './useCachedLibrary';
 import { useClipEditorSession } from './useClipEditorSession';
 import { useAudioLibrary } from './useAudioLibrary';
+import { useImageLibrary } from './useImageLibrary';
 import { useReleaseUpdates } from './useReleaseUpdates';
 import {
   useWorkspaceShell,
@@ -75,6 +76,7 @@ function createClipperState() {
   const thumbnailState = coverState;
   const subtitleStyle = useSubtitleStyle();
   const audioLib = useAudioLibrary(notifier);
+  const imageLib = useImageLibrary(notifier);
 
   const {
     audioLibrary,
@@ -83,6 +85,15 @@ function createClipperState() {
     uploadAudioFile,
     deleteAudioItem
   } = audioLib;
+
+  const {
+    imageLibrary,
+    isImageLibraryLoading,
+    imageLibraryError,
+    fetchImageLibrary,
+    uploadImageFile,
+    deleteImageItem
+  } = imageLib;
 
   // Application Notification state delegated from useAppNotifier sub-composable
   const { toast, showToast, dismissToast } = notifier;
@@ -736,6 +747,14 @@ function createClipperState() {
     fetchAudioLibrary,
     uploadAudioFile,
     deleteAudioItem,
+
+    // Workspace Image Library API
+    imageLibrary,
+    isImageLibraryLoading,
+    imageLibraryError,
+    fetchImageLibrary,
+    uploadImageFile,
+    deleteImageItem,
 
     // Hybrid Changelog & Remote Release Updates API
     installedVersion: releaseUpdates.installedVersion,

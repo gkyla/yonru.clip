@@ -37,12 +37,14 @@ export function resolveTrackType(track: TrackRef): TimelineTrackType | null {
     if (track === 'video') return 'video';
     if (track === 'audio' || track.startsWith('audio-')) return 'audio';
     if (track === 'text' || track.startsWith('text-')) return 'text';
+    if (track === 'image' || track.startsWith('image-')) return 'image';
     return null;
   }
   if (
     track.type === 'video' ||
     track.type === 'audio' ||
-    track.type === 'text'
+    track.type === 'text' ||
+    track.type === 'image'
   ) {
     return track.type;
   }
@@ -58,6 +60,10 @@ export function isAudioTrack(track: TrackRef): boolean {
 
 export function isTextTrack(track: TrackRef): boolean {
   return resolveTrackType(track) === 'text';
+}
+
+export function isImageTrack(track: TrackRef): boolean {
+  return resolveTrackType(track) === 'image';
 }
 
 export function isVideoTrack(track: TrackRef): boolean {
@@ -80,6 +86,7 @@ export function findTrackByItemId(
 export function createDefaultTimelineTracks(): TimelineTrack[] {
   return [
     { id: 'text', name: 'Text 1', type: 'text', items: [] },
+    { id: 'image', name: 'Image 1', type: 'image', items: [] },
     { id: 'video', name: 'Main Video', type: 'video', items: [] },
     { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
   ];
@@ -87,8 +94,11 @@ export function createDefaultTimelineTracks(): TimelineTrack[] {
 
 const LAYER_TRACK_DEFAULTS = {
   text: { legacyName: 'Text layers', prefix: 'Text', flag: 'hidden' },
+  image: { legacyName: 'Image layers', prefix: 'Image', flag: 'hidden' },
   audio: { legacyName: 'Audio layers', prefix: 'Audio', flag: 'muted' }
 } as const;
+
+type OverlayTrackType = keyof typeof LAYER_TRACK_DEFAULTS;
 
 function normalizeLayerTrack(
   raw: {
@@ -96,7 +106,7 @@ function normalizeLayerTrack(
     muted?: boolean;
     hidden?: boolean;
   },
-  type: 'text' | 'audio',
+  type: OverlayTrackType,
   index: number,
   items: TimelineTrackItem[],
   id: string
@@ -130,6 +140,7 @@ export function normalizeTimelineTracks(
   }
 
   const textTracks: TimelineTrack[] = [];
+  const imageTracks: TimelineTrack[] = [];
   const videoTracks: TimelineTrack[] = [];
   const audioTracks: TimelineTrack[] = [];
 
@@ -152,6 +163,10 @@ export function normalizeTimelineTracks(
       textTracks.push(
         normalizeLayerTrack(raw, 'text', textTracks.length, items, id)
       );
+    } else if (type === 'image') {
+      imageTracks.push(
+        normalizeLayerTrack(raw, 'image', imageTracks.length, items, id)
+      );
     } else {
       audioTracks.push(
         normalizeLayerTrack(raw, 'audio', audioTracks.length, items, id)
@@ -161,6 +176,14 @@ export function normalizeTimelineTracks(
 
   if (textTracks.length === 0) {
     textTracks.push({ id: 'text', name: 'Text 1', type: 'text', items: [] });
+  }
+  if (imageTracks.length === 0) {
+    imageTracks.push({
+      id: 'image',
+      name: 'Image 1',
+      type: 'image',
+      items: []
+    });
   }
   const videoTrack = videoTracks[0] ?? {
     id: 'video',
@@ -177,14 +200,14 @@ export function normalizeTimelineTracks(
     });
   }
 
-  return [...textTracks, videoTrack, ...audioTracks];
+  return [...textTracks, ...imageTracks, videoTrack, ...audioTracks];
 }
 
 function getNextTrackNumber(
   tracksOfType: ReadonlyArray<TimelineTrack>,
-  type: 'text' | 'audio'
+  type: OverlayTrackType
 ): number {
-  const prefix = type === 'text' ? 'Text' : 'Audio';
+  const prefix = LAYER_TRACK_DEFAULTS[type].prefix;
   const nameRegex = new RegExp(`^${prefix}\\s+(\\d+)$`, 'i');
   const idRegex = new RegExp(`^${type}-(\\d+)$`, 'i');
   let maxNum = tracksOfType.length;
@@ -218,12 +241,12 @@ export function canDeleteTimelineTrack(
 
 export function addTimelineTrack(
   tracks: ReadonlyArray<TimelineTrack>,
-  type: 'text' | 'audio'
+  type: OverlayTrackType
 ): { tracks: TimelineTrack[]; newTrack: TimelineTrack } {
   const normalized = normalizeTimelineTracks(tracks);
   const sameTypeTracks = normalized.filter(t => t.type === type);
   const existingIds = new Set(normalized.map(t => t.id));
-  const prefix = type === 'text' ? 'Text' : 'Audio';
+  const prefix = LAYER_TRACK_DEFAULTS[type].prefix;
 
   let nextNum = getNextTrackNumber(sameTypeTracks, type);
   let candidateId = `${type}-${nextNum}`;
@@ -240,13 +263,36 @@ export function addTimelineTrack(
   };
 
   const textTracks = normalized.filter(t => t.type === 'text');
+  const imageTracks = normalized.filter(t => t.type === 'image');
   const videoTrack = normalized.find(t => t.type === 'video')!;
   const audioTracks = normalized.filter(t => t.type === 'audio');
 
-  const updatedTracks =
-    type === 'text'
-      ? [newTrack, ...textTracks, videoTrack, ...audioTracks]
-      : [...textTracks, videoTrack, ...audioTracks, newTrack];
+  let updatedTracks: TimelineTrack[];
+  if (type === 'text') {
+    updatedTracks = [
+      newTrack,
+      ...textTracks,
+      ...imageTracks,
+      videoTrack,
+      ...audioTracks
+    ];
+  } else if (type === 'image') {
+    updatedTracks = [
+      ...textTracks,
+      newTrack,
+      ...imageTracks,
+      videoTrack,
+      ...audioTracks
+    ];
+  } else {
+    updatedTracks = [
+      ...textTracks,
+      ...imageTracks,
+      videoTrack,
+      ...audioTracks,
+      newTrack
+    ];
+  }
 
   return { tracks: updatedTracks, newTrack };
 }
@@ -327,7 +373,9 @@ export function insertItemWithAutoRoute(
     ? sameTypeTracks.find(t => t.id === options.preferredTrackId)
     : explicitTrack;
   const orderedFallback =
-    trackType === 'text' ? [...sameTypeTracks].reverse() : sameTypeTracks;
+    trackType === 'text' || trackType === 'image'
+      ? [...sameTypeTracks].reverse()
+      : sameTypeTracks;
 
   const candidates: TimelineTrack[] = [];
   if (preferred) candidates.push(preferred);
@@ -673,8 +721,12 @@ export function calculateTimelineDuration(
 
   tracks.forEach(track => {
     // Audio layers MUST NEVER extend the timeline duration past the video clip
-    // Hidden text layers are excluded from preview/render output and duration
-    if (isAudioTrack(track) || (isTextTrack(track) && track.hidden)) return;
+    // Hidden overlay tracks are excluded from preview/render output and duration
+    if (
+      isAudioTrack(track) ||
+      ((isTextTrack(track) || isImageTrack(track)) && track.hidden)
+    )
+      return;
 
     if (track.items && track.items.length > 0) hasItems = true;
     track.items.forEach(item => {
