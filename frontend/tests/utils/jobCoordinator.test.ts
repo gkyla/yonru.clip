@@ -351,6 +351,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       expect(bundle.cropMap).toEqual([{ time: 0, x: 960 }]);
       expect(bundle.timelineTracks.map((t: { id: string }) => t.id)).toEqual([
         'text',
+        'image',
         'video',
         'audio'
       ]);

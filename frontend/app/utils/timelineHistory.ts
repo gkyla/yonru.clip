@@ -18,6 +18,21 @@ export interface TimelineSnapshot {
   selectedId: string | null;
 }
 
+function areCropRectsEqual(cropA: unknown, cropB: unknown): boolean {
+  if (cropA === cropB) return true;
+  const isObjA =
+    cropA !== null && typeof cropA === 'object' && !Array.isArray(cropA);
+  const isObjB =
+    cropB !== null && typeof cropB === 'object' && !Array.isArray(cropB);
+  if (!isObjA && !isObjB) return true;
+  if (!isObjA || !isObjB) return false;
+  const a = cropA as Record<string, unknown>;
+  const b = cropB as Record<string, unknown>;
+  return (
+    a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+  );
+}
+
 function areObjectsShallowEqual(
   a: Record<string, unknown>,
   b: Record<string, unknown>
@@ -27,7 +42,7 @@ function areObjectsShallowEqual(
   const keysA = Object.keys(a);
   const keysB = Object.keys(b);
 
-  // We only compare primitive properties (skip arrays, nested objects, and circular refs)
+  // We compare primitive properties plus structured crop metadata (skip circular refs & arrays)
   let lenA = 0;
   let lenB = 0;
 
@@ -69,7 +84,7 @@ function areObjectsShallowEqual(
     if (valA !== valB) return false;
   }
 
-  return true;
+  return areCropRectsEqual(a.crop, b.crop);
 }
 
 function areWordsEqual(
@@ -180,6 +195,13 @@ export class TimelineTransactionEngine {
 
   private cloneTimelineItem(item: TimelineTrackItem): TimelineTrackItem {
     const cloned = { ...item } as Record<string, unknown>;
+    if (
+      item.crop !== null &&
+      item.crop !== undefined &&
+      typeof item.crop === 'object'
+    ) {
+      cloned.crop = { ...item.crop };
+    }
     // Clean up circular properties that components might attach dynamically
     delete cloned.flatWords;
     delete cloned.originalSegment;

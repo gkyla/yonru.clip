@@ -30,13 +30,15 @@ export const useTimelineState = () => {
   const timelineTracks = useState<TimelineTrack[]>('timelineTracks', () =>
     createDefaultTimelineTracks()
   );
-  const activeTrackIds = useState<{ text: string; audio: string }>(
-    'activeTrackIds',
-    () => ({
-      text: 'text',
-      audio: 'audio'
-    })
-  );
+  const activeTrackIds = useState<{
+    text: string;
+    image: string;
+    audio: string;
+  }>('activeTrackIds', () => ({
+    text: 'text',
+    image: 'image',
+    audio: 'audio'
+  }));
   const defaultTimelineTextStyle = useState<Partial<TimelineTrackItem> | null>(
     'defaultTimelineTextStyle',
     () => null
@@ -254,7 +256,11 @@ export const useTimelineState = () => {
   function setActiveTrack(trackId: string) {
     const track = timelineTracks.value.find(t => t.id === trackId);
     if (!track) return;
-    if (track.type === 'text' || track.type === 'audio') {
+    if (
+      track.type === 'text' ||
+      track.type === 'image' ||
+      track.type === 'audio'
+    ) {
       activeTrackIds.value = {
         ...activeTrackIds.value,
         [track.type]: track.id
@@ -262,7 +268,7 @@ export const useTimelineState = () => {
     }
   }
 
-  function getActiveTrackId(type: 'text' | 'audio'): string {
+  function getActiveTrackId(type: 'text' | 'image' | 'audio'): string {
     const candidateId = activeTrackIds.value[type];
     const exists = timelineTracks.value.some(
       t => t.id === candidateId && resolveTrackType(t) === type
@@ -281,7 +287,7 @@ export const useTimelineState = () => {
     return canDeleteTimelineTrack(timelineTracks.value, trackId);
   }
 
-  function addTrack(type: 'text' | 'audio'): TimelineTrack {
+  function addTrack(type: 'text' | 'image' | 'audio'): TimelineTrack {
     commitToHistory();
     const { tracks, newTrack } = addTimelineTrack(timelineTracks.value, type);
     timelineTracks.value = tracks;
@@ -309,7 +315,9 @@ export const useTimelineState = () => {
     timelineTracks.value = tracks;
     if (
       removedTrack &&
-      (removedTrack.type === 'text' || removedTrack.type === 'audio') &&
+      (removedTrack.type === 'text' ||
+        removedTrack.type === 'image' ||
+        removedTrack.type === 'audio') &&
       activeTrackIds.value[removedTrack.type] === trackId
     ) {
       const fallback =
@@ -327,11 +335,17 @@ export const useTimelineState = () => {
 
   function toggleTrackFlag(
     trackId: string,
-    expectedType: 'audio' | 'text',
+    expectedTypes: ReadonlyArray<'audio' | 'text' | 'image'>,
     flag: 'muted' | 'hidden'
   ): boolean {
     const track = timelineTracks.value.find(t => t.id === trackId);
-    if (!track || resolveTrackType(track) !== expectedType) return false;
+    const resolved = resolveTrackType(track);
+    if (
+      !track ||
+      !resolved ||
+      !expectedTypes.some(expectedType => expectedType === resolved)
+    )
+      return false;
     commitToHistory();
     timelineTracks.value = timelineTracks.value.map(t =>
       t.id === trackId ? { ...t, [flag]: !t[flag] } : t
@@ -340,11 +354,11 @@ export const useTimelineState = () => {
   }
 
   function toggleTrackMute(trackId: string): boolean {
-    return toggleTrackFlag(trackId, 'audio', 'muted');
+    return toggleTrackFlag(trackId, ['audio'], 'muted');
   }
 
   function toggleTrackVisibility(trackId: string): boolean {
-    return toggleTrackFlag(trackId, 'text', 'hidden');
+    return toggleTrackFlag(trackId, ['text', 'image'], 'hidden');
   }
 
   function moveTimelineItemToTrack(
@@ -380,7 +394,8 @@ export const useTimelineState = () => {
     if (!trackType) return;
 
     const preferredTrackId =
-      !options?.forceTrack && (trackId === 'text' || trackId === 'audio')
+      !options?.forceTrack &&
+      (trackId === 'text' || trackId === 'image' || trackId === 'audio')
         ? getActiveTrackId(trackId)
         : (explicitTrack?.id ?? null);
 

@@ -90,7 +90,12 @@ vi.mock('remotion', () => {
         src,
         'data-volume': String(volume ?? 1)
       }),
-    Img: () => null
+    Img: ({ src, style }: { src?: string; style?: React.CSSProperties }) =>
+      ReactLib.createElement('img', {
+        'data-remotion-img': 'true',
+        src,
+        style
+      })
   };
 });
 
@@ -202,6 +207,159 @@ describe('Remotion Multi-Track Z-Order & Audio Mixing', () => {
       'http://localhost:8000/bgm.mp3',
       'http://localhost:8000/sfx.mp3'
     ]);
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('renders TimelineImageLayers strictly beneath Subtitles and Text Layers with non-destructive crop and excludes them during Cover Slide', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const props: YonruClipProps = {
+      videoPath: 'http://localhost:8000/video.mp4',
+      words: [],
+      wordTimings: [],
+      cropX: 960,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      position: 'bottom',
+      videoLayout: 'vertical',
+      subtitleOffset: 100,
+      autoAdaptiveSubtitles: true,
+      hideSubtitles: false,
+      volume: 1,
+      coverEnabled: true,
+      coverDuration: 2,
+      coverImagePath: 'cover.jpg',
+      timelineVideoItems: [{ id: 'v1', start: 0, duration: 10, mediaStart: 0 }],
+      timelineImageItems: [
+        {
+          id: 'img-bottom',
+          src: 'http://localhost:8000/assets/image_library/bottom.png',
+          start: 0,
+          duration: 5,
+          x: 120,
+          y: 240,
+          width: 400,
+          height: 200,
+          opacity: 0.75,
+          crop: { x: 0.25, y: 0.5, width: 0.5, height: 0.5 }
+        },
+        {
+          id: 'img-top',
+          src: 'http://localhost:8000/assets/image_library/top.png',
+          start: 0,
+          duration: 5,
+          x: 200,
+          y: 300,
+          width: 300,
+          height: 300,
+          opacity: 1
+        }
+      ],
+      timelineTextItems: [
+        {
+          id: 't1',
+          content: 'Above Image',
+          start: 0,
+          duration: 5,
+          x: 100,
+          y: 200
+        }
+      ],
+      subtitleStyle: SubtitleStyleCoordinator.extractRenderPayload(
+        {}
+      ) as unknown as YonruClipProps['subtitleStyle']
+    };
+
+    // During Cover Slide (frame 30 = 1.0s < 2.0s coverDuration), timeline images must NOT mount inside MainVideo
+    await act(async () => {
+      root.render(
+        React.createElement(
+          FrameContext.Provider,
+          { value: 30 },
+          React.createElement(YonruClip, props)
+        )
+      );
+    });
+    const imgsDuringCover = Array.from(
+      container.querySelectorAll('img[data-remotion-img="true"]')
+    );
+    expect(
+      imgsDuringCover.filter(img =>
+        (img.getAttribute('src') || '').includes('image_library')
+      )
+    ).toHaveLength(0);
+
+    // Inside MainVideo (frame 75 = 2.5s = 0.5s after cover), timeline images render inside band zIndex 18 < Subtitles (20) < Text (21+)
+    await act(async () => {
+      root.render(
+        React.createElement(
+          FrameContext.Provider,
+          { value: 75 },
+          React.createElement(YonruClip, props)
+        )
+      );
+    });
+
+    const imageBandFill = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-abs-fill="true"]')
+    ).find(el => el.getAttribute('data-z-index') === '18');
+    expect(imageBandFill).toBeDefined();
+
+    const imgs = Array.from(
+      imageBandFill!.querySelectorAll<HTMLImageElement>(
+        'img[data-remotion-img="true"]'
+      )
+    );
+    expect(imgs.map(i => i.getAttribute('src'))).toEqual([
+      'http://localhost:8000/assets/image_library/bottom.png',
+      'http://localhost:8000/assets/image_library/top.png'
+    ]);
+
+    // Check bottom-to-top internal zIndex inside band and non-destructive crop CSS
+    const bottomImg = imgs[0]!;
+    expect(bottomImg.style.left).toBe('-50%');
+    expect(bottomImg.style.top).toBe('-100%');
+    expect(bottomImg.style.width).toBe('200%');
+    expect(bottomImg.style.height).toBe('200%');
+
+    const bottomViewport = bottomImg.parentElement!;
+    expect(bottomViewport.style.overflow).toBe('hidden');
+    expect(bottomViewport.style.left).toBe('120px');
+    expect(bottomViewport.style.top).toBe('240px');
+    expect(bottomViewport.style.width).toBe('400px');
+    expect(bottomViewport.style.height).toBe('200px');
+    expect(bottomViewport.style.opacity).toBe('0.75');
+
+    const subtitleFill = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-abs-fill="true"]')
+    ).find(el => el.getAttribute('data-z-index') === '20');
+    const leafFills = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-abs-fill="true"]')
+    ).filter(el => !el.querySelector('[data-abs-fill="true"]'));
+    const textFill = leafFills.find(el =>
+      el.textContent?.includes('Above Image')
+    );
+
+    const imgFills = Array.from(
+      imageBandFill!.querySelectorAll<HTMLElement>('[data-abs-fill="true"]')
+    );
+    expect(imgFills).toHaveLength(2);
+    expect(Number(imgFills[0]!.getAttribute('data-z-index'))).toBeLessThan(
+      Number(imgFills[1]!.getAttribute('data-z-index'))
+    );
+
+    expect(subtitleFill).toBeDefined();
+    expect(textFill).toBeDefined();
+    expect(Number(imageBandFill!.getAttribute('data-z-index'))).toBeLessThan(
+      Number(subtitleFill!.getAttribute('data-z-index'))
+    );
+    expect(Number(subtitleFill!.getAttribute('data-z-index'))).toBeLessThan(
+      Number(textFill!.getAttribute('data-z-index'))
+    );
 
     await act(async () => root.unmount());
     container.remove();

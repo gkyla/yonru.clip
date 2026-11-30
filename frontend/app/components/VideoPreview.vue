@@ -369,19 +369,19 @@
         </p>
       </div>
 
-      <!-- Text Layers (Konva) -->
+      <!-- Interactive Overlay Layers (Konva: Image hitboxes + Text Layers) -->
       <ClientOnly>
         <div
           v-if="
             state.videoUrl.value &&
-            hasVisibleTimelineTextItems &&
+            (hasVisibleTimelineTextItems || hasVisibleTimelineImageItems) &&
             !state.thumbnailEditMode.value &&
             !isInThumbnailWindow &&
             !state.outputUrl?.value
           "
           class="absolute inset-0 z-[45]"
           :class="
-            activeTextItems.length > 0
+            activeTextItems.length > 0 || activeImageItems.length > 0
               ? 'pointer-events-auto'
               : 'pointer-events-none'
           "
@@ -392,6 +392,33 @@
             @tap="handleStageClick"
           >
             <v-layer>
+              <!-- Image Hitboxes render before Text Labels so text stays interactive on top -->
+              <v-rect
+                v-for="item in activeImageItems"
+                :key="'img-hit-' + item.id"
+                data-testid="image-hitbox"
+                :config="{
+                  x: item.x ?? 0,
+                  y: item.y ?? 0,
+                  width: item.width ?? 540,
+                  height: item.height ?? 540,
+                  fill: 'rgba(0, 0, 0, 0.001)',
+                  name: 'img-' + item.id,
+                  draggable: true
+                }"
+                @mousedown="selectImageItem(item)"
+                @touchstart="selectImageItem(item)"
+                @click="selectImageItem(item)"
+                @tap="selectImageItem(item)"
+                @dragstart="onImageDragStart($event, item)"
+                @dragmove="onImageDragMove($event, item)"
+                @dragend="onImageDragEnd($event, item)"
+                @transformstart="onImageTransformStart($event, item)"
+                @transform="onImageTransform($event, item)"
+                @transformend="onImageTransformEnd($event, item)"
+                @mouseenter="handleMouseEnterLabel"
+                @mouseleave="handleMouseLeaveLabel"
+              />
               <v-label
                 v-for="item in activeTextItems"
                 :key="`${fontsLoaded}-${item.id}-${item.content}-${item.fontSize}-${item.font}-${item.fontWeight}-${item.showStroke}-${item.showBackground}-${item.textTransform}-${item.color}`"
@@ -482,6 +509,27 @@
                   anchorFill: '#ffffff',
                   anchorSize: 12,
                   borderDash: [3, 3]
+                }"
+              />
+              <v-transformer
+                v-if="isTimelineImageActiveAndSelected"
+                ref="imageTransformerRef"
+                data-testid="image-transformer"
+                :config="{
+                  enabledAnchors: [
+                    'top-left',
+                    'top-right',
+                    'bottom-left',
+                    'bottom-right'
+                  ],
+                  rotateEnabled: false,
+                  keepRatio: true,
+                  borderStroke: '#22d3ee',
+                  anchorStroke: '#22d3ee',
+                  anchorFill: '#ffffff',
+                  anchorSize: 14,
+                  borderDash: [4, 4],
+                  boundBoxFunc: imageTransformerBoundBoxFunc
                 }"
               />
             </v-layer>
@@ -845,6 +893,11 @@ import { useClipperState } from '../composables/useClipperState';
 import { useCropDrag } from '../composables/useCropDrag';
 import { usePreviewProjection } from '../composables/usePreviewProjection';
 import { useInteractiveText } from '../composables/useInteractiveText';
+import {
+  useInteractiveImage,
+  type KonvaComponentRef,
+  type KonvaTransformerNodeLike
+} from '../composables/useInteractiveImage';
 import { transformText } from '../utils/styleHelpers';
 import {
   calculateVideoTime,
@@ -869,6 +922,8 @@ const { activeSafeZone, safeZoneOpacity, safeZoneColor } = state;
 
 const renderedVideo = ref<HTMLVideoElement | null>(null);
 const transformerRef = ref<any>(null);
+const imageTransformerRef =
+  ref<KonvaComponentRef<KonvaTransformerNodeLike> | null>(null);
 
 // --- RENDERED VIDEO CUSTOM STUDIO PLAYBACK DECK ---
 const isRenderedPlaying = ref(false);
@@ -1370,6 +1425,21 @@ const {
   startEditing
 } = textState;
 
+const imageState = useInteractiveImage(imageTransformerRef);
+const {
+  activeImageItems,
+  hasVisibleTimelineImageItems,
+  isTimelineImageActiveAndSelected,
+  selectImageItem,
+  onImageDragStart,
+  onImageDragMove,
+  onImageDragEnd,
+  onImageTransformStart,
+  onImageTransform,
+  onImageTransformEnd,
+  imageTransformerBoundBoxFunc
+} = imageState;
+
 const isProcessing = computed(() => {
   return [
     'queued',
@@ -1386,7 +1456,9 @@ const isProcessing = computed(() => {
 const cropState = useCropDrag(
   computed(() => previewScale.value),
   computed(() => maxOffset.value),
-  computed(() => activeTextItems.value.length > 0),
+  computed(
+    () => activeTextItems.value.length > 0 || activeImageItems.value.length > 0
+  ),
   container
 );
 const {

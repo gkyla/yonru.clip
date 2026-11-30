@@ -7,7 +7,7 @@ import { isSplitFramingAtTimelineTime } from '../utils/timelineHelpers';
 export const useCropDrag = (
   previewScale: { value: number },
   maxOffset: { value: number },
-  hasActiveTextItems: { value: boolean },
+  hasActiveOverlayItems: { value: boolean },
   container?: { value: HTMLElement | null }
 ) => {
   const state = useClipperState();
@@ -58,10 +58,11 @@ export const useCropDrag = (
 
   function startDrag(e: MouseEvent) {
     if (state.videoLayout?.value === 'landscape') return;
-    // Don't start pan drag if a timeline text overlay is selected
+    // Don't start pan drag if a timeline text or image overlay is selected
+    const selectedType = state.selectedTimelineItem.value?.type;
     if (
-      state.selectedTimelineItem.value?.type === 'text' &&
-      hasActiveTextItems.value
+      (selectedType === 'text' || selectedType === 'image') &&
+      hasActiveOverlayItems.value
     )
       return;
 
@@ -140,9 +141,10 @@ export const useCropDrag = (
 
   function startDragTouch(e: TouchEvent) {
     if (state.videoLayout?.value === 'landscape') return;
+    const selectedType = state.selectedTimelineItem.value?.type;
     if (
-      state.selectedTimelineItem.value?.type === 'text' &&
-      hasActiveTextItems.value
+      (selectedType === 'text' || selectedType === 'image') &&
+      hasActiveOverlayItems.value
     )
       return;
 

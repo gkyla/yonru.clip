@@ -23,6 +23,30 @@ export type AnimationType =
 export type HighlightMode = 'color' | 'scale' | 'underline' | 'box' | 'none';
 export type TextBackground = 'none' | 'box' | 'blur';
 
+export interface ImageCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TimelineImageOverlayItem {
+  id: string;
+  assetId?: string;
+  name?: string;
+  src?: string;
+  start: number;
+  duration: number;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  opacity?: number;
+  crop?: ImageCropRect;
+}
+
 export interface ThumbnailTextOverlay {
   id: string;
   text: string;
@@ -85,6 +109,7 @@ export interface YonruClipProps {
   showDebug?: boolean;
   subtitleStyle?: SubtitleStyle;
   timelineTextItems?: any[];
+  timelineImageItems?: TimelineImageOverlayItem[];
   timelineAudioItems?: any[];
   timelineVideoItems?: any[];
   volume?: number;

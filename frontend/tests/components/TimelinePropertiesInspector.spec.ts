@@ -9,7 +9,7 @@ const mockClipperState = vi.hoisted(() => ({
       value: Array<{
         id: string;
         name: string;
-        type: 'text' | 'video' | 'audio';
+        type: 'text' | 'image' | 'video' | 'audio';
         items: Array<{ id: string; start: number; duration: number }>;
       }>;
     };
@@ -580,6 +580,123 @@ describe('TimelinePropertiesInspector Component', () => {
           // Extending duration to 2.5 (0 + 2.5 = 2.5 < 3) is allowed
           await inputs[1]!.setValue('2.5');
           expect(firstText.duration).toBe(2.5);
+        } finally {
+          mockClipperState.value = null;
+        }
+      });
+    });
+
+    describe('Timeline Image Layer Inspector Mode', () => {
+      it('renders cyan Image header, checkerboard preview, proportional W/H inputs, quick layout actions, crop controls, opacity, and Delete Image', async () => {
+        const commitSpy = vi.fn();
+        const imageItem = reactive({
+          id: 'img-insp-1',
+          assetId: 'asset-1',
+          type: 'image' as const,
+          name: 'promo_badge.png',
+          src: 'http://localhost:8000/assets/image_library/promo_badge.png',
+          start: 1,
+          duration: 5,
+          x: 270,
+          y: 790,
+          width: 540,
+          height: 270,
+          naturalWidth: 1200,
+          naturalHeight: 600,
+          opacity: 0.85,
+          crop: { x: 0.25, y: 0, width: 0.5, height: 1 } // effective 600x600 => 1:1 ratio!
+        });
+        // Update height to match cropped 1:1 ratio initially (540x540)
+        imageItem.height = 540;
+
+        mockClipperState.value = {
+          timelineTracks: ref([
+            { id: 'text', name: 'Text 1', type: 'text', items: [] },
+            {
+              id: 'image',
+              name: 'Image 1',
+              type: 'image',
+              items: [imageItem]
+            },
+            { id: 'video', name: 'Main Video', type: 'video', items: [] },
+            { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+          ]),
+          commitToHistory: commitSpy
+        } as unknown as typeof mockClipperState.value;
+
+        try {
+          const wrapper = mount(TimelinePropertiesInspector, {
+            props: {
+              modelValue: imageItem,
+              trackId: 'image'
+            },
+            global: globalMountOptions
+          });
+
+          expect(wrapper.text()).toContain('Image');
+          expect(wrapper.text()).toContain('promo_badge.png');
+          expect(wrapper.text()).toContain('1200 x 600 px');
+          expect(wrapper.text()).toContain('Cropped');
+          expect(wrapper.text()).toContain('85%');
+          expect(wrapper.text()).toContain('Delete Image');
+          expect(wrapper.text()).not.toContain('LINKED');
+          expect(wrapper.text()).not.toContain('Save as Default Style');
+          expect(wrapper.find('.image-checkerboard').exists()).toBe(true);
+
+          // Changing Width updates Height proportionally (cropped 1:1 ratio -> 400 x 400)
+          const widthInput = wrapper.find('[data-testid="image-prop-width"]');
+          await widthInput.setValue(400);
+          expect(imageItem.width).toBe(400);
+          expect(imageItem.height).toBe(400);
+
+          // Changing Width below 48 clamps to 48
+          await widthInput.setValue(10);
+          expect(imageItem.width).toBe(48);
+          expect(imageItem.height).toBe(48);
+
+          // Changing Height updates Width proportionally
+          const heightInput = wrapper.find('[data-testid="image-prop-height"]');
+          await heightInput.setValue(300);
+          expect(imageItem.width).toBe(300);
+          expect(imageItem.height).toBe(300);
+
+          // Fit Width sets width=1080 centered
+          await wrapper
+            .find('[data-testid="image-fit-width-btn"]')
+            .trigger('click');
+          expect(imageItem.width).toBe(1080);
+          expect(imageItem.height).toBe(1080);
+          expect(imageItem.x).toBe(0);
+          expect(imageItem.y).toBe(420);
+
+          // Fill Canvas fills 1080x1920
+          await wrapper
+            .find('[data-testid="image-fill-canvas-btn"]')
+            .trigger('click');
+          expect(imageItem.width).toBe(1920);
+          expect(imageItem.height).toBe(1920);
+          expect(imageItem.x).toBe(-420);
+          expect(imageItem.y).toBe(0);
+
+          // Center keeps size and centers
+          await wrapper
+            .find('[data-testid="image-center-btn"]')
+            .trigger('click');
+          expect(imageItem.x).toBe(-420);
+          expect(imageItem.y).toBe(0);
+
+          // Crop Image emits open-crop with active item
+          await wrapper.find('[data-testid="image-crop-btn"]').trigger('click');
+          expect(wrapper.emitted('open-crop')?.[0]?.[0]).toEqual(imageItem);
+
+          // Reset Crop restores full uncropped dimensions in place and clears crop
+          await wrapper
+            .find('[data-testid="image-reset-crop-btn"]')
+            .trigger('click');
+          expect(imageItem.crop).toBeUndefined();
+          expect(imageItem.width).toBe(2160);
+          expect(imageItem.height).toBe(1080);
+          expect(commitSpy).toHaveBeenCalled();
         } finally {
           mockClipperState.value = null;
         }

@@ -6,13 +6,13 @@
 // Layers and Cover Slide text are drawn by Konva/HTML in VideoPreview.vue, so
 // they are never watched here.
 import { effectScope, toRaw, watch, type WatchSource } from 'vue';
-import type { YonruClipProps } from '@yonru/remotion';
+import type { TimelineImageOverlayItem, YonruClipProps } from '@yonru/remotion';
 import { mergeCensoredSegments } from '@yonru/remotion/TimelineFramingIndex';
 import type { useClipperState } from '../composables/useClipperState';
 import { resolveApiBase } from './apiBase';
 import { SubtitleLayoutEngine } from './subtitleChunker';
 import { SubtitleStyleCoordinator } from './subtitleStyleCoordinator';
-import { findVideoTrack, isAudioTrack } from './timelineHelpers';
+import { findVideoTrack, isAudioTrack, isImageTrack } from './timelineHelpers';
 import type { PlayerBridge, PlayerBridgeEvent } from './playerBridge';
 import type { TimelineTrackItem } from '../types/clipper';
 
@@ -113,18 +113,41 @@ interface Slice {
 
 const END_OF_TIMELINE_EPSILON_SEC = 0.05;
 
-function sameItems(
-  a: ReadonlyArray<Record<string, unknown>> | null,
-  b: ReadonlyArray<Record<string, unknown>>
+function fieldEquals(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (
+    typeof a === 'object' &&
+    a !== null &&
+    typeof b === 'object' &&
+    b !== null &&
+    !Array.isArray(a) &&
+    !Array.isArray(b)
+  ) {
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    const keys = Object.keys(right);
+    if (Object.keys(left).length !== keys.length) return false;
+    return keys.every(key => Object.is(left[key], right[key]));
+  }
+  return false;
+}
+
+function sameItems<T extends object>(
+  a: ReadonlyArray<T> | null,
+  b: ReadonlyArray<T>
 ): boolean {
   if (!a || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    const left = a[i]!;
-    const right = b[i]!;
-    const keys = Object.keys(right);
-    if (Object.keys(left).length !== keys.length) return false;
-    for (const key of keys) {
-      if (!Object.is(left[key], right[key])) return false;
+    const left = a[i];
+    const right = b[i];
+    if (!left || !right) return false;
+    const rightEntries = Object.entries(right);
+    if (Object.keys(left).length !== rightEntries.length) return false;
+    const leftMap = new Map<string, unknown>(Object.entries(left));
+    for (const [key, rightVal] of rightEntries) {
+      if (!leftMap.has(key) || !fieldEquals(leftMap.get(key), rightVal)) {
+        return false;
+      }
     }
   }
   return true;
@@ -172,6 +195,7 @@ export function createPreviewProjection(
 
   let videoItems: Record<string, unknown>[] | null = null;
   let audioItems: Record<string, unknown>[] | null = null;
+  let imageItems: TimelineImageOverlayItem[] | null = null;
 
   // --- slices ---
   const media: Slice = {
@@ -269,6 +293,55 @@ export function createPreviewProjection(
     build() {
       audioItems = audioItems ?? readAudioItems();
       return { timelineAudioItems: audioItems };
+    }
+  };
+
+  let latestImageItems: TimelineImageOverlayItem[] = [];
+  const readImageItems = (): TimelineImageOverlayItem[] => {
+    const visibleImageTracks = session.timelineTracks.value.filter(
+      t => isImageTrack(t) && !t.hidden
+    );
+    const items: TimelineImageOverlayItem[] = [];
+    // Reverse so bottom Image Track paints beneath upper Image Tracks (ADR-0031 / ADR-0036)
+    for (let i = visibleImageTracks.length - 1; i >= 0; i--) {
+      const track = visibleImageTracks[i];
+      if (!track?.items) continue;
+      for (const item of track.items) {
+        items.push({
+          id: item.id,
+          assetId: item.assetId,
+          name: item.name,
+          src: typeof item.src === 'string' ? item.src : undefined,
+          start: item.start,
+          duration: item.duration,
+          x: item.x,
+          y: item.y,
+          width: item.width,
+          height: item.height,
+          naturalWidth: item.naturalWidth,
+          naturalHeight: item.naturalHeight,
+          opacity: item.opacity,
+          crop: item.crop ? { ...item.crop } : undefined
+        });
+      }
+    }
+    latestImageItems = items;
+    return items;
+  };
+  const timelineImage: Slice = {
+    sources: [readImageItems],
+    changed() {
+      const items = latestImageItems;
+      if (sameItems(imageItems, items)) {
+        return false;
+      }
+      imageItems = items;
+      return true;
+    },
+    invalidation: 'none',
+    build() {
+      imageItems = imageItems ?? readImageItems();
+      return { timelineImageItems: imageItems };
     }
   };
 
@@ -435,6 +508,7 @@ export function createPreviewProjection(
     media,
     timing,
     timelineVideo,
+    timelineImage,
     timelineAudio,
     transcript,
     style,
@@ -596,6 +670,7 @@ export function createPreviewProjection(
 
   // Seed the slice caches and push the first full projection.
   videoItems = readVideoItems();
+  imageItems = readImageItems();
   audioItems = readAudioItems();
   for (const slice of slices) dirty.add(slice);
   raiseInvalidation('clip');

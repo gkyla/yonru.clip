@@ -2,6 +2,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import TimelineEditor from '../../app/components/TimelineEditor.vue';
+import ImageCropModal from '../../app/components/editor/ImageCropModal.vue';
+import type {
+  ImageLibraryItem,
+  TimelineTrackItem
+} from '../../app/types/clipper';
 import { ref } from 'vue';
 
 enableAutoUnmount(afterEach);
@@ -12,7 +17,15 @@ const mockSeekTo = vi.fn((t: number) => {
   mockCurrentTime.value = t;
 });
 
-const mockActiveTrackIds = ref({ text: 'text', audio: 'audio' });
+const mockActiveTrackIds = ref({
+  text: 'text',
+  image: 'image',
+  audio: 'audio'
+});
+
+const mockImageLibrary = ref<ImageLibraryItem[]>([]);
+const mockIsImageLibraryLoading = ref(false);
+const mockImageLibraryError = ref<string | null>(null);
 
 const mockState = {
   currentTime: mockCurrentTime,
@@ -33,6 +46,12 @@ const mockState = {
   renderStatus: ref('ready'),
   contentAudit: ref<{ flaggedSegments: any[] }>({ flaggedSegments: [] }),
   activeTrackIds: mockActiveTrackIds,
+  imageLibrary: mockImageLibrary,
+  isImageLibraryLoading: mockIsImageLibraryLoading,
+  imageLibraryError: mockImageLibraryError,
+  fetchImageLibrary: vi.fn().mockResolvedValue(undefined),
+  uploadImageFile: vi.fn(),
+  deleteImageItem: vi.fn().mockResolvedValue(true),
   timelineTracks: ref<any[]>([
     {
       id: 'video',
@@ -68,7 +87,12 @@ const mockState = {
   toggleTrackVisibility: vi.fn(),
   setActiveTrack: vi.fn((trackId: string) => {
     const target = mockState.timelineTracks.value.find(t => t.id === trackId);
-    if (target && (target.type === 'text' || target.type === 'audio')) {
+    if (
+      target &&
+      (target.type === 'text' ||
+        target.type === 'image' ||
+        target.type === 'audio')
+    ) {
       mockActiveTrackIds.value = {
         ...mockActiveTrackIds.value,
         [target.type]: target.id
@@ -752,15 +776,33 @@ describe('TimelineEditor Component', () => {
         }
       });
 
-      // 1. + Text and + Audio buttons trigger addTrack cleanly without imperative saveTimelineTracks calls
+      // 1. + Track dropdown triggers addTrack cleanly without ARIA menu misuse or imperative saveTimelineTracks calls
+      const dropdownBtn = wrapper.find(
+        '[data-testid="add-track-dropdown-btn"]'
+      );
+      expect(dropdownBtn.exists()).toBe(true);
+      expect(dropdownBtn.attributes('aria-haspopup')).toBeUndefined();
+      expect(dropdownBtn.attributes('role')).toBeUndefined();
+
+      await dropdownBtn.trigger('click');
       await wrapper.find('[data-testid="add-text-track-btn"]').trigger('click');
       expect(mockState.addTrack).toHaveBeenCalledWith('text');
       expect(mockState.saveTimelineTracks).not.toHaveBeenCalled();
 
+      await dropdownBtn.trigger('click');
+      await wrapper
+        .find('[data-testid="add-image-track-btn"]')
+        .trigger('click');
+      expect(mockState.addTrack).toHaveBeenCalledWith('image');
+
+      await dropdownBtn.trigger('click');
       await wrapper
         .find('[data-testid="add-audio-track-btn"]')
         .trigger('click');
       expect(mockState.addTrack).toHaveBeenCalledWith('audio');
+      expect(
+        wrapper.find('[data-testid="add-track-dropdown-panel"]').exists()
+      ).toBe(false);
 
       // 2. Delete enabled on Text 2 (2 text tracks exist), disabled on Audio 1 (only 1 audio track), absent on Video
       const delText2 = wrapper.find('[data-testid="delete-track-text-2"]');
@@ -1129,6 +1171,326 @@ describe('TimelineEditor Component', () => {
       expect(mockIsPlaying.value).toBe(true);
 
       wrapper.unmount();
+    });
+  });
+
+  describe('Timeline Image Layers & Image Library Workflow', () => {
+    beforeEach(() => {
+      mockImageLibrary.value = [
+        {
+          id: 'img-lib-1',
+          name: 'promo.png',
+          filename: 'promo.png',
+          url: '/assets/image_library/promo.png',
+          src: 'http://localhost:8000/assets/image_library/promo.png',
+          width: 800,
+          height: 400,
+          size: 20480,
+          created_at: 1700000000
+        }
+      ];
+      mockState.fetchImageLibrary.mockClear();
+      mockState.uploadImageFile.mockReset();
+      mockState.addTimelineItem.mockClear();
+      mockState.commitToHistory.mockClear();
+      mockState.showToast.mockClear();
+      mockState.toggleTrackVisibility.mockClear();
+    });
+
+    it('renders IMAGE button immediately after AUDIO, fetches library on click, and handles Image Track UI & thumbnails', async () => {
+      const prevTracks = mockState.timelineTracks.value;
+      const prevThumb = mockState.thumbnailEnabled.value;
+      mockState.thumbnailEnabled.value = true;
+      mockState.timelineTracks.value = [
+        { id: 'text', name: 'Text 1', type: 'text', items: [] },
+        {
+          id: 'image',
+          name: 'Image 1',
+          type: 'image',
+          items: [
+            {
+              id: 'placed-img-1',
+              assetId: 'img-lib-1',
+              type: 'image',
+              name: 'promo.png',
+              src: 'http://localhost:8000/assets/image_library/promo.png',
+              start: 0,
+              duration: 5,
+              x: 270,
+              y: 825,
+              width: 540,
+              height: 270
+            }
+          ]
+        },
+        { id: 'video', name: 'Main Video', type: 'video', items: [] },
+        { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+      ];
+
+      try {
+        const wrapper = mount(TimelineEditor, {
+          global: {
+            stubs: {
+              Icon: true,
+              NuxtIcon: true,
+              Teleport: true,
+              Transition: true,
+              TimelinePropertiesInspector: true
+            }
+          }
+        });
+
+        // IMAGE button placed right after AUDIO
+        const toolGroup = wrapper
+          .find('[data-testid="toolbar-image-btn"]')
+          .element.parentElement?.querySelectorAll('button');
+        expect(toolGroup?.length).toBe(3);
+        expect(toolGroup?.[0]?.textContent).toContain('TEXT');
+        expect(toolGroup?.[1]?.textContent).toContain('AUDIO');
+        expect(toolGroup?.[2]?.textContent).toContain('IMAGE');
+
+        await wrapper
+          .find('[data-testid="toolbar-image-btn"]')
+          .trigger('click');
+        expect(mockState.fetchImageLibrary).toHaveBeenCalledTimes(1);
+        expect(
+          wrapper.find('[data-testid="image-library-popover"]').exists()
+        ).toBe(true);
+
+        // Hide/Eye toggle works on Image Track
+        const hideImgBtn = wrapper.find('[data-testid="toggle-hide-image"]');
+        expect(hideImgBtn.exists()).toBe(true);
+        await hideImgBtn.trigger('click');
+        expect(mockState.toggleTrackVisibility).toHaveBeenCalledWith('image');
+
+        // Image Track lane renders 22x22 checkerboard thumbnail + filename + Cover Slide zone
+        const imageLane = wrapper.find('[data-testid="track-lane-image"]');
+        expect(
+          imageLane.find('[data-testid="cover-slide-zone"]').exists()
+        ).toBe(true);
+        const thumbImg = imageLane.find('img');
+        expect(thumbImg.exists()).toBe(true);
+        expect(thumbImg.attributes('width')).toBe('22');
+        expect(thumbImg.attributes('height')).toBe('22');
+        expect(imageLane.text()).toContain('promo.png');
+        expect(imageLane.text()).toContain('5.0s');
+      } finally {
+        mockState.thumbnailEnabled.value = prevThumb;
+        mockState.timelineTracks.value = prevTracks;
+      }
+    });
+
+    it('auto-inserts single image upload with centered placement and clamped duration, keeps multi-upload open, and rejects unsupported files', async () => {
+      const prevDur = mockState.timelineDuration.value;
+      const prevTime = mockCurrentTime.value;
+      mockState.timelineDuration.value = 12;
+      mockCurrentTime.value = 9.5; // remaining = 2.5s < 5.0s
+
+      const wrapper = mount(TimelineEditor, {
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true,
+            Teleport: true,
+            Transition: true,
+            TimelinePropertiesInspector: true
+          }
+        }
+      });
+
+      const fileInputEl = wrapper.find('[data-testid="image-file-input"]')
+        .element as HTMLInputElement;
+
+      // 1. Invalid .gif upload
+      const badFile = new File(['gif'], 'anim.gif', { type: 'image/gif' });
+      Object.defineProperty(fileInputEl, 'files', {
+        value: [badFile],
+        configurable: true
+      });
+      await wrapper.find('[data-testid="image-file-input"]').trigger('change');
+      expect(mockState.uploadImageFile).not.toHaveBeenCalled();
+      expect(mockState.showToast).toHaveBeenCalledWith(
+        expect.stringContaining('PNG, JPG, and static WebP'),
+        'error'
+      );
+
+      // 2. Single valid upload auto-inserts with 2.5s clamped duration & centered 540x270 box
+      const pngFile = new File(['png'], 'hero.png', { type: 'image/png' });
+      mockState.uploadImageFile.mockResolvedValueOnce({
+        status: 'created',
+        item: {
+          id: 'uploaded-1',
+          name: 'hero.png',
+          filename: 'hero.png',
+          url: '/assets/image_library/hero.png',
+          src: 'http://localhost:8000/assets/image_library/hero.png',
+          width: 1080,
+          height: 540,
+          size: 5120
+        }
+      });
+      Object.defineProperty(fileInputEl, 'files', {
+        value: [pngFile],
+        configurable: true
+      });
+      await wrapper.find('[data-testid="image-file-input"]').trigger('change');
+
+      expect(mockState.uploadImageFile).toHaveBeenCalledWith(pngFile, 'prompt');
+      expect(mockState.commitToHistory).toHaveBeenCalledTimes(1);
+      expect(mockState.addTimelineItem).toHaveBeenCalledWith(
+        'image',
+        expect.objectContaining({
+          assetId: 'uploaded-1',
+          name: 'hero.png',
+          width: 540,
+          height: 270,
+          x: 270,
+          y: 825,
+          duration: 2.5
+        })
+      );
+
+      // 3. Multi-file upload saves all & keeps popover open without auto-inserting
+      mockState.addTimelineItem.mockClear();
+      mockState.uploadImageFile.mockClear();
+      const f1 = new File(['a'], 'a.png', { type: 'image/png' });
+      const f2 = new File(['b'], 'b.webp', { type: 'image/webp' });
+      mockState.uploadImageFile
+        .mockResolvedValueOnce({
+          status: 'created',
+          item: {
+            id: 'm1',
+            name: 'a.png',
+            filename: 'a.png',
+            url: '/assets/image_library/a.png',
+            src: '/assets/image_library/a.png',
+            width: 300,
+            height: 300,
+            size: 100
+          }
+        })
+        .mockResolvedValueOnce({
+          status: 'created',
+          item: {
+            id: 'm2',
+            name: 'b.webp',
+            filename: 'b.webp',
+            url: '/assets/image_library/b.webp',
+            src: '/assets/image_library/b.webp',
+            width: 300,
+            height: 300,
+            size: 100
+          }
+        });
+      Object.defineProperty(fileInputEl, 'files', {
+        value: [f1, f2],
+        configurable: true
+      });
+      await wrapper.find('[data-testid="image-file-input"]').trigger('change');
+
+      expect(mockState.uploadImageFile).toHaveBeenCalledTimes(2);
+      expect(mockState.addTimelineItem).not.toHaveBeenCalled();
+      expect(
+        wrapper.find('[data-testid="image-library-popover"]').exists()
+      ).toBe(true);
+
+      mockState.timelineDuration.value = prevDur;
+      mockCurrentTime.value = prevTime;
+    });
+
+    it('wires Crop & Add from popover and open-crop from Inspector through ImageCropModal', async () => {
+      const prevTracks = mockState.timelineTracks.value;
+      const placedItem: TimelineTrackItem = {
+        id: 'edit-crop-1',
+        assetId: 'img-lib-1',
+        type: 'image',
+        name: 'promo.png',
+        src: 'http://localhost:8000/assets/image_library/promo.png',
+        start: 1,
+        duration: 5,
+        x: 270,
+        y: 825,
+        width: 540,
+        height: 270,
+        naturalWidth: 800,
+        naturalHeight: 400
+      };
+      mockState.timelineTracks.value = [
+        { id: 'text', name: 'Text 1', type: 'text', items: [] },
+        { id: 'image', name: 'Image 1', type: 'image', items: [placedItem] },
+        { id: 'video', name: 'Main Video', type: 'video', items: [] },
+        { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+      ];
+
+      const InspectorStub = {
+        name: 'TimelinePropertiesInspector',
+        emits: ['open-crop', 'delete', 'commit-history'],
+        template: '<div data-testid="inspector-stub" />'
+      };
+
+      try {
+        const wrapper = mount(TimelineEditor, {
+          global: {
+            stubs: {
+              Icon: true,
+              NuxtIcon: true,
+              Teleport: true,
+              Transition: true,
+              TimelinePropertiesInspector: InspectorStub
+            }
+          }
+        });
+
+        // 1. Crop & Add from library popover
+        await wrapper
+          .find('[data-testid="toolbar-image-btn"]')
+          .trigger('click');
+        await wrapper
+          .find('[data-testid="image-library-crop-add-btn"]')
+          .trigger('click');
+
+        const cropModal = wrapper.findComponent(ImageCropModal);
+        expect(cropModal.exists()).toBe(true);
+        expect(cropModal.props('open')).toBe(true);
+        expect(cropModal.props('mode')).toBe('add');
+
+        cropModal.vm.$emit('apply', { x: 0.25, y: 0, width: 0.5, height: 1 });
+        await wrapper.vm.$nextTick();
+
+        expect(mockState.commitToHistory).toHaveBeenCalledTimes(1);
+        expect(mockState.addTimelineItem).toHaveBeenCalledWith(
+          'image',
+          expect.objectContaining({
+            assetId: 'img-lib-1',
+            crop: { x: 0.25, y: 0, width: 0.5, height: 1 },
+            width: 400,
+            height: 400
+          })
+        );
+
+        // 2. Edit crop from Inspector
+        mockState.commitToHistory.mockClear();
+        wrapper.findComponent(InspectorStub).vm.$emit('open-crop', placedItem);
+        await wrapper.vm.$nextTick();
+
+        expect(cropModal.props('open')).toBe(true);
+        expect(cropModal.props('mode')).toBe('edit');
+
+        cropModal.vm.$emit('apply', { x: 0.25, y: 0, width: 0.5, height: 1 });
+        await wrapper.vm.$nextTick();
+
+        expect(mockState.commitToHistory).toHaveBeenCalledTimes(1);
+        expect(placedItem.crop).toEqual({
+          x: 0.25,
+          y: 0,
+          width: 0.5,
+          height: 1
+        });
+        expect(placedItem.width).toBe(270);
+        expect(placedItem.height).toBe(270);
+      } finally {
+        mockState.timelineTracks.value = prevTracks;
+      }
     });
   });
 });

@@ -1,4 +1,4 @@
-import type { CropMapEntry, SubtitleWord } from './types';
+import type { CropMapEntry, ImageCropRect, SubtitleWord } from './types';
 
 export type { CropMapEntry };
 
@@ -1295,12 +1295,57 @@ export function createCensoredAudioIndex(
 }
 
 /**
- * Convert timeline text items into MainVideo-relative Sequence frame windows,
- * skipping invalid/zero-frame entries that would throw in Remotion's <Sequence>.
+ * Normalize a rectangular crop region to safe fractional image coordinates in [0, 1].
  */
-export function indexTimelineTextLayers<T extends TimelineTextLayerBounds>(
+export function normalizeImageCropRect(
+  crop?: Partial<ImageCropRect> | null
+): ImageCropRect {
+  if (!crop) {
+    return { x: 0, y: 0, width: 1, height: 1 };
+  }
+  const rawX = Number(crop.x);
+  const rawY = Number(crop.y);
+  const rawW = Number(crop.width);
+  const rawH = Number(crop.height);
+  if (
+    !Number.isFinite(rawX) ||
+    !Number.isFinite(rawY) ||
+    !Number.isFinite(rawW) ||
+    !Number.isFinite(rawH) ||
+    rawW <= 0 ||
+    rawH <= 0
+  ) {
+    return { x: 0, y: 0, width: 1, height: 1 };
+  }
+  const x = Math.round(Math.max(0, Math.min(0.99, rawX)) * 10000) / 10000;
+  const y = Math.round(Math.max(0, Math.min(0.99, rawY)) * 10000) / 10000;
+  const width =
+    Math.round(Math.max(0.01, Math.min(1 - x, rawW)) * 10000) / 10000;
+  const height =
+    Math.round(Math.max(0.01, Math.min(1 - y, rawH)) * 10000) / 10000;
+  return { x, y, width, height };
+}
+
+/**
+ * Convert a normalized crop rect into percentage offset/size styles for an <img> inside overflow:hidden.
+ */
+export function computeCroppedImageStyles(
+  crop?: Partial<ImageCropRect> | null
+): { left: string; top: string; width: string; height: string } {
+  const c = normalizeImageCropRect(crop);
+  return {
+    left: `${(-c.x / c.width) * 100}%`,
+    top: `${(-c.y / c.height) * 100}%`,
+    width: `${(1 / c.width) * 100}%`,
+    height: `${(1 / c.height) * 100}%`
+  };
+}
+
+function indexTimelineOverlayLayers<T extends TimelineTextLayerBounds>(
   items: readonly T[] | undefined,
-  fps: number
+  fps: number,
+  fallbackPrefix: string,
+  baseZIndex: number
 ): IndexedTimelineTextLayer<T>[] {
   if (!items || items.length === 0) {
     return [];
@@ -1320,14 +1365,36 @@ export function indexTimelineTextLayers<T extends TimelineTextLayerBounds>(
     }
     const rawId =
       item.id !== undefined && item.id !== null ? String(item.id) : '';
-    const key = rawId.length > 0 ? rawId : `text-${i}`;
+    const key = rawId.length > 0 ? rawId : `${fallbackPrefix}-${i}`;
     layers.push({
       key,
       item,
       startFrame,
       durationFrames,
-      zIndex: 21 + i
+      zIndex: baseZIndex + i
     });
   }
   return layers;
+}
+
+/**
+ * Convert timeline text items into MainVideo-relative Sequence frame windows,
+ * skipping invalid/zero-frame entries that would throw in Remotion's <Sequence>.
+ */
+export function indexTimelineTextLayers<T extends TimelineTextLayerBounds>(
+  items: readonly T[] | undefined,
+  fps: number
+): IndexedTimelineTextLayer<T>[] {
+  return indexTimelineOverlayLayers(items, fps, 'text', 21);
+}
+
+/**
+ * Convert timeline image items into MainVideo-relative Sequence frame windows
+ * with stacking order starting at 1 inside the dedicated image overlay band.
+ */
+export function indexTimelineImageLayers<T extends TimelineTextLayerBounds>(
+  items: readonly T[] | undefined,
+  fps: number
+): IndexedTimelineTextLayer<T>[] {
+  return indexTimelineOverlayLayers(items, fps, 'image', 1);
 }

@@ -5,6 +5,7 @@ import {
   findVideoTrack,
   normalizeTimelineTracks
 } from '../utils/timelineHelpers';
+import { reconcileTracksWithImageLibrary } from '../utils/imageLayerHelpers';
 import {
   IngestionJobCoordinator,
   type HydratedClipBundle,
@@ -13,6 +14,7 @@ import {
 } from '../utils/jobCoordinator';
 import type {
   Hook,
+  ImageLibraryItem,
   TranscriptSegment,
   ThumbnailTextOverlay,
   SubtitleStyleSettings,
@@ -304,8 +306,13 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     }
 
     if (Array.isArray(bundle.timelineTracks)) {
-      timeline.timelineTracks.value = normalizeTimelineTracks(
-        bundle.timelineTracks
+      const cachedLibrary = useState<ImageLibraryItem[]>(
+        'imageLibrary',
+        () => []
+      );
+      timeline.timelineTracks.value = reconcileTracksWithImageLibrary(
+        normalizeTimelineTracks(bundle.timelineTracks),
+        cachedLibrary.value
       );
     }
 

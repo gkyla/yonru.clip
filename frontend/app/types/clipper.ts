@@ -1,3 +1,6 @@
+import type { ImageCropRect } from '@yonru/remotion';
+export type { ImageCropRect };
+
 export type HookIntentPreset =
   'auto' | 'humor' | 'educational' | 'storytelling' | 'debate';
 export type HookExtractionMode = 'preset' | 'custom';
@@ -96,10 +99,11 @@ export interface ThumbnailTextOverlay {
   backgroundPadding?: number;
 }
 
-export type TimelineTrackType = 'video' | 'audio' | 'text';
+export type TimelineTrackType = 'video' | 'audio' | 'text' | 'image';
 
 export interface TimelineTrackItem {
   id: string;
+  assetId?: string;
   name?: string;
   start: number;
   mediaStart?: number;
@@ -129,6 +133,11 @@ export interface TimelineTrackItem {
   linkToGlobal?: boolean;
   x?: number;
   y?: number;
+  width?: number;
+  height?: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  crop?: ImageCropRect;
   src?: string | ArrayBuffer | null;
   type?: TimelineTrackType;
 }
@@ -463,6 +472,31 @@ export interface DuplicateAudioPrompt {
   file: File;
   duration: number;
   existingItem: AudioLibraryItem;
+}
+
+export interface ImageLibraryItem {
+  id: string;
+  name: string;
+  filename: string;
+  url: string;
+  src: string;
+  width: number;
+  height: number;
+  mime_type?: string;
+  size: number;
+  sha256?: string;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface ImageLibraryUploadResult {
+  status: 'created' | 'duplicate' | 'existing' | 'replaced';
+  item: ImageLibraryItem;
+}
+
+export interface DuplicateImagePrompt {
+  file: File;
+  existingItem: ImageLibraryItem;
 }
 
 export interface AnchorRect {

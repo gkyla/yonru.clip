@@ -1230,10 +1230,11 @@ class ClipSessionStore:
         except Exception:
             return False
 
-    def is_audio_asset_referenced(self, filename: str, url: str) -> bool:
-        """Checks whether any saved clip session manifest references the given audio asset."""
+    def _is_library_asset_referenced(self, folder_segment: str, filename: str, url: str) -> bool:
+        """Checks whether any saved clip session manifest references a workspace library asset."""
         if not self.clips_dir or not os.path.isdir(self.clips_dir):
             return False
+        marker = f"/{folder_segment}/{filename}"
         for root, _, files in os.walk(self.clips_dir):
             for manifest_name in ("timeline.json", "history.json"):
                 if manifest_name in files:
@@ -1241,11 +1242,19 @@ class ClipSessionStore:
                     try:
                         with open(manifest_path, "r", encoding="utf-8") as f:
                             raw = f.read()
-                        if url in raw or f"/audio_library/{filename}" in raw:
+                        if url in raw or marker in raw:
                             return True
                     except Exception:
                         continue
         return False
+
+    def is_audio_asset_referenced(self, filename: str, url: str) -> bool:
+        """Checks whether any saved clip session manifest references the given audio asset."""
+        return self._is_library_asset_referenced("audio_library", filename, url)
+
+    def is_image_asset_referenced(self, filename: str, url: str) -> bool:
+        """Checks whether any saved clip session manifest references the given image asset."""
+        return self._is_library_asset_referenced("image_library", filename, url)
 
 
 

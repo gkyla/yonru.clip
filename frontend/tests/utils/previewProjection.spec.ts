@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { nextTick, ref, type Ref } from 'vue';
+import type { TimelineImageOverlayItem } from '@yonru/remotion';
 import {
   createPreviewProjection,
   type PreviewProjection,
@@ -723,6 +724,114 @@ describe('Preview Projection', () => {
       bridge.emitMessage({ type: 'REMOTION_MEDIA_READY' });
 
       expect(bridge.calls).toEqual([]);
+    });
+
+    it('projects visible non-hidden Image Tracks bottom-to-top with crop without seeking or projecting Text Tracks', async () => {
+      session.timelineTracks.value = [
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: [{ id: 't1', start: 0, duration: 5, content: 'Top Text' }]
+        },
+        {
+          id: 'image-2',
+          name: 'Image 2',
+          type: 'image',
+          hidden: false,
+          items: [
+            {
+              id: 'img-top',
+              type: 'image',
+              name: 'top.png',
+              src: '/assets/image_library/top.png',
+              start: 1,
+              duration: 4,
+              x: 200,
+              y: 300,
+              width: 300,
+              height: 150,
+              opacity: 0.9,
+              crop: { x: 0.1, y: 0.2, width: 0.8, height: 0.6 }
+            }
+          ]
+        },
+        {
+          id: 'image',
+          name: 'Image 1',
+          type: 'image',
+          hidden: false,
+          items: [
+            {
+              id: 'img-bottom',
+              type: 'image',
+              name: 'bottom.png',
+              src: '/assets/image_library/bottom.png',
+              start: 0,
+              duration: 5,
+              x: 100,
+              y: 100,
+              width: 400,
+              height: 400,
+              opacity: 1
+            }
+          ]
+        },
+        {
+          id: 'image-hidden',
+          name: 'Image Hidden',
+          type: 'image',
+          hidden: true,
+          items: [
+            {
+              id: 'img-secret',
+              type: 'image',
+              name: 'hidden.png',
+              src: '/assets/image_library/hidden.png',
+              start: 0,
+              duration: 5
+            }
+          ]
+        },
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          items: [{ id: 'v1', start: 0, duration: 20, mediaStart: 5 }]
+        },
+        { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+      ];
+
+      create();
+      const initial = lastPayload();
+      expect(initial).not.toHaveProperty('timelineTextItems');
+      expect(
+        initial.timelineImageItems?.map((i: TimelineImageOverlayItem) => i.id)
+      ).toEqual(['img-bottom', 'img-top']);
+
+      bridge.calls = [];
+
+      // Unrelated edit (volume) must NOT re-emit unchanged timelineImageItems (even with nested crop objects)
+      session.volume.value = 0.5;
+      await settle();
+      expect(updates()).toHaveLength(1);
+      expect(lastPayload()).toEqual({ volume: 0.5 });
+
+      bridge.calls = [];
+
+      // In-place canvas drag & crop mutation pushes updated timelineImageItems on rAF without seeking
+      const topItem = session.timelineTracks.value[1]!.items[0]!;
+      topItem.x = 240;
+      topItem.crop!.x = 0.25;
+      await settle();
+
+      expect(updates()).toHaveLength(1);
+      expect(lastPayload().timelineImageItems?.[1]).toMatchObject({
+        id: 'img-top',
+        x: 240,
+        crop: { x: 0.25, y: 0.2, width: 0.8, height: 0.6 }
+      });
+      expect(seeks()).toHaveLength(0);
     });
   });
 });

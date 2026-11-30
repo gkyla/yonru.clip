@@ -56,6 +56,23 @@
             </span>
           </div>
 
+          <!-- Modern Header for Image Track Item -->
+          <div
+            v-else-if="isImageItem"
+            class="flex items-center gap-2 min-w-0 pr-2"
+          >
+            <div class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></div>
+            <span class="text-xs font-extrabold text-white tracking-wide"
+              >Image</span
+            >
+            <span
+              v-if="activeItem.name"
+              class="text-[10px] text-slate-300 truncate max-w-[160px]"
+            >
+              {{ activeItem.name }}
+            </span>
+          </div>
+
           <!-- Default Header for Subtitles and Media Items -->
           <div v-else class="flex items-center gap-2">
             <div class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
@@ -67,7 +84,11 @@
           <div class="flex items-center gap-2">
             <!-- Link with Global Style toggle (inline in header) -->
             <div
-              v-if="!isAudioItem && activeItem?.content !== undefined"
+              v-if="
+                !isAudioItem &&
+                !isImageItem &&
+                activeItem?.content !== undefined
+              "
               class="relative group"
             >
               <button
@@ -882,6 +903,294 @@
           </template>
 
           <!-- ========================================================= -->
+          <!-- MODE B-IMG: TIMELINE IMAGE LAYER INSPECTOR               -->
+          <!-- ========================================================= -->
+          <template v-else-if="isImageItem">
+            <!-- Asset Preview & Metadata -->
+            <div
+              class="border border-white/10 bg-black/30 p-3 flex items-center gap-3"
+            >
+              <div
+                class="w-16 h-16 shrink-0 image-checkerboard border border-white/15 flex items-center justify-center overflow-hidden p-1"
+              >
+                <div
+                  class="relative overflow-hidden max-w-full max-h-full"
+                  :style="imagePreviewContainerStyle"
+                >
+                  <img
+                    v-if="activeItem.src"
+                    :src="activeItem.src"
+                    :alt="activeItem.name || 'Image layer preview'"
+                    :width="imageNaturalWidth"
+                    :height="imageNaturalHeight"
+                    class="absolute max-w-none block"
+                    :style="croppedPreviewStyles"
+                  />
+                </div>
+              </div>
+              <div class="min-w-0 flex-1 space-y-1">
+                <p class="text-xs font-bold text-white truncate">
+                  {{ activeItem.name || 'Image Layer' }}
+                </p>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span
+                    class="text-[10px] font-mono tabular-nums text-cyan-300"
+                  >
+                    {{ imageNaturalWidth }} x {{ imageNaturalHeight }} px
+                  </span>
+                  <span
+                    v-if="hasCustomCrop"
+                    class="text-[9px] font-bold uppercase tracking-wider bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 px-1.5 py-0.5"
+                  >
+                    Cropped
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Timing Section -->
+            <div
+              class="border border-white/10 bg-black/25 p-3 space-y-2"
+              @mousedown="commitHistory"
+              @focusin="commitHistory"
+            >
+              <div class="flex items-center justify-between">
+                <span
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+                >
+                  <Icon
+                    name="ri:time-line"
+                    class="text-cyan-400 text-xs"
+                    aria-hidden="true"
+                  />
+                  Timing
+                </span>
+                <span class="text-[10px] font-mono tabular-nums text-slate-300">
+                  {{ displayStart.toFixed(1) }}s to {{ displayEnd.toFixed(1) }}s
+                </span>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    for="image-prop-start"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Start (s)
+                  </label>
+                  <input
+                    id="image-prop-start"
+                    v-model.number="displayStart"
+                    type="number"
+                    :min="coverOffsetSec"
+                    step="0.1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label
+                    for="image-prop-duration"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Duration (s)
+                  </label>
+                  <input
+                    id="image-prop-duration"
+                    v-model.number="displayDuration"
+                    type="number"
+                    min="0.1"
+                    step="0.1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-cyan-400"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <!-- Position & Size Section -->
+            <div
+              class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+              @mousedown="commitHistory"
+              @focusin="commitHistory"
+            >
+              <span
+                class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+              >
+                <Icon
+                  name="ri:aspect-ratio-line"
+                  class="text-cyan-400 text-xs"
+                  aria-hidden="true"
+                />
+                Position &amp; Size
+              </span>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    for="image-prop-x"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    X (px)
+                  </label>
+                  <input
+                    id="image-prop-x"
+                    v-model.number="imagePosX"
+                    data-testid="image-prop-x"
+                    type="number"
+                    step="1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label
+                    for="image-prop-y"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Y (px)
+                  </label>
+                  <input
+                    id="image-prop-y"
+                    v-model.number="imagePosY"
+                    data-testid="image-prop-y"
+                    type="number"
+                    step="1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label
+                    for="image-prop-width"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Width (px)
+                  </label>
+                  <input
+                    id="image-prop-width"
+                    v-model.number="imageWidth"
+                    data-testid="image-prop-width"
+                    type="number"
+                    min="48"
+                    max="2160"
+                    step="1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label
+                    for="image-prop-height"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Height (px)
+                  </label>
+                  <input
+                    id="image-prop-height"
+                    v-model.number="imageHeight"
+                    data-testid="image-prop-height"
+                    type="number"
+                    min="48"
+                    step="1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-cyan-400"
+                  />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-3 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="image-center-btn"
+                  class="py-1.5 px-2 bg-white/5 hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/50 text-slate-200 hover:text-cyan-300 text-[9px] font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  @click.stop="centerImageLayer"
+                >
+                  Center
+                </button>
+                <button
+                  type="button"
+                  data-testid="image-fit-width-btn"
+                  class="py-1.5 px-2 bg-white/5 hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/50 text-slate-200 hover:text-cyan-300 text-[9px] font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  @click.stop="fitWidthImageLayer"
+                >
+                  Fit Width
+                </button>
+                <button
+                  type="button"
+                  data-testid="image-fill-canvas-btn"
+                  class="py-1.5 px-2 bg-white/5 hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/50 text-slate-200 hover:text-cyan-300 text-[9px] font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  @click.stop="fillCanvasImageLayer"
+                >
+                  Fill Canvas
+                </button>
+              </div>
+            </div>
+
+            <!-- Crop Controls -->
+            <div class="border border-white/10 bg-black/25 p-3 space-y-2">
+              <span
+                class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+              >
+                <Icon
+                  name="ri:crop-line"
+                  class="text-cyan-400 text-xs"
+                  aria-hidden="true"
+                />
+                Crop
+              </span>
+              <div class="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="image-crop-btn"
+                  class="py-1.5 px-3 bg-cyan-500/15 hover:bg-cyan-400 hover:text-black border border-cyan-400/40 text-cyan-300 text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  @click="emit('open-crop', activeItem)"
+                >
+                  <Icon
+                    name="ri:crop-line"
+                    class="text-xs"
+                    aria-hidden="true"
+                  />
+                  <span>Crop Image</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="image-reset-crop-btn"
+                  :disabled="!hasCustomCrop"
+                  class="py-1.5 px-3 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white disabled:opacity-40 disabled:pointer-events-none text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  @click="resetImageLayerCrop"
+                >
+                  Reset Crop
+                </button>
+              </div>
+            </div>
+
+            <!-- Opacity Control -->
+            <div
+              class="border border-white/10 bg-black/25 p-3 space-y-2"
+              @mousedown="commitHistory"
+              @focusin="commitHistory"
+            >
+              <div class="flex items-center justify-between">
+                <label
+                  for="image-prop-opacity"
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300"
+                >
+                  Opacity
+                </label>
+                <span
+                  class="text-[10px] font-mono font-bold tabular-nums text-cyan-300 bg-cyan-500/10 border border-cyan-400/25 px-1.5 py-0.5"
+                >
+                  {{ Math.round((activeItem.opacity ?? 1) * 100) }}%
+                </span>
+              </div>
+              <input
+                id="image-prop-opacity"
+                v-model.number="imageOpacity"
+                data-testid="image-prop-opacity"
+                type="range"
+                aria-label="Image opacity"
+                min="0"
+                max="1"
+                step="0.01"
+                class="w-full accent-cyan-400 h-1.5 bg-white/15 cursor-pointer"
+              />
+            </div>
+          </template>
+
+          <!-- ========================================================= -->
           <!-- MODE B: DEFAULT INSPECTOR (Subtitles, Audio, Video)       -->
           <!-- ========================================================= -->
           <template v-else>
@@ -1575,7 +1884,9 @@
         <!-- Panel Footer -->
         <div class="p-4 border-t border-white/5 space-y-2 bg-white/[0.01]">
           <div
-            v-if="!isAudioItem && activeItem?.content !== undefined"
+            v-if="
+              !isAudioItem && !isImageItem && activeItem?.content !== undefined
+            "
             class="flex gap-2"
           >
             <button
@@ -1599,9 +1910,11 @@
             {{
               isAudioItem
                 ? 'Delete Audio'
-                : activeItem?.content !== undefined
-                  ? 'Delete Text'
-                  : 'Delete Item'
+                : isImageItem
+                  ? 'Delete Image'
+                  : activeItem?.content !== undefined
+                    ? 'Delete Text'
+                    : 'Delete Item'
             }}
           </button>
         </div>
@@ -1612,18 +1925,31 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { computeCroppedImageStyles } from '@yonru/remotion/TimelineFramingIndex';
 import * as clipperStateModule from '../../composables/useClipperState';
 import {
   findTrackByItemId,
   fromGlobalTimelineStart,
   hasTrackIntervalOverlap,
   isAudioTrack,
+  isImageTrack,
   isTextTrack,
   isVideoTrack,
   resolveCoverOffsetSec,
   toGlobalTimelineStart
 } from '../../utils/timelineHelpers';
-import type { TimelineTrack } from '../../types/clipper';
+import {
+  applyCropInPlace,
+  clampImagePosition,
+  clampImageWidth,
+  computeCenterImageBox,
+  computeEffectiveAspectRatio,
+  computeFillCanvasImageBox,
+  computeFitWidthImageBox,
+  computeProportionalImageHeight,
+  isCropModified
+} from '../../utils/imageLayerHelpers';
+import type { TimelineTrack, TimelineTrackItem } from '../../types/clipper';
 
 interface Props {
   modelValue?: any | null;
@@ -1647,6 +1973,7 @@ const emit = defineEmits<{
   delete: [item: any];
   'commit-history': [];
   'sync-global': [item: any];
+  'open-crop': [item: TimelineTrackItem];
 }>();
 
 // Opportunistically obtain state if available in context
@@ -1714,6 +2041,188 @@ const isAudioItem = computed(() => {
     return true;
   return isAudioTrack(activeTrack.value);
 });
+
+const isImageItem = computed(() => {
+  if (isImageTrack(props.trackId)) return true;
+  if (props.trackId && !isImageTrack(props.trackId)) return false;
+  if (
+    isImageTrack(activeItem.value?.type) ||
+    isImageTrack(activeItem.value?.trackId)
+  )
+    return true;
+  return isImageTrack(activeTrack.value);
+});
+
+const imageNaturalWidth = computed(
+  () =>
+    Number(activeItem.value?.naturalWidth) ||
+    Number(activeItem.value?.width) ||
+    540
+);
+const imageNaturalHeight = computed(
+  () =>
+    Number(activeItem.value?.naturalHeight) ||
+    Number(activeItem.value?.height) ||
+    540
+);
+const hasCustomCrop = computed(() =>
+  isCropModified(activeItem.value?.crop ?? null)
+);
+const imageEffectiveAspect = computed(() =>
+  computeEffectiveAspectRatio(
+    imageNaturalWidth.value,
+    imageNaturalHeight.value,
+    activeItem.value?.crop
+  )
+);
+const croppedPreviewStyles = computed(() =>
+  computeCroppedImageStyles(activeItem.value?.crop)
+);
+const imagePreviewContainerStyle = computed(() => {
+  const aspect = imageEffectiveAspect.value;
+  if (aspect >= 1) {
+    return { width: '100%', aspectRatio: String(aspect) };
+  }
+  return { height: '100%', aspectRatio: String(aspect) };
+});
+
+function updateImageBoxGeometry(next: {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}) {
+  const item = activeItem.value;
+  if (!item) return;
+  const width = next.width ?? (Number(item.width) || 540);
+  const height = next.height ?? (Number(item.height) || 540);
+  const clamped = clampImagePosition(
+    next.x ?? Number(item.x ?? 0),
+    next.y ?? Number(item.y ?? 0),
+    width,
+    height
+  );
+  item.width = width;
+  item.height = height;
+  item.x = clamped.x;
+  item.y = clamped.y;
+}
+
+const imagePosX = computed({
+  get: () => Math.round(Number(activeItem.value?.x ?? 0)),
+  set: (val: number) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return;
+    updateImageBoxGeometry({ x: Math.round(num) });
+  }
+});
+
+const imagePosY = computed({
+  get: () => Math.round(Number(activeItem.value?.y ?? 0)),
+  set: (val: number) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return;
+    updateImageBoxGeometry({ y: Math.round(num) });
+  }
+});
+
+const imageWidth = computed({
+  get: () => Math.round(Number(activeItem.value?.width ?? 540)),
+  set: (val: number) => {
+    const item = activeItem.value;
+    const num = Number(val);
+    if (!item || !Number.isFinite(num)) return;
+    const nextW = clampImageWidth(num);
+    const nextH = computeProportionalImageHeight(
+      nextW,
+      imageNaturalWidth.value,
+      imageNaturalHeight.value,
+      item.crop
+    );
+    updateImageBoxGeometry({ width: nextW, height: nextH });
+  }
+});
+
+const imageHeight = computed({
+  get: () => Math.round(Number(activeItem.value?.height ?? 540)),
+  set: (val: number) => {
+    const item = activeItem.value;
+    const num = Number(val);
+    if (!item || !Number.isFinite(num)) return;
+    const aspect = imageEffectiveAspect.value;
+    const nextW = clampImageWidth(Math.round(num * aspect));
+    const nextH = computeProportionalImageHeight(
+      nextW,
+      imageNaturalWidth.value,
+      imageNaturalHeight.value,
+      item.crop
+    );
+    updateImageBoxGeometry({ width: nextW, height: nextH });
+  }
+});
+
+const imageOpacity = computed({
+  get: () => Number(activeItem.value?.opacity ?? 1),
+  set: (val: number) => {
+    const item = activeItem.value;
+    const num = Number(val);
+    if (!item || !Number.isFinite(num)) return;
+    item.opacity = Math.max(0, Math.min(1, Math.round(num * 100) / 100));
+  }
+});
+
+function centerImageLayer() {
+  const item = activeItem.value;
+  if (!item) return;
+  commitHistory();
+  const w = Number(item.width) || 540;
+  const h = Number(item.height) || 540;
+  const pos = computeCenterImageBox(w, h);
+  item.x = pos.x;
+  item.y = pos.y;
+}
+
+function fitWidthImageLayer() {
+  const item = activeItem.value;
+  if (!item) return;
+  commitHistory();
+  const box = computeFitWidthImageBox(
+    imageNaturalWidth.value,
+    imageNaturalHeight.value,
+    item.crop
+  );
+  item.x = box.x;
+  item.y = box.y;
+  item.width = box.width;
+  item.height = box.height;
+}
+
+function fillCanvasImageLayer() {
+  const item = activeItem.value;
+  if (!item) return;
+  commitHistory();
+  const box = computeFillCanvasImageBox(
+    imageNaturalWidth.value,
+    imageNaturalHeight.value,
+    item.crop
+  );
+  item.x = box.x;
+  item.y = box.y;
+  item.width = box.width;
+  item.height = box.height;
+}
+
+function resetImageLayerCrop() {
+  const item = activeItem.value;
+  if (!item) return;
+  commitHistory();
+  const next = applyCropInPlace(item, null);
+  item.x = next.x;
+  item.y = next.y;
+  item.width = next.width;
+  item.height = next.height;
+  item.crop = next.crop;
+}
 
 const isVideoItem = computed(() => {
   if (isVideoTrack(props.trackId)) return true;

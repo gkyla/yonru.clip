@@ -20,6 +20,7 @@ import {
   normalizeTimelineTracks,
   findVideoTrack,
   isTextTrack,
+  isImageTrack,
   isVideoTrack,
   createDefaultTimelineTracks,
   addTimelineTrack,
@@ -565,9 +566,15 @@ describe('Timeline Helpers TDD', () => {
 
       const normalized = normalizeTimelineTracks(legacyTracks as any);
 
-      expect(normalized.map(t => t.id)).toEqual(['text', 'video', 'audio']);
+      expect(normalized.map(t => t.id)).toEqual([
+        'text',
+        'image',
+        'video',
+        'audio'
+      ]);
       expect(normalized.map(t => t.name)).toEqual([
         'Text 1',
+        'Image 1',
         'Main Video',
         'Audio 1'
       ]);
@@ -576,18 +583,26 @@ describe('Timeline Helpers TDD', () => {
       expect(isAudioTrack('audio-2')).toBe(true);
       expect(isAudioTrack({ id: 'audio-2', type: 'audio' })).toBe(true);
       expect(isTextTrack({ id: 'text-2', type: 'text' })).toBe(true);
+      expect(isImageTrack('image-2')).toBe(true);
+      expect(isImageTrack({ id: 'image-2', type: 'image' })).toBe(true);
       expect(isVideoTrack({ id: 'video', type: 'video' })).toBe(true);
 
-      // Partial track array fills missing track types
+      // Partial track array fills missing track types including Image 1
       const videoOnly = normalizeTimelineTracks([
         { id: 'video', name: 'Main Video', type: 'video', items: [] }
       ]);
-      expect(videoOnly.map(t => t.id)).toEqual(['text', 'video', 'audio']);
+      expect(videoOnly.map(t => t.id)).toEqual([
+        'text',
+        'image',
+        'video',
+        'audio'
+      ]);
     });
 
-    it('prepends new Text Tracks above, appends Audio Tracks below, and enforces minimum 1 track per type on delete', () => {
+    it('prepends new Text and Image Tracks above their stack, appends Audio Tracks below, and enforces minimum 1 track per type on delete', () => {
       let tracks = createDefaultTimelineTracks();
       expect(canDeleteTimelineTrack(tracks, 'text')).toBe(false);
+      expect(canDeleteTimelineTrack(tracks, 'image')).toBe(false);
       expect(canDeleteTimelineTrack(tracks, 'video')).toBe(false);
       expect(canDeleteTimelineTrack(tracks, 'audio')).toBe(false);
 
@@ -595,6 +610,8 @@ describe('Timeline Helpers TDD', () => {
       tracks = addedT2.tracks;
       const addedT3 = addTimelineTrack(tracks, 'text');
       tracks = addedT3.tracks;
+      const addedI2 = addTimelineTrack(tracks, 'image');
+      tracks = addedI2.tracks;
       const addedA2 = addTimelineTrack(tracks, 'audio');
       tracks = addedA2.tracks;
 
@@ -602,12 +619,15 @@ describe('Timeline Helpers TDD', () => {
         'Text 3',
         'Text 2',
         'Text 1',
+        'Image 2',
+        'Image 1',
         'Main Video',
         'Audio 1',
         'Audio 2'
       ]);
       expect(addedT2.newTrack.id).toBe('text-2');
       expect(addedT3.newTrack.id).toBe('text-3');
+      expect(addedI2.newTrack.id).toBe('image-2');
       expect(addedA2.newTrack.id).toBe('audio-2');
 
       // Delete middle text track (Text 2) -> succeeds
@@ -618,6 +638,8 @@ describe('Timeline Helpers TDD', () => {
       expect(tracks.map(t => t.name)).toEqual([
         'Text 3',
         'Text 1',
+        'Image 2',
+        'Image 1',
         'Main Video',
         'Audio 1',
         'Audio 2'
@@ -629,8 +651,14 @@ describe('Timeline Helpers TDD', () => {
       expect(addedT4.newTrack.name).toBe('Text 4');
       expect(addedT4.newTrack.id).toBe('text-4');
 
-      // Cannot delete last remaining audio track
-      const afterDelA2 = deleteTimelineTrack(tracks, 'audio-2');
+      // Cannot delete last remaining image track or last remaining audio track
+      const afterDelI2 = deleteTimelineTrack(tracks, 'image-2');
+      expect(afterDelI2.deleted).toBe(true);
+      expect(deleteTimelineTrack(afterDelI2.tracks, 'image').deleted).toBe(
+        false
+      );
+
+      const afterDelA2 = deleteTimelineTrack(afterDelI2.tracks, 'audio-2');
       expect(afterDelA2.deleted).toBe(true);
       const blockedDelA1 = deleteTimelineTrack(afterDelA2.tracks, 'audio');
       expect(blockedDelA1.deleted).toBe(false);
@@ -782,6 +810,76 @@ describe('Timeline Helpers TDD', () => {
           .find(t => t.id === 'text')
           ?.items.some(i => i.id === 't2' && i.start === 10)
       ).toBe(true);
+    });
+
+    it('supports Image Track auto-routing bottom-up, hidden duration exclusion, crop-preserving split, and ripple edit on Main Video delete', () => {
+      let tracks = createDefaultTimelineTracks();
+      const first = insertItemWithAutoRoute(tracks, 'image', {
+        id: 'img-1',
+        start: 1,
+        duration: 5,
+        name: 'logo.png',
+        x: 100,
+        y: 200,
+        width: 300,
+        height: 150,
+        opacity: 0.85,
+        crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }
+      });
+      tracks = first.tracks;
+      expect(first.targetTrackId).toBe('image');
+
+      // Overlapping image auto-creates Image 2 directly above Image 1
+      const overlap = insertItemWithAutoRoute(tracks, 'image', {
+        id: 'img-2',
+        start: 3,
+        duration: 4,
+        name: 'banner.png'
+      });
+      tracks = overlap.tracks;
+      expect(overlap.targetTrackId).toBe('image-2');
+      expect(tracks.map(t => t.id)).toEqual([
+        'text',
+        'image-2',
+        'image',
+        'video',
+        'audio'
+      ]);
+
+      // Hidden image track excluded from duration
+      tracks[1]!.hidden = true;
+      tracks[1]!.items[0]!.duration = 40;
+      expect(calculateTimelineDuration(tracks, false, 0, 10)).toBe(6);
+
+      // Split preserves crop and geometry
+      const splitRes = splitTimelineItem(tracks[2]!.items[0]!, 3);
+      expect(splitRes?.firstItem.duration).toBe(2);
+      expect(splitRes?.secondItem.start).toBe(3);
+      expect(splitRes?.secondItem.duration).toBe(3);
+      expect(splitRes?.secondItem.crop).toEqual({
+        x: 0.1,
+        y: 0.1,
+        width: 0.8,
+        height: 0.8
+      });
+
+      // Ripple delete of earlier video segment [0..1] shifts Image Layer left
+      const videoTrack = findVideoTrack(tracks)!;
+      const vidSeg1 = { id: 'v1', start: 0, duration: 1, mediaStart: 0 };
+      const vidSeg2 = { id: 'v2', start: 1, duration: 9, mediaStart: 1 };
+      videoTrack.items = [vidSeg1, vidSeg2];
+      const ripple = deleteTimelineItemWithRipple(
+        tracks,
+        [],
+        vidSeg1,
+        'video',
+        2,
+        false,
+        0
+      );
+      expect(
+        ripple.updatedTracks.find(t => t.id === 'image')?.items[0]?.start
+      ).toBe(0);
     });
   });
 });

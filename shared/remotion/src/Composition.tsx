@@ -19,17 +19,28 @@ import {
 } from './CanvasVideoCompositor';
 import { TimelineFrameRetention } from './TimelineFrameRetention';
 import {
+  computeCroppedImageStyles,
   createCensoredAudioIndex,
   createTimelineFramingIndex,
   createTimelineSegmentIndex,
+  indexTimelineImageLayers,
   indexTimelineTextLayers,
   type TimelineFramingIndex,
   type TimelineSegmentIndex
 } from './TimelineFramingIndex';
-import type { YonruClipProps, ThumbnailTextOverlay } from './types';
+import type {
+  YonruClipProps,
+  ThumbnailTextOverlay,
+  TimelineImageOverlayItem
+} from './types';
 import { getFont } from './fonts';
 
 const OVERFLOW_HIDDEN_STYLE: React.CSSProperties = { overflow: 'hidden' };
+const IMAGE_BAND_STYLE: React.CSSProperties = {
+  zIndex: 18,
+  pointerEvents: 'none',
+  overflow: 'hidden'
+};
 const Z_INDEX_1_STYLE: React.CSSProperties = { zIndex: 1 };
 const Z_INDEX_1_OVERFLOW_HIDDEN_STYLE: React.CSSProperties = {
   zIndex: 1,
@@ -578,6 +589,105 @@ const TimelineTextLayers: React.FC<TimelineTextLayersProps> = React.memo(
 );
 TimelineTextLayers.displayName = 'TimelineTextLayers';
 
+interface TimelineImageLayerCardProps {
+  item: TimelineImageOverlayItem;
+  zIndex: number;
+}
+
+const TimelineImageLayerCard: React.FC<TimelineImageLayerCardProps> =
+  React.memo(({ item, zIndex }) => {
+    const resolvedSrc = resolveMediaSrc(item.src);
+    if (!resolvedSrc) {
+      return null;
+    }
+    const boxW = Math.max(1, Number(item.width) || 540);
+    const boxH = Math.max(1, Number(item.height) || boxW);
+    const leftX = Number.isFinite(item.x)
+      ? Number(item.x)
+      : Math.round((1080 - boxW) / 2);
+    const topY = Number.isFinite(item.y)
+      ? Number(item.y)
+      : Math.round((1920 - boxH) / 2);
+    const rawOpacity =
+      item.opacity !== undefined && Number.isFinite(Number(item.opacity))
+        ? Number(item.opacity)
+        : 1;
+    const opacity = Math.max(0, Math.min(1, rawOpacity));
+    const cropStyles = computeCroppedImageStyles(item.crop);
+
+    return (
+      <AbsoluteFill
+        style={{
+          zIndex,
+          pointerEvents: 'none'
+        }}
+      >
+        <div
+          style={{
+            position: 'absolute',
+            left: `${leftX}px`,
+            top: `${topY}px`,
+            width: `${boxW}px`,
+            height: `${boxH}px`,
+            overflow: 'hidden',
+            opacity,
+            pointerEvents: 'none'
+          }}
+        >
+          <Img
+            src={resolvedSrc}
+            style={{
+              position: 'absolute',
+              left: cropStyles.left,
+              top: cropStyles.top,
+              width: cropStyles.width,
+              height: cropStyles.height,
+              maxWidth: 'none',
+              display: 'block',
+              pointerEvents: 'none'
+            }}
+          />
+        </div>
+      </AbsoluteFill>
+    );
+  });
+TimelineImageLayerCard.displayName = 'TimelineImageLayerCard';
+
+interface TimelineImageLayersProps {
+  timelineImageItems: readonly TimelineImageOverlayItem[];
+  fps: number;
+}
+
+const TimelineImageLayers: React.FC<TimelineImageLayersProps> = React.memo(
+  ({ timelineImageItems, fps }) => {
+    const layers = useMemo(
+      () => indexTimelineImageLayers(timelineImageItems, fps),
+      [timelineImageItems, fps]
+    );
+
+    if (layers.length === 0) {
+      return null;
+    }
+
+    return (
+      <>
+        {layers.map(layer => (
+          <Sequence
+            key={layer.key}
+            from={layer.startFrame}
+            durationInFrames={layer.durationFrames}
+            layout="none"
+            name={`ImageLayer-${layer.key}`}
+          >
+            <TimelineImageLayerCard item={layer.item} zIndex={layer.zIndex} />
+          </Sequence>
+        ))}
+      </>
+    );
+  }
+);
+TimelineImageLayers.displayName = 'TimelineImageLayers';
+
 function transformText(text: string, transform?: string): string {
   if (!text) return '';
   if (transform === 'uppercase') return text.toUpperCase();
@@ -623,6 +733,7 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   showDebug,
   subtitleStyle,
   timelineTextItems = [],
+  timelineImageItems = [],
   timelineAudioItems = [],
   timelineVideoItems = [],
   volume = 0.5,
@@ -921,6 +1032,16 @@ export const YonruClip: React.FC<YonruClipProps> = ({
               sourceHeight={sourceHeight}
             />
           ))}
+
+        {/* Timeline Image layers (ordered bottom-to-top, strictly beneath Subtitles & Text) */}
+        {timelineImageItems.length > 0 && (
+          <AbsoluteFill style={IMAGE_BAND_STYLE}>
+            <TimelineImageLayers
+              timelineImageItems={timelineImageItems}
+              fps={fps}
+            />
+          </AbsoluteFill>
+        )}
 
         {/* Subtitles layer */}
         {!hideSubtitles && (

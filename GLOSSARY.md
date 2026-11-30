@@ -61,15 +61,15 @@ The signature visual mark of Yonru Clip ("The Focal Frame") consisting of two fr
 _Avoid_: App icon, site logo, avatar, monogram, logo badge
 
 **Timeline Viewport**:
-The scrollable canvas displaying one or more **Timeline Tracks** (Main Video, **Audio Tracks**, and **Text Tracks**) across time, enabling independent navigation and panning without mutating the current playback time.
+The scrollable canvas displaying one or more **Timeline Tracks** (**Text Tracks**, **Image Tracks**, **Main Video**, and **Audio Tracks**) across time, enabling independent navigation and panning without mutating the current playback time.
 _Avoid_: Scroll track, timeline window, seek pane
 
 **Timeline Track**:
-A horizontal lane within the **Timeline Viewport** organized vertically around a single **Main Video** track: one or more **Text Tracks** stacked above it for **Timeline Text Layers** (with upper tracks rendering in front of lower ones), the **Main Video** track for **Timeline Video Segments**, and one or more **Audio Tracks** below it for **Timeline Audio Layers**.
+A horizontal lane within the **Timeline Viewport** organized vertically around a single **Main Video** track: one or more **Text Tracks** stacked at the top for **Timeline Text Layers**, one or more **Image Tracks** directly between **Text Tracks** and **Main Video** for **Timeline Image Layers** (with upper tracks rendering in front of lower ones, and all Image Tracks rendering beneath Subtitles and **Timeline Text Layers**), the **Main Video** track for **Timeline Video Segments**, and one or more **Audio Tracks** below it for **Timeline Audio Layers**.
 _Avoid_: Timeline line, garis timeline, timeline row, track lane
 
 **Timeline Properties Inspector**:
-The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; timing intervals (`start`, `duration`) for **Timeline Video Segments**; and dedicated audio identity and timing controls for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
+The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; image preview, timing, canvas position, proportional size, non-destructive crop, and opacity for **Timeline Image Layers**; timing intervals (`start`, `duration`) for **Timeline Video Segments**; and dedicated audio identity and timing controls for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
 _Avoid_: Item modal, style popup, properties dialog, track inspector
 
 **Playhead**:
@@ -88,9 +88,17 @@ _Avoid_: Audio clip, audio piece, intro sound, track item
 An independent styled text item positioned within the **Timeline Viewport** on a **Text Track**, displayed over the video frame during its active time interval and anchored to video-relative timeline coordinates following the Cover Slide Intro Zone.
 _Avoid_: Timeline Text Overlay, text block, caption layer, text sticker
 
+**Timeline Image Layer**:
+An independent static raster image item (PNG, JPG/JPEG, or WebP) positioned within the **Timeline Viewport** on an **Image Track**, rendered above **Main Video** and strictly beneath Subtitles and **Timeline Text Layers** during its active time interval, supporting proportional placement and optional non-destructive rectangular cropping anchored to video-relative timeline coordinates following the Cover Slide Intro Zone.
+_Avoid_: Image overlay, image sticker, picture clip, photo block
+
 **Audio Library**:
 The persistent workspace-wide catalog of creator-uploaded audio assets (sound effects, background music, and intro sounds) available across all Ready Clips, accessed via a contextual floating popover anchored above the Timeline Viewport toolbar for audio auditioning, uploading, and repeated insertion as Timeline Audio Layers.
 _Avoid_: Sound bank, clip audio folder, media pool, local audio cache
+
+**Image Library**:
+The persistent workspace-wide catalog of creator-uploaded static raster image assets (PNG, JPG/JPEG, and WebP) available across all Ready Clips, accessed via a contextual floating popover anchored above the Timeline Viewport toolbar for browsing, uploading, and repeated insertion as **Timeline Image Layers**.
+_Avoid_: Image bank, photo pool, picture cache, media gallery
 
 **Timeline Magnetic Snapping**:
 The dynamic, tolerance-based alignment mechanism within the Timeline Viewport that magnetically pulls dragging and resizing media boundaries to nearest ruler intervals, the Playhead, clip edges, and the Cover Slide transition boundary while preserving fluid, unconstrained positioning outside the snapping tolerance threshold.
@@ -165,7 +173,7 @@ The realistic platform simulation layer (such as TikTok, Instagram Reels, or You
 _Avoid_: Deadzone box, safe zone grid, mock overlay, fake tiktok, watermarked player
 
 **Canvas Snapping Guides**:
-Transient visual alignment axes and safe zone boundary lines rendered dynamically during drag-and-drop manipulation of **Timeline Text Layers** and Cover Slide text, magnetically snapping text coordinates to canvas centers and platform-safe margins to prevent UI occlusion.
+Transient visual alignment axes and safe zone boundary lines rendered dynamically during drag-and-drop manipulation of **Timeline Text Layers**, **Timeline Image Layers**, and Cover Slide text, magnetically snapping overlay coordinates to canvas centers and platform-safe margins to prevent UI occlusion.
 _Avoid_: Static grid, magnet lines, drag ruler, alignment mesh
 
 **Preset Studio Viewport**:
@@ -189,7 +197,7 @@ The hybrid video presentation architecture in Remotion Engine that routes playba
 _Avoid_: Dual player mode, render switch, canvas exporter
 
 **Preview Projection**:
-The live, incremental subset of a Clip Session projected onto the editor preview player—comprising active video and audio segments, subtitle words and styling, framing keyframes, censorship boundaries, and cover timing while excluding overlays rendered directly on the interactive editor canvas.
+The live, incremental subset of a Clip Session projected onto the editor preview player—comprising active video segments, audio layers, and **Timeline Image Layers**, subtitle words and styling, framing keyframes, censorship boundaries, and cover timing while excluding text overlays rendered directly on the interactive editor canvas.
 _Avoid_: Playback snapshot, Remotion bridge, playback coordinator, preview sync
 
 **Render Composition**:
