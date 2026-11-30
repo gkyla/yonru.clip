@@ -318,6 +318,7 @@ export function createPreviewProjection(
           y: item.y,
           width: item.width,
           height: item.height,
+          rotation: item.rotation,
           naturalWidth: item.naturalWidth,
           naturalHeight: item.naturalHeight,
           opacity: item.opacity,

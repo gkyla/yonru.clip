@@ -385,6 +385,7 @@
               ? 'pointer-events-auto'
               : 'pointer-events-none'
           "
+          :style="isRotatingImage ? { cursor: ROTATE_CURSOR } : undefined"
         >
           <v-stage
             :config="{ width: 1080, height: 1920 }"
@@ -398,10 +399,13 @@
                 :key="'img-hit-' + item.id"
                 data-testid="image-hitbox"
                 :config="{
-                  x: item.x ?? 0,
-                  y: item.y ?? 0,
+                  x: (item.x ?? 0) + (item.width ?? 540) / 2,
+                  y: (item.y ?? 0) + (item.height ?? 540) / 2,
+                  offsetX: (item.width ?? 540) / 2,
+                  offsetY: (item.height ?? 540) / 2,
                   width: item.width ?? 540,
                   height: item.height ?? 540,
+                  rotation: item.rotation ?? 0,
                   fill: 'rgba(0, 0, 0, 0.001)',
                   name: 'img-' + item.id,
                   draggable: true
@@ -522,12 +526,15 @@
                     'bottom-left',
                     'bottom-right'
                   ],
-                  rotateEnabled: false,
+                  rotateEnabled: true,
+                  rotateAnchorOffset: 28,
+                  rotateAnchorCursor: ROTATE_CURSOR,
                   keepRatio: true,
                   borderStroke: '#22d3ee',
                   anchorStroke: '#22d3ee',
                   anchorFill: '#ffffff',
                   anchorSize: 14,
+                  anchorCornerRadius: 7,
                   borderDash: [4, 4],
                   boundBoxFunc: imageTransformerBoundBoxFunc
                 }"
@@ -898,6 +905,7 @@ import {
   type KonvaComponentRef,
   type KonvaTransformerNodeLike
 } from '../composables/useInteractiveImage';
+import { buildImageRotateCursor } from '../utils/imageLayerHelpers';
 import { transformText } from '../utils/styleHelpers';
 import {
   calculateVideoTime,
@@ -1430,6 +1438,7 @@ const {
   activeImageItems,
   hasVisibleTimelineImageItems,
   isTimelineImageActiveAndSelected,
+  isRotatingImage,
   selectImageItem,
   onImageDragStart,
   onImageDragMove,
@@ -1439,6 +1448,8 @@ const {
   onImageTransformEnd,
   imageTransformerBoundBoxFunc
 } = imageState;
+
+const ROTATE_CURSOR = buildImageRotateCursor();
 
 const isProcessing = computed(() => {
   return [

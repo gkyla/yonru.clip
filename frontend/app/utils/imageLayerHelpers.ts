@@ -12,6 +12,17 @@ export const IMAGE_CANVAS_HEIGHT = 1920;
 export const IMAGE_MIN_WIDTH = 48;
 export const IMAGE_MAX_WIDTH = 2160;
 export const IMAGE_GRAB_MARGIN = 40;
+
+/**
+ * Normalize any rotation angle in degrees to [-180, 180].
+ */
+export function normalizeImageRotation(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  let normalized = Math.round(deg) % 360;
+  if (normalized > 180) normalized -= 360;
+  if (normalized < -180) normalized += 360;
+  return normalized === 0 ? 0 : normalized;
+}
 export const MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024;
 
 export const SUPPORTED_IMAGE_EXTENSIONS = [
@@ -347,4 +358,32 @@ export function reconcileTracksWithImageLibrary(
     nextTracks = reconcileReplacedImageAsset(nextTracks, libItem);
   }
   return nextTracks as TimelineTrack[];
+}
+
+const ROTATE_CURSOR_PATH =
+  'M5.4 11.6A8.6 8.6 0 0 1 18.6 11.6L20.1 10.3L20.5 15.5L15.4 14.3L16.9 13A6.4 6.4 0 0 0 7.1 13L8.6 14.3L3.5 15.5L3.9 10.3Z';
+
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  };
+  const platform =
+    nav.userAgentData?.platform ||
+    navigator.platform ||
+    navigator.userAgent ||
+    '';
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+/**
+ * Build an OS-styled curved double-headed rotation arrow CSS cursor value.
+ * Uses black fill + crisp white border on macOS, and white fill + crisp
+ * black border on Windows/Linux.
+ */
+export function buildImageRotateCursor(isMac = isMacPlatform()): string {
+  const fill = isMac ? '#000000' : '#ffffff';
+  const outline = isMac ? '#ffffff' : '#000000';
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='${ROTATE_CURSOR_PATH}' fill='none' stroke='${outline}' stroke-width='2.6' stroke-linejoin='round'/><path d='${ROTATE_CURSOR_PATH}' fill='${fill}'/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 12 12, grab`;
 }

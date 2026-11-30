@@ -69,7 +69,7 @@ A horizontal lane within the **Timeline Viewport** organized vertically around a
 _Avoid_: Timeline line, garis timeline, timeline row, track lane
 
 **Timeline Properties Inspector**:
-The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; image preview (including full-size inspection), timing, canvas position, proportional size, non-destructive crop, and opacity for **Timeline Image Layers**; timing intervals (`start`, `duration`) for **Timeline Video Segments**; and dedicated audio identity and timing controls for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
+The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; image preview (including full-size inspection), timing, canvas position, proportional size, rotation, non-destructive crop, and opacity for **Timeline Image Layers**; timing intervals (`start`, `duration`) for **Timeline Video Segments**; and dedicated audio identity and timing controls for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
 _Avoid_: Item modal, style popup, properties dialog, track inspector
 
 **Playhead**:
@@ -89,7 +89,7 @@ An independent styled text item positioned within the **Timeline Viewport** on a
 _Avoid_: Timeline Text Overlay, text block, caption layer, text sticker
 
 **Timeline Image Layer**:
-An independent static raster image item (PNG, JPG/JPEG, or WebP) positioned within the **Timeline Viewport** on an **Image Track**, rendered above **Main Video** and strictly beneath Subtitles and **Timeline Text Layers** during its active time interval, supporting proportional placement and optional non-destructive rectangular cropping anchored to video-relative timeline coordinates following the Cover Slide Intro Zone.
+An independent static raster image item (PNG, JPG/JPEG, or WebP) positioned within the **Timeline Viewport** on an **Image Track**, rendered above **Main Video** and strictly beneath Subtitles and **Timeline Text Layers** during its active time interval, supporting proportional placement, center-pivot rotation, and optional non-destructive rectangular cropping anchored to video-relative timeline coordinates following the Cover Slide Intro Zone.
 _Avoid_: Image overlay, image sticker, picture clip, photo block
 
 **Audio Library**:

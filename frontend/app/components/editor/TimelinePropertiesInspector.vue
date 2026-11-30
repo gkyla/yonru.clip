@@ -1150,6 +1150,36 @@
                 </div>
               </div>
 
+              <div class="flex items-end gap-1.5">
+                <div class="flex-1 min-w-0">
+                  <label
+                    for="image-prop-rotation"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Rotation (°)
+                  </label>
+                  <input
+                    id="image-prop-rotation"
+                    v-model.number="imageRotation"
+                    data-testid="image-prop-rotation"
+                    type="number"
+                    min="-180"
+                    max="180"
+                    step="1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-cyan-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  data-testid="image-reset-rotation-btn"
+                  :disabled="imageRotation === 0"
+                  class="py-1.5 px-2.5 bg-white/5 hover:bg-cyan-500/15 disabled:opacity-40 disabled:pointer-events-none border border-white/15 hover:border-cyan-400/50 text-slate-200 hover:text-cyan-300 text-[9px] font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  @click.stop="resetImageLayerRotation"
+                >
+                  0°
+                </button>
+              </div>
+
               <div class="grid grid-cols-3 gap-1.5 pt-1">
                 <button
                   type="button"
@@ -2076,7 +2106,8 @@ import {
   computeFillCanvasImageBox,
   computeFitWidthImageBox,
   computeProportionalImageHeight,
-  isCropModified
+  isCropModified,
+  normalizeImageRotation
 } from '../../utils/imageLayerHelpers';
 import type { TimelineTrack, TimelineTrackItem } from '../../types/clipper';
 
@@ -2300,6 +2331,23 @@ const imageOpacity = computed({
     item.opacity = Math.max(0, Math.min(1, Math.round(num * 100) / 100));
   }
 });
+
+const imageRotation = computed({
+  get: () => normalizeImageRotation(Number(activeItem.value?.rotation ?? 0)),
+  set: (val: number) => {
+    const item = activeItem.value;
+    const num = Number(val);
+    if (!item || !Number.isFinite(num)) return;
+    item.rotation = normalizeImageRotation(num);
+  }
+});
+
+function resetImageLayerRotation() {
+  const item = activeItem.value;
+  if (!item) return;
+  commitHistory();
+  item.rotation = 0;
+}
 
 function centerImageLayer() {
   const item = activeItem.value;

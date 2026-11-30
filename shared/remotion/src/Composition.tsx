@@ -613,6 +613,9 @@ const TimelineImageLayerCard: React.FC<TimelineImageLayerCardProps> =
         ? Number(item.opacity)
         : 1;
     const opacity = Math.max(0, Math.min(1, rawOpacity));
+    const rotation = Number.isFinite(Number(item.rotation))
+      ? Number(item.rotation)
+      : 0;
     const cropStyles = computeCroppedImageStyles(item.crop);
 
     return (
@@ -631,6 +634,8 @@ const TimelineImageLayerCard: React.FC<TimelineImageLayerCardProps> =
             height: `${boxH}px`,
             overflow: 'hidden',
             opacity,
+            transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
+            transformOrigin: 'center center',
             pointerEvents: 'none'
           }}
         >
