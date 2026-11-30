@@ -950,24 +950,43 @@
             <div
               class="border border-white/10 bg-black/30 p-3 flex items-center gap-3"
             >
-              <div
-                class="w-16 h-16 shrink-0 image-checkerboard border border-white/15 flex items-center justify-center overflow-hidden p-1"
+              <button
+                type="button"
+                data-testid="image-preview-trigger"
+                aria-label="Inspect full-size image"
+                :title="activeItem.src ? 'Inspect full-size image' : undefined"
+                :disabled="!activeItem.src"
+                class="group relative w-16 h-16 shrink-0 image-checkerboard border border-white/15 hover:border-cyan-400/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-1 focus-visible:ring-offset-[#09090B] flex items-center justify-center overflow-hidden p-1 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-white/15"
+                @click="openImagePreview"
               >
                 <div
-                  class="relative overflow-hidden max-w-full max-h-full"
+                  v-if="activeItem.src"
+                  class="relative overflow-hidden max-w-full max-h-full pointer-events-none"
                   :style="imagePreviewContainerStyle"
                 >
                   <img
-                    v-if="activeItem.src"
                     :src="activeItem.src"
-                    :alt="activeItem.name || 'Image layer preview'"
+                    alt=""
                     :width="imageNaturalWidth"
                     :height="imageNaturalHeight"
                     class="absolute max-w-none block"
                     :style="croppedPreviewStyles"
                   />
                 </div>
-              </div>
+                <Icon
+                  v-else
+                  name="ri:image-line"
+                  class="text-slate-500 text-lg pointer-events-none"
+                  aria-hidden="true"
+                />
+                <span
+                  v-if="activeItem.src"
+                  aria-hidden="true"
+                  class="absolute bottom-1 right-1 w-5 h-5 bg-[#09090B]/80 border border-white/15 text-slate-300 group-hover:text-cyan-300 group-hover:border-cyan-400/60 group-hover:bg-[#09090B]/95 group-focus-visible:text-cyan-300 group-focus-visible:border-cyan-400/60 flex items-center justify-center transition-colors pointer-events-none"
+                >
+                  <Icon name="ri:fullscreen-line" class="text-xs" />
+                </span>
+              </button>
               <div class="min-w-0 flex-1 space-y-1">
                 <p class="text-xs font-bold text-white truncate">
                   {{ activeItem.name || 'Image Layer' }}
@@ -2084,6 +2103,7 @@ const emit = defineEmits<{
   'commit-history': [];
   'sync-global': [item: any];
   'open-crop': [item: TimelineTrackItem];
+  'open-preview': [item: TimelineTrackItem];
 }>();
 
 // Opportunistically obtain state if available in context
@@ -2332,6 +2352,12 @@ function resetImageLayerCrop() {
   item.width = next.width;
   item.height = next.height;
   item.crop = next.crop;
+}
+
+function openImagePreview(): void {
+  const item = activeItem.value;
+  if (!item || !item.src) return;
+  emit('open-preview', item);
 }
 
 const isVideoItem = computed(() => {

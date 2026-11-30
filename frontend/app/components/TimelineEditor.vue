@@ -537,6 +537,7 @@
       @delete="deleteSelected"
       @commit-history="state.commitToHistory"
       @open-crop="openEditCropModal"
+      @open-preview="openImagePreviewModal"
     />
 
     <!-- Workspace Audio Library Popover -->
@@ -585,6 +586,17 @@
       :initial-crop="cropModalContext?.initialCrop ?? null"
       @close="closeCropModal"
       @apply="handleApplyImageCrop"
+    />
+
+    <!-- Full-Size Read-Only Image Preview Modal -->
+    <ImagePreviewModal
+      :open="Boolean(previewModalContext)"
+      :image-src="previewModalContext?.imageSrc || ''"
+      :image-name="previewModalContext?.imageName || ''"
+      :natural-width="previewModalContext?.naturalWidth || 540"
+      :natural-height="previewModalContext?.naturalHeight || 540"
+      :crop="previewModalContext?.crop ?? null"
+      @close="closeImagePreviewModal"
     />
 
     <input
@@ -657,6 +669,7 @@ import TimelinePropertiesInspector from './editor/TimelinePropertiesInspector.vu
 import AudioLibraryPopover from './editor/AudioLibraryPopover.vue';
 import ImageLibraryPopover from './editor/ImageLibraryPopover.vue';
 import ImageCropModal from './editor/ImageCropModal.vue';
+import ImagePreviewModal from './editor/ImagePreviewModal.vue';
 import TimelineTimecode from './editor/TimelineTimecode.vue';
 import TimelinePlayhead from './editor/TimelinePlayhead.vue';
 import TimelineRuler, {
@@ -690,17 +703,26 @@ const duplicateImagePrompt = ref<DuplicateImagePrompt | null>(null);
 const pendingImageUploadQueue = ref<File[]>([]);
 const pendingAutoInsertOnResolve = ref(false);
 
-interface CropModalContext {
-  mode: 'add' | 'edit';
-  libraryItem?: ImageLibraryItem;
-  trackItem?: TimelineTrackItem;
+interface ImageModalDisplayFields {
   imageSrc: string;
   imageName: string;
   naturalWidth: number;
   naturalHeight: number;
+}
+
+interface CropModalContext extends ImageModalDisplayFields {
+  mode: 'add' | 'edit';
+  libraryItem?: ImageLibraryItem;
+  trackItem?: TimelineTrackItem;
   initialCrop: ImageCropRect | null;
 }
+
+interface ImagePreviewModalContext extends ImageModalDisplayFields {
+  crop: ImageCropRect | null;
+}
+
 const cropModalContext = ref<CropModalContext | null>(null);
+const previewModalContext = ref<ImagePreviewModalContext | null>(null);
 
 const addTrackMenuEl = ref<HTMLElement | null>(null);
 const isAddTrackMenuOpen = ref(false);
@@ -1598,20 +1620,41 @@ function openAddCropModal(item: ImageLibraryItem) {
   };
 }
 
+function resolveTrackItemImageFields(
+  item: TimelineTrackItem
+): ImageModalDisplayFields {
+  return {
+    imageSrc: typeof item.src === 'string' ? item.src : '',
+    imageName: item.name || 'Image Layer',
+    naturalWidth: Number(item.naturalWidth) || Number(item.width) || 540,
+    naturalHeight: Number(item.naturalHeight) || Number(item.height) || 540
+  };
+}
+
 function openEditCropModal(item: TimelineTrackItem) {
   cropModalContext.value = {
     mode: 'edit',
     trackItem: item,
-    imageSrc: typeof item.src === 'string' ? item.src : '',
-    imageName: item.name || 'Image Layer',
-    naturalWidth: Number(item.naturalWidth) || Number(item.width) || 540,
-    naturalHeight: Number(item.naturalHeight) || Number(item.height) || 540,
+    ...resolveTrackItemImageFields(item),
     initialCrop: item.crop ? { ...item.crop } : null
   };
 }
 
 function closeCropModal() {
   cropModalContext.value = null;
+}
+
+function openImagePreviewModal(item: TimelineTrackItem) {
+  const fields = resolveTrackItemImageFields(item);
+  if (!fields.imageSrc) return;
+  previewModalContext.value = {
+    ...fields,
+    crop: item.crop ? { ...item.crop } : null
+  };
+}
+
+function closeImagePreviewModal() {
+  previewModalContext.value = null;
 }
 
 function handleApplyImageCrop(crop: ImageCropRect | null) {
@@ -1989,6 +2032,7 @@ function onKeyDown(e: KeyboardEvent) {
   if (
     isOverlayVisible.value ||
     cropModalContext.value !== null ||
+    previewModalContext.value !== null ||
     state?.renderStatus?.value === 'rendering' ||
     state?.isRenderPreviewActive?.value ||
     state?.isEditorLocked?.value

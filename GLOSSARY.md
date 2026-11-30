@@ -69,7 +69,7 @@ A horizontal lane within the **Timeline Viewport** organized vertically around a
 _Avoid_: Timeline line, garis timeline, timeline row, track lane
 
 **Timeline Properties Inspector**:
-The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; image preview, timing, canvas position, proportional size, non-destructive crop, and opacity for **Timeline Image Layers**; timing intervals (`start`, `duration`) for **Timeline Video Segments**; and dedicated audio identity and timing controls for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
+The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; image preview (including full-size inspection), timing, canvas position, proportional size, non-destructive crop, and opacity for **Timeline Image Layers**; timing intervals (`start`, `duration`) for **Timeline Video Segments**; and dedicated audio identity and timing controls for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
 _Avoid_: Item modal, style popup, properties dialog, track inspector
 
 **Playhead**:

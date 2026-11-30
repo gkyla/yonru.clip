@@ -1,6 +1,6 @@
 // @vitest-environment nuxt
 import { describe, it, expect, afterEach } from 'vitest';
-import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import ImageCropModal from '../../app/components/editor/ImageCropModal.vue';
 
 enableAutoUnmount(afterEach);
@@ -38,6 +38,18 @@ describe('ImageCropModal Component', () => {
     expect(
       addWrapper.find('[data-testid="image-crop-apply-btn"]').text()
     ).toContain('Add to Timeline');
+
+    const headerIcon = dialog.find('[name="ri:crop-line"]');
+    expect(headerIcon.exists()).toBe(true);
+    const headerIconParentClass =
+      headerIcon.element.parentElement?.className || '';
+    expect(headerIconParentClass).not.toMatch(/\bborder\b/);
+    expect(headerIconParentClass).not.toMatch(/\bbg-/);
+
+    const readout = addWrapper.find('[data-testid="crop-pixel-readout"]');
+    expect(readout.exists()).toBe(true);
+    expect(readout.attributes('class') || '').not.toMatch(/\bborder\b/);
+    expect(readout.attributes('class') || '').not.toMatch(/\bbg-/);
 
     const editWrapper = mountCropModal({ mode: 'edit' });
     expect(
@@ -156,5 +168,60 @@ describe('ImageCropModal Component', () => {
     expect(emitted.height).toBeGreaterThanOrEqual(0.05);
     const actualAspect = (emitted.width * 1080) / (emitted.height * 1920);
     expect(actualAspect).toBeCloseTo(16 / 9, 2);
+  });
+
+  it('preserves dimensions, image metadata, and mode during close transition when parent clears fallback props', async () => {
+    const wrapper = mountCropModal({
+      open: true,
+      mode: 'edit',
+      imageSrc: 'http://localhost:8000/assets/image_library/banner.png',
+      imageName: 'banner.png',
+      naturalWidth: 1600,
+      naturalHeight: 900,
+      initialCrop: { x: 0.25, y: 0, width: 0.5, height: 1 }
+    });
+    await flushPromises();
+
+    let resolveExit: (() => void) | undefined;
+    const dialogEl = wrapper.find('dialog[data-testid="image-crop-modal"]')
+      .element as HTMLDialogElement;
+    dialogEl.getAnimations = () =>
+      [
+        {
+          finished: new Promise<void>(resolve => {
+            resolveExit = resolve;
+          })
+        } as unknown as Animation
+      ] as Animation[];
+
+    await wrapper.setProps({
+      open: false,
+      mode: 'add',
+      imageSrc: '',
+      imageName: '',
+      naturalWidth: 540,
+      naturalHeight: 540,
+      initialCrop: null
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="crop-pixel-readout"]').text()).toBe(
+      '800 x 900 px'
+    );
+    expect(
+      wrapper.find('dialog[data-testid="image-crop-modal"]').text()
+    ).toContain('banner.png (1600 x 900 px)');
+    expect(wrapper.find('img').attributes('src')).toBe(
+      'http://localhost:8000/assets/image_library/banner.png'
+    );
+    expect(
+      wrapper.find('[data-testid="image-crop-apply-btn"]').text()
+    ).toContain('Apply Crop');
+
+    resolveExit?.();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="crop-pixel-readout"]').exists()).toBe(
+      false
+    );
   });
 });

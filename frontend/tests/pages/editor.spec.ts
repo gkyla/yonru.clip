@@ -651,4 +651,57 @@ describe('Editor Page', () => {
 
     await router.replace({ query: {} });
   });
+
+  it('keeps the floating subtitle panel open when Escape is pressed while a native modal dialog is open', async () => {
+    mockActiveHook.value = {
+      theme: 'Dialog Escape Guard Hook',
+      start: 10,
+      end: 25,
+      transcript_quote: 'Testing Escape guard when native dialog is open'
+    };
+
+    const wrapper = mount(editor, {
+      global: {
+        stubs: {
+          HomeSidebar: true,
+          SidebarSettings: true,
+          VideoPreview: true,
+          TimelineEditor: true,
+          BlacklistSettings: true,
+          ContentAuditPanel: true,
+          CoverEditor: true,
+          Icon: true
+        }
+      }
+    });
+
+    await wrapper.vm.$nextTick();
+
+    const actionBtn = wrapper
+      .findAll('button')
+      .find(b => b.html().includes('ri:edit-box-line'));
+    if (actionBtn) {
+      await actionBtn.trigger('click');
+    } else {
+      await wrapper.find('button').trigger('click');
+    }
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('.w-\\[500px\\]').exists()).toBe(true);
+
+    const openDialog = document.createElement('dialog');
+    openDialog.setAttribute('open', '');
+    document.body.appendChild(openDialog);
+
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('.w-\\[500px\\]').exists()).toBe(true);
+    } finally {
+      openDialog.remove();
+    }
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('.w-\\[500px\\]').exists()).toBe(false);
+  });
 });

@@ -248,6 +248,13 @@ const toggleTab = (tab: 'edit' | 'quote' | 'thumbnail') => {
 
 function handleGlobalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && isPanelOpen.value) {
+    if (
+      e.defaultPrevented ||
+      (typeof document !== 'undefined' &&
+        Boolean(document.querySelector('dialog[open]')))
+    ) {
+      return;
+    }
     isPanelOpen.value = false;
   }
 }
