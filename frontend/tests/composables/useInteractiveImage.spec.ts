@@ -334,4 +334,71 @@ describe('useInteractiveImage composable', () => {
     expect(forceUpdateMock).toHaveBeenCalled();
     expect(batchDrawMock).toHaveBeenCalled();
   });
+
+  it('persists normalized rotation, snaps to 15deg on Shift, and tracks active rotation drag state', () => {
+    const state = useClipperState();
+    const imgItem = {
+      id: 'img-rot',
+      type: 'image' as const,
+      start: 0,
+      duration: 5,
+      x: 100,
+      y: 200,
+      width: 400,
+      height: 400,
+      naturalWidth: 400,
+      naturalHeight: 400,
+      rotation: 0
+    };
+    state.timelineTracks.value = [
+      { id: 'image', name: 'Image 1', type: 'image', items: [imgItem] }
+    ];
+    state.currentTime.value = 1;
+
+    const imageState = useInteractiveImage(ref(null));
+    let currentX = 300;
+    let currentY = 400;
+    let currentW = 400;
+    let currentH = 400;
+    let currentScaleX = 1;
+    let currentScaleY = 1;
+    let currentRot = 277;
+
+    const mockNode = {
+      x: (v?: number) => (v !== undefined ? (currentX = v) : currentX),
+      y: (v?: number) => (v !== undefined ? (currentY = v) : currentY),
+      width: (v?: number) => (v !== undefined ? (currentW = v) : currentW),
+      height: (v?: number) => (v !== undefined ? (currentH = v) : currentH),
+      scaleX: (v?: number) =>
+        v !== undefined ? (currentScaleX = v) : currentScaleX,
+      scaleY: (v?: number) =>
+        v !== undefined ? (currentScaleY = v) : currentScaleY,
+      rotation: (v?: number) =>
+        v !== undefined ? (currentRot = v) : currentRot,
+      offsetX: (v?: number) => (v !== undefined ? v : 200),
+      offsetY: (v?: number) => (v !== undefined ? v : 200),
+      position: (pos?: { x: number; y: number }) => {
+        if (pos) {
+          currentX = pos.x;
+          currentY = pos.y;
+        }
+        return { x: currentX, y: currentY };
+      },
+      getLayer: () => ({ batchDraw: vi.fn() })
+    };
+
+    imageState.onImageTransformStart({ target: mockNode }, imgItem);
+    imageState.onImageTransform(
+      { target: mockNode, evt: { shiftKey: true } },
+      imgItem
+    );
+
+    expect(imgItem.rotation).toBe(-90);
+    expect(imageState.isRotatingImage.value).toBe(true);
+    expect(imgItem.x).toBe(100);
+    expect(imgItem.y).toBe(200);
+
+    imageState.onImageTransformEnd({ target: mockNode }, imgItem);
+    expect(imageState.isRotatingImage.value).toBe(false);
+  });
 });

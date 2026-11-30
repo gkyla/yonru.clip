@@ -11,7 +11,8 @@ import {
   computeCenterImageBox,
   computeFitWidthImageBox,
   computeFillCanvasImageBox,
-  reconcileReplacedImageAsset
+  reconcileReplacedImageAsset,
+  buildImageRotateCursor
 } from '../../app/utils/imageLayerHelpers';
 import type { ImageLibraryItem, TimelineTrack } from '../../app/types/clipper';
 
@@ -210,5 +211,21 @@ describe('imageLayerHelpers', () => {
     expect(updatedItem.naturalHeight).toBe(400);
     expect(updatedItem.width).toBe(400);
     expect(updatedItem.height).toBe(200);
+  });
+
+  it('builds OS-matched curved rotation cursor data URIs for macOS and Windows/Linux', () => {
+    const macCursor = buildImageRotateCursor(true);
+    expect(macCursor).toMatch(
+      /^url\("data:image\/svg\+xml,[^"]+"\) 12 12, grab$/
+    );
+    expect(macCursor).toContain("fill%3D'%23000000'");
+    expect(macCursor).toContain("stroke%3D'%23ffffff'");
+
+    const nonMacCursor = buildImageRotateCursor(false);
+    expect(nonMacCursor).toMatch(
+      /^url\("data:image\/svg\+xml,[^"]+"\) 12 12, grab$/
+    );
+    expect(nonMacCursor).toContain("fill%3D'%23ffffff'");
+    expect(nonMacCursor).toContain("stroke%3D'%23000000'");
   });
 });

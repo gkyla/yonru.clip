@@ -1,4 +1,4 @@
-import { computed, nextTick, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useClipperState } from './useClipperState';
 import { useSnappingGuides } from './useSnappingGuides';
 import {
@@ -10,7 +10,8 @@ import {
   IMAGE_MIN_WIDTH,
   clampImagePosition,
   clampImageWidth,
-  computeProportionalImageHeight
+  computeProportionalImageHeight,
+  normalizeImageRotation
 } from '../utils/imageLayerHelpers';
 import type { TimelineTrack, TimelineTrackItem } from '../types/clipper';
 
@@ -25,6 +26,9 @@ export interface KonvaNodeLike {
   height: (val?: number) => number;
   scaleX: (val?: number) => number;
   scaleY: (val?: number) => number;
+  rotation?: (val?: number) => number;
+  offsetX?: (val?: number) => number;
+  offsetY?: (val?: number) => number;
   position: (pos?: { x: number; y: number }) => { x: number; y: number };
   getLayer?: () => KonvaLayerLike | null | undefined;
 }
@@ -55,6 +59,7 @@ export interface KonvaBox {
 export interface KonvaPointerEventLike {
   altKey?: boolean;
   metaKey?: boolean;
+  shiftKey?: boolean;
 }
 
 export interface KonvaNodeEventLike {
@@ -71,6 +76,7 @@ export const useInteractiveImage = (transformerRef: {
 }) => {
   const state = useClipperState();
   const snapping = useSnappingGuides();
+  const isRotatingImage = ref(false);
 
   const isCoverEnabled = computed(
     () => state.coverEnabled?.value ?? state.thumbnailEnabled?.value ?? false
@@ -138,7 +144,7 @@ export const useInteractiveImage = (transformerRef: {
     const cropKey = item.crop
       ? `${item.crop.x},${item.crop.y},${item.crop.width},${item.crop.height}`
       : 'none';
-    return `${item.id}:${item.x ?? 0}:${item.y ?? 0}:${item.width ?? 540}:${item.height ?? 540}:${cropKey}`;
+    return `${item.id}:${item.x ?? 0}:${item.y ?? 0}:${item.width ?? 540}:${item.height ?? 540}:${item.rotation ?? 0}:${cropKey}`;
   });
 
   function selectImageItem(item: TimelineTrackItem) {
@@ -199,9 +205,11 @@ export const useInteractiveImage = (transformerRef: {
     const isAltPressed = !!(e.evt && (e.evt.altKey || e.evt.metaKey));
     const width = Math.max(1, node.width());
     const height = Math.max(1, node.height());
+    const ox = node.offsetX?.() ?? 0;
+    const oy = node.offsetY?.() ?? 0;
     const { snappedX, snappedY } = snapping.calculateSnap({
-      x: node.x(),
-      y: node.y(),
+      x: node.x() - ox,
+      y: node.y() - oy,
       width,
       height,
       isCentered: false,
@@ -209,7 +217,7 @@ export const useInteractiveImage = (transformerRef: {
       isAltPressed
     });
     const clamped = clampImagePosition(snappedX, snappedY, width, height);
-    node.position(clamped);
+    node.position({ x: clamped.x + ox, y: clamped.y + oy });
     item.x = clamped.x;
     item.y = clamped.y;
   }
@@ -221,13 +229,15 @@ export const useInteractiveImage = (transformerRef: {
     const node = e.target;
     const width = Math.max(1, node.width());
     const height = Math.max(1, node.height());
+    const ox = node.offsetX?.() ?? 0;
+    const oy = node.offsetY?.() ?? 0;
     const clamped = clampImagePosition(
-      Math.round(node.x()),
-      Math.round(node.y()),
+      Math.round(node.x() - ox),
+      Math.round(node.y() - oy),
       width,
       height
     );
-    node.position(clamped);
+    node.position({ x: clamped.x + ox, y: clamped.y + oy });
     item.x = clamped.x;
     item.y = clamped.y;
     snapping.clearGuides();
@@ -238,13 +248,15 @@ export const useInteractiveImage = (transformerRef: {
     item: TimelineTrackItem
   ): void {
     selectImageItem(item);
+    isRotatingImage.value = false;
     state.commitToHistory();
   }
 
   function syncScaledImageNode(
     node: KonvaNodeLike,
     item: TimelineTrackItem,
-    useCurrentScale: boolean
+    useCurrentScale: boolean,
+    evt?: KonvaPointerEventLike
   ): void {
     const rawWidth = useCurrentScale
       ? node.width() * node.scaleX()
@@ -258,9 +270,29 @@ export const useInteractiveImage = (transformerRef: {
       natH,
       item.crop
     );
+    const hadCenterOffset =
+      (node.offsetX?.() ?? 0) !== 0 || (node.offsetY?.() ?? 0) !== 0;
+    const prevOx = node.offsetX?.() ?? 0;
+    const prevOy = node.offsetY?.() ?? 0;
+    const nextOx = hadCenterOffset ? nextWidth / 2 : 0;
+    const nextOy = hadCenterOffset ? nextHeight / 2 : 0;
+
+    if (typeof node.rotation === 'function') {
+      let rawRot = node.rotation();
+      if (evt?.shiftKey) {
+        rawRot = Math.round(rawRot / 15) * 15;
+      }
+      const nextRot = normalizeImageRotation(rawRot);
+      if (nextRot !== (item.rotation ?? 0)) {
+        isRotatingImage.value = true;
+      }
+      node.rotation(nextRot);
+      item.rotation = nextRot;
+    }
+
     const clamped = clampImagePosition(
-      Math.round(node.x()),
-      Math.round(node.y()),
+      Math.round(node.x() - prevOx),
+      Math.round(node.y() - prevOy),
       nextWidth,
       nextHeight
     );
@@ -269,7 +301,11 @@ export const useInteractiveImage = (transformerRef: {
     node.scaleY(1);
     node.width(nextWidth);
     node.height(nextHeight);
-    node.position(clamped);
+    if (hadCenterOffset) {
+      node.offsetX?.(nextOx);
+      node.offsetY?.(nextOy);
+    }
+    node.position({ x: clamped.x + nextOx, y: clamped.y + nextOy });
 
     item.x = clamped.x;
     item.y = clamped.y;
@@ -281,14 +317,15 @@ export const useInteractiveImage = (transformerRef: {
     e: KonvaNodeEventLike,
     item: TimelineTrackItem
   ): void {
-    syncScaledImageNode(e.target, item, true);
+    syncScaledImageNode(e.target, item, true, e.evt);
   }
 
   function onImageTransformEnd(
     e: KonvaNodeEventLike,
     item: TimelineTrackItem
   ): void {
-    syncScaledImageNode(e.target, item, false);
+    syncScaledImageNode(e.target, item, false, e.evt);
+    isRotatingImage.value = false;
     e.target.getLayer?.()?.batchDraw();
   }
 
@@ -310,6 +347,7 @@ export const useInteractiveImage = (transformerRef: {
     activeImageItems,
     hasVisibleTimelineImageItems,
     isTimelineImageActiveAndSelected,
+    isRotatingImage,
     selectImageItem,
     updateImageTransformer,
     onImageDragStart,

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import TimelineEditor from '../../app/components/TimelineEditor.vue';
 import ImageCropModal from '../../app/components/editor/ImageCropModal.vue';
+import ImagePreviewModal from '../../app/components/editor/ImagePreviewModal.vue';
 import type {
   ImageLibraryItem,
   TimelineTrackItem
@@ -1490,6 +1491,104 @@ describe('TimelineEditor Component', () => {
         expect(placedItem.height).toBe(270);
       } finally {
         mockState.timelineTracks.value = prevTracks;
+      }
+    });
+
+    it('wires open-preview from Inspector through ImagePreviewModal and blocks timeline keyboard shortcuts while open', async () => {
+      const prevTracks = mockState.timelineTracks.value;
+      const prevSelected = mockState.selectedTimelineItem.value;
+      const placedItem: TimelineTrackItem = {
+        id: 'preview-img-1',
+        assetId: 'img-lib-1',
+        type: 'image',
+        name: 'banner.png',
+        src: 'http://localhost:8000/assets/image_library/banner.png',
+        start: 1,
+        duration: 5,
+        x: 270,
+        y: 825,
+        width: 400,
+        height: 400,
+        naturalWidth: 1200,
+        naturalHeight: 600,
+        crop: { x: 0.25, y: 0, width: 0.5, height: 1 }
+      };
+      mockState.timelineTracks.value = [
+        { id: 'text', name: 'Text 1', type: 'text', items: [] },
+        { id: 'image', name: 'Image 1', type: 'image', items: [placedItem] },
+        { id: 'video', name: 'Main Video', type: 'video', items: [] },
+        { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+      ];
+      mockState.selectedTimelineItem.value = placedItem;
+      mockState.commitToHistory.mockClear();
+      mockState.undo.mockClear();
+      mockIsPlaying.value = false;
+
+      const InspectorStub = {
+        name: 'TimelinePropertiesInspector',
+        emits: ['open-crop', 'open-preview', 'delete', 'commit-history'],
+        template: '<div data-testid="inspector-stub" />'
+      };
+
+      try {
+        const wrapper = mount(TimelineEditor, {
+          global: {
+            stubs: {
+              Icon: true,
+              NuxtIcon: true,
+              Teleport: true,
+              Transition: true,
+              TimelinePropertiesInspector: InspectorStub
+            }
+          }
+        });
+
+        wrapper
+          .findComponent(InspectorStub)
+          .vm.$emit('open-preview', placedItem);
+        await wrapper.vm.$nextTick();
+
+        const previewModal = wrapper.findComponent(ImagePreviewModal);
+        expect(previewModal.exists()).toBe(true);
+        expect(previewModal.props('open')).toBe(true);
+        expect(previewModal.props('imageSrc')).toBe(placedItem.src);
+        expect(previewModal.props('imageName')).toBe('banner.png');
+        expect(previewModal.props('naturalWidth')).toBe(1200);
+        expect(previewModal.props('naturalHeight')).toBe(600);
+        expect(previewModal.props('crop')).toEqual({
+          x: 0.25,
+          y: 0,
+          width: 0.5,
+          height: 1
+        });
+        expect(mockState.commitToHistory).not.toHaveBeenCalled();
+
+        // Keyboard shortcuts must not fire while ImagePreviewModal is open
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k' }));
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'z', metaKey: true })
+        );
+        await wrapper.vm.$nextTick();
+
+        expect(mockIsPlaying.value).toBe(false);
+        expect(mockState.timelineTracks.value[1].items).toHaveLength(1);
+        expect(mockState.undo).not.toHaveBeenCalled();
+        expect(mockState.commitToHistory).not.toHaveBeenCalled();
+
+        // Closing modal leaves item/history untouched and re-enables shortcuts
+        previewModal.vm.$emit('close');
+        await wrapper.vm.$nextTick();
+        expect(previewModal.props('open')).toBe(false);
+        expect(mockState.commitToHistory).not.toHaveBeenCalled();
+
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
+        expect(mockIsPlaying.value).toBe(true);
+      } finally {
+        mockState.timelineTracks.value = prevTracks;
+        mockState.selectedTimelineItem.value = prevSelected;
+        mockIsPlaying.value = false;
       }
     });
   });

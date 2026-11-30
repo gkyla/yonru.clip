@@ -832,6 +832,15 @@ describe('Preview Projection', () => {
         crop: { x: 0.25, y: 0.2, width: 0.8, height: 0.6 }
       });
       expect(seeks()).toHaveLength(0);
+
+      bridge.calls = [];
+      topItem.rotation = 45;
+      await settle();
+      expect(updates()).toHaveLength(1);
+      expect(lastPayload().timelineImageItems?.[1]).toMatchObject({
+        id: 'img-top',
+        rotation: 45
+      });
     });
   });
 });

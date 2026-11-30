@@ -135,6 +135,7 @@ export interface TimelineTrackItem {
   y?: number;
   width?: number;
   height?: number;
+  rotation?: number;
   naturalWidth?: number;
   naturalHeight?: number;
   crop?: ImageCropRect;

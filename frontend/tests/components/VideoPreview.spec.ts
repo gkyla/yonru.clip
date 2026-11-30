@@ -1063,10 +1063,13 @@ describe('VideoPreview Component', () => {
     expect(hitboxes.length).toBe(1);
     expect(capturedRectConfigs[0]).toEqual(
       expect.objectContaining({
-        x: 270,
-        y: 690,
+        x: 540,
+        y: 960,
+        offsetX: 270,
+        offsetY: 270,
         width: 540,
         height: 540,
+        rotation: 0,
         fill: 'rgba(0, 0, 0, 0.001)',
         name: 'img-img-1',
         draggable: true
@@ -1080,7 +1083,7 @@ describe('VideoPreview Component', () => {
     expect(hitboxIndex).toBeGreaterThan(-1);
     expect(labelIndex).toBeGreaterThan(hitboxIndex);
 
-    // Selecting image item mounts cyan 4-corner proportional Transformer
+    // Selecting image item mounts cyan 4-corner proportional & rotatable Transformer
     state.selectedTimelineItem.value = imageItem;
     await nextTick();
 
@@ -1088,7 +1091,8 @@ describe('VideoPreview Component', () => {
     expect(imgTransformer.exists()).toBe(true);
     expect(capturedTransformerConfigs).toContainEqual(
       expect.objectContaining({
-        rotateEnabled: false,
+        rotateEnabled: true,
+        rotateAnchorCursor: expect.stringContaining('data:image/svg+xml'),
         keepRatio: true,
         borderStroke: '#22d3ee',
         anchorStroke: '#22d3ee',

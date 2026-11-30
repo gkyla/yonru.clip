@@ -14,15 +14,11 @@
         class="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3 bg-white/[0.02]"
       >
         <div class="flex items-center gap-2.5 min-w-0">
-          <div
-            class="w-7 h-7 bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center shrink-0"
-          >
-            <Icon
-              name="ri:crop-line"
-              class="text-cyan-400 text-sm"
-              aria-hidden="true"
-            />
-          </div>
+          <Icon
+            name="ri:crop-line"
+            class="text-cyan-400 text-lg shrink-0"
+            aria-hidden="true"
+          />
           <div class="min-w-0">
             <h3
               id="image-crop-modal-title"
@@ -31,7 +27,7 @@
               Crop Image
             </h3>
             <p class="text-[11px] text-slate-400 truncate">
-              {{ imageName }} ({{ safeNatW }} x {{ safeNatH }} px)
+              {{ displayed.imageName }} ({{ safeNatW }} x {{ safeNatH }} px)
             </p>
           </div>
         </div>
@@ -80,7 +76,7 @@
 
         <span
           data-testid="crop-pixel-readout"
-          class="text-[11px] font-mono font-bold tabular-nums text-cyan-300 bg-cyan-500/10 border border-cyan-400/25 px-2 py-0.5"
+          class="text-xs font-mono font-medium tabular-nums text-slate-300 whitespace-nowrap shrink-0"
         >
           {{ cropPixelW }} x {{ cropPixelH }} px
         </span>
@@ -96,8 +92,8 @@
           :style="stageBoxStyle"
         >
           <img
-            :src="imageSrc"
-            :alt="imageName"
+            :src="displayed.imageSrc"
+            :alt="displayed.imageName"
             :width="safeNatW"
             :height="safeNatH"
             draggable="false"
@@ -265,7 +261,7 @@
           class="px-4 py-2 bg-cyan-400 hover:bg-cyan-300 text-black text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200"
           @click="handleApply"
         >
-          {{ mode === 'add' ? 'Add to Timeline' : 'Apply Crop' }}
+          {{ displayed.mode === 'add' ? 'Add to Timeline' : 'Apply Crop' }}
         </button>
       </div>
     </div>
@@ -370,21 +366,59 @@ const emit = defineEmits<{
   apply: [crop: ImageCropRect | null];
 }>();
 
+interface DisplayedCropData {
+  mode: 'add' | 'edit';
+  imageSrc: string;
+  imageName: string;
+  naturalWidth: number;
+  naturalHeight: number;
+}
+
+function readDisplayedProps(): DisplayedCropData {
+  return {
+    mode: props.mode,
+    imageSrc: props.imageSrc,
+    imageName: props.imageName,
+    naturalWidth: props.naturalWidth,
+    naturalHeight: props.naturalHeight
+  };
+}
+
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);
 const shouldRenderContent = ref(props.open);
+const displayed = ref<DisplayedCropData>(readDisplayedProps());
 const activePreset = ref<CropPresetId>('free');
 const crop = ref<ImageCropRect>(normalizeCropRect(props.initialCrop));
 let cleanupLightDismiss: (() => void) | null = null;
 
+watch(
+  [
+    () => props.open,
+    () => props.mode,
+    () => props.imageSrc,
+    () => props.imageName,
+    () => props.naturalWidth,
+    () => props.naturalHeight
+  ],
+  ([isOpen]) => {
+    if (isOpen) {
+      displayed.value = readDisplayedProps();
+    }
+  },
+  { immediate: true }
+);
+
 const safeNatW = computed(() =>
-  Number.isFinite(props.naturalWidth) && props.naturalWidth > 0
-    ? Math.round(props.naturalWidth)
+  Number.isFinite(displayed.value.naturalWidth) &&
+  displayed.value.naturalWidth > 0
+    ? Math.round(displayed.value.naturalWidth)
     : 540
 );
 const safeNatH = computed(() =>
-  Number.isFinite(props.naturalHeight) && props.naturalHeight > 0
-    ? Math.round(props.naturalHeight)
+  Number.isFinite(displayed.value.naturalHeight) &&
+  displayed.value.naturalHeight > 0
+    ? Math.round(displayed.value.naturalHeight)
     : 540
 );
 

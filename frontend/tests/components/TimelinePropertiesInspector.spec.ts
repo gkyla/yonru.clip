@@ -799,6 +799,79 @@ describe('TimelinePropertiesInspector Component', () => {
           mockClipperState.value = null;
         }
       });
+
+      it('makes the Asset Preview thumbnail a focusable button that emits open-preview without committing undo history and disables when src is empty', async () => {
+        const commitSpy = vi.fn();
+        const imageItem = reactive({
+          id: 'img-preview-1',
+          assetId: 'asset-preview-1',
+          type: 'image' as const,
+          name: 'product_shot.png',
+          src: 'http://localhost:8000/assets/image_library/product_shot.png',
+          start: 0,
+          duration: 4,
+          x: 100,
+          y: 200,
+          width: 400,
+          height: 300,
+          naturalWidth: 800,
+          naturalHeight: 600,
+          opacity: 0.5
+        });
+
+        mockClipperState.value = {
+          timelineTracks: ref([
+            { id: 'text', name: 'Text 1', type: 'text', items: [] },
+            {
+              id: 'image',
+              name: 'Image 1',
+              type: 'image',
+              items: [imageItem]
+            },
+            { id: 'video', name: 'Main Video', type: 'video', items: [] },
+            { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+          ]),
+          commitToHistory: commitSpy
+        } as unknown as typeof mockClipperState.value;
+
+        try {
+          const wrapper = mount(TimelinePropertiesInspector, {
+            props: {
+              modelValue: imageItem,
+              trackId: 'image'
+            },
+            global: globalMountOptions
+          });
+
+          const trigger = wrapper.find('[data-testid="image-preview-trigger"]');
+          expect(trigger.exists()).toBe(true);
+          expect(trigger.element.tagName).toBe('BUTTON');
+          expect(trigger.attributes('type')).toBe('button');
+          expect(trigger.attributes('aria-label')).toBe(
+            'Inspect full-size image'
+          );
+          expect(trigger.attributes('title')).toBe('Inspect full-size image');
+          expect(trigger.classes()).toContain('image-checkerboard');
+          expect(trigger.attributes('disabled')).toBeUndefined();
+
+          await trigger.trigger('click');
+          expect(wrapper.emitted('open-preview')?.[0]?.[0]).toEqual(imageItem);
+          expect(commitSpy).not.toHaveBeenCalled();
+          expect(wrapper.emitted('close')).toBeUndefined();
+          expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+
+          // Empty src disables the thumbnail trigger and blocks emission
+          imageItem.src = '';
+          await wrapper.vm.$nextTick();
+
+          expect(trigger.attributes('disabled')).toBeDefined();
+          expect(trigger.attributes('title')).toBeUndefined();
+          await trigger.trigger('click');
+          expect(wrapper.emitted('open-preview')).toHaveLength(1);
+        } finally {
+          mockClipperState.value = null;
+        }
+      });
     });
   });
 
