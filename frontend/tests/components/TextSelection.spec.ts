@@ -249,7 +249,7 @@ describe('Text Selection and Smart Selection Guard Unit Tests', () => {
 
       // 3. Properties panel (when item selected and teleported to body) does NOT have select-none
       const propertiesPanel = document.body.querySelector(
-        '.fixed.top-\\[72px\\]'
+        '.fixed.top-\\[50px\\]'
       );
       expect(propertiesPanel).not.toBeNull();
       const scrollableBody = propertiesPanel?.querySelector(
