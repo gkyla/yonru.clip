@@ -3,7 +3,7 @@
  * Setting Hydration, Reactive Watchers, and BeforeUnload Lifecycle Guards.
  */
 
-import { watch, type Ref } from 'vue';
+import { effectScope, watch, type Ref } from 'vue';
 import { isTextTrack } from './timelineHelpers';
 import {
   ClipSessionSaveScheduler,
@@ -375,7 +375,7 @@ export class WorkspacePersistenceCoordinator {
       thumbnail.loadDefaultThumbnailStyle();
     }
 
-    const unwatchList: Array<() => void> = [];
+    const scope = effectScope(true);
 
     const saveTimelineFn =
       editorSession.saveTimelineTracks ?? timeline?.saveTimelineTracks;
@@ -458,13 +458,13 @@ export class WorkspacePersistenceCoordinator {
         return localFallbackScheduler;
       })();
 
-    // Debounced persistence for timeline tracks (400ms via coalescing scheduler)
-    if (
-      timeline?.timelineTracks &&
-      activeScheduler &&
-      (editorSession.saveScheduler || saveTimelineFn)
-    ) {
-      unwatchList.push(
+    scope.run(() => {
+      // Debounced persistence for timeline tracks (400ms via coalescing scheduler)
+      if (
+        timeline?.timelineTracks &&
+        activeScheduler &&
+        (editorSession.saveScheduler || saveTimelineFn)
+      ) {
         watch(
           timeline.timelineTracks,
           () => {
@@ -477,17 +477,15 @@ export class WorkspacePersistenceCoordinator {
             activeScheduler.markDirty('timeline');
           },
           { deep: true }
-        )
-      );
-    }
+        );
+      }
 
-    // Debounced persistence for history stacks (1500ms via coalescing scheduler)
-    if (
-      timeline?.timelineUndoStack &&
-      timeline?.timelineRedoStack &&
-      (editorSession.saveScheduler || saveHistoryFn)
-    ) {
-      unwatchList.push(
+      // Debounced persistence for history stacks (1500ms via coalescing scheduler)
+      if (
+        timeline?.timelineUndoStack &&
+        timeline?.timelineRedoStack &&
+        (editorSession.saveScheduler || saveHistoryFn)
+      ) {
         watch(
           [
             () => timeline.timelineUndoStack?.value.length ?? 0,
@@ -512,27 +510,25 @@ export class WorkspacePersistenceCoordinator {
             }
             activeScheduler?.markDirty('history');
           }
-        )
-      );
-    }
+        );
+      }
 
-    // Global Subtitle Style Syncing to Timeline Text Items
-    if (timeline?.timelineTracks && timeline.syncGlobalStylesToItem) {
-      const styleSyncRefs = [
-        subtitleStyle.font,
-        subtitleStyle.fontSize,
-        subtitleStyle.subtitleFontWeight,
-        subtitleStyle.subtitleTextTransform,
-        subtitleStyle.subtitleTextColor,
-        subtitleStyle.subtitleStrokeColor,
-        subtitleStyle.subtitleStrokeWidth,
-        subtitleStyle.subtitleBackground,
-        subtitleStyle.subtitleBackgroundOpacity,
-        subtitleStyle.subtitleWordSpacing
-      ].filter(Boolean) as Array<Ref<any>>;
+      // Global Subtitle Style Syncing to Timeline Text Items
+      if (timeline?.timelineTracks && timeline.syncGlobalStylesToItem) {
+        const styleSyncRefs = [
+          subtitleStyle.font,
+          subtitleStyle.fontSize,
+          subtitleStyle.subtitleFontWeight,
+          subtitleStyle.subtitleTextTransform,
+          subtitleStyle.subtitleTextColor,
+          subtitleStyle.subtitleStrokeColor,
+          subtitleStyle.subtitleStrokeWidth,
+          subtitleStyle.subtitleBackground,
+          subtitleStyle.subtitleBackgroundOpacity,
+          subtitleStyle.subtitleWordSpacing
+        ].filter(Boolean) as Array<Ref<any>>;
 
-      if (styleSyncRefs.length > 0) {
-        unwatchList.push(
+        if (styleSyncRefs.length > 0) {
           watch(styleSyncRefs, () => {
             const textTracks = (timeline.timelineTracks?.value || []).filter(
               (t: TimelineTrack) => isTextTrack(t)
@@ -544,77 +540,73 @@ export class WorkspacePersistenceCoordinator {
                 }
               });
             });
-          })
-        );
+          });
+        }
       }
-    }
 
-    // Debounced persistence for subtitle, layout, framing, and audio styles (800ms)
-    if (activeScheduler && (editorSession.saveScheduler || saveStyleFn)) {
-      const watchedStyleRefs = [
-        subtitleStyle.font,
-        subtitleStyle.fontSize,
-        subtitleStyle.subtitleFontWeight,
-        subtitleStyle.subtitleTextTransform,
-        subtitleStyle.subtitleTextColor,
-        subtitleStyle.subtitleStrokeColor,
-        subtitleStyle.subtitleStrokeWidth,
-        subtitleStyle.subtitleBackground,
-        subtitleStyle.subtitleBackgroundOpacity,
-        subtitleStyle.subtitleWordSpacing,
-        subtitleStyle.subtitlePreset,
-        subtitleStyle.subtitlePosition,
-        subtitleStyle.subtitleOffset,
-        subtitleStyle.subtitleSyncOffset,
-        subtitleStyle.subtitleAnimation,
-        subtitleStyle.subtitleHighlightMode,
-        subtitleStyle.subtitleHighlightColor,
-        subtitleStyle.subtitleMode,
-        subtitleStyle.subtitlesEnabled,
-        subtitleStyle.videoLayout,
-        subtitleStyle.landscapeBackground,
-        subtitleStyle.landscapeBlurRadius,
-        subtitleStyle.landscapeDarkness,
-        subtitleStyle.autoAdaptiveSubtitles,
-        subtitleStyle.cropMode,
-        subtitleStyle.cropPercentX,
-        subtitleStyle.cropPercentXTop,
-        subtitleStyle.cropPercentXBottom,
-        subtitleStyle.splitZoomTop,
-        subtitleStyle.splitZoomBottom,
-        subtitleStyle.splitOffsetXTop,
-        subtitleStyle.splitOffsetYTop,
-        subtitleStyle.splitOffsetXBottom,
-        subtitleStyle.splitOffsetYBottom,
-        subtitleStyle.volume
-      ].filter(Boolean) as Array<Ref<any>>;
+      // Debounced persistence for subtitle, layout, framing, and audio styles (800ms)
+      if (activeScheduler && (editorSession.saveScheduler || saveStyleFn)) {
+        const watchedStyleRefs = [
+          subtitleStyle.font,
+          subtitleStyle.fontSize,
+          subtitleStyle.subtitleFontWeight,
+          subtitleStyle.subtitleTextTransform,
+          subtitleStyle.subtitleTextColor,
+          subtitleStyle.subtitleStrokeColor,
+          subtitleStyle.subtitleStrokeWidth,
+          subtitleStyle.subtitleBackground,
+          subtitleStyle.subtitleBackgroundOpacity,
+          subtitleStyle.subtitleWordSpacing,
+          subtitleStyle.subtitlePreset,
+          subtitleStyle.subtitlePosition,
+          subtitleStyle.subtitleOffset,
+          subtitleStyle.subtitleSyncOffset,
+          subtitleStyle.subtitleAnimation,
+          subtitleStyle.subtitleHighlightMode,
+          subtitleStyle.subtitleHighlightColor,
+          subtitleStyle.subtitleMode,
+          subtitleStyle.subtitlesEnabled,
+          subtitleStyle.videoLayout,
+          subtitleStyle.landscapeBackground,
+          subtitleStyle.landscapeBlurRadius,
+          subtitleStyle.landscapeDarkness,
+          subtitleStyle.autoAdaptiveSubtitles,
+          subtitleStyle.cropMode,
+          subtitleStyle.cropPercentX,
+          subtitleStyle.cropPercentXTop,
+          subtitleStyle.cropPercentXBottom,
+          subtitleStyle.splitZoomTop,
+          subtitleStyle.splitZoomBottom,
+          subtitleStyle.splitOffsetXTop,
+          subtitleStyle.splitOffsetYTop,
+          subtitleStyle.splitOffsetXBottom,
+          subtitleStyle.splitOffsetYBottom,
+          subtitleStyle.volume
+        ].filter(Boolean) as Array<Ref<any>>;
 
-      if (watchedStyleRefs.length > 0) {
-        unwatchList.push(
+        if (watchedStyleRefs.length > 0) {
           watch(watchedStyleRefs, () => {
             if (timeline?.isSavingLocked?.value) return;
             activeScheduler.markDirty('style_settings');
-          })
-        );
+          });
+        }
       }
-    }
 
-    // Debounced persistence for Cover Slide configuration (300ms)
-    if (
-      cover &&
-      activeScheduler &&
-      (editorSession.saveScheduler || saveCoverFn)
-    ) {
-      const watchedCoverRefs = [
-        cover.coverEnabled,
-        cover.coverDuration,
-        cover.coverScreenshotTime,
-        cover.coverTextOverlays,
-        cover.coverXOffset
-      ].filter((r): r is NonNullable<typeof r> => Boolean(r));
+      // Debounced persistence for Cover Slide configuration (300ms)
+      if (
+        cover &&
+        activeScheduler &&
+        (editorSession.saveScheduler || saveCoverFn)
+      ) {
+        const watchedCoverRefs = [
+          cover.coverEnabled,
+          cover.coverDuration,
+          cover.coverScreenshotTime,
+          cover.coverTextOverlays,
+          cover.coverXOffset
+        ].filter((r): r is NonNullable<typeof r> => Boolean(r));
 
-      if (watchedCoverRefs.length > 0) {
-        unwatchList.push(
+        if (watchedCoverRefs.length > 0) {
           watch(
             watchedCoverRefs,
             () => {
@@ -622,24 +614,22 @@ export class WorkspacePersistenceCoordinator {
               activeScheduler.markDirty('cover_config');
             },
             { deep: true }
-          )
-        );
+          );
+        }
       }
-    }
 
-    // Shallow persistence for fullTranscript reference replacements (800ms)
-    if (
-      editorSession.fullTranscript &&
-      activeScheduler &&
-      (editorSession.saveScheduler || saveTranscriptFn)
-    ) {
-      unwatchList.push(
+      // Shallow persistence for fullTranscript reference replacements (800ms)
+      if (
+        editorSession.fullTranscript &&
+        activeScheduler &&
+        (editorSession.saveScheduler || saveTranscriptFn)
+      ) {
         watch(editorSession.fullTranscript, () => {
           if (timeline?.isSavingLocked?.value) return;
           activeScheduler.markDirty('transcript');
-        })
-      );
-    }
+        });
+      }
+    });
 
     // BeforeUnload Guard & Coalesced Flush
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -659,7 +649,7 @@ export class WorkspacePersistenceCoordinator {
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       localFallbackScheduler?.dispose();
-      unwatchList.forEach(unwatch => unwatch());
+      scope.stop();
     };
   }
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { nextTick, ref } from 'vue';
+import { mount } from '@vue/test-utils';
+import { defineComponent, nextTick, onMounted, ref } from 'vue';
 import {
   SHELL_STORAGE_KEYS,
   loadShellSettings,
@@ -120,6 +121,44 @@ describe('shellPersistence Unit Tests', () => {
     );
 
     unbind();
+    whisperModel.value = 'tiny';
+    await nextTick();
+    expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');
+  });
+
+  it('ignores invalid whisperModel values when loading shell settings', () => {
+    localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, 'invalid-model');
+    expect(loadShellSettings().whisperModel).toBeUndefined();
+  });
+
+  it('keeps shell watchers alive in a detached scope when the caller component unmounts', async () => {
+    const whisperModel = ref('base');
+    const cleanupFns: Array<() => void> = [];
+
+    const TransientCaller = defineComponent({
+      setup() {
+        onMounted(() => {
+          cleanupFns.push(
+            bindShellPersistence({
+              library: { whisperModel }
+            })
+          );
+        });
+        return () => null;
+      }
+    });
+
+    const wrapper = mount(TransientCaller);
+    await nextTick();
+    wrapper.unmount();
+
+    whisperModel.value = 'medium';
+    await nextTick();
+    expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');
+
+    const unbind = cleanupFns[0];
+    expect(unbind).toBeTypeOf('function');
+    unbind?.();
     whisperModel.value = 'tiny';
     await nextTick();
     expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');

@@ -24,17 +24,28 @@ class SystemRepository:
         )
         self.hardware_profiler = hardware_profiler or HardwareProfiler()
 
+    def get_whisper_model(self) -> str:
+        """Retrieve the configured Whisper transcription model, falling back to default if unset or invalid."""
+        from core.whisper_models import normalize_whisper_model
+
+        return normalize_whisper_model(self.config_store.get("WHISPER_MODEL", ""))
+
     def get_settings(self) -> Dict[str, str]:
         """Retrieve system settings from config store, sanitizing placeholder API keys."""
         from core.genai_client import sanitize_gemini_api_key_config
         from core.hook_discovery_engine import normalize_gemini_model
+        from core.whisper_models import parse_configured_whisper_model
 
         raw_gemini = self.config_store.get("GEMINI_API_KEY", "") or ""
         sanitized_gemini = sanitize_gemini_api_key_config(raw_gemini)
+        configured_whisper = parse_configured_whisper_model(
+            self.config_store.get("WHISPER_MODEL", "")
+        )
 
         return {
             "GEMINI_API_KEY": sanitized_gemini,
             "GEMINI_MODEL": normalize_gemini_model(self.config_store.get("GEMINI_MODEL", "")),
+            "WHISPER_MODEL": configured_whisper or "",
             "FFMPEG_PATH": self.config_store.get("FFMPEG_PATH", "") or "",
             "NODE_PATH": self.config_store.get("NODE_PATH", "") or "",
         }
@@ -43,6 +54,7 @@ class SystemRepository:
         self,
         gemini_api_key: Optional[str] = None,
         gemini_model: Optional[str] = None,
+        whisper_model: Optional[str] = None,
         ffmpeg_path: Optional[str] = None,
         node_path: Optional[str] = None,
     ) -> None:
@@ -54,6 +66,11 @@ class SystemRepository:
 
             validated_model = validate_gemini_model(gemini_model)
             self.config_store.set("GEMINI_MODEL", validated_model)
+        if whisper_model is not None:
+            from core.whisper_models import validate_whisper_model
+
+            validated_whisper = validate_whisper_model(whisper_model)
+            self.config_store.set("WHISPER_MODEL", validated_whisper)
         if ffmpeg_path is not None:
             self.config_store.set("FFMPEG_PATH", ffmpeg_path)
         if node_path is not None:
@@ -239,14 +256,18 @@ class SystemRepository:
         except ImportError:
             venv_ok = False
 
-        # 4. Check GEMINI_API_KEY and GEMINI_MODEL
+        # 4. Check GEMINI_API_KEY, GEMINI_MODEL, and WHISPER_MODEL
         from core.genai_client import extract_valid_gemini_keys
         from core.hook_discovery_engine import normalize_gemini_model
+        from core.whisper_models import DEFAULT_WHISPER_MODEL, parse_configured_whisper_model
 
         gemini_key = self.config_store.get("GEMINI_API_KEY") or ""
         valid_keys = extract_valid_gemini_keys(gemini_key)
         has_key = len(valid_keys) > 0
         gemini_model = normalize_gemini_model(self.config_store.get("GEMINI_MODEL", ""))
+        configured_whisper = parse_configured_whisper_model(
+            self.config_store.get("WHISPER_MODEL", "")
+        )
 
         # 5. Check cookies.txt
         cookies_configured = os.path.exists(self.cookies_path)
@@ -268,6 +289,11 @@ class SystemRepository:
                 "status": "Configured" if has_key else "Not Configured",
                 "has_key": has_key,
                 "model": gemini_model,
+            },
+            "whisper": {
+                "status": "Configured" if configured_whisper else "Default",
+                "model": configured_whisper or DEFAULT_WHISPER_MODEL,
+                "configured": bool(configured_whisper),
             },
             "cookies": {
                 "status": "Configured" if cookies_configured else "Not Configured",

@@ -228,8 +228,10 @@ export interface SubtitleStyleSettings {
   subtitlesEnabled?: boolean;
 }
 
+export type WhisperModelId = 'tiny' | 'base' | 'small' | 'medium' | 'large-v3';
+
 export interface WhisperModelOption {
-  id: 'tiny' | 'base' | 'small' | 'medium' | 'large-v3';
+  id: WhisperModelId;
   name: string;
   speed: string;
   acc: string;
@@ -247,7 +249,7 @@ export interface HardwareModelEstimate {
 }
 
 export interface HardwareIntentTier {
-  model: 'tiny' | 'base' | 'small' | 'medium' | 'large-v3';
+  model: WhisperModelId;
   label: string;
   tag: string;
   estimated_seconds: number;
@@ -276,17 +278,11 @@ export interface HardwareProfile {
     name: string;
     vram_gb?: number | null;
   };
-  recommended_model: 'tiny' | 'base' | 'small' | 'medium' | 'large-v3';
+  recommended_model: WhisperModelId;
   recommendation_reason: string;
   top_intents?: HardwareTopIntents;
-  model_estimates?: Record<
-    'tiny' | 'base' | 'small' | 'medium' | 'large-v3',
-    HardwareModelEstimate
-  >;
-  model_capacities: Record<
-    'tiny' | 'base' | 'small' | 'medium' | 'large-v3',
-    HardwareModelCapacity
-  >;
+  model_estimates?: Record<WhisperModelId, HardwareModelEstimate>;
+  model_capacities: Record<WhisperModelId, HardwareModelCapacity>;
 }
 
 export interface ReadyClip {

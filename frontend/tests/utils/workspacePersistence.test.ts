@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { ref } from 'vue';
+import { mount } from '@vue/test-utils';
+import { defineComponent, nextTick, onMounted, ref } from 'vue';
 import {
   WorkspacePersistenceCoordinator,
   type WorkspaceReactivityContext
@@ -579,5 +580,45 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
 
     saveScheduler.dispose();
     unbind();
+  });
+
+  it('keeps editor watchers alive in a detached scope after the initializing component unmounts', async () => {
+    vi.useFakeTimers();
+    const saveStyleSettingsSpy = vi.fn();
+    const font = ref('Montserrat');
+    const cleanupFns: Array<() => void> = [];
+
+    const TransientEditorPage = defineComponent({
+      setup() {
+        onMounted(() => {
+          cleanupFns.push(
+            WorkspacePersistenceCoordinator.bindEditorReactivity({
+              editorSession: {
+                folderName: ref('folder1'),
+                clipId: ref('clip1'),
+                saveStyleSettings: saveStyleSettingsSpy
+              },
+              subtitleStyle: { font }
+            })
+          );
+        });
+        return () => null;
+      }
+    });
+
+    const wrapper = mount(TransientEditorPage);
+    await nextTick();
+    wrapper.unmount();
+
+    font.value = 'Bebas Neue';
+    await vi.advanceTimersByTimeAsync(800);
+    expect(saveStyleSettingsSpy).toHaveBeenCalledTimes(1);
+
+    const unbind = cleanupFns[0];
+    expect(unbind).toBeTypeOf('function');
+    unbind?.();
+    font.value = 'Inter';
+    await vi.advanceTimersByTimeAsync(800);
+    expect(saveStyleSettingsSpy).toHaveBeenCalledTimes(1);
   });
 });

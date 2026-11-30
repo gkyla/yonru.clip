@@ -163,7 +163,7 @@ class ExtractRequest(BaseModel):
     start_time: float
     end_time: float
     theme: Optional[str] = None
-    whisper_model: Optional[str] = "base"
+    whisper_model: Optional[str] = None
 
 class RenderRequest(BaseModel):
     job_id: str
@@ -225,7 +225,7 @@ class RenderRequest(BaseModel):
 class LoadReadyClipRequest(BaseModel):
     folder_name: str
     clip_id: str
-    whisper_model: Optional[str] = "base"
+    whisper_model: Optional[str] = None
     volume: float = 0.5
     fps: float = 30.0
     transcript: Optional[list] = None
@@ -258,6 +258,7 @@ DefaultThumbnailStyleRequest = DefaultCoverStyleRequest
 class SystemSettingsRequest(BaseModel):
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: Optional[str] = None
+    WHISPER_MODEL: Optional[str] = None
     FFMPEG_PATH: Optional[str] = None
     NODE_PATH: Optional[str] = None
 
@@ -462,7 +463,7 @@ def extract_clip(req: ExtractRequest, background_tasks: BackgroundTasks):
         start_time=req.start_time,
         end_time=req.end_time,
         theme=req.theme,
-        whisper_model=req.whisper_model or "base",
+        whisper_model=req.whisper_model or system_repository.get_whisper_model(),
         background_tasks=background_tasks
     )
 
@@ -787,6 +788,7 @@ def update_system_settings(req: SystemSettingsRequest):
         system_repository.update_settings(
             gemini_api_key=req.GEMINI_API_KEY,
             gemini_model=req.GEMINI_MODEL,
+            whisper_model=req.WHISPER_MODEL,
             ffmpeg_path=req.FFMPEG_PATH,
             node_path=req.NODE_PATH,
         )
@@ -894,7 +896,7 @@ def load_ready_clip(req: LoadReadyClipRequest, background_tasks: BackgroundTasks
         res = workflow_coordinator.load_ready_clip(
             folder_name=req.folder_name,
             clip_id=req.clip_id,
-            whisper_model=req.whisper_model or "base",
+            whisper_model=req.whisper_model or system_repository.get_whisper_model(),
             background_tasks=background_tasks
         )
         return {

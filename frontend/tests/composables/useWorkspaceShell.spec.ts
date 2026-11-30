@@ -1,5 +1,7 @@
 // @vitest-environment nuxt
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mount } from '@vue/test-utils';
+import { defineComponent, nextTick, onMounted, reactive } from 'vue';
 import {
   useWorkspaceShell,
   registerClipperStateBridge,
@@ -324,6 +326,42 @@ describe('useWorkspaceShell Composable', () => {
       expect(startPollingSpy).not.toHaveBeenCalled();
     } finally {
       vi.doUnmock('../../app/composables/useClipperState');
+    }
+  });
+
+  it('keeps shell persistence watchers alive after the initializing child component unmounts', async () => {
+    vi.resetModules();
+    localStorage.clear();
+    const nuxtApp = useNuxtApp();
+    const originalPayloadState = nuxtApp.payload.state;
+    nuxtApp.payload.state = reactive({});
+
+    try {
+      const { useWorkspaceShell: useIsolatedWorkspaceShell } =
+        await import('../../app/composables/useWorkspaceShell');
+      const shell = useIsolatedWorkspaceShell();
+
+      const TransientPage = defineComponent({
+        setup() {
+          onMounted(() => {
+            shell.initPersistence();
+          });
+          return () => null;
+        }
+      });
+
+      const wrapper = mount(TransientPage);
+      await nextTick();
+      wrapper.unmount();
+
+      // Subsequent call from root app.vue is a no-op because initialization is latched
+      shell.initPersistence();
+      shell.whisperModel.value = 'medium';
+      await nextTick();
+
+      expect(localStorage.getItem('yonru_model')).toBe('medium');
+    } finally {
+      nuxtApp.payload.state = originalPayloadState;
     }
   });
 });
