@@ -121,12 +121,17 @@ describe('TimelinePropertiesInspector Component', () => {
       global: globalMountOptions
     });
 
-    const closeBtn = wrapper.find(
-      'button[aria-label="Close"], button:has(.ri-close-line), button:has(svg)'
+    const closeBtn = wrapper.find('button[aria-label="Close"]');
+    expect(closeBtn.exists()).toBe(true);
+    expect(closeBtn.classes()).toEqual(
+      expect.arrayContaining(['text-slate-400', 'focus-visible:ring-2'])
     );
-    // Find button with close icon
+    expect(closeBtn.classes()).not.toContain('text-slate-600');
+
+    // Close button stays the rightmost button in the header
     const headerBtns = wrapper.findAll('div.border-b button');
     const closeIconBtn = headerBtns[headerBtns.length - 1];
+    expect(closeIconBtn?.attributes('aria-label')).toBe('Close');
 
     await closeIconBtn?.trigger('click');
     expect(wrapper.emitted('close')).toBeTruthy();
@@ -205,7 +210,7 @@ describe('TimelinePropertiesInspector Component', () => {
     expect(item.showBackground).toBe(true);
   });
 
-  it('emits delete event when Delete Text button is clicked', async () => {
+  it('emits delete event when header Delete Text button is clicked', async () => {
     const item = {
       id: 'text-1',
       content: 'Delete Me',
@@ -220,11 +225,19 @@ describe('TimelinePropertiesInspector Component', () => {
       global: globalMountOptions
     });
 
-    const deleteBtn = wrapper
-      .findAll('button')
-      .find(b => b.text().includes('Delete Text'));
-    expect(deleteBtn).toBeDefined();
-    await deleteBtn!.trigger('click');
+    const header = wrapper.find('div.border-b');
+    const deleteBtn = header.find('[data-testid="inspector-delete-btn"]');
+    expect(deleteBtn.exists()).toBe(true);
+    expect(deleteBtn.attributes('aria-label')).toBe('Delete Text');
+    expect(deleteBtn.attributes('title')).toBe('Delete Text');
+
+    const footer = wrapper.find('[data-testid="inspector-footer"]');
+    expect(footer.exists()).toBe(true);
+    expect(footer.find('[data-testid="inspector-delete-btn"]').exists()).toBe(
+      false
+    );
+
+    await deleteBtn.trigger('click');
     expect(wrapper.emitted('delete')).toBeTruthy();
   });
 
@@ -411,7 +424,7 @@ describe('TimelinePropertiesInspector Component', () => {
     });
 
     describe('Timeline Audio Layer Mode', () => {
-      it('renders dedicated audio header, Timing & Spacing only, and Delete Audio button', async () => {
+      it('renders dedicated audio header, flat Timing section only, and Delete Audio button', async () => {
         const audioItem = reactive({
           id: 'audio-1',
           type: 'audio',
@@ -435,10 +448,59 @@ describe('TimelinePropertiesInspector Component', () => {
         expect(wrapper.text()).not.toContain('LINKED');
         expect(wrapper.text()).not.toContain('CUSTOM');
 
-        // Timing & Spacing accordion exists with Start and Duration inputs
-        expect(wrapper.text()).toContain('Timing & Spacing');
+        // Flat Timing section exists with range readout, sharp card shell, and zero collapsible chrome
+        expect(wrapper.text()).toContain('Timing');
+        expect(wrapper.text()).toContain('0.0s to 10.0s');
+        expect(wrapper.text()).not.toContain('Timing & Spacing');
         expect(wrapper.text()).toContain('Start (s)');
         expect(wrapper.text()).toContain('Duration (s)');
+
+        const timingSection = wrapper.find(
+          '[data-testid="media-timing-section"]'
+        );
+        expect(timingSection.exists()).toBe(true);
+        expect(timingSection.classes()).toEqual(
+          expect.arrayContaining([
+            'border',
+            'border-white/10',
+            'bg-black/25',
+            'p-3',
+            'space-y-2'
+          ])
+        );
+        expect(timingSection.classes()).not.toContain('rounded-xl');
+        expect(timingSection.findAll('button')).toHaveLength(0);
+        expect(timingSection.html()).not.toContain('ri:arrow-down-s-line');
+        expect(timingSection.html()).not.toContain('grid-rows-');
+
+        const timeIcon = timingSection.find('.text-xs[aria-hidden="true"]');
+        expect(timeIcon.exists()).toBe(true);
+        expect(timeIcon.classes()).toContain('text-emerald-400');
+
+        const startLabel = timingSection.find('label[for="audio-prop-start"]');
+        const durationLabel = timingSection.find(
+          'label[for="audio-prop-duration"]'
+        );
+        expect(startLabel.exists()).toBe(true);
+        expect(durationLabel.exists()).toBe(true);
+
+        const startInput = timingSection.find('input#audio-prop-start');
+        const durationInput = timingSection.find('input#audio-prop-duration');
+        expect(startInput.exists()).toBe(true);
+        expect(durationInput.exists()).toBe(true);
+        for (const input of [startInput, durationInput]) {
+          expect(input.classes()).toEqual(
+            expect.arrayContaining([
+              'bg-black/50',
+              'border-white/15',
+              'px-2.5',
+              'py-1.5',
+              'focus-visible:outline-none',
+              'focus-visible:border-emerald-400'
+            ])
+          );
+          expect(input.classes()).not.toContain('rounded-lg');
+        }
 
         // Text controls are completely suppressed
         expect(wrapper.find('textarea').exists()).toBe(false);
@@ -459,17 +521,22 @@ describe('TimelinePropertiesInspector Component', () => {
         expect(wrapper.text()).not.toContain('Reset to Global Style');
         expect(wrapper.text()).not.toContain('Save as Default Style');
 
-        // Delete button says 'Delete Audio'
+        // Header Delete button says 'Delete Audio' and footer is hidden
         const deleteBtn = wrapper
-          .findAll('button')
-          .find(b => b.text().includes('Delete Audio'));
-        expect(deleteBtn).toBeDefined();
+          .find('div.border-b')
+          .find('[data-testid="inspector-delete-btn"]');
+        expect(deleteBtn.exists()).toBe(true);
+        expect(deleteBtn.attributes('aria-label')).toBe('Delete Audio');
+        expect(deleteBtn.attributes('title')).toBe('Delete Audio');
+        expect(wrapper.find('[data-testid="inspector-footer"]').exists()).toBe(
+          false
+        );
 
-        await deleteBtn!.trigger('click');
+        await deleteBtn.trigger('click');
         expect(wrapper.emitted('delete')).toBeTruthy();
       });
 
-      it('immune to legacy content property and treats audio as pure Timing & Spacing', () => {
+      it('immune to legacy content property and treats audio as pure Timing', () => {
         const legacyAudioItem = reactive({
           id: 'audio-2',
           type: 'audio',
@@ -487,10 +554,19 @@ describe('TimelinePropertiesInspector Component', () => {
           global: globalMountOptions
         });
 
+        expect(wrapper.text()).toContain('Timing');
+        expect(wrapper.text()).not.toContain('Timing & Spacing');
         expect(wrapper.find('textarea').exists()).toBe(false);
         expect(wrapper.text()).not.toContain('Typography');
         expect(wrapper.text()).not.toContain('Colors & Borders');
-        expect(wrapper.text()).toContain('Delete Audio');
+        expect(
+          wrapper
+            .find('[data-testid="inspector-delete-btn"]')
+            .attributes('aria-label')
+        ).toBe('Delete Audio');
+        expect(wrapper.find('[data-testid="inspector-footer"]').exists()).toBe(
+          false
+        );
       });
 
       it('recognizes multi-track text-2 and audio-2 trackIds cleanly', () => {
@@ -508,7 +584,14 @@ describe('TimelinePropertiesInspector Component', () => {
           },
           global: globalMountOptions
         });
-        expect(textWrapper.text()).toContain('Delete Text');
+        expect(
+          textWrapper
+            .find('[data-testid="inspector-delete-btn"]')
+            .attributes('aria-label')
+        ).toBe('Delete Text');
+        expect(
+          textWrapper.find('[data-testid="inspector-footer"]').exists()
+        ).toBe(true);
         expect(textWrapper.text()).toContain('Capitalization');
 
         const secondaryAudioItem = reactive({
@@ -525,7 +608,14 @@ describe('TimelinePropertiesInspector Component', () => {
           },
           global: globalMountOptions
         });
-        expect(audioWrapper.text()).toContain('Delete Audio');
+        expect(
+          audioWrapper
+            .find('[data-testid="inspector-delete-btn"]')
+            .attributes('aria-label')
+        ).toBe('Delete Audio');
+        expect(
+          audioWrapper.find('[data-testid="inspector-footer"]').exists()
+        ).toBe(false);
         expect(audioWrapper.find('textarea').exists()).toBe(false);
       });
 
@@ -638,7 +728,15 @@ describe('TimelinePropertiesInspector Component', () => {
           expect(wrapper.text()).toContain('1200 x 600 px');
           expect(wrapper.text()).toContain('Cropped');
           expect(wrapper.text()).toContain('85%');
-          expect(wrapper.text()).toContain('Delete Image');
+          const imgDeleteBtn = wrapper
+            .find('div.border-b')
+            .find('[data-testid="inspector-delete-btn"]');
+          expect(imgDeleteBtn.exists()).toBe(true);
+          expect(imgDeleteBtn.attributes('aria-label')).toBe('Delete Image');
+          expect(imgDeleteBtn.attributes('title')).toBe('Delete Image');
+          expect(
+            wrapper.find('[data-testid="inspector-footer"]').exists()
+          ).toBe(false);
           expect(wrapper.text()).not.toContain('LINKED');
           expect(wrapper.text()).not.toContain('Save as Default Style');
           expect(wrapper.find('.image-checkerboard').exists()).toBe(true);
@@ -701,6 +799,422 @@ describe('TimelinePropertiesInspector Component', () => {
           mockClipperState.value = null;
         }
       });
+    });
+  });
+
+  describe('Unified Image-Matching Font Styling', () => {
+    const legacyClassPattern =
+      /(?:class="[^"]*(?:\b(?:text-\[(?:7|8|11)px\]|tracking-widest|tracking-\[0\.15em\]|italic)\b|(?<!font-)\bmono\b)[^"]*")/;
+
+    it('matches Image font and flat Timing section styling for Main Video properties', async () => {
+      const videoItem = reactive({
+        id: 'video-seg-1',
+        type: 'video' as const,
+        name: 'Main Video',
+        start: 0,
+        duration: 5.5,
+        mediaStart: 0
+      });
+
+      const wrapper = mount(TimelinePropertiesInspector, {
+        props: {
+          modelValue: videoItem,
+          trackId: 'video'
+        },
+        global: globalMountOptions
+      });
+
+      const headerSpans = wrapper
+        .findAll('span')
+        .filter(s => s.text().trim() === 'Main Video');
+      expect(headerSpans).toHaveLength(1);
+      const headerTitle = headerSpans[0];
+      expect(headerTitle).toBeDefined();
+      expect(headerTitle!.classes()).toEqual(
+        expect.arrayContaining([
+          'text-xs',
+          'font-extrabold',
+          'text-white',
+          'tracking-wide'
+        ])
+      );
+      expect(wrapper.text()).not.toContain('Properties');
+
+      const headerBar = wrapper.find('div.border-b');
+      const blueDot = headerBar.find('div.bg-blue-400.rounded-full');
+      expect(blueDot.exists()).toBe(true);
+      expect(blueDot.classes()).toEqual(
+        expect.arrayContaining(['w-2.5', 'h-2.5', 'shrink-0'])
+      );
+      expect(blueDot.classes()).not.toContain('animate-pulse');
+      expect(headerBar.find('div.bg-red-500').exists()).toBe(false);
+
+      expect(wrapper.text()).not.toContain('Timing & Spacing');
+
+      const timingSection = wrapper.find(
+        '[data-testid="media-timing-section"]'
+      );
+      expect(timingSection.exists()).toBe(true);
+      expect(timingSection.classes()).toEqual(
+        expect.arrayContaining([
+          'border',
+          'border-white/10',
+          'bg-black/25',
+          'p-3',
+          'space-y-2'
+        ])
+      );
+      expect(timingSection.classes()).not.toContain('rounded-xl');
+      expect(timingSection.findAll('button')).toHaveLength(0);
+      expect(timingSection.html()).not.toContain('ri:arrow-down-s-line');
+      expect(timingSection.html()).not.toContain('grid-rows-');
+
+      const timingTitle = timingSection
+        .findAll('span')
+        .find(s => s.text().trim() === 'Timing');
+      expect(timingTitle).toBeDefined();
+      expect(timingTitle!.classes()).toEqual(
+        expect.arrayContaining([
+          'text-[9px]',
+          'font-bold',
+          'uppercase',
+          'tracking-wider',
+          'text-slate-300'
+        ])
+      );
+
+      const timeIcon = timingSection.find('.text-xs[aria-hidden="true"]');
+      expect(timeIcon.exists()).toBe(true);
+      expect(timeIcon.classes()).toContain('text-blue-400');
+
+      const rangeReadout = timingSection
+        .findAll('span')
+        .find(s => s.text().includes('0.0s to 5.5s'));
+      expect(rangeReadout).toBeDefined();
+      expect(rangeReadout!.classes()).toEqual(
+        expect.arrayContaining([
+          'text-[10px]',
+          'font-mono',
+          'tabular-nums',
+          'text-slate-300'
+        ])
+      );
+
+      const startLabel = timingSection.find('label[for="video-prop-start"]');
+      const durationLabel = timingSection.find(
+        'label[for="video-prop-duration"]'
+      );
+      expect(startLabel.exists()).toBe(true);
+      expect(durationLabel.exists()).toBe(true);
+      for (const label of [startLabel, durationLabel]) {
+        expect(label.classes()).toEqual(
+          expect.arrayContaining([
+            'text-[9px]',
+            'font-bold',
+            'uppercase',
+            'tracking-wider',
+            'text-slate-400'
+          ])
+        );
+      }
+
+      const startInput = timingSection.find('input#video-prop-start');
+      const durationInput = timingSection.find('input#video-prop-duration');
+      expect(startInput.exists()).toBe(true);
+      expect(durationInput.exists()).toBe(true);
+      for (const input of [startInput, durationInput]) {
+        expect(input.classes()).toEqual(
+          expect.arrayContaining([
+            'bg-black/50',
+            'border-white/15',
+            'px-2.5',
+            'py-1.5',
+            'text-xs',
+            'text-white',
+            'font-mono',
+            'tabular-nums',
+            'focus-visible:outline-none',
+            'focus-visible:border-blue-400'
+          ])
+        );
+        expect(input.classes()).not.toContain('rounded-lg');
+      }
+
+      const divider = headerBar.find('div.w-px.bg-white\\/10');
+      expect(divider.exists()).toBe(true);
+
+      const videoDeleteBtn = headerBar.find(
+        '[data-testid="inspector-delete-btn"]'
+      );
+      expect(videoDeleteBtn.exists()).toBe(true);
+      expect(videoDeleteBtn.attributes('aria-label')).toBe(
+        'Delete Video Segment'
+      );
+      expect(videoDeleteBtn.attributes('title')).toBe('Delete Video Segment');
+      expect(videoDeleteBtn.classes()).toEqual(
+        expect.arrayContaining([
+          'text-slate-400',
+          'hover:text-red-400',
+          'hover:bg-red-500/10',
+          'focus-visible:ring-2'
+        ])
+      );
+      expect(wrapper.find('[data-testid="inspector-footer"]').exists()).toBe(
+        false
+      );
+
+      expect(wrapper.html()).not.toMatch(legacyClassPattern);
+
+      await videoDeleteBtn.trigger('click');
+      expect(wrapper.emitted('delete')).toBeTruthy();
+    });
+
+    it('matches Image font styling for Audio properties without italic preview', () => {
+      const audioItem = reactive({
+        id: 'audio-font-1',
+        type: 'audio' as const,
+        name: 'voiceover.mp3',
+        start: 1.0,
+        duration: 4.0
+      });
+
+      const wrapper = mount(TimelinePropertiesInspector, {
+        props: {
+          modelValue: audioItem,
+          trackId: 'audio'
+        },
+        global: globalMountOptions
+      });
+
+      const nameSpan = wrapper
+        .findAll('span')
+        .find(s => s.text().includes('voiceover.mp3'));
+      expect(nameSpan).toBeDefined();
+      expect(nameSpan!.classes()).toEqual(
+        expect.arrayContaining(['text-[10px]', 'text-slate-300'])
+      );
+      expect(nameSpan!.classes()).not.toContain('italic');
+
+      const timingSection = wrapper.find(
+        '[data-testid="media-timing-section"]'
+      );
+      expect(timingSection.exists()).toBe(true);
+      expect(timingSection.classes()).not.toContain('rounded-xl');
+      expect(timingSection.findAll('button')).toHaveLength(0);
+
+      const timeIcon = timingSection.find('.text-xs[aria-hidden="true"]');
+      expect(timeIcon.exists()).toBe(true);
+      expect(timeIcon.classes()).toContain('text-emerald-400');
+
+      const rangeReadout = timingSection
+        .findAll('span')
+        .find(s => s.text().includes('1.0s to 5.0s'));
+      expect(rangeReadout).toBeDefined();
+      expect(rangeReadout!.classes()).toEqual(
+        expect.arrayContaining([
+          'text-[10px]',
+          'font-mono',
+          'tabular-nums',
+          'text-slate-300'
+        ])
+      );
+
+      const labels = wrapper.findAll('label');
+      for (const label of labels) {
+        expect(label.classes()).toEqual(
+          expect.arrayContaining([
+            'text-[9px]',
+            'font-bold',
+            'uppercase',
+            'tracking-wider',
+            'text-slate-400'
+          ])
+        );
+      }
+
+      const numberInputs = wrapper.findAll('input[type="number"]');
+      expect(numberInputs.length).toBe(2);
+      for (const input of numberInputs) {
+        expect(input.classes()).toEqual(
+          expect.arrayContaining([
+            'bg-black/50',
+            'border-white/15',
+            'px-2.5',
+            'py-1.5',
+            'text-xs',
+            'text-white',
+            'font-mono',
+            'tabular-nums',
+            'focus-visible:outline-none',
+            'focus-visible:border-emerald-400'
+          ])
+        );
+        expect(input.classes()).not.toContain('rounded-lg');
+      }
+
+      expect(wrapper.find('[data-testid="inspector-footer"]').exists()).toBe(
+        false
+      );
+      expect(wrapper.html()).not.toMatch(legacyClassPattern);
+    });
+
+    it('matches Image font styling across all Text Track tabs and header states', async () => {
+      const textItem = reactive({
+        id: 'text-font-1',
+        type: 'text' as const,
+        content: 'Styled Title',
+        start: 0,
+        duration: 3.0,
+        font: 'Inter',
+        fontSize: 80,
+        fontWeight: 900,
+        lineHeight: 1.1,
+        letterSpacing: 0,
+        color: '#ffffff',
+        opacity: 1,
+        showStroke: true,
+        strokeColor: '#000000',
+        strokeWidth: 5,
+        shadowBlur: 10,
+        shadowColor: '#000000',
+        shadowOpacity: 0.5,
+        shadowOffsetX: 5,
+        shadowOffsetY: 5,
+        showBackground: true,
+        backgroundColor: '#000000',
+        backgroundOpacity: 0.7,
+        backgroundPadding: 10,
+        align: 'center',
+        x: 540,
+        y: 960,
+        linkToGlobal: true
+      });
+
+      const wrapper = mount(TimelinePropertiesInspector, {
+        props: {
+          modelValue: textItem,
+          trackId: 'text'
+        },
+        global: globalMountOptions
+      });
+
+      // Header snippet is upright
+      const snippetSpan = wrapper
+        .findAll('span')
+        .find(s => s.text().includes('"Styled Title"'));
+      expect(snippetSpan).toBeDefined();
+      expect(snippetSpan!.classes()).toEqual(
+        expect.arrayContaining(['text-[10px]', 'text-slate-300'])
+      );
+      expect(snippetSpan!.classes()).not.toContain('italic');
+
+      // LINKED/CUSTOM pill uses text-[9px]
+      const linkBtn = wrapper
+        .findAll('button')
+        .find(b => b.text().includes('LINKED'));
+      expect(linkBtn).toBeDefined();
+      expect(linkBtn!.classes()).toEqual(
+        expect.arrayContaining([
+          'text-[9px]',
+          'font-bold',
+          'uppercase',
+          'tracking-wider'
+        ])
+      );
+
+      // Timing range readout & emerald badges use text-[10px] font-mono tabular-nums
+      const rangeSpan = wrapper
+        .findAll('span')
+        .find(s => s.text().includes('0.0s to'));
+      expect(rangeSpan).toBeDefined();
+      expect(rangeSpan!.classes()).toEqual(
+        expect.arrayContaining([
+          'text-[10px]',
+          'font-mono',
+          'tabular-nums',
+          'text-slate-300'
+        ])
+      );
+
+      const startBadge = wrapper.findAll('span').find(s => s.text() === '0.0s');
+      expect(startBadge).toBeDefined();
+      expect(startBadge!.classes()).toEqual(
+        expect.arrayContaining([
+          'text-[10px]',
+          'font-mono',
+          'font-bold',
+          'tabular-nums'
+        ])
+      );
+
+      // Text tab labels & number inputs
+      for (const label of wrapper.findAll('label')) {
+        const expectedColor =
+          label.text() === 'Timeline Timing'
+            ? 'text-slate-300'
+            : 'text-slate-400';
+        expect(label.classes()).toEqual(
+          expect.arrayContaining([
+            'text-[9px]',
+            'font-bold',
+            'uppercase',
+            'tracking-wider',
+            expectedColor
+          ])
+        );
+      }
+      for (const input of wrapper.findAll('input[type="number"]')) {
+        expect(input.classes()).toEqual(
+          expect.arrayContaining([
+            'text-xs',
+            'text-white',
+            'font-mono',
+            'tabular-nums'
+          ])
+        );
+      }
+      expect(wrapper.html()).not.toMatch(legacyClassPattern);
+
+      // Check Style, Box, and Layout tabs for zero legacy classes
+      const tabButtons = wrapper.findAll('div.flex.bg-white\\/5 button');
+      await tabButtons[1]!.trigger('click');
+      expect(wrapper.html()).not.toMatch(legacyClassPattern);
+
+      await tabButtons[2]!.trigger('click');
+      expect(wrapper.html()).not.toMatch(legacyClassPattern);
+
+      await tabButtons[3]!.trigger('click');
+      const coordsSpan = wrapper
+        .findAll('span')
+        .find(s => s.text() === '(X: 540, Y: 960)');
+      expect(coordsSpan).toBeDefined();
+      expect(coordsSpan!.classes()).toEqual(
+        expect.arrayContaining(['font-mono', 'tabular-nums'])
+      );
+      expect(wrapper.html()).not.toMatch(legacyClassPattern);
+
+      // Empty content fallback in header is also upright
+      textItem.content = '';
+      await wrapper.vm.$nextTick();
+      const emptySpan = wrapper.findAll('span').find(s => s.text() === 'Empty');
+      expect(emptySpan).toBeDefined();
+      expect(emptySpan!.classes()).toEqual(
+        expect.arrayContaining(['text-[10px]', 'text-slate-400'])
+      );
+      expect(emptySpan!.classes()).not.toContain('italic');
+
+      const headerDeleteBtn = wrapper
+        .find('div.border-b')
+        .find('[data-testid="inspector-delete-btn"]');
+      expect(headerDeleteBtn.exists()).toBe(true);
+      expect(headerDeleteBtn.attributes('aria-label')).toBe('Delete Text');
+
+      const footer = wrapper.find('[data-testid="inspector-footer"]');
+      expect(footer.exists()).toBe(true);
+      expect(footer.text()).toContain('Save as Default Style');
+      expect(footer.find('[data-testid="inspector-delete-btn"]').exists()).toBe(
+        false
+      );
     });
   });
 });

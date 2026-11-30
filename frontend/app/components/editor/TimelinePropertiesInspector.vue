@@ -10,7 +10,7 @@
     >
       <div
         v-if="activeItem"
-        class="fixed top-[72px] right-6 bottom-[276px] w-[460px] bg-[#111113]/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl z-[60] flex flex-col overflow-hidden select-none"
+        class="fixed top-[50px] right-6 bottom-[243px] w-[460px] bg-[#111113]/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl z-[60] flex flex-col overflow-hidden select-none"
       >
         <!-- Header -->
         <div
@@ -30,11 +30,11 @@
             >
             <span
               v-if="activeItem.content"
-              class="text-[10px] text-slate-400 truncate italic max-w-[140px]"
+              class="text-[10px] text-slate-300 truncate max-w-[140px]"
             >
               "{{ activeItem.content }}"
             </span>
-            <span v-else class="text-[10px] text-slate-600 italic">Empty</span>
+            <span v-else class="text-[10px] text-slate-400">Empty</span>
           </div>
 
           <!-- Modern Header for Audio Track Item -->
@@ -50,7 +50,7 @@
             >
             <span
               v-if="activeItem.name"
-              class="text-[10px] text-slate-400 truncate italic max-w-[140px]"
+              class="text-[10px] text-slate-300 truncate max-w-[140px]"
             >
               "{{ activeItem.name }}"
             </span>
@@ -73,15 +73,31 @@
             </span>
           </div>
 
-          <!-- Default Header for Subtitles and Media Items -->
+          <!-- Modern Header for Main Video Segment -->
+          <div
+            v-else-if="isVideoItem"
+            class="flex items-center gap-2 min-w-0 pr-2"
+          >
+            <div class="w-2.5 h-2.5 rounded-full bg-blue-400 shrink-0"></div>
+            <span class="text-xs font-extrabold text-white tracking-wide"
+              >Main Video</span
+            >
+            <span
+              v-if="activeItem.name && activeItem.name !== 'Main Video'"
+              class="text-[10px] text-slate-300 truncate max-w-[160px]"
+            >
+              {{ activeItem.name }}
+            </span>
+          </div>
+
+          <!-- Default Header for Legacy Fallback Items -->
           <div v-else class="flex items-center gap-2">
             <div class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
-            <span
-              class="text-[10px] font-black uppercase tracking-[0.15em] text-slate-400"
+            <span class="text-xs font-extrabold text-white tracking-wide"
               >Properties</span
             >
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1.5 shrink-0">
             <!-- Link with Global Style toggle (inline in header) -->
             <div
               v-if="
@@ -92,11 +108,11 @@
               class="relative group"
             >
               <button
-                class="flex items-center gap-1.5 px-2.5 py-1 text-[8px] font-bold uppercase tracking-wider rounded-lg border transition-all duration-300 cursor-pointer"
+                class="flex items-center gap-1.5 px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider rounded-lg border transition-all duration-300 cursor-pointer"
                 :class="
                   isLinkedToGlobal
                     ? 'bg-violet-500/15 text-violet-300 border-violet-500/30 hover:bg-violet-500/25'
-                    : 'border-white/10 text-slate-500 hover:text-slate-400 hover:bg-white/5'
+                    : 'border-white/10 text-slate-400 hover:text-slate-200 hover:bg-white/5'
                 "
                 @click="toggleGlobalLink()"
               >
@@ -109,7 +125,7 @@
 
               <!-- Tooltip -->
               <div
-                class="absolute right-0 top-full mt-2 w-56 bg-slate-950 border border-white/10 rounded-lg p-2.5 shadow-2xl text-[9px] text-slate-400 normal-case leading-normal pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 z-[70] origin-top-right backdrop-blur-md"
+                class="absolute right-0 top-full mt-2 w-56 bg-slate-950 border border-white/10 rounded-lg p-2.5 shadow-2xl text-[10px] text-slate-300 normal-case leading-normal pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 z-[70] origin-top-right backdrop-blur-md"
               >
                 <div v-if="isLinkedToGlobal">
                   <span class="font-bold text-violet-400 block mb-0.5"
@@ -128,13 +144,33 @@
               </div>
             </div>
 
+            <!-- Delete Item Button -->
+            <button
+              type="button"
+              data-testid="inspector-delete-btn"
+              class="text-slate-400 hover:text-red-400 p-1 rounded-lg hover:bg-red-500/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
+              :title="deleteActionLabel"
+              :aria-label="deleteActionLabel"
+              @click="deleteItem"
+            >
+              <Icon
+                name="ri:delete-bin-line"
+                class="text-sm"
+                aria-hidden="true"
+              />
+            </button>
+
+            <div class="h-3.5 w-px bg-white/10" aria-hidden="true"></div>
+
             <!-- Close Button -->
             <button
-              class="text-slate-600 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
+              type="button"
+              class="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+              title="Close"
               aria-label="Close"
               @click="closePanel"
             >
-              <Icon name="ri:close-line" class="text-sm" />
+              <Icon name="ri:close-line" class="text-sm" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -177,7 +213,7 @@
             >
               <div>
                 <label
-                  class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                  class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                   >Content</label
                 >
                 <textarea
@@ -192,7 +228,7 @@
 
               <div class="space-y-1">
                 <label
-                  class="block text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                  class="block text-[9px] font-bold uppercase tracking-wider text-slate-400"
                   >Capitalization</label
                 >
                 <div class="grid grid-cols-4 gap-1 w-full">
@@ -226,13 +262,15 @@
               </div>
 
               <!-- Timing: Start & Duration -->
-              <div class="pt-2 border-t border-white/5 space-y-1">
-                <div class="flex items-center justify-between mb-1">
+              <div class="pt-3 border-t border-white/5 space-y-3">
+                <div class="flex items-center justify-between">
                   <label
-                    class="block text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-300"
                     >Timeline Timing</label
                   >
-                  <span class="text-[8px] mono text-slate-400">
+                  <span
+                    class="text-[10px] font-mono tabular-nums text-slate-300"
+                  >
                     {{ displayStart.toFixed(1) }}s to
                     {{ displayEnd.toFixed(1) }}s
                   </span>
@@ -241,11 +279,11 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Start</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{ displayStart.toFixed(1) }}s
                       </span>
@@ -255,7 +293,7 @@
                       type="number"
                       :min="isAudioItem ? 0 : coverOffsetSec"
                       step="0.1"
-                      class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                      class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       @mousedown="commitHistory"
                       @focusin="commitHistory"
                     />
@@ -263,11 +301,11 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Duration</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{ Number(activeItem.duration ?? 3).toFixed(1) }}s
                       </span>
@@ -277,7 +315,7 @@
                       type="number"
                       min="0.1"
                       step="0.1"
-                      class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                      class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       @mousedown="commitHistory"
                       @focusin="commitHistory"
                     />
@@ -298,7 +336,7 @@
               <!-- 1. TYPOGRAPHY GROUP -->
               <div class="space-y-2.5">
                 <span
-                  class="text-[8px] font-bold uppercase tracking-widest text-slate-400 flex items-center gap-1.5"
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                 >
                   <Icon
                     name="ri:font-size-2"
@@ -310,7 +348,7 @@
                 <!-- Font Family -->
                 <div>
                   <label
-                    class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                     >Font Family</label
                   >
                   <div class="relative">
@@ -334,11 +372,11 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Size</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{ activeItem.fontSize ?? 80 }}px
                       </span>
@@ -355,11 +393,11 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Weight</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{ activeItem.fontWeight ?? 900 }}
                       </span>
@@ -380,11 +418,11 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Line Height</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{ activeItem.lineHeight ?? 1.1 }}
                       </span>
@@ -401,11 +439,11 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Letter Spacing</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{ activeItem.letterSpacing ?? 0 }}px
                       </span>
@@ -425,7 +463,7 @@
               <!-- 2. COLOR & FILL GROUP -->
               <div class="pt-2.5 border-t border-white/5 space-y-2.5">
                 <span
-                  class="text-[8px] font-bold uppercase tracking-widest text-slate-400 flex items-center gap-1.5"
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                 >
                   <Icon
                     name="ri:palette-line"
@@ -437,7 +475,7 @@
                 <div class="grid grid-cols-2 gap-3">
                   <div>
                     <label
-                      class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                      class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                       >Text Color</label
                     >
                     <div class="flex items-center gap-2">
@@ -453,18 +491,18 @@
                       <input
                         v-model="activeItem.color"
                         type="text"
-                        class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                        class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
                     </div>
                   </div>
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Fill Opacity</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{ Math.round((activeItem.opacity ?? 1) * 100) }}%
                       </span>
@@ -485,7 +523,7 @@
               <div class="pt-2.5 border-t border-white/5 space-y-2.5">
                 <div class="flex items-center justify-between">
                   <span
-                    class="text-[8px] font-bold uppercase tracking-widest text-slate-400 flex items-center gap-1.5"
+                    class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                   >
                     <Icon
                       name="ri:edit-box-line"
@@ -517,7 +555,7 @@
                   <div class="grid grid-cols-2 gap-3">
                     <div>
                       <label
-                        class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                        class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Outline Color</label
                       >
                       <div class="flex items-center gap-2">
@@ -533,18 +571,18 @@
                         <input
                           v-model="activeItem.strokeColor"
                           type="text"
-                          class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                          class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                         />
                       </div>
                     </div>
                     <div>
                       <div class="flex justify-between items-center mb-1">
                         <label
-                          class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                           >Outline Width</label
                         >
                         <span
-                          class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                          class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                         >
                           {{ activeItem.strokeWidth ?? 5 }}px
                         </span>
@@ -566,7 +604,7 @@
               <div class="pt-2.5 border-t border-white/5 space-y-2.5">
                 <div class="flex items-center justify-between">
                   <span
-                    class="text-[8px] font-bold uppercase tracking-widest text-slate-400 flex items-center gap-1.5"
+                    class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                   >
                     <Icon
                       name="ri:shadow-line"
@@ -601,7 +639,7 @@
                   <div class="grid grid-cols-2 gap-3">
                     <div>
                       <label
-                        class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                        class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Shadow Color</label
                       >
                       <div class="flex items-center gap-2">
@@ -617,18 +655,18 @@
                         <input
                           v-model="activeItem.shadowColor"
                           type="text"
-                          class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                          class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                         />
                       </div>
                     </div>
                     <div>
                       <div class="flex justify-between items-center mb-1">
                         <label
-                          class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                           >Blur</label
                         >
                         <span
-                          class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                          class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                         >
                           {{ activeItem.shadowBlur ?? 10 }}px
                         </span>
@@ -648,11 +686,11 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Shadow Opacity</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{
                           Math.round((activeItem.shadowOpacity ?? 0.5) * 100)
@@ -673,24 +711,24 @@
                   <div class="grid grid-cols-2 gap-3">
                     <div>
                       <label
-                        class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                        class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Offset X</label
                       >
                       <input
                         v-model.number="activeItem.shadowOffsetX"
                         type="number"
-                        class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                        class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
                     </div>
                     <div>
                       <label
-                        class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                        class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Offset Y</label
                       >
                       <input
                         v-model.number="activeItem.shadowOffsetY"
                         type="number"
-                        class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                        class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
                     </div>
                   </div>
@@ -709,7 +747,7 @@
             >
               <div class="flex items-center justify-between">
                 <span
-                  class="text-[9px] font-bold uppercase tracking-widest text-slate-300 flex items-center gap-1.5"
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                 >
                   <Icon
                     name="ri:checkbox-blank-line"
@@ -741,7 +779,7 @@
                 <div class="grid grid-cols-2 gap-3">
                   <div>
                     <label
-                      class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                      class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                       >Box Color</label
                     >
                     <div class="flex items-center gap-2">
@@ -757,18 +795,18 @@
                       <input
                         v-model="activeItem.backgroundColor"
                         type="text"
-                        class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-emerald-500/50"
+                        class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
                     </div>
                   </div>
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                         >Opacity</label
                       >
                       <span
-                        class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                       >
                         {{
                           Math.round(
@@ -790,11 +828,11 @@
                 <div>
                   <div class="flex justify-between items-center mb-1">
                     <label
-                      class="text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                      class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
                       >Padding</label
                     >
                     <span
-                      class="text-[9px] mono text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                      class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
                     >
                       {{ activeItem.backgroundPadding ?? 10 }}px
                     </span>
@@ -819,7 +857,7 @@
               <!-- Alignment -->
               <div>
                 <label
-                  class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1.5"
+                  class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1.5"
                   >Text Alignment</label
                 >
                 <div
@@ -828,7 +866,7 @@
                   <button
                     v-for="align in ['left', 'center', 'right']"
                     :key="align"
-                    class="py-1.5 text-[9px] font-bold uppercase rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1"
+                    class="py-1.5 text-[9px] font-bold uppercase tracking-wider rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1"
                     :class="
                       (activeItem.align || 'center') === align
                         ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-extrabold shadow-sm'
@@ -860,9 +898,11 @@
                   class="text-sm text-emerald-400 shrink-0"
                 />
                 <span class="leading-normal">
-                  Drag overlay in video canvas to position (X:
-                  {{ Math.round(activeItem.x ?? 540) }}, Y:
-                  {{ Math.round(activeItem.y ?? 960) }})
+                  Drag overlay in video canvas to position
+                  <span class="font-mono tabular-nums"
+                    >(X: {{ Math.round(activeItem.x ?? 540) }}, Y:
+                    {{ Math.round(activeItem.y ?? 960) }})</span
+                  >
                 </span>
               </div>
 
@@ -872,7 +912,7 @@
                 class="pt-2 border-t border-white/5 space-y-2"
               >
                 <label
-                  class="block text-[8px] font-bold uppercase tracking-widest text-emerald-400 flex items-center justify-between"
+                  class="block text-[9px] font-bold uppercase tracking-wider text-emerald-400 flex items-center justify-between"
                 >
                   <span>Blank Zone Snap</span>
                   <Icon
@@ -1191,7 +1231,89 @@
           </template>
 
           <!-- ========================================================= -->
-          <!-- MODE B: DEFAULT INSPECTOR (Subtitles, Audio, Video)       -->
+          <!-- MODE B-MEDIA: AUDIO & MAIN VIDEO TIMING INSPECTOR         -->
+          <!-- ========================================================= -->
+          <template v-else-if="isAudioItem || isVideoItem">
+            <!-- Timing Section -->
+            <div
+              data-testid="media-timing-section"
+              class="border border-white/10 bg-black/25 p-3 space-y-2"
+              @mousedown="commitHistory"
+              @focusin="commitHistory"
+            >
+              <div class="flex items-center justify-between">
+                <span
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+                >
+                  <Icon
+                    name="ri:time-line"
+                    class="text-xs"
+                    :class="isAudioItem ? 'text-emerald-400' : 'text-blue-400'"
+                    aria-hidden="true"
+                  />
+                  Timing
+                </span>
+                <span class="text-[10px] font-mono tabular-nums text-slate-300">
+                  {{ displayStart.toFixed(1) }}s to {{ displayEnd.toFixed(1) }}s
+                </span>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    :for="isAudioItem ? 'audio-prop-start' : 'video-prop-start'"
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Start (s)
+                  </label>
+                  <input
+                    :id="isAudioItem ? 'audio-prop-start' : 'video-prop-start'"
+                    v-model.number="displayStart"
+                    type="number"
+                    :min="isAudioItem ? 0 : coverOffsetSec"
+                    step="0.1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none"
+                    :class="
+                      isAudioItem
+                        ? 'focus-visible:border-emerald-400'
+                        : 'focus-visible:border-blue-400'
+                    "
+                  />
+                </div>
+                <div>
+                  <label
+                    :for="
+                      isAudioItem
+                        ? 'audio-prop-duration'
+                        : 'video-prop-duration'
+                    "
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                  >
+                    Duration (s)
+                  </label>
+                  <input
+                    :id="
+                      isAudioItem
+                        ? 'audio-prop-duration'
+                        : 'video-prop-duration'
+                    "
+                    v-model.number="displayDuration"
+                    type="number"
+                    min="0.1"
+                    step="0.1"
+                    class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none"
+                    :class="
+                      isAudioItem
+                        ? 'focus-visible:border-emerald-400'
+                        : 'focus-visible:border-blue-400'
+                    "
+                  />
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- ========================================================= -->
+          <!-- MODE B: LEGACY DEFAULT INSPECTOR (Fallback Text Items)    -->
           <!-- ========================================================= -->
           <template v-else>
             <!-- SECTION 1: TIMING & SPACING -->
@@ -1206,7 +1328,7 @@
               @focusin="commitHistory"
             >
               <button
-                class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
+                class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-300 cursor-pointer"
                 @click="toggleSection('timing')"
               >
                 <span class="flex items-center gap-2"
@@ -1233,26 +1355,26 @@
                     >
                       <div class="flex justify-between items-center mb-1.5">
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400"
                           >Text Content</label
                         >
                         <div class="flex gap-1">
                           <button
-                            class="px-1.5 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded text-[8px] font-mono font-bold uppercase transition-all cursor-pointer"
+                            class="px-1.5 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded text-[9px] font-mono font-bold uppercase tracking-wider transition-all cursor-pointer"
                             title="Convert to uppercase"
                             @click="transformCase('upper')"
                           >
                             UPPER
                           </button>
                           <button
-                            class="px-1.5 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded text-[8px] font-mono font-bold uppercase transition-all cursor-pointer"
+                            class="px-1.5 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded text-[9px] font-mono font-bold uppercase tracking-wider transition-all cursor-pointer"
                             title="Convert to lowercase"
                             @click="transformCase('lower')"
                           >
                             lower
                           </button>
                           <button
-                            class="px-1.5 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded text-[8px] font-mono font-bold uppercase transition-all cursor-pointer"
+                            class="px-1.5 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded text-[9px] font-mono font-bold uppercase tracking-wider transition-all cursor-pointer"
                             title="Convert to title case"
                             @click="transformCase('title')"
                           >
@@ -1271,7 +1393,7 @@
                     <div class="grid grid-cols-2 gap-3">
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Start (s)</label
                         >
                         <input
@@ -1279,12 +1401,12 @@
                           type="number"
                           :min="isAudioItem ? 0 : coverOffsetSec"
                           step="0.1"
-                          class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] text-white mono"
+                          class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono tabular-nums"
                         />
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Duration (s)</label
                         >
                         <input
@@ -1292,7 +1414,7 @@
                           type="number"
                           min="0.1"
                           step="0.1"
-                          class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] text-white mono"
+                          class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono tabular-nums"
                         />
                       </div>
                     </div>
@@ -1300,7 +1422,7 @@
                     <!-- Alignment Buttons -->
                     <div v-if="!isAudioItem && activeItem.align !== undefined">
                       <label
-                        class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                        class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Alignment</label
                       >
                       <div
@@ -1309,11 +1431,11 @@
                         <button
                           v-for="align in ['left', 'center', 'right']"
                           :key="align"
-                          class="py-1 text-[9px] font-bold uppercase rounded-md transition-colors cursor-pointer"
+                          class="py-1 text-[9px] font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer"
                           :class="
                             activeItem.align === align
                               ? 'bg-red-500/20 text-red-400 border border-red-500/30'
-                              : 'text-slate-500 hover:text-slate-300'
+                              : 'text-slate-400 hover:text-slate-200'
                           "
                           @click="activeItem.align = align"
                         >
@@ -1332,7 +1454,7 @@
                       class="pt-2 border-t border-white/5 space-y-1"
                     >
                       <label
-                        class="block text-[8px] font-bold uppercase tracking-widest text-accent-500 flex items-center justify-between"
+                        class="block text-[9px] font-bold uppercase tracking-wider text-accent-500 flex items-center justify-between"
                       >
                         <span>Blank Zone Snap</span>
                         <Icon
@@ -1377,9 +1499,12 @@
               <!-- Inherited badge overlay -->
               <div v-if="isLinkedToGlobal" class="absolute -top-1 right-0 z-10">
                 <span
-                  class="text-[7px] font-bold uppercase tracking-widest text-violet-400 bg-violet-500/10 border border-violet-500/20 rounded-full px-2 py-0.5"
+                  class="text-[9px] font-bold uppercase tracking-wider text-violet-400 bg-violet-500/10 border border-violet-500/20 rounded-full px-2 py-0.5"
                 >
-                  <Icon name="ri:arrow-down-s-line" class="text-[8px] inline" />
+                  <Icon
+                    name="ri:arrow-down-s-line"
+                    class="text-[10px] inline"
+                  />
                   Inherited
                 </span>
               </div>
@@ -1394,7 +1519,7 @@
                 "
               >
                 <button
-                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
+                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-300 cursor-pointer"
                   @click="toggleSection('typography')"
                 >
                   <span class="flex items-center gap-2"
@@ -1422,12 +1547,12 @@
                     <div class="p-3 space-y-2.5 border-t border-white/5">
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Font Family</label
                         >
                         <select
                           v-model="activeItem.font"
-                          class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none"
+                          class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
                         >
                           <option v-for="f in fontOptions" :key="f" :value="f">
                             {{ f }}
@@ -1436,7 +1561,7 @@
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Font Size ({{ activeItem.fontSize ?? 80 }})</label
                         >
                         <input
@@ -1450,12 +1575,12 @@
                       <div class="grid grid-cols-2 gap-3">
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >Weight</label
                           >
                           <select
                             v-model="activeItem.fontWeight"
-                            class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none"
+                            class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
                           >
                             <option value="100">100 (Thin)</option>
                             <option value="300">300 (Light)</option>
@@ -1467,12 +1592,12 @@
                         </div>
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >Case</label
                           >
                           <select
                             v-model="activeItem.textTransform"
-                            class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none"
+                            class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
                           >
                             <option value="none">Normal</option>
                             <option value="uppercase">UPPERCASE</option>
@@ -1483,7 +1608,7 @@
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Line Height ({{
                             activeItem.lineHeight ?? 1.1
                           }})</label
@@ -1499,7 +1624,7 @@
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Letter Spacing ({{
                             activeItem.letterSpacing ?? 0
                           }}px)</label
@@ -1515,7 +1640,7 @@
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Word Spacing ({{
                             activeItem.wordSpacing ?? 0
                           }}px)</label
@@ -1544,7 +1669,7 @@
                 "
               >
                 <button
-                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
+                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-300 cursor-pointer"
                   @click="toggleSection('colors')"
                 >
                   <span class="flex items-center gap-2"
@@ -1572,7 +1697,7 @@
                     <div class="p-3 space-y-2.5 border-t border-white/5">
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Text Color</label
                         >
                         <div class="flex gap-2">
@@ -1584,13 +1709,13 @@
                           <input
                             v-model="activeItem.color"
                             type="text"
-                            class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-[10px] text-white mono"
+                            class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                           />
                         </div>
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Opacity ({{
                             Math.round((activeItem.opacity ?? 1) * 100)
                           }}%)</label
@@ -1606,15 +1731,15 @@
                       </div>
                       <div class="flex items-center justify-between py-1">
                         <span
-                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                          class="text-[9px] font-bold uppercase tracking-wider text-slate-300"
                           >Show Stroke</span
                         >
                         <button
-                          class="px-2.5 py-1 text-[9px] font-bold uppercase rounded-lg border transition-all cursor-pointer"
+                          class="px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider rounded-lg border transition-all cursor-pointer"
                           :class="
                             activeItem.showStroke
                               ? 'bg-red-500/20 text-red-400 border-red-500/30'
-                              : 'border-white/10 text-slate-500 hover:text-slate-400'
+                              : 'border-white/10 text-slate-400 hover:text-slate-200'
                           "
                           @click="toggleStroke"
                         >
@@ -1627,7 +1752,7 @@
                       >
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >Stroke Color</label
                           >
                           <div class="flex gap-2">
@@ -1639,13 +1764,13 @@
                             <input
                               v-model="activeItem.strokeColor"
                               type="text"
-                              class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-[10px] text-white mono"
+                              class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                             />
                           </div>
                         </div>
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >Stroke Width ({{
                               activeItem.strokeWidth ?? 5
                             }}px)</label
@@ -1675,7 +1800,7 @@
                 "
               >
                 <button
-                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
+                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-300 cursor-pointer"
                   @click="toggleSection('box')"
                 >
                   <span class="flex items-center gap-2"
@@ -1701,15 +1826,15 @@
                     <div class="p-3 space-y-2.5 border-t border-white/5">
                       <div class="flex items-center justify-between py-1">
                         <span
-                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                          class="text-[9px] font-bold uppercase tracking-wider text-slate-300"
                           >Show Background</span
                         >
                         <button
-                          class="px-2.5 py-1 text-[9px] font-bold uppercase rounded-lg border transition-all cursor-pointer"
+                          class="px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider rounded-lg border transition-all cursor-pointer"
                           :class="
                             activeItem.showBackground
                               ? 'bg-red-500/20 text-red-400 border-red-500/30'
-                              : 'border-white/10 text-slate-500 hover:text-slate-400'
+                              : 'border-white/10 text-slate-400 hover:text-slate-200'
                           "
                           @click="toggleBackground"
                         >
@@ -1722,7 +1847,7 @@
                       >
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >BG Color</label
                           >
                           <div class="flex gap-2">
@@ -1734,13 +1859,13 @@
                             <input
                               v-model="activeItem.backgroundColor"
                               type="text"
-                              class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-[10px] text-white mono"
+                              class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                             />
                           </div>
                         </div>
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >BG Opacity ({{
                               Math.round(
                                 (activeItem.backgroundOpacity ?? 0.7) * 100
@@ -1772,7 +1897,7 @@
                 "
               >
                 <button
-                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
+                  class="w-full px-3 py-2 flex items-center justify-between bg-white/[0.02] hover:bg-white/[0.05] transition-colors text-[9px] font-bold uppercase tracking-wider text-slate-300 cursor-pointer"
                   @click="toggleSection('shadows')"
                 >
                   <span class="flex items-center gap-2"
@@ -1800,7 +1925,7 @@
                     <div class="p-3 space-y-2.5 border-t border-white/5">
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Shadow Color</label
                         >
                         <div class="flex gap-2">
@@ -1812,13 +1937,13 @@
                           <input
                             v-model="activeItem.shadowColor"
                             type="text"
-                            class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-[10px] text-white mono"
+                            class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                           />
                         </div>
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Shadow Blur ({{
                             activeItem.shadowBlur ?? 10
                           }}px)</label
@@ -1834,7 +1959,7 @@
                       </div>
                       <div>
                         <label
-                          class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                          class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                           >Shadow Opacity ({{
                             Math.round((activeItem.shadowOpacity ?? 0.5) * 100)
                           }}%)</label
@@ -1851,24 +1976,24 @@
                       <div class="grid grid-cols-2 gap-3">
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >Offset X</label
                           >
                           <input
                             v-model.number="activeItem.shadowOffsetX"
                             type="number"
-                            class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] text-white mono"
+                            class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono tabular-nums"
                           />
                         </div>
                         <div>
                           <label
-                            class="block text-[8px] font-bold uppercase tracking-widest text-slate-500 mb-1"
+                            class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                             >Offset Y</label
                           >
                           <input
                             v-model.number="activeItem.shadowOffsetY"
                             type="number"
-                            class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] text-white mono"
+                            class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono tabular-nums"
                           />
                         </div>
                       </div>
@@ -1881,14 +2006,13 @@
           </template>
         </div>
 
-        <!-- Panel Footer -->
-        <div class="p-4 border-t border-white/5 space-y-2 bg-white/[0.01]">
-          <div
-            v-if="
-              !isAudioItem && !isImageItem && activeItem?.content !== undefined
-            "
-            class="flex gap-2"
-          >
+        <!-- Panel Footer (Text global-style actions only) -->
+        <div
+          v-if="hasStyleFooterActions"
+          data-testid="inspector-footer"
+          class="p-4 border-t border-white/5 bg-white/[0.01]"
+        >
+          <div class="flex gap-2">
             <button
               v-if="!isLinkedToGlobal"
               class="flex-1 py-2 rounded-lg bg-violet-600/15 border border-violet-500/25 text-violet-400 text-[9px] font-bold uppercase tracking-wider hover:bg-violet-500/25 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
@@ -1903,20 +2027,6 @@
               Save as Default Style
             </button>
           </div>
-          <button
-            class="w-full py-2 rounded-lg border border-red-500/20 text-red-400 text-[9px] font-bold uppercase tracking-wider hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
-            @click="deleteItem"
-          >
-            {{
-              isAudioItem
-                ? 'Delete Audio'
-                : isImageItem
-                  ? 'Delete Image'
-                  : activeItem?.content !== undefined
-                    ? 'Delete Text'
-                    : 'Delete Item'
-            }}
-          </button>
         </div>
       </div>
     </Transition>
@@ -2310,6 +2420,23 @@ const isTextTrackItem = computed(() => {
   )
     return true;
   return isTextTrack(activeTrack.value);
+});
+
+const hasStyleFooterActions = computed(
+  () =>
+    !isAudioItem.value &&
+    !isImageItem.value &&
+    activeItem.value?.content !== undefined
+);
+
+const deleteActionLabel = computed(() => {
+  if (isAudioItem.value) return 'Delete Audio';
+  if (isImageItem.value) return 'Delete Image';
+  if (isVideoItem.value) return 'Delete Video Segment';
+  if (isTextTrackItem.value || activeItem.value?.content !== undefined) {
+    return 'Delete Text';
+  }
+  return 'Delete Item';
 });
 
 const activeSections = ref<Record<string, boolean>>({
