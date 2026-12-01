@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { useSelfUpdate } from '../../app/composables/useSelfUpdate';
+import {
+  ARCHIVE_PRESERVED_PATHS,
+  buildArchiveManualSteps,
+  buildReleaseArchiveUrl,
+  useSelfUpdate
+} from '../../app/composables/useSelfUpdate';
 
 interface MockHttpResponse {
   ok: boolean;
@@ -409,5 +414,135 @@ describe('useSelfUpdate Composable', () => {
     await updater.runPreflight('0.4.0');
     expect(updater.updateError.value).toBeNull();
     expect(updater.preflight.value?.canUpdate).toBe(true);
+  });
+
+  it('builds archive release URL and manual steps without em dashes', () => {
+    expect(buildReleaseArchiveUrl('0.5.0')).toBe(
+      'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
+    );
+    const steps = buildArchiveManualSteps('0.5.0');
+    expect(steps.length).toBeGreaterThanOrEqual(4);
+    expect(steps.join(' ')).toContain(
+      'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
+    );
+    expect(steps.some(step => step.includes('—'))).toBe(false);
+    expect(ARCHIVE_PRESERVED_PATHS).toContain('backend/.env');
+    expect(ARCHIVE_PRESERVED_PATHS).toContain('backend/temp_assets/');
+  });
+
+  it('preserves installMode, archiveUrl, and manualSteps and completes archive polling cycle', async () => {
+    let statusCalls = 0;
+    const reloadPage = vi.fn();
+
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/self-update/preflight')) {
+        return jsonResponse({
+          supported: true,
+          canUpdate: true,
+          installMode: 'archive',
+          currentVersion: '0.4.0',
+          targetVersion: '0.5.0',
+          targetTag: 'v0.5.0',
+          mode: 'production',
+          branch: '',
+          initialCommit: '',
+          checks: [
+            {
+              id: 'supervisor',
+              label: 'Managed by Yonru Launcher',
+              passed: true,
+              detail: null
+            },
+            {
+              id: 'data_preserved',
+              label: 'User data and local settings preserved',
+              passed: true,
+              detail: null
+            }
+          ],
+          dirtyFiles: [],
+          activeJobs: [],
+          activeRenders: 0,
+          blockingReason: null,
+          manualCommand: '',
+          archiveUrl:
+            'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip',
+          manualSteps: ['Close Yonru Clip completely.']
+        });
+      }
+
+      if (url.endsWith('/api/self-update') && init?.method === 'POST') {
+        return jsonResponse(
+          {
+            state: 'pending_restart',
+            step: 'stopping_services',
+            message: 'Stopping services...',
+            currentVersion: '0.4.0',
+            targetVersion: '0.5.0',
+            targetTag: 'v0.5.0',
+            installMode: 'archive',
+            archiveUrl:
+              'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip',
+            mode: 'production',
+            rolledBack: false,
+            error: null,
+            steps: []
+          },
+          202
+        );
+      }
+
+      if (url.endsWith('/api/self-update/status')) {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return jsonResponse({
+            state: 'updating',
+            step: 'downloading_archive',
+            message: 'Downloading release archive v0.5.0...',
+            currentVersion: '0.4.0',
+            targetVersion: '0.5.0',
+            targetTag: 'v0.5.0',
+            installMode: 'archive',
+            rolledBack: false,
+            error: null,
+            steps: []
+          });
+        }
+        return jsonResponse({
+          state: 'completed',
+          step: 'completed',
+          message: 'Updated to v0.5.0.',
+          currentVersion: '0.5.0',
+          targetVersion: '0.5.0',
+          targetTag: 'v0.5.0',
+          installMode: 'archive',
+          rolledBack: false,
+          error: null,
+          steps: []
+        });
+      }
+
+      return jsonResponse({}, 404);
+    });
+
+    const updater = useSelfUpdate({
+      apiBase: 'http://localhost:8765',
+      fetcher,
+      pollIntervalMs: 1,
+      sleep: async () => Promise.resolve(),
+      reloadPage
+    });
+
+    const preflight = await updater.runPreflight('0.5.0');
+    expect(preflight?.installMode).toBe('archive');
+    expect(preflight?.archiveUrl).toBe(
+      'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
+    );
+    expect(preflight?.manualSteps).toEqual(['Close Yonru Clip completely.']);
+
+    const outcome = await updater.startUpdate('0.5.0');
+    expect(outcome).toBe('completed');
+    expect(updater.status.value?.installMode).toBe('archive');
+    expect(reloadPage).toHaveBeenCalledTimes(1);
   });
 });

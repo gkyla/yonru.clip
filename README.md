@@ -162,13 +162,22 @@ Ensure your computer has these tools installed:
 > [!NOTE]
 > **Safe Fallback Guarantee**: `uv` and `Bun` are completely optional accelerators. If either is not installed on your machine, `run.py` automatically and safely falls back to standard Python (`venv` / `pip`) and Node.js (`npm`) with zero errors and no configuration required.
 
-### 2. Clone & Launch
-Open your terminal and run:
+### 2. Install & Launch
+
+Choose either installation method:
+
+**Option A: Clone with Git**
 ```bash
-git clone https://github.com/gitkyla/yonru.clip.git
+git clone https://github.com/gkyla/yonru.clip.git
 cd yonru.clip
 python run.py
 ```
+
+**Option B: Download Release ZIP (No Git required)**
+1. Download `Source code (zip)` from the latest release on [GitHub Releases](https://github.com/gkyla/yonru.clip/releases).
+2. Extract the archive and open a terminal inside the extracted **Release Archive Workspace** folder (`yonru.clip-*`).
+3. Run `python run.py`. In-app Self-Update from the **Changelog** view works directly without installing Git.
+
 > [!TIP]
 > The unified `run.py` launcher handles all heavy lifting automatically: creating virtual environments, installing dependencies (auto-detecting `uv` and `bun` with safe fallback to `pip` and `npm`), syncing offline creator fonts, and starting all services.
 

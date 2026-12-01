@@ -78,19 +78,23 @@ release_service = ReleaseService(
 
 from core.self_update_service import (
     EnvSupervisorPort,
+    PlatformArchivePort,
     PlatformGitPort,
     RenderActivityTracker,
     SelfUpdateError,
     SelfUpdateService,
     validate_local_request,
 )
+repo_root = os.path.abspath(os.path.join(backend_dir, ".."))
 render_activity_tracker = RenderActivityTracker()
 self_update_service = SelfUpdateService(
     current_version=app.version,
-    git_port=PlatformGitPort(repo_root=os.path.abspath(os.path.join(backend_dir, ".."))),
+    git_port=PlatformGitPort(repo_root=repo_root),
+    archive_port=PlatformArchivePort(repo_root=repo_root),
     supervisor_port=EnvSupervisorPort(),
     job_store=jobs,
     render_tracker=render_activity_tracker,
+    repo_root=repo_root,
 )
 
 from core.media_transcoder import MediaTranscoder

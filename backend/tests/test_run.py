@@ -1242,6 +1242,583 @@ def test_compute_frontend_hash_detects_shared_font_css_changes(tmp_path):
     assert h3 != h2
 
 
+def _build_release_zip(dest_path, top_dir, files, *, symlinks=None):
+    """Create a deterministic ZIP release archive fixture on disk."""
+    import stat as stat_mod
+    import zipfile
+
+    with zipfile.ZipFile(dest_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel_path, content in files.items():
+            arcname = f"{top_dir}/{rel_path}" if top_dir else rel_path
+            data = content.encode("utf-8") if isinstance(content, str) else content
+            zf.writestr(arcname, data)
+        if symlinks:
+            for rel_path, link_target in symlinks.items():
+                arcname = f"{top_dir}/{rel_path}" if top_dir else rel_path
+                info = zipfile.ZipInfo(arcname)
+                info.create_system = 3
+                info.external_attr = (stat_mod.S_IFLNK | 0o777) << 16
+                zf.writestr(info, link_target.encode("utf-8"))
+    return dest_path
+
+
+def _populate_protected_workspace_files(workspace):
+    """Create sample protected user files and runtime caches inside a Release Archive Workspace."""
+    protected_files = {
+        "backend/.env": "GEMINI_API_KEY=secret-key\n",
+        "backend/cookies.txt": "# Netscape HTTP Cookie File\n",
+        "backend/prompts/prompt.json": '[{"promptName": "My Custom Prompt"}]',
+        "backend/temp_assets/clips/c1.mp4": b"clip-video-bytes",
+        "backend/static/output/out.mp4": b"exported-video-bytes",
+        "backend/models/face_landmarker.task": b"model-weights",
+        "backend/venv/marker.txt": "keep-venv",
+        "frontend/node_modules/pkg/index.js": "module.exports = 'keep';",
+        "shared/remotion/node_modules/r/index.js": "module.exports = 'keep-r';",
+        "shared/remotion/src/assets/fonts/outfit/f.woff2": b"font-bytes",
+        "shared/remotion/public/thumb_1.jpg": b"thumb-bytes",
+    }
+    for rel, content in protected_files.items():
+        target = workspace / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            target.write_bytes(content)
+        else:
+            target.write_text(content, encoding="utf-8")
+    return protected_files
+
+
+def test_execute_self_update_archive_sync_preserves_protected_paths_writes_manifest_and_reexecs(mocker, tmp_path):
+    """Archive self-update syncs app files, shields protected user data, records archive_manifest.json, and re-execs."""
+    import json
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.log_error")
+
+    workspace = tmp_path / "zip_workspace"
+    (workspace / "backend").mkdir(parents=True)
+    (workspace / "frontend").mkdir(parents=True)
+    (workspace / "run.py").write_text("# v0.4.0\n", encoding="utf-8")
+    (workspace / "backend" / "main.py").write_text("VERSION = '0.4.0'\n", encoding="utf-8")
+    (workspace / "frontend" / "package.json").write_text('{"name": "frontend", "version": "0.4.0"}', encoding="utf-8")
+    protected_contents = _populate_protected_workspace_files(workspace)
+
+    # Archive ZIP includes both updated app files AND legacy protected files that must be ignored
+    zip_path = tmp_path / "yonru-0.5.0.zip"
+    _build_release_zip(
+        zip_path,
+        "yonru.clip-0.5.0",
+        {
+            "run.py": "# v0.5.0\n",
+            "backend/main.py": "VERSION = '0.5.0'\n",
+            "frontend/package.json": '{"name": "frontend", "version": "0.5.0"}',
+            "frontend/app/new.vue": "<template><div>v0.5.0</div></template>\n",
+            "shared/remotion/public/.gitkeep": "",
+            "backend/prompts/prompt.json": '[{"promptName": "Stock Should Never Overwrite"}]',
+            "backend/.env": "GEMINI_API_KEY=SHOULD_NOT_OVERWRITE\n",
+        },
+    )
+
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    ipc_dir.mkdir(parents=True)
+    req_file = ipc_dir / "request.json"
+    req_payload = {
+        "updateId": "upd-arch-1",
+        "installMode": "archive",
+        "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+        "currentVersion": "0.4.0",
+        "targetVersion": "0.5.0",
+        "targetTag": "v0.5.0",
+    }
+    req_file.write_text(json.dumps(req_payload), encoding="utf-8")
+
+    launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir))
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(launcher, "_ensure_frontend_build")
+
+    def fake_downloader(url, dest_path):
+        import shutil as sh
+        sh.copy2(zip_path, dest_path)
+
+    reexec_calls = []
+    launcher._execute_self_update(
+        req_payload,
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=reexec_calls.append,
+        archive_downloader=fake_downloader,
+    )
+
+    assert (workspace / "run.py").read_text(encoding="utf-8") == "# v0.5.0\n"
+    assert (workspace / "backend" / "main.py").read_text(encoding="utf-8") == "VERSION = '0.5.0'\n"
+    assert (workspace / "frontend" / "app" / "new.vue").exists()
+    assert (workspace / "shared" / "remotion" / "public" / ".gitkeep").exists()
+
+    for rel, expected in protected_contents.items():
+        path = workspace / rel
+        assert path.exists()
+        if isinstance(expected, bytes):
+            assert path.read_bytes() == expected
+        else:
+            assert path.read_text(encoding="utf-8") == expected
+
+    manifest_path = ipc_dir / "archive_manifest.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["version"] == "0.5.0"
+    assert "backend/main.py" in manifest["files"]
+    assert "frontend/app/new.vue" in manifest["files"]
+    assert "backend/.env" not in manifest["files"]
+    assert "backend/prompts/prompt.json" not in manifest["files"]
+
+    assert not req_file.exists()
+    assert not any(p.name.startswith("staging_") or p.name.startswith("backup_") or p.name.endswith(".zip") for p in ipc_dir.iterdir())
+
+    status_data = json.loads((ipc_dir / "status.json").read_text(encoding="utf-8"))
+    assert status_data["state"] == "restarting"
+    assert status_data["installMode"] == "archive"
+    assert [s["id"] for s in status_data["steps"]] == [
+        "stopping_services",
+        "downloading_archive",
+        "backing_up_files",
+        "applying_archive",
+        "installing_dependencies",
+        "building_frontend",
+        "restarting",
+    ]
+    assert len(reexec_calls) == 1
+    assert "--no-browser" in reexec_calls[0]
+
+
+def test_execute_self_update_archive_cleans_first_hop_code_dirs_and_subsequent_manifest_files(mocker, tmp_path):
+    """First archive upgrade prunes obsolete pure-code-dir files; second upgrade uses manifest to prune root files while keeping user notes."""
+    import json
+    import shutil as sh
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.log_error")
+
+    workspace = tmp_path / "zip_workspace"
+    for d in [
+        "frontend/app",
+        "frontend/content/changelog",
+        "backend/core",
+        "shared/remotion/src/assets/fonts/outfit",
+    ]:
+        (workspace / d).mkdir(parents=True, exist_ok=True)
+
+    (workspace / "run.py").write_text("# v0.4.0\n", encoding="utf-8")
+    (workspace / "backend/main.py").write_text("v4\n", encoding="utf-8")
+    (workspace / "frontend/package.json").write_text('{"name": "frontend", "version": "0.4.0"}', encoding="utf-8")
+    (workspace / "frontend/app/old_comp.vue").write_text("<template>old</template>", encoding="utf-8")
+    (workspace / "frontend/content/changelog/old.md").write_text("# old", encoding="utf-8")
+    (workspace / "backend/core/removed.py").write_text("OLD = 1\n", encoding="utf-8")
+    (workspace / "shared/remotion/src/old.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    (workspace / "shared/remotion/src/assets/fonts/outfit/f.woff2").write_bytes(b"font-data")
+    (workspace / "my_notes.txt").write_text("keep my personal notes!\n", encoding="utf-8")
+
+    zip_v050 = tmp_path / "v0.5.0.zip"
+    _build_release_zip(
+        zip_v050,
+        "yonru.clip-0.5.0",
+        {
+            "run.py": "# v0.5.0\n",
+            "backend/main.py": "v5\n",
+            "frontend/package.json": '{"name": "frontend", "version": "0.5.0"}',
+            "old_root_script.py": "print('shipped in 0.5.0')\n",
+        },
+    )
+    zip_v060 = tmp_path / "v0.6.0.zip"
+    _build_release_zip(
+        zip_v060,
+        "yonru.clip-0.6.0",
+        {
+            "run.py": "# v0.6.0\n",
+            "backend/main.py": "v6\n",
+            "frontend/package.json": '{"name": "frontend", "version": "0.6.0"}',
+        },
+    )
+
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir))
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(launcher, "_ensure_frontend_build")
+
+    # Hop 1: v0.4.0 -> v0.5.0 (no prior archive_manifest.json)
+    launcher._execute_self_update(
+        {
+            "updateId": "hop-1",
+            "installMode": "archive",
+            "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            "currentVersion": "0.4.0",
+            "targetVersion": "0.5.0",
+            "targetTag": "v0.5.0",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=lambda _: None,
+        archive_downloader=lambda _u, dst: sh.copy2(zip_v050, dst),
+    )
+
+    assert not (workspace / "frontend/app/old_comp.vue").exists()
+    assert not (workspace / "frontend/content/changelog/old.md").exists()
+    assert not (workspace / "backend/core/removed.py").exists()
+    assert not (workspace / "shared/remotion/src/old.ts").exists()
+    assert (workspace / "shared/remotion/src/assets/fonts/outfit/f.woff2").read_bytes() == b"font-data"
+    assert (workspace / "my_notes.txt").read_text(encoding="utf-8") == "keep my personal notes!\n"
+    assert (workspace / "old_root_script.py").is_file()
+
+    # Hop 2: v0.5.0 -> v0.6.0 (uses archive_manifest.json to prune old_root_script.py)
+    launcher._execute_self_update(
+        {
+            "updateId": "hop-2",
+            "installMode": "archive",
+            "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.6.0.zip",
+            "currentVersion": "0.5.0",
+            "targetVersion": "0.6.0",
+            "targetTag": "v0.6.0",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=lambda _: None,
+        archive_downloader=lambda _u, dst: sh.copy2(zip_v060, dst),
+    )
+
+    assert not (workspace / "old_root_script.py").exists()
+    assert (workspace / "my_notes.txt").read_text(encoding="utf-8") == "keep my personal notes!\n"
+    manifest = json.loads((ipc_dir / "archive_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == "0.6.0"
+    assert "old_root_script.py" not in manifest["files"]
+
+
+def test_execute_self_update_archive_rejects_zip_slip_symlinks_version_mismatch_and_git_dir(mocker, tmp_path):
+    """Archive self-update rejects path traversal, POSIX symlinks, version mismatch, and .git workspaces without mutating files."""
+    import json
+    import shutil as sh
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.log_error")
+
+    def make_workspace(name: str, with_git: bool = False):
+        ws = tmp_path / name
+        (ws / "backend").mkdir(parents=True)
+        (ws / "frontend").mkdir(parents=True)
+        (ws / "run.py").write_text("# v0.4.0\n", encoding="utf-8")
+        (ws / "backend/main.py").write_text("v4\n", encoding="utf-8")
+        (ws / "frontend/package.json").write_text('{"name": "frontend", "version": "0.4.0"}', encoding="utf-8")
+        if with_git:
+            (ws / ".git").mkdir()
+        return ws
+
+    base_files = {
+        "run.py": "# v0.5.0\n",
+        "backend/main.py": "v5\n",
+        "frontend/package.json": '{"name": "frontend", "version": "0.5.0"}',
+    }
+
+    cases = [
+        (
+            "zip_slip",
+            False,
+            _build_release_zip(
+                tmp_path / "slip.zip",
+                "yonru.clip-0.5.0",
+                {**base_files, "../../escape.txt": "pwned"},
+            ),
+            "traversal",
+        ),
+        (
+            "symlink",
+            False,
+            _build_release_zip(
+                tmp_path / "sym.zip",
+                "yonru.clip-0.5.0",
+                base_files,
+                symlinks={"backend/link.py": "/etc/passwd"},
+            ),
+            "symlink",
+        ),
+        (
+            "version_mismatch",
+            False,
+            _build_release_zip(
+                tmp_path / "wrong_ver.zip",
+                "yonru.clip-0.5.0",
+                {
+                    **base_files,
+                    "frontend/package.json": '{"name": "frontend", "version": "0.4.9"}',
+                },
+            ),
+            "version mismatch",
+        ),
+        (
+            "has_git",
+            True,
+            _build_release_zip(tmp_path / "ok.zip", "yonru.clip-0.5.0", base_files),
+            ".git",
+        ),
+    ]
+
+    for idx, (label, with_git, zip_file, expected_err) in enumerate(cases):
+        ws = make_workspace(f"ws_{label}", with_git=with_git)
+        ipc_dir = ws / "backend" / "temp_assets" / "self_update"
+        ipc_dir.mkdir(parents=True)
+        launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir))
+        reexec_calls = []
+
+        launcher._execute_self_update(
+            {
+                "updateId": f"bad-{idx}",
+                "installMode": "archive",
+                "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+                "currentVersion": "0.4.0",
+                "targetVersion": "0.5.0",
+                "targetTag": "v0.5.0",
+            },
+            repo_root=str(ws),
+            start_status_server=False,
+            reexec_fn=reexec_calls.append,
+            archive_downloader=lambda _u, dst, src=zip_file: sh.copy2(src, dst),
+        )
+
+        assert (ws / "run.py").read_text(encoding="utf-8") == "# v0.4.0\n"
+        assert (ws / "backend/main.py").read_text(encoding="utf-8") == "v4\n"
+        assert not (tmp_path / "escape.txt").exists()
+        status_data = json.loads((ipc_dir / "status.json").read_text(encoding="utf-8"))
+        assert status_data["state"] == "failed"
+        assert status_data["rolledBack"] is False
+        assert expected_err in status_data["error"].lower()
+        assert len(reexec_calls) == 1
+
+
+def test_execute_self_update_archive_rolls_back_created_updated_removed_files_and_manifest_on_build_failure(mocker, tmp_path):
+    """If frontend build fails after archive sync, rollback restores updated/removed files, removes new files, restores manifest, and keeps user data."""
+    import json
+    import shutil as sh
+    import subprocess
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.log_error")
+
+    workspace = tmp_path / "zip_workspace"
+    (workspace / "backend").mkdir(parents=True)
+    (workspace / "frontend" / "app").mkdir(parents=True)
+    (workspace / "run.py").write_text("# v0.4.0\n", encoding="utf-8")
+    (workspace / "backend" / "main.py").write_text("v4\n", encoding="utf-8")
+    (workspace / "frontend" / "package.json").write_text('{"name": "frontend", "version": "0.4.0"}', encoding="utf-8")
+    (workspace / "frontend" / "app" / "old.vue").write_text("<template>old</template>", encoding="utf-8")
+    protected_contents = _populate_protected_workspace_files(workspace)
+
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    ipc_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = ipc_dir / "archive_manifest.json"
+    prior_manifest = {
+        "version": "0.4.0",
+        "files": ["backend/main.py", "frontend/app/old.vue", "frontend/package.json", "run.py"],
+    }
+    manifest_path.write_text(json.dumps(prior_manifest), encoding="utf-8")
+
+    zip_v050 = tmp_path / "v0.5.0.zip"
+    _build_release_zip(
+        zip_v050,
+        "yonru.clip-0.5.0",
+        {
+            "run.py": "# v0.5.0\n",
+            "backend/main.py": "v5\n",
+            "frontend/package.json": '{"name": "frontend", "version": "0.5.0"}',
+            "frontend/app/new.vue": "<template>new</template>",
+        },
+    )
+
+    launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir))
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(
+        launcher,
+        "_ensure_frontend_build",
+        side_effect=subprocess.CalledProcessError(1, ["npm", "run", "generate"], stderr="Nuxt build error"),
+    )
+
+    reexec_calls = []
+    launcher._execute_self_update(
+        {
+            "updateId": "upd-arch-fail",
+            "installMode": "archive",
+            "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            "currentVersion": "0.4.0",
+            "targetVersion": "0.5.0",
+            "targetTag": "v0.5.0",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=reexec_calls.append,
+        archive_downloader=lambda _u, dst: sh.copy2(zip_v050, dst),
+    )
+
+    assert (workspace / "run.py").read_text(encoding="utf-8") == "# v0.4.0\n"
+    assert (workspace / "backend" / "main.py").read_text(encoding="utf-8") == "v4\n"
+    assert (workspace / "frontend" / "app" / "old.vue").read_text(encoding="utf-8") == "<template>old</template>"
+    assert not (workspace / "frontend" / "app" / "new.vue").exists()
+    assert json.loads(manifest_path.read_text(encoding="utf-8")) == prior_manifest
+
+    for rel, expected in protected_contents.items():
+        path = workspace / rel
+        if isinstance(expected, bytes):
+            assert path.read_bytes() == expected
+        else:
+            assert path.read_text(encoding="utf-8") == expected
+
+    status_data = json.loads((ipc_dir / "status.json").read_text(encoding="utf-8"))
+    assert status_data["state"] == "failed"
+    assert status_data["rolledBack"] is True
+    assert status_data["installMode"] == "archive"
+    assert "Nuxt build error" in status_data["error"]
+    assert len(reexec_calls) == 1
+    assert "--no-browser" in reexec_calls[0]
+
+
+def test_execute_self_update_archive_retries_transient_permission_errors_during_apply(mocker, tmp_path):
+    """Archive self-update retries Windows-style transient PermissionError locks when replacing workspace files."""
+    import json
+    import shutil as sh
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.log_error")
+    mocker.patch("run.time.sleep")
+
+    workspace = tmp_path / "archive_retry_ws"
+    (workspace / "backend").mkdir(parents=True)
+    (workspace / "frontend").mkdir(parents=True)
+    (workspace / "run.py").write_text("# v0.4.0\n", encoding="utf-8")
+    (workspace / "backend" / "main.py").write_text("v4\n", encoding="utf-8")
+    (workspace / "frontend" / "package.json").write_text('{"name": "frontend", "version": "0.4.0"}', encoding="utf-8")
+
+    zip_v050 = tmp_path / "v0.5.0.zip"
+    _build_release_zip(
+        zip_v050,
+        "yonru.clip-0.5.0",
+        {
+            "run.py": "# v0.5.0\n",
+            "backend/main.py": "v5\n",
+            "frontend/package.json": '{"name": "frontend", "version": "0.5.0"}',
+        },
+    )
+
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    ipc_dir.mkdir(parents=True, exist_ok=True)
+    launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir))
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(launcher, "_ensure_frontend_build")
+
+    real_replace = run.os.replace
+    main_attempts = 0
+
+    def flaky_replace(s, d):
+        nonlocal main_attempts
+        if os.path.abspath(d) == str(workspace / "backend" / "main.py"):
+            main_attempts += 1
+            if main_attempts < 3:
+                raise PermissionError("WinError 5 transient lock")
+        return real_replace(s, d)
+
+    mocker.patch("run.os.replace", side_effect=flaky_replace)
+    launcher._execute_self_update(
+        {
+            "updateId": "upd-arch-retry",
+            "installMode": "archive",
+            "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            "currentVersion": "0.4.0",
+            "targetVersion": "0.5.0",
+            "targetTag": "v0.5.0",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=lambda _: None,
+        archive_downloader=lambda _u, dst: sh.copy2(zip_v050, dst),
+    )
+
+    assert main_attempts == 3
+    assert (workspace / "backend" / "main.py").read_text(encoding="utf-8") == "v5\n"
+    status_data = json.loads((ipc_dir / "status.json").read_text(encoding="utf-8"))
+    assert status_data["state"] == "restarting"
+
+
+def test_execute_self_update_archive_preserves_backup_and_publishes_status_if_rollback_fails(mocker, tmp_path):
+    """If rollback restoration fails, status.json still records failure with rolledBack=False and keeps backup snapshot on disk."""
+    import json
+    import shutil as sh
+    import subprocess
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.log_error")
+    mocker.patch("run.time.sleep")
+
+    workspace = tmp_path / "archive_rb_fail"
+    (workspace / "backend").mkdir(parents=True)
+    (workspace / "frontend").mkdir(parents=True)
+    (workspace / "run.py").write_text("# v0.4.0\n", encoding="utf-8")
+    (workspace / "backend" / "main.py").write_text("v4\n", encoding="utf-8")
+    (workspace / "frontend" / "package.json").write_text('{"name": "frontend", "version": "0.4.0"}', encoding="utf-8")
+
+    zip_v050 = tmp_path / "v0.5.0.zip"
+    _build_release_zip(
+        zip_v050,
+        "yonru.clip-0.5.0",
+        {
+            "run.py": "# v0.5.0\n",
+            "backend/main.py": "v5\n",
+            "frontend/package.json": '{"name": "frontend", "version": "0.5.0"}',
+        },
+    )
+
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    ipc_dir.mkdir(parents=True, exist_ok=True)
+    launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir))
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(
+        launcher,
+        "_ensure_frontend_build",
+        side_effect=subprocess.CalledProcessError(1, ["npm", "run", "generate"], stderr="Build broke"),
+    )
+
+    real_replace = run.os.replace
+
+    def fail_during_restore(s, d):
+        if "backup_upd-rb-err" in os.path.abspath(s):
+            raise PermissionError("Locked during restore")
+        return real_replace(s, d)
+
+    mocker.patch("run.os.replace", side_effect=fail_during_restore)
+    launcher._execute_self_update(
+        {
+            "updateId": "upd-rb-err",
+            "installMode": "archive",
+            "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            "currentVersion": "0.4.0",
+            "targetVersion": "0.5.0",
+            "targetTag": "v0.5.0",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=lambda _: None,
+        archive_downloader=lambda _u, dst: sh.copy2(zip_v050, dst),
+    )
+
+    status_data = json.loads((ipc_dir / "status.json").read_text(encoding="utf-8"))
+    assert status_data["state"] == "failed"
+    assert status_data["rolledBack"] is False
+    assert "Locked during restore" in status_data["error"]
+    assert (ipc_dir / "backup_upd-rb-err" / "files" / "backend" / "main.py").is_file()
+
+
 
 
 

@@ -309,5 +309,13 @@ A published stable GitHub Release whose semantic version is strictly newer than 
 _Avoid_: Pending patch, remote tag, GitHub commit, auto-update
 
 **Self-Update**:
-The creator-initiated local upgrade workflow in the **Changelog View** that safely fast-forwards the workspace to the latest **Available Update** release tag, refreshes dependencies and builds, and restarts **Unified Launcher** services while preserving local user data.
+The creator-initiated local upgrade workflow in the **Changelog View** that upgrades a **Git Workspace** via tag-pinned fast-forward or a **Release Archive Workspace** via official GitHub release ZIP sync, refreshes dependencies and builds, and restarts **Unified Launcher** services while preserving local user data.
 _Avoid_: Auto-update, silent patch, git pull sync, hot reload
+
+**Git Workspace**:
+A local Yonru Clip installation cloned with Git (identified by a root `.git` directory or gitfile) whose tracked application code updates through tag-pinned Git fast-forward merges (`refs/tags/vX.Y.Z`).
+_Avoid_: Source checkout, tracked repo, git install
+
+**Release Archive Workspace**:
+A local Yonru Clip installation extracted from an official GitHub release ZIP without a `.git` folder, updated in place by syncing official release archives while protecting user settings, prompts, cached media, and local virtual environments.
+_Avoid_: Zip install, raw folder, non-git copy, tarball install

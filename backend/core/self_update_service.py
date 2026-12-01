@@ -4,20 +4,61 @@ from datetime import datetime, timezone
 import ipaddress
 import json
 import os
+import shutil
 import subprocess
+import tempfile
 import threading
+import urllib.error
+import urllib.request
 import uuid
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 from core.job_store import ACTIVE_JOB_STATUSES
 from core.release_service import parse_semver
+
+InstallMode = Literal["git", "archive"]
 
 IGNORED_DIRTY_TRACKED_PATHS = frozenset({
     "backend/prompts/prompt.json",
 })
 
 LOCAL_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+DEFAULT_GITHUB_REPO = "gkyla/yonru.clip"
+ALLOWED_ARCHIVE_HOSTS = frozenset({
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+})
+
+
+def detect_install_mode(repo_root: str) -> InstallMode:
+    """Return 'git' when repo_root has a .git directory or gitfile, otherwise 'archive'."""
+    root = os.path.abspath(repo_root)
+    return "git" if os.path.exists(os.path.join(root, ".git")) else "archive"
+
+
+def build_release_archive_url(tag_name: str) -> str:
+    """Return the canonical public GitHub tag archive ZIP URL for a release tag."""
+    _, tag = normalize_target_version(tag_name)
+    return f"https://github.com/{DEFAULT_GITHUB_REPO}/archive/refs/tags/{tag}.zip"
+
+
+def build_archive_manual_steps(tag_or_version: str) -> List[str]:
+    """Return ordered manual upgrade instructions for Release Archive Workspaces."""
+    _, tag = normalize_target_version(tag_or_version)
+    archive_url = build_release_archive_url(tag)
+    return [
+        "Close Yonru Clip completely (press Ctrl+C in the launcher terminal).",
+        f"Download the official {tag} ZIP from {archive_url} and extract it to a temporary folder.",
+        (
+            "Copy the extracted files into your Yonru Clip folder, keeping "
+            "backend/.env, backend/cookies.txt, backend/prompts/prompt.json, "
+            "backend/temp_assets/, backend/static/output/, backend/models/, "
+            "and your local venv and node_modules folders intact."
+        ),
+        "Run python run.py inside your Yonru Clip folder to refresh dependencies and start Yonru.",
+    ]
 
 
 class SelfUpdateError(Exception):
@@ -64,6 +105,10 @@ class GitPort(ABC):
     """Abstract port for read-only Git pre-flight inspection."""
 
     @abstractmethod
+    def check_git_ready(self) -> Tuple[bool, Optional[str]]:
+        pass
+
+    @abstractmethod
     def get_current_branch(self) -> str:
         pass
 
@@ -105,6 +150,21 @@ class PlatformGitPort(GitPort):
             check=check,
             timeout=timeout,
         )
+
+    def check_git_ready(self) -> Tuple[bool, Optional[str]]:
+        if not shutil.which("git"):
+            return (
+                False,
+                "Git CLI is not installed or not on PATH. Install Git to update this Git workspace.",
+            )
+        try:
+            res = self._run_git(["rev-parse", "--is-inside-work-tree"], check=False)
+        except Exception as exc:
+            return (False, f"Unable to inspect Git repository: {exc}.")
+        if res.returncode != 0 or res.stdout.strip().lower() != "true":
+            detail = (res.stderr or res.stdout).strip() or "invalid .git metadata"
+            return (False, f"Unable to inspect Git repository: {detail}.")
+        return (True, None)
 
     def get_current_branch(self) -> str:
         res = self._run_git(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -156,6 +216,8 @@ class FakeGitPort(GitPort):
         tags: Optional[Dict[str, str]] = None,
         ancestors: Optional[Dict[Tuple[str, str], bool]] = None,
         fetch_error: Optional[Exception] = None,
+        git_available: bool = True,
+        git_error: Optional[str] = None,
     ) -> None:
         self.branch = branch
         self.head_commit = head_commit
@@ -163,7 +225,18 @@ class FakeGitPort(GitPort):
         self.tags = dict(tags or {})
         self.ancestors = dict(ancestors or {})
         self.fetch_error = fetch_error
+        self.git_available = git_available
+        self.git_error = git_error
         self.fetch_calls = 0
+
+    def check_git_ready(self) -> Tuple[bool, Optional[str]]:
+        if not self.git_available:
+            return (
+                False,
+                self.git_error
+                or "Git CLI is not installed or not on PATH. Install Git to update this Git workspace.",
+            )
+        return (True, None)
 
     def get_current_branch(self) -> str:
         return self.branch
@@ -188,6 +261,137 @@ class FakeGitPort(GitPort):
 
     def is_ancestor(self, ancestor_commit: str, target_ref: str) -> bool:
         return self.ancestors.get((ancestor_commit, target_ref), False)
+
+
+class ArchivePort(ABC):
+    """Abstract port for Release Archive pre-flight writability and reachability checks."""
+
+    @abstractmethod
+    def check_workspace_writable(self) -> Tuple[bool, Optional[str]]:
+        pass
+
+    @abstractmethod
+    def check_archive_reachable(self, archive_url: str) -> Tuple[bool, Optional[str]]:
+        pass
+
+
+class _AllowedArchiveRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Restrict archive HTTP redirects to HTTPS URLs on trusted GitHub archive hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host not in ALLOWED_ARCHIVE_HOSTS:
+            raise urllib.error.HTTPError(
+                newurl,
+                403,
+                f"Blocked redirect to untrusted host: {host or newurl}",
+                headers,
+                fp,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class PlatformArchivePort(ArchivePort):
+    """Production ArchivePort checking filesystem writability and GitHub archive URLs via stdlib."""
+
+    def __init__(self, repo_root: str, *, timeout: float = 10.0) -> None:
+        self.repo_root = os.path.abspath(repo_root)
+        self.timeout = timeout
+
+    def _probe_dir_writable(self, target_dir: str) -> None:
+        resolved = os.path.abspath(target_dir)
+        if os.path.commonpath([self.repo_root, resolved]) != self.repo_root:
+            raise OSError("Target probe path escapes workspace root.")
+        os.makedirs(resolved, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            dir=resolved,
+            prefix=".yonru_write_probe_",
+            delete=True,
+        ):
+            pass
+
+    def check_workspace_writable(self) -> Tuple[bool, Optional[str]]:
+        if not os.path.isdir(self.repo_root):
+            return (False, f"Workspace directory does not exist: {self.repo_root}")
+        if os.path.exists(os.path.join(self.repo_root, ".git")):
+            return (False, "Workspace contains a .git directory; use Git update mode instead.")
+        try:
+            self._probe_dir_writable(self.repo_root)
+            backend_dir = os.path.join(self.repo_root, "backend")
+            if os.path.isdir(backend_dir):
+                self._probe_dir_writable(os.path.join(backend_dir, "temp_assets", "self_update"))
+        except OSError as exc:
+            return (False, f"Workspace folder is not writable: {exc}")
+        return (True, None)
+
+    def check_archive_reachable(self, archive_url: str) -> Tuple[bool, Optional[str]]:
+        parsed = urlparse(archive_url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host not in ALLOWED_ARCHIVE_HOSTS:
+            return (False, "Archive URL must use HTTPS on github.com.")
+
+        opener = urllib.request.build_opener(_AllowedArchiveRedirectHandler)
+        headers = {"User-Agent": "yonru-clip-updater"}
+
+        for method, extra_headers in (
+            ("HEAD", {}),
+            ("GET", {"Range": "bytes=0-0"}),
+        ):
+            req = urllib.request.Request(
+                archive_url,
+                headers={**headers, **extra_headers},
+                method=method,
+            )
+            try:
+                with opener.open(req, timeout=self.timeout) as resp:
+                    status = getattr(resp, "status", None) or resp.getcode()
+                    final_host = (urlparse(resp.geturl()).hostname or "").lower()
+                    if final_host not in ALLOWED_ARCHIVE_HOSTS:
+                        return (False, f"Unexpected archive host: {final_host}")
+                    if 200 <= int(status) < 300:
+                        return (True, None)
+                    return (False, f"GitHub returned HTTP {status} for the release archive.")
+            except urllib.error.HTTPError as exc:
+                if method == "HEAD" and exc.code in (403, 405, 501):
+                    continue
+                return (False, f"GitHub returned HTTP {exc.code} for the release archive.")
+            except urllib.error.URLError as exc:
+                return (False, f"Could not reach GitHub: {exc.reason}")
+            except Exception as exc:
+                return (False, f"Could not verify release archive: {exc}")
+        return (False, "Could not verify release archive reachability.")
+
+
+class FakeArchivePort(ArchivePort):
+    """Deterministic in-memory ArchivePort adapter for unit and integration tests."""
+
+    def __init__(
+        self,
+        *,
+        writable: bool = True,
+        write_error: Optional[str] = None,
+        reachable: bool = True,
+        reachability_error: Optional[str] = None,
+    ) -> None:
+        self.writable = writable
+        self.write_error = write_error
+        self.reachable = reachable
+        self.reachability_error = reachability_error
+        self.write_checks = 0
+        self.checked_urls: List[str] = []
+
+    def check_workspace_writable(self) -> Tuple[bool, Optional[str]]:
+        self.write_checks += 1
+        if not self.writable:
+            return (False, self.write_error or "Workspace folder is not writable.")
+        return (True, None)
+
+    def check_archive_reachable(self, archive_url: str) -> Tuple[bool, Optional[str]]:
+        self.checked_urls.append(archive_url)
+        if not self.reachable:
+            return (False, self.reachability_error or "Release archive is unreachable.")
+        return (True, None)
 
 
 class SupervisorPort(ABC):
@@ -412,15 +616,28 @@ def validate_local_request(
         )
 
 
-def build_update_steps(tag: str, dev_mode: bool) -> List[Dict[str, str]]:
+def build_update_steps(
+    tag: str,
+    dev_mode: bool,
+    install_mode: str = "git",
+) -> List[Dict[str, str]]:
     """Build ordered progress stepper definitions matching run.py update phases."""
-    steps = [
-        {"id": "stopping_services", "label": "Stopping services", "status": "active"},
-        {"id": "backing_up_prompts", "label": "Preserving local prompts", "status": "pending"},
-        {"id": "fetching_tags", "label": f"Fetching release tag {tag}", "status": "pending"},
-        {"id": "merging_tag", "label": f"Updating repository to {tag}", "status": "pending"},
-        {"id": "installing_dependencies", "label": "Updating dependencies", "status": "pending"},
-    ]
+    if install_mode == "archive":
+        steps = [
+            {"id": "stopping_services", "label": "Stopping services", "status": "active"},
+            {"id": "downloading_archive", "label": f"Downloading release archive {tag}", "status": "pending"},
+            {"id": "backing_up_files", "label": "Creating rollback snapshot", "status": "pending"},
+            {"id": "applying_archive", "label": f"Applying release files for {tag}", "status": "pending"},
+            {"id": "installing_dependencies", "label": "Updating dependencies", "status": "pending"},
+        ]
+    else:
+        steps = [
+            {"id": "stopping_services", "label": "Stopping services", "status": "active"},
+            {"id": "backing_up_prompts", "label": "Preserving local prompts", "status": "pending"},
+            {"id": "fetching_tags", "label": f"Fetching release tag {tag}", "status": "pending"},
+            {"id": "merging_tag", "label": f"Updating repository to {tag}", "status": "pending"},
+            {"id": "installing_dependencies", "label": "Updating dependencies", "status": "pending"},
+        ]
     if not dev_mode:
         steps.append({"id": "building_frontend", "label": "Building interface", "status": "pending"})
     steps.append({"id": "restarting", "label": "Restarting Yonru", "status": "pending"})
@@ -438,13 +655,30 @@ class SelfUpdateService:
         supervisor_port: SupervisorPort,
         job_store: Any,
         render_tracker: RenderActivityTracker,
+        archive_port: Optional[ArchivePort] = None,
+        repo_root: Optional[str] = None,
+        install_mode: Optional[InstallMode] = None,
     ) -> None:
         self.current_version = current_version.lstrip("vV")
         self.git_port = git_port
         self.supervisor_port = supervisor_port
         self.job_store = job_store
         self.render_tracker = render_tracker
+        self.repo_root = os.path.abspath(repo_root) if repo_root else None
+        self.archive_port = archive_port or (
+            PlatformArchivePort(self.repo_root) if self.repo_root else None
+        )
+        self.explicit_install_mode = install_mode
         self._trigger_lock = threading.Lock()
+
+    def get_install_mode(self) -> InstallMode:
+        if self.explicit_install_mode == "archive":
+            return "archive"
+        if self.explicit_install_mode == "git":
+            return "git"
+        if self.repo_root:
+            return detect_install_mode(self.repo_root)
+        return "git"
 
     def _find_active_jobs(self) -> List[Dict[str, str]]:
         if not self.job_store:
@@ -458,88 +692,7 @@ class SelfUpdateService:
             for item in active_jobs
         ]
 
-    def preflight(self, target_version: str) -> Dict[str, Any]:
-        version, tag = normalize_target_version(target_version)
-        manual_command = f"git fetch origin --tags && git merge --ff-only {tag} && python run.py"
-
-        supervised = self.supervisor_port.is_supervised()
-        mode = self.supervisor_port.get_mode()
-
-        checks: List[Dict[str, Any]] = [
-            {
-                "id": "supervisor",
-                "label": "Managed by Yonru Launcher",
-                "passed": supervised,
-                "detail": None if supervised else "Automatic restart is only available when launched via run.py.",
-            }
-        ]
-
-        branch = ""
-        initial_commit = ""
-        dirty_files: List[str] = []
-        branch_ok = False
-        clean_ok = False
-        tag_ok = False
-        branch_detail: Optional[str] = None
-        clean_detail: Optional[str] = None
-        tag_detail: Optional[str] = None
-
-        try:
-            branch = self.git_port.get_current_branch()
-            initial_commit = self.git_port.get_head_commit()
-            branch_ok = branch == "main"
-            if not branch_ok:
-                branch_detail = (
-                    f"Workspace is on '{branch or 'detached HEAD'}' instead of 'main'."
-                )
-        except Exception as exc:
-            branch_detail = f"Failed to inspect Git branch: {exc}"
-
-        checks.append({
-            "id": "branch",
-            "label": "Workspace on main branch",
-            "passed": branch_ok,
-            "detail": branch_detail,
-        })
-
-        try:
-            dirty_files = self.git_port.get_dirty_files()
-            clean_ok = len(dirty_files) == 0
-            if not clean_ok:
-                preview = ", ".join(dirty_files[:5])
-                suffix = f" (+{len(dirty_files) - 5} more)" if len(dirty_files) > 5 else ""
-                clean_detail = f"{len(dirty_files)} tracked file(s) have uncommitted changes: {preview}{suffix}."
-        except Exception as exc:
-            clean_detail = f"Failed to check tracked repository status: {exc}"
-
-        checks.append({
-            "id": "clean_tree",
-            "label": "No uncommitted tracked changes",
-            "passed": clean_ok,
-            "detail": clean_detail,
-        })
-
-        try:
-            self.git_port.fetch_tags()
-            tag_commit = self.git_port.resolve_tag_commit(tag)
-            if not tag_commit:
-                tag_detail = f"Release tag {tag} was not found on remote origin."
-            elif not initial_commit:
-                tag_detail = "Current HEAD commit could not be resolved."
-            elif not self.git_port.is_ancestor(initial_commit, f"refs/tags/{tag}"):
-                tag_detail = f"Local main cannot fast-forward cleanly to {tag}."
-            else:
-                tag_ok = True
-        except Exception as exc:
-            tag_detail = f"Could not fetch tags from origin: {exc}"
-
-        checks.append({
-            "id": "target_tag",
-            "label": f"Release tag {tag} verified",
-            "passed": tag_ok,
-            "detail": tag_detail,
-        })
-
+    def _build_idle_worker_check(self) -> Tuple[Dict[str, Any], List[Dict[str, str]], int]:
         active_jobs = self._find_active_jobs()
         active_renders = self.render_tracker.active_count
         idle_ok = len(active_jobs) == 0 and active_renders == 0
@@ -551,13 +704,102 @@ class SelfUpdateService:
             if active_renders:
                 reasons.append(f"{active_renders} active MP4 render(s)")
             idle_detail = "Wait until " + " and ".join(reasons) + " finish before updating."
-
-        checks.append({
+        check = {
             "id": "idle_workers",
             "label": "No active downloads, AI jobs, or renders",
             "passed": idle_ok,
             "detail": idle_detail,
-        })
+        }
+        return check, active_jobs, active_renders
+
+    def _preflight_git(
+        self,
+        *,
+        version: str,
+        tag: str,
+        supervised: bool,
+        mode: str,
+        checks: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        manual_command = f"git fetch origin --tags && git merge --ff-only {tag} && python run.py"
+        branch = ""
+        initial_commit = ""
+        dirty_files: List[str] = []
+
+        git_ready, git_error = self.git_port.check_git_ready()
+        if not git_ready:
+            checks.append({
+                "id": "git_cli",
+                "label": "Git repository and CLI available",
+                "passed": False,
+                "detail": git_error or "Git CLI is not installed or not on PATH.",
+            })
+        else:
+            branch_ok = False
+            clean_ok = False
+            tag_ok = False
+            branch_detail: Optional[str] = None
+            clean_detail: Optional[str] = None
+            tag_detail: Optional[str] = None
+
+            try:
+                branch = self.git_port.get_current_branch()
+                initial_commit = self.git_port.get_head_commit()
+                branch_ok = branch == "main"
+                if not branch_ok:
+                    branch_detail = (
+                        f"Workspace is on '{branch or 'detached HEAD'}' instead of 'main'."
+                    )
+            except Exception as exc:
+                branch_detail = f"Failed to inspect Git branch: {exc}"
+
+            checks.append({
+                "id": "branch",
+                "label": "Workspace on main branch",
+                "passed": branch_ok,
+                "detail": branch_detail,
+            })
+
+            try:
+                dirty_files = self.git_port.get_dirty_files()
+                clean_ok = len(dirty_files) == 0
+                if not clean_ok:
+                    preview = ", ".join(dirty_files[:5])
+                    suffix = f" (+{len(dirty_files) - 5} more)" if len(dirty_files) > 5 else ""
+                    clean_detail = f"{len(dirty_files)} tracked file(s) have uncommitted changes: {preview}{suffix}."
+            except Exception as exc:
+                clean_detail = f"Failed to check tracked repository status: {exc}"
+
+            checks.append({
+                "id": "clean_tree",
+                "label": "No uncommitted tracked changes",
+                "passed": clean_ok,
+                "detail": clean_detail,
+            })
+
+            try:
+                self.git_port.fetch_tags()
+                tag_commit = self.git_port.resolve_tag_commit(tag)
+                if not tag_commit:
+                    tag_detail = f"Release tag {tag} was not found on remote origin."
+                elif not initial_commit:
+                    tag_detail = "Current HEAD commit could not be resolved."
+                elif not self.git_port.is_ancestor(initial_commit, f"refs/tags/{tag}"):
+                    tag_detail = f"Local main cannot fast-forward cleanly to {tag}."
+                else:
+                    tag_ok = True
+            except Exception as exc:
+                tag_detail = f"Could not fetch tags from origin: {exc}"
+
+            checks.append({
+                "id": "target_tag",
+                "label": f"Release tag {tag} verified",
+                "passed": tag_ok,
+                "detail": tag_detail,
+            })
+
+        idle_check, active_jobs, active_renders = self._build_idle_worker_check()
+        checks.append(idle_check)
 
         can_update = all(item["passed"] for item in checks)
         first_failure = next((item["detail"] for item in checks if not item["passed"] and item["detail"]), None)
@@ -565,6 +807,7 @@ class SelfUpdateService:
         return {
             "supported": supervised,
             "canUpdate": can_update,
+            "installMode": "git",
             "currentVersion": self.current_version,
             "targetVersion": version,
             "targetTag": tag,
@@ -577,7 +820,131 @@ class SelfUpdateService:
             "activeRenders": active_renders,
             "blockingReason": None if can_update else first_failure,
             "manualCommand": manual_command,
+            "archiveUrl": None,
+            "manualSteps": [],
         }
+
+    def _preflight_archive(
+        self,
+        *,
+        version: str,
+        tag: str,
+        supervised: bool,
+        mode: str,
+        checks: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        archive_url = build_release_archive_url(tag)
+        manual_steps = build_archive_manual_steps(tag)
+
+        current_semver = parse_semver(self.current_version)
+        target_semver = parse_semver(version)
+        if target_semver is None:
+            version_ok = False
+            version_detail: Optional[str] = f"Invalid target release version: {tag}."
+        elif current_semver is not None and target_semver <= current_semver:
+            version_ok = False
+            version_detail = (
+                f"Target version {tag} must be newer than installed v{self.current_version}."
+            )
+        else:
+            version_ok = True
+            version_detail = None
+
+        checks.append({
+            "id": "target_version",
+            "label": f"Upgrade path to {tag} verified",
+            "passed": version_ok,
+            "detail": version_detail,
+        })
+
+        archive_ok = False
+        archive_detail: Optional[str] = None
+        if self.archive_port is None:
+            archive_detail = "Workspace path is not configured for archive updates."
+        else:
+            writable, write_error = self.archive_port.check_workspace_writable()
+            if not writable:
+                archive_detail = write_error or "Workspace folder is not writable."
+            else:
+                reachable, reach_error = self.archive_port.check_archive_reachable(archive_url)
+                if not reachable:
+                    archive_detail = reach_error or f"Release archive {tag} could not be reached."
+                else:
+                    archive_ok = True
+
+        checks.append({
+            "id": "archive_source",
+            "label": f"Release archive {tag} downloadable & folder writable",
+            "passed": archive_ok,
+            "detail": archive_detail,
+        })
+
+        idle_check, active_jobs, active_renders = self._build_idle_worker_check()
+        checks.append(idle_check)
+
+        checks.append({
+            "id": "data_preserved",
+            "label": "User data and local settings preserved",
+            "passed": True,
+            "detail": (
+                "Keeps backend/.env, cookies.txt, prompt.json, temp_assets/, "
+                "static/output/, models/, venv/, and node_modules/ intact."
+            ),
+        })
+
+        can_update = all(item["passed"] for item in checks)
+        first_failure = next((item["detail"] for item in checks if not item["passed"] and item["detail"]), None)
+
+        return {
+            "supported": supervised,
+            "canUpdate": can_update,
+            "installMode": "archive",
+            "currentVersion": self.current_version,
+            "targetVersion": version,
+            "targetTag": tag,
+            "mode": mode,
+            "branch": "",
+            "initialCommit": "",
+            "checks": checks,
+            "dirtyFiles": [],
+            "activeJobs": active_jobs,
+            "activeRenders": active_renders,
+            "blockingReason": None if can_update else first_failure,
+            "manualCommand": "",
+            "archiveUrl": archive_url,
+            "manualSteps": manual_steps,
+        }
+
+    def preflight(self, target_version: str) -> Dict[str, Any]:
+        version, tag = normalize_target_version(target_version)
+        supervised = self.supervisor_port.is_supervised()
+        mode = self.supervisor_port.get_mode()
+        install_mode = self.get_install_mode()
+
+        checks: List[Dict[str, Any]] = [
+            {
+                "id": "supervisor",
+                "label": "Managed by Yonru Launcher",
+                "passed": supervised,
+                "detail": None if supervised else "Automatic restart is only available when launched via run.py.",
+            }
+        ]
+
+        if install_mode == "archive":
+            return self._preflight_archive(
+                version=version,
+                tag=tag,
+                supervised=supervised,
+                mode=mode,
+                checks=checks,
+            )
+        return self._preflight_git(
+            version=version,
+            tag=tag,
+            supervised=supervised,
+            mode=mode,
+            checks=checks,
+        )
 
     def trigger_update(self, target_version: str) -> Dict[str, Any]:
         """Validate pre-flight state under single-flight lock and signal run.py to execute update."""
@@ -599,6 +966,8 @@ class SelfUpdateService:
             update_id = str(uuid.uuid4())
             now_iso = datetime.now(timezone.utc).isoformat()
             dev_mode = preflight["mode"] == "dev"
+            install_mode = preflight["installMode"]
+            archive_url = preflight.get("archiveUrl")
             status_payload: Dict[str, Any] = {
                 "updateId": update_id,
                 "state": "pending_restart",
@@ -608,14 +977,22 @@ class SelfUpdateService:
                 "targetVersion": preflight["targetVersion"],
                 "targetTag": preflight["targetTag"],
                 "mode": preflight["mode"],
+                "installMode": install_mode,
+                "archiveUrl": archive_url,
                 "initialCommit": preflight["initialCommit"],
                 "rolledBack": False,
                 "error": None,
                 "updatedAt": now_iso,
-                "steps": build_update_steps(preflight["targetTag"], dev_mode=dev_mode),
+                "steps": build_update_steps(
+                    preflight["targetTag"],
+                    dev_mode=dev_mode,
+                    install_mode=install_mode,
+                ),
             }
             request_payload: Dict[str, Any] = {
                 "updateId": update_id,
+                "installMode": install_mode,
+                "archiveUrl": archive_url,
                 "targetVersion": preflight["targetVersion"],
                 "targetTag": preflight["targetTag"],
                 "initialCommit": preflight["initialCommit"],
@@ -630,6 +1007,7 @@ class SelfUpdateService:
     def get_status(self) -> Dict[str, Any]:
         """Read current self-update status from IPC and promote restarting->completed when upgraded."""
         status = self.supervisor_port.read_status()
+        install_mode = self.get_install_mode()
         if not status:
             return {
                 "state": "idle",
@@ -638,10 +1016,15 @@ class SelfUpdateService:
                 "currentVersion": self.current_version,
                 "targetVersion": None,
                 "targetTag": None,
+                "installMode": install_mode,
+                "archiveUrl": None,
                 "rolledBack": False,
                 "error": None,
                 "steps": [],
             }
+
+        if not status.get("installMode"):
+            status = {**status, "installMode": install_mode}
 
         if status.get("state") == "restarting" and status.get("targetVersion") == self.current_version:
             updated_steps = [
