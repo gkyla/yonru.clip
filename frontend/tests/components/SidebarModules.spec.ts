@@ -24,7 +24,7 @@ describe('Sidebar Sub-Modules Isolated Unit Tests', () => {
         global: globalStubs
       });
 
-      expect(wrapper.text()).toContain('Main Navigation');
+      expect(wrapper.text()).not.toContain('Main Navigation');
       expect(wrapper.text()).toContain('Home');
       expect(wrapper.text()).toContain('Prompts');
       expect(wrapper.text()).toContain('Documentation');
@@ -50,22 +50,60 @@ describe('Sidebar Sub-Modules Isolated Unit Tests', () => {
       expect(wrapper.emitted('navigate')![0]).toEqual(['prompts']);
     });
 
-    it('positions sliding active pill indicator accurately for settings view', () => {
-      const wrapper = mount(SidebarNavList, {
-        props: {
-          isCollapsed: false,
-          activeView: 'settings',
-          isAnyPrerequisiteMissing: false
-        },
-        global: globalStubs
-      });
+    it('positions centered 30px sharp 2px active bar accurately across all navigation views', () => {
+      const cases = [
+        { view: 'home', expectedTop: 'top: 5px', index: 0 },
+        { view: 'prompts', expectedTop: 'top: 53px', index: 1 },
+        { view: 'docs', expectedTop: 'top: 101px', index: 2 },
+        { view: 'settings', expectedTop: 'top: 149px', index: 3 }
+      ];
 
-      const pill = wrapper.find(
-        '.bg-accent-500.shadow-\\[0_0_8px_rgba\\(255\\,215\\,0\\,0\\.6\\)\\]'
-      );
-      expect(pill.exists()).toBe(true);
-      // Index 3: 3 * 48 + 10 = 154px
-      expect(pill.attributes('style')).toContain('top: 154px');
+      for (const item of cases) {
+        const wrapper = mount(SidebarNavList, {
+          props: {
+            isCollapsed: false,
+            activeView: item.view,
+            isAnyPrerequisiteMissing: false
+          },
+          global: globalStubs
+        });
+
+        const indicator = wrapper.find(
+          '[data-testid="sidebar-nav-active-indicator"]'
+        );
+        expect(indicator.exists()).toBe(true);
+        expect(indicator.attributes('aria-hidden')).toBe('true');
+        expect(indicator.classes()).toContain('sidebar-nav-active-indicator');
+        expect(indicator.classes()).toContain('absolute');
+        expect(indicator.classes()).toContain('-left-3');
+        expect(indicator.classes()).toContain('w-0.5');
+        expect(indicator.classes()).toContain('bg-accent-500');
+        expect(indicator.classes()).toContain('motion-reduce:transition-none');
+        expect(indicator.classes()).not.toContain('w-1');
+        expect(indicator.classes()).not.toContain('rounded-r-full');
+        expect(indicator.classes()).not.toContain(
+          'shadow-[0_0_8px_rgba(255,215,0,0.6)]'
+        );
+
+        const style = indicator.attributes('style') || '';
+        expect(style).toContain(item.expectedTop);
+        expect(style).toContain('height: 30px');
+        expect(style).toContain(`--nav-active-index: ${item.index}`);
+      }
+
+      for (const otherView of ['changelog', 'editor']) {
+        const wrapper = mount(SidebarNavList, {
+          props: {
+            isCollapsed: false,
+            activeView: otherView,
+            isAnyPrerequisiteMissing: false
+          },
+          global: globalStubs
+        });
+        expect(
+          wrapper.find('[data-testid="sidebar-nav-active-indicator"]').exists()
+        ).toBe(false);
+      }
     });
 
     it('shows prerequisite warning dot on settings button when prerequisite is missing', () => {
@@ -98,6 +136,108 @@ describe('Sidebar Sub-Modules Isolated Unit Tests', () => {
       expect(tooltips[1]?.text()).toBe('Prompts');
       expect(tooltips[2]?.text()).toBe('Documentation');
       expect(tooltips[3]?.text()).toBe('Settings');
+    });
+
+    it('omits the Main Navigation header and top offsets in both collapsed and expanded modes for zero-shift alignment', () => {
+      const collapsedWrapper = mount(SidebarNavList, {
+        props: {
+          isCollapsed: true,
+          activeView: 'home',
+          isAnyPrerequisiteMissing: false
+        },
+        global: globalStubs
+      });
+      const collapsedRoot = collapsedWrapper.find('.flex.flex-col.shrink-0');
+      expect(collapsedRoot.classes()).not.toContain('-mt-[19px]');
+      expect(collapsedWrapper.text()).not.toContain('Main Navigation');
+      expect(
+        collapsedRoot.find('.flex.flex-col.gap-2').classes()
+      ).not.toContain('mt-0.5');
+
+      const expandedWrapper = mount(SidebarNavList, {
+        props: {
+          isCollapsed: false,
+          activeView: 'home',
+          isAnyPrerequisiteMissing: false
+        },
+        global: globalStubs
+      });
+      const expandedRoot = expandedWrapper.find('.flex.flex-col.shrink-0');
+      expect(expandedRoot.classes()).not.toContain('-mt-[19px]');
+      expect(expandedWrapper.text()).not.toContain('Main Navigation');
+      expect(expandedRoot.find('.flex.flex-col.gap-2').classes()).not.toContain(
+        'mt-0.5'
+      );
+    });
+
+    it('uses transparent active styling, semantic weight, and keyboard accessibility in both collapsed and expanded modes', () => {
+      for (const isCollapsed of [true, false]) {
+        const wrapper = mount(SidebarNavList, {
+          props: {
+            isCollapsed,
+            activeView: 'home',
+            isAnyPrerequisiteMissing: false
+          },
+          global: globalStubs
+        });
+
+        const buttons = wrapper.findAll('button');
+        expect(buttons).toHaveLength(4);
+
+        const activeBtn = buttons.find(b => b.text().includes('Home'));
+        expect(activeBtn).toBeDefined();
+        expect(activeBtn!.attributes('aria-current')).toBe('page');
+        expect(activeBtn!.classes()).toContain('bg-transparent');
+        expect(activeBtn!.classes()).toContain('text-white');
+        expect(activeBtn!.classes()).toContain('font-semibold');
+        expect(activeBtn!.classes()).not.toContain('bg-white/[0.06]');
+        expect(activeBtn!.classes()).not.toContain('hover:bg-white/[0.04]');
+
+        const activeLabelSpan = activeBtn!.find('span.text-sm');
+        expect(activeLabelSpan.exists()).toBe(true);
+        expect(activeLabelSpan.classes()).not.toContain('font-medium');
+
+        const inactiveBtns = buttons.filter(b => !b.text().includes('Home'));
+        expect(inactiveBtns).toHaveLength(3);
+        for (const btn of inactiveBtns) {
+          expect(btn.attributes('aria-current')).toBeUndefined();
+          expect(btn.classes()).toContain('text-white/70');
+          expect(btn.classes()).toContain('font-medium');
+          expect(btn.classes()).toContain('hover:text-white');
+          expect(btn.classes()).toContain('hover:bg-white/[0.04]');
+        }
+
+        const expectedLabels = ['Home', 'Prompts', 'Documentation', 'Settings'];
+        buttons.forEach((btn, idx) => {
+          expect(btn.attributes('type')).toBe('button');
+          expect(btn.classes()).toContain('peer');
+          expect(btn.classes()).toContain(
+            '[@media(pointer:coarse)]:min-h-[44px]'
+          );
+          expect(btn.classes()).toContain('motion-reduce:transition-none');
+          expect(btn.classes()).toContain('focus-visible:outline');
+          expect(btn.classes()).toContain('focus-visible:outline-accent-500');
+          if (isCollapsed) {
+            expect(btn.attributes('aria-label')).toBe(expectedLabels[idx]);
+          } else {
+            expect(btn.attributes('aria-label')).toBeUndefined();
+          }
+        });
+
+        if (isCollapsed) {
+          const tooltips = wrapper.findAll('.absolute.left-full');
+          expect(tooltips).toHaveLength(4);
+          for (const tooltip of tooltips) {
+            expect(tooltip.classes()).toContain(
+              'peer-focus-visible:opacity-100'
+            );
+            expect(tooltip.classes()).toContain(
+              'motion-reduce:transition-none'
+            );
+            expect(tooltip.classes()).toContain('motion-reduce:transform-none');
+          }
+        }
+      }
     });
   });
 

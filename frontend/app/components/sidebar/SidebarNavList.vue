@@ -1,34 +1,15 @@
 <template>
-  <!-- Section 2: Main Navigation Items & Persistent Single Active Pill -->
-  <div
-    class="flex flex-col gap-1 shrink-0"
-    :class="isCollapsed ? '-mt-[19px]' : ''"
-  >
-    <!-- Header Label (Synchronous 0ms Delay, Fixed Height) -->
-    <div
-      class="overflow-hidden whitespace-nowrap transition-all duration-150 ease-out h-5 flex items-center"
-      :class="
-        isCollapsed
-          ? 'max-w-0 opacity-0 pointer-events-none'
-          : 'max-w-[200px] opacity-100 pointer-events-auto'
-      "
-    >
-      <span
-        class="px-2 text-[10px] font-bold uppercase tracking-wider text-white/50"
-        >Main Navigation</span
-      >
-    </div>
-
+  <!-- Section 2: Main Navigation Items & Persistent Single Active Indicator -->
+  <div class="flex flex-col shrink-0">
     <!-- Navigation Buttons Stack -->
-    <div class="relative flex flex-col gap-2 w-full mt-0.5">
-      <!-- Persistent Single Sliding Active Pill Indicator -->
+    <div class="relative flex flex-col gap-2 w-full">
+      <!-- Persistent Single Sliding Active Indicator -->
       <span
         v-if="activeNavIndex >= 0"
-        class="absolute -left-3 w-1 rounded-r-full bg-accent-500 shadow-[0_0_8px_rgba(255,215,0,0.6)] transition-all duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] pointer-events-none z-10"
-        :style="{
-          top: `${activeNavIndex * 48 + 10}px`,
-          height: '20px'
-        }"
+        data-testid="sidebar-nav-active-indicator"
+        aria-hidden="true"
+        class="sidebar-nav-active-indicator absolute -left-3 w-0.5 bg-accent-500 transition-all duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] motion-reduce:transition-none pointer-events-none z-10"
+        :style="activeIndicatorStyle"
       ></span>
 
       <!-- Persistent Navigation Item Hitboxes -->
@@ -38,12 +19,15 @@
         class="relative group w-full"
       >
         <button
-          class="h-10 flex items-center rounded-xl transition-colors duration-200 cursor-pointer w-full overflow-hidden"
+          type="button"
+          class="peer h-10 [@media(pointer:coarse)]:min-h-[44px] flex items-center rounded-xl transition-colors duration-200 motion-reduce:transition-none cursor-pointer w-full overflow-hidden focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent-500"
           :class="[
             activeView === item.id
-              ? 'bg-white/[0.06] text-white font-semibold'
-              : 'text-white/70 hover:text-white hover:bg-white/[0.04]'
+              ? 'bg-transparent text-white font-semibold'
+              : 'text-white/70 font-medium hover:text-white hover:bg-white/[0.04]'
           ]"
+          :aria-current="activeView === item.id ? 'page' : undefined"
+          :aria-label="isCollapsed ? item.label : undefined"
           :title="isCollapsed ? item.label : undefined"
           @click="$emit('navigate', item.id)"
         >
@@ -53,12 +37,13 @@
           >
             <Icon
               :name="item.icon"
-              class="text-lg group-hover:scale-105 transition-transform"
+              class="text-lg group-hover:scale-105 transition-transform motion-reduce:transition-none motion-reduce:transform-none"
               :class="
                 activeView === item.id
                   ? 'text-accent-500'
                   : 'text-white/70 group-hover:text-white'
               "
+              aria-hidden="true"
             />
             <div
               v-if="item.id === 'settings' && isAnyPrerequisiteMissing"
@@ -69,21 +54,21 @@
 
           <!-- Horizontally Collapsing Label -->
           <div
-            class="overflow-hidden whitespace-nowrap transition-all ease-in-out min-w-0"
+            class="overflow-hidden whitespace-nowrap transition-all ease-in-out motion-reduce:transition-none min-w-0"
             :class="
               isCollapsed
                 ? 'max-w-0 opacity-0 duration-80 -translate-x-1 pointer-events-none'
                 : 'max-w-[160px] opacity-100 duration-200 delay-75 translate-x-0'
             "
           >
-            <span class="text-sm font-medium pr-3">{{ item.label }}</span>
+            <span class="text-sm pr-3">{{ item.label }}</span>
           </div>
         </button>
 
         <!-- Collapsed Flyout Tooltip -->
         <div
           v-if="isCollapsed"
-          class="absolute left-full top-1/2 -translate-y-1/2 ml-3 bg-[#121216] border border-white/10 backdrop-blur-md rounded-lg py-1 px-2.5 text-[10px] font-bold text-white shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 transition-all translate-x-1 group-hover:translate-x-0 z-[100] whitespace-nowrap"
+          class="absolute left-full top-1/2 -translate-y-1/2 ml-3 bg-[#121216] border border-white/10 backdrop-blur-md rounded-lg py-1 px-2.5 text-[10px] font-bold text-white shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 peer-focus-visible:opacity-100 transition-all motion-reduce:transition-none motion-reduce:transform-none translate-x-1 group-hover:translate-x-0 peer-focus-visible:translate-x-0 z-[100] whitespace-nowrap"
         >
           {{ item.label }}
         </div>
@@ -112,14 +97,25 @@ const navItemsConfig = [
   { id: 'settings', label: 'Settings', icon: 'lucide:settings' }
 ] as const;
 
-const navItemsList = ['home', 'prompts', 'docs', 'settings'] as const;
-
 const activeNavIndex = computed(() => {
-  return navItemsList.indexOf(props.activeView as any);
+  return navItemsConfig.findIndex(item => item.id === props.activeView);
 });
+
+const activeIndicatorStyle = computed<Record<string, string | number>>(() => ({
+  top: `${activeNavIndex.value * 48 + 5}px`,
+  height: '30px',
+  '--nav-active-index': activeNavIndex.value
+}));
 </script>
 
 <style scoped>
+@media (pointer: coarse) {
+  .sidebar-nav-active-indicator {
+    top: calc(var(--nav-active-index) * 52px + 7px) !important;
+    height: 30px !important;
+  }
+}
+
 @keyframes pulse-amber {
   0%,
   100% {
@@ -135,5 +131,11 @@ const activeNavIndex = computed(() => {
 }
 .animate-pulse-amber {
   animation: pulse-amber 2s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse-amber {
+    animation: none;
+  }
 }
 </style>

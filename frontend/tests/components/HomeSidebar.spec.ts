@@ -450,12 +450,12 @@ describe('HomeSidebar Component', () => {
     expect(palette.isOpen.value).toBe(true);
   });
 
-  it('positions the sliding active pill indicator correctly for each nav item in expanded mode', async () => {
+  it('positions the sliding active bar indicator correctly for each nav item in expanded mode', async () => {
     const navItems = [
-      { view: 'home', expectedTop: '10px' },
-      { view: 'prompts', expectedTop: '58px' },
-      { view: 'docs', expectedTop: '106px' },
-      { view: 'settings', expectedTop: '154px' }
+      { view: 'home', expectedTop: '5px' },
+      { view: 'prompts', expectedTop: '53px' },
+      { view: 'docs', expectedTop: '101px' },
+      { view: 'settings', expectedTop: '149px' }
     ];
 
     for (const item of navItems) {
@@ -476,20 +476,26 @@ describe('HomeSidebar Component', () => {
         }
       });
 
-      const pill = wrapper.find(
-        '.bg-accent-500.shadow-\\[0_0_8px_rgba\\(255\\,215\\,0\\,0\\.6\\)\\]'
+      const bar = wrapper.find('[data-testid="sidebar-nav-active-indicator"]');
+      expect(bar.exists()).toBe(true);
+      expect(bar.classes()).toContain('-left-3');
+      expect(bar.classes()).toContain('w-0.5');
+      expect(bar.classes()).toContain('bg-accent-500');
+      expect(bar.classes()).not.toContain('rounded-r-full');
+      expect(bar.classes()).not.toContain(
+        'shadow-[0_0_8px_rgba(255,215,0,0.6)]'
       );
-      expect(pill.exists()).toBe(true);
-      expect(pill.attributes('style')).toContain(`top: ${item.expectedTop}`);
+      expect(bar.attributes('style')).toContain(`top: ${item.expectedTop}`);
+      expect(bar.attributes('style')).toContain('height: 30px');
     }
   });
 
-  it('positions the sliding active pill indicator correctly for each nav item in collapsed mode', async () => {
+  it('positions the sliding active bar indicator correctly for each nav item in collapsed mode', async () => {
     const navItems = [
-      { view: 'home', expectedTop: '10px' },
-      { view: 'prompts', expectedTop: '58px' },
-      { view: 'docs', expectedTop: '106px' },
-      { view: 'settings', expectedTop: '154px' }
+      { view: 'home', expectedTop: '5px' },
+      { view: 'prompts', expectedTop: '53px' },
+      { view: 'docs', expectedTop: '101px' },
+      { view: 'settings', expectedTop: '149px' }
     ];
 
     for (const item of navItems) {
@@ -510,15 +516,21 @@ describe('HomeSidebar Component', () => {
         }
       });
 
-      const pill = wrapper.find(
-        '.bg-accent-500.shadow-\\[0_0_8px_rgba\\(255\\,215\\,0\\,0\\.6\\)\\]'
+      const bar = wrapper.find('[data-testid="sidebar-nav-active-indicator"]');
+      expect(bar.exists()).toBe(true);
+      expect(bar.classes()).toContain('-left-3');
+      expect(bar.classes()).toContain('w-0.5');
+      expect(bar.classes()).toContain('bg-accent-500');
+      expect(bar.classes()).not.toContain('rounded-r-full');
+      expect(bar.classes()).not.toContain(
+        'shadow-[0_0_8px_rgba(255,215,0,0.6)]'
       );
-      expect(pill.exists()).toBe(true);
-      expect(pill.attributes('style')).toContain(`top: ${item.expectedTop}`);
+      expect(bar.attributes('style')).toContain(`top: ${item.expectedTop}`);
+      expect(bar.attributes('style')).toContain('height: 30px');
     }
   });
 
-  it('renders stationary 40px anchors with circular search and non-scrollable rail in collapsed mode', async () => {
+  it('renders stationary 40px anchors with borderless search and non-scrollable rail in collapsed mode', async () => {
     const wrapper = mount(HomeSidebar, {
       props: {
         activeView: 'home',
@@ -536,21 +548,59 @@ describe('HomeSidebar Component', () => {
       }
     });
 
-    // Search button in collapsed mode has rounded-full
-    const circularSearch = wrapper.find('button.rounded-full');
-    expect(circularSearch.exists()).toBe(true);
+    // Search band matches Header band (h-14, border-b, px-3) with borderless rounded-xl persistent 40px hitbox
+    const searchBand = wrapper.find('[data-testid="sidebar-search-band"]');
+    expect(searchBand.exists()).toBe(true);
+    expect(searchBand.classes()).toContain('h-14');
+    expect(searchBand.classes()).toContain('border-b');
+    expect(searchBand.classes()).toContain('border-white/[0.08]');
+    expect(searchBand.classes()).toContain('flex');
+    expect(searchBand.classes()).toContain('items-center');
+    expect(searchBand.classes()).toContain('px-3');
+    expect(searchBand.classes()).toContain('shrink-0');
+    expect(searchBand.classes()).toContain('overflow-visible');
 
-    // Collapsed rail has overflow-visible select-none (non-scrollable)
+    const searchButton = searchBand.find(
+      '[data-testid="sidebar-search-button"]'
+    );
+    expect(searchButton.exists()).toBe(true);
+    expect(searchButton.attributes('type')).toBe('button');
+    expect(searchButton.classes()).toContain('rounded-xl');
+    expect(searchButton.classes()).toContain('h-10');
+    expect(searchButton.classes()).toContain(
+      '[@media(pointer:coarse)]:min-h-[44px]'
+    );
+    expect(searchButton.classes()).toContain('motion-reduce:transition-none');
+    expect(searchButton.classes()).toContain('w-full');
+    expect(searchButton.classes()).not.toContain('rounded-full');
+    expect(searchButton.classes()).not.toContain('border');
+    expect(searchButton.classes()).not.toContain('bg-white/[0.03]');
+    expect(searchButton.find('.w-10.h-10').exists()).toBe(true);
+    expect(searchButton.attributes('aria-label')).toBe('Search (Cmd+K)');
+    expect(searchButton.element.parentElement?.className).not.toContain(
+      'top-2'
+    );
+
+    // Collapsed rail uses uniform p-3 padding, single Workspace divider, and overflow-visible select-none
     const contentBody = wrapper.find('.flex-1.min-h-0');
+    expect(contentBody.classes()).toContain('p-3');
+    expect(contentBody.classes()).not.toContain('pt-2');
     expect(contentBody.classes()).toContain('overflow-visible');
     expect(contentBody.classes()).toContain('select-none');
     expect(contentBody.classes()).not.toContain('overflow-y-auto');
 
-    // Single active pill is present
-    const pill = wrapper.find(
-      '.bg-accent-500.shadow-\\[0_0_8px_rgba\\(255\\,215\\,0\\,0\\.6\\)\\]'
+    const collapsedDividers = contentBody.findAll('.border-t');
+    expect(collapsedDividers).toHaveLength(1);
+    expect(collapsedDividers[0]?.classes()).toContain('w-7');
+    expect(collapsedDividers[0]?.classes()).toContain('top-0.5');
+
+    // Single active indicator bar is present
+    const activeIndicator = wrapper.find(
+      '[data-testid="sidebar-nav-active-indicator"]'
     );
-    expect(pill.exists()).toBe(true);
+    expect(activeIndicator.exists()).toBe(true);
+    expect(activeIndicator.classes()).toContain('w-0.5');
+    expect(activeIndicator.classes()).not.toContain('rounded-r-full');
 
     // Toggle to expanded
     const toggleBtn = wrapper.find('button[title*="Sidebar"]');
@@ -559,6 +609,14 @@ describe('HomeSidebar Component', () => {
     expect((wrapper.vm as any).isCollapsed).toBe(false);
     // In expanded mode, content body becomes scrollable
     expect(contentBody.classes()).toContain('overflow-y-auto');
+    // Search button blends seamlessly with other nav items in expanded mode (borderless)
+    expect(searchButton.classes()).toContain('rounded-xl');
+    expect(searchButton.classes()).toContain('hover:bg-white/[0.04]');
+    expect(searchButton.classes()).not.toContain('border');
+    expect(searchButton.classes()).not.toContain('bg-white/[0.03]');
+    expect(searchButton.attributes('aria-label')).toBeUndefined();
+    expect(searchButton.text()).toContain('Search or jump to...');
+    expect(searchButton.text()).toContain('⌘K');
 
     // Changelog is pinned to bottom via mt-auto, footer has fixed height and no mt-auto
     const changelogContainer = wrapper.find('.relative.group.w-full.mt-auto');
@@ -994,5 +1052,124 @@ describe('HomeSidebar Component', () => {
     });
     expect(mockHdReady.value).toBe(true);
     expect(pushSpy).not.toHaveBeenCalled();
+  });
+
+  it('gives Changelog view matching centered 30px 2px active bar and transparent state while keeping Workspace distinct', () => {
+    const mountWith = (
+      activeView: string,
+      defaultCollapsed: boolean,
+      hasUpdate = false
+    ) => {
+      mockHasAvailableUpdate.value = hasUpdate;
+      mockLatestAvailableVersion.value = hasUpdate ? '0.6.0' : null;
+      const mockClip = { clip_id: '0_30', theme: 'Clip Theme 1' };
+      const mockVideo = {
+        folder_name: 'test_folder',
+        title: 'Test Video',
+        clips: [mockClip]
+      };
+      return mount(HomeSidebar, {
+        props: {
+          activeView,
+          cachedVideos: [mockVideo],
+          lastVideo: mockVideo,
+          lastClip: mockClip,
+          isProcessing: false,
+          API_BASE: 'http://localhost:8000',
+          defaultCollapsed
+        },
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true,
+            NuxtLink: { template: '<a><slot /></a>' }
+          }
+        }
+      });
+    };
+
+    for (const [isCollapsed, hasUpdate, expectedHeight] of [
+      [true, false, 'h-10'],
+      [false, false, 'h-10'],
+      [false, true, 'h-[52px]']
+    ] as const) {
+      const wrapper = mountWith('changelog', isCollapsed, hasUpdate);
+      expect(
+        wrapper.find('[data-testid="sidebar-nav-active-indicator"]').exists()
+      ).toBe(false);
+
+      const indicator = wrapper.find(
+        '[data-testid="changelog-active-indicator"]'
+      );
+      expect(indicator.exists()).toBe(true);
+      expect(indicator.attributes('aria-hidden')).toBe('true');
+      expect(indicator.classes()).toContain('-left-3');
+      expect(indicator.classes()).toContain('top-[calc(50%+4px)]');
+      expect(indicator.classes()).toContain('-translate-y-1/2');
+      expect(indicator.classes()).toContain('h-[30px]');
+      expect(indicator.classes()).toContain('w-0.5');
+      expect(indicator.classes()).toContain('bg-accent-500');
+      expect(indicator.classes()).toContain('transition-opacity');
+      expect(indicator.classes()).toContain('duration-200');
+      expect(indicator.classes()).toContain('motion-reduce:transition-none');
+      expect(indicator.classes()).toContain('opacity-100');
+      expect(indicator.classes()).not.toContain('rounded-r-full');
+      expect(indicator.classes()).not.toContain(
+        'shadow-[0_0_8px_rgba(255,215,0,0.6)]'
+      );
+
+      const btn = wrapper.find('[data-testid="changelog-nav-button"]');
+      expect(btn.attributes('type')).toBe('button');
+      expect(btn.attributes('aria-current')).toBe('page');
+      expect(btn.classes()).toContain(expectedHeight);
+      expect(btn.classes()).toContain('[@media(pointer:coarse)]:min-h-[44px]');
+      expect(btn.classes()).toContain('motion-reduce:transition-none');
+      expect(btn.classes()).toContain('bg-transparent');
+      expect(btn.classes()).toContain('text-white');
+      expect(btn.classes()).toContain('font-semibold');
+      expect(btn.classes()).not.toContain('bg-white/[0.06]');
+      expect(btn.classes()).not.toContain('hover:bg-white/[0.04]');
+
+      if (isCollapsed) {
+        const tooltip = wrapper.find(
+          '[data-testid="changelog-collapsed-tooltip"]'
+        );
+        expect(tooltip.exists()).toBe(true);
+        expect(tooltip.classes()).toContain('motion-reduce:transition-none');
+        expect(tooltip.classes()).toContain('motion-reduce:transform-none');
+      }
+
+      const titleSpan = btn.find('span.text-sm');
+      expect(titleSpan.exists()).toBe(true);
+      expect(titleSpan.classes()).not.toContain('font-medium');
+    }
+
+    const inactiveWrapper = mountWith('home', false, false);
+    const inactiveIndicator = inactiveWrapper.find(
+      '[data-testid="changelog-active-indicator"]'
+    );
+    expect(inactiveIndicator.exists()).toBe(true);
+    expect(inactiveIndicator.classes()).toContain('opacity-0');
+    expect(inactiveIndicator.classes()).not.toContain('opacity-100');
+
+    const inactiveBtn = inactiveWrapper.find(
+      '[data-testid="changelog-nav-button"]'
+    );
+    expect(inactiveBtn.attributes('aria-current')).toBeUndefined();
+    expect(inactiveBtn.classes()).toContain('text-white/70');
+    expect(inactiveBtn.classes()).toContain('font-medium');
+    expect(inactiveBtn.classes()).toContain('hover:bg-white/[0.04]');
+    expect(inactiveBtn.classes()).not.toContain('text-white/80');
+
+    const editorWrapper = mountWith('editor', false, false);
+    expect(
+      editorWrapper
+        .find('[data-testid="sidebar-nav-active-indicator"]')
+        .exists()
+    ).toBe(false);
+    expect(
+      editorWrapper.find('[data-testid="changelog-active-indicator"]').classes()
+    ).toContain('opacity-0');
+    expect(editorWrapper.text()).toContain('ON EDITING');
   });
 });

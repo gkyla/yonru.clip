@@ -137,88 +137,74 @@
           </div>
         </div>
 
+        <!-- Section 1: Command Palette Search Trigger (Header-Matched Band) -->
+        <div
+          data-testid="sidebar-search-band"
+          class="h-14 border-b border-white/[0.08] flex items-center px-3 shrink-0 overflow-visible"
+        >
+          <div class="relative group w-full">
+            <button
+              type="button"
+              data-testid="sidebar-search-button"
+              class="peer h-10 [@media(pointer:coarse)]:min-h-[44px] flex items-center rounded-xl transition-colors duration-200 motion-reduce:transition-none cursor-pointer w-full overflow-hidden text-white/70 hover:text-white hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent-500"
+              title="Search (Cmd+K)"
+              :aria-label="isCollapsed ? 'Search (Cmd+K)' : undefined"
+              @click="palette.open"
+            >
+              <!-- 40px Stationary Icon Hitbox -->
+              <div
+                class="w-10 h-10 shrink-0 flex items-center justify-center relative"
+              >
+                <Icon
+                  name="lucide:search"
+                  class="text-lg text-white/70 group-hover:text-white group-hover:scale-105 transition-transform motion-reduce:transition-none motion-reduce:transform-none"
+                  aria-hidden="true"
+                />
+              </div>
+
+              <!-- Horizontally Collapsing Label & Shortcut -->
+              <div
+                class="overflow-hidden whitespace-nowrap transition-all ease-in-out motion-reduce:transition-none min-w-0 flex items-center justify-between flex-1 gap-2"
+                :class="
+                  isCollapsed
+                    ? 'max-w-0 opacity-0 duration-80 -translate-x-1 pointer-events-none'
+                    : 'max-w-[460px] opacity-100 duration-200 delay-75 translate-x-0 pr-2.5'
+                "
+              >
+                <span class="text-sm font-medium truncate">
+                  Search or jump to...
+                </span>
+                <kbd
+                  class="px-1.5 py-0.5 text-[10px] font-mono font-medium text-white/50 bg-white/[0.05] rounded group-hover:text-white/75 transition-colors motion-reduce:transition-none shrink-0"
+                >
+                  ⌘K
+                </kbd>
+              </div>
+            </button>
+
+            <!-- Collapsed Flyout Tooltip -->
+            <div
+              v-if="isCollapsed"
+              class="absolute left-full top-1/2 -translate-y-1/2 ml-3 bg-[#121216]/95 border border-white/15 backdrop-blur-md rounded-lg py-1 px-2.5 text-[10px] font-bold text-white shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 peer-focus-visible:opacity-100 transition-all motion-reduce:transition-none motion-reduce:transform-none translate-x-1 group-hover:translate-x-0 peer-focus-visible:translate-x-0 z-[100] whitespace-nowrap flex items-center gap-1.5"
+            >
+              <span>Search</span>
+              <kbd
+                class="px-1 py-0.2 bg-white/[0.08] border border-white/10 rounded font-mono text-[9px] text-white/60"
+                >⌘K</kbd
+              >
+            </div>
+          </div>
+        </div>
+
         <!-- Main Content Area with Fixed Anchors and Asymmetrical Timing -->
         <div
-          class="flex-1 min-h-0 relative flex flex-col p-3 pt-2 gap-3.5"
+          class="flex-1 min-h-0 relative flex flex-col p-3 gap-3.5"
           :class="
             isCollapsed
               ? 'overflow-visible select-none'
               : 'overflow-y-auto overflow-x-hidden custom-scrollbar'
           "
         >
-          <!-- Section 1: Spotlight Search Trigger (Dual-Layer Fixed Anchor) -->
-          <div class="relative w-full h-10 flex items-center shrink-0">
-            <!-- Collapsed Circular Search Button Layer -->
-            <div
-              class="absolute left-0 top-2 w-10 h-10 flex items-center justify-center transition-all ease-in-out"
-              :class="
-                isCollapsed
-                  ? 'opacity-100 duration-150 delay-100 pointer-events-auto'
-                  : 'opacity-0 duration-80 pointer-events-none'
-              "
-            >
-              <div class="relative group">
-                <button
-                  class="w-10 h-10 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 hover:border-white/30 text-white/70 hover:text-white hover:scale-105 flex items-center justify-center cursor-pointer relative transition-all"
-                  title="Search (Cmd+K)"
-                  @click="palette.open"
-                >
-                  <Icon name="lucide:search" class="text-base" />
-                </button>
-                <div
-                  class="absolute left-full top-1/2 -translate-y-1/2 ml-3 bg-[#121216]/95 border border-white/15 backdrop-blur-md rounded-lg py-1 px-2.5 text-[10px] font-bold text-white shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 transition-all translate-x-1 group-hover:translate-x-0 z-[100] whitespace-nowrap flex items-center gap-1.5"
-                >
-                  <span>Search</span>
-                  <kbd
-                    class="px-1 py-0.2 bg-white/[0.08] border border-white/10 rounded font-mono text-[9px] text-white/60"
-                    >⌘K</kbd
-                  >
-                </div>
-              </div>
-            </div>
-
-            <!-- Expanded Wide Search Bar Layer -->
-            <div
-              class="w-full h-10 transition-all ease-in-out overflow-hidden mt-4"
-              :class="
-                isCollapsed
-                  ? 'opacity-0 duration-80 pointer-events-none max-w-0'
-                  : 'opacity-100 duration-200 delay-100 pointer-events-auto max-w-full'
-              "
-            >
-              <button
-                class="w-full h-10 flex items-center justify-between px-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-accent-500/40 hover:shadow-[0_0_15px_rgba(255,215,0,0.06)] transition-all group cursor-pointer text-left whitespace-nowrap"
-                title="Search (Cmd+K)"
-                @click="palette.open"
-              >
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <Icon
-                    name="lucide:search"
-                    class="text-sm text-white/50 group-hover:text-accent-500 transition-colors shrink-0"
-                  />
-                  <span
-                    class="text-xs text-white/50 group-hover:text-white/80 font-medium truncate transition-colors"
-                  >
-                    Search or jump to...
-                  </span>
-                </div>
-                <kbd
-                  class="px-1.5 py-0.5 text-[9px] font-mono font-bold text-white/50 bg-white/[0.06] border border-white/10 rounded group-hover:border-white/20 group-hover:text-white/70 transition-all shrink-0"
-                >
-                  ⌘K
-                </kbd>
-              </button>
-            </div>
-          </div>
-
-          <!-- Divider (Collapsed Only) -->
-          <div
-            class="border-t border-white/[0.08] transition-all duration-300 shrink-0"
-            :class="
-              isCollapsed ? 'w-7 mx-auto my-0.5 relative top-2' : 'hidden'
-            "
-          ></div>
-
           <!-- Section 2: Main Navigation Items -->
           <SidebarNavList
             :is-collapsed="isCollapsed"
@@ -232,7 +218,9 @@
           <!-- Divider -->
           <div
             class="border-t border-white/[0.08] transition-all duration-300 shrink-0"
-            :class="isCollapsed ? 'w-7 mx-auto my-0.5' : 'hidden'"
+            :class="
+              isCollapsed ? 'w-7 mx-auto my-0.5 relative top-0.5' : 'hidden'
+            "
           ></div>
 
           <!-- Section 3: Workspace Card -->
@@ -251,10 +239,18 @@
 
           <!-- Section 4: Changelog (Persistent 40px Hitbox) -->
           <div class="relative group w-full mt-auto pt-2 shrink-0">
+            <span
+              data-testid="changelog-active-indicator"
+              aria-hidden="true"
+              class="absolute -left-3 top-[calc(50%+4px)] -translate-y-1/2 h-[30px] w-0.5 bg-accent-500 transition-opacity duration-200 motion-reduce:transition-none pointer-events-none z-10"
+              :class="activeView === 'changelog' ? 'opacity-100' : 'opacity-0'"
+            ></span>
             <button
+              type="button"
               data-testid="changelog-nav-button"
-              class="peer flex items-center rounded-xl transition-all duration-200 cursor-pointer w-full overflow-hidden focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent-500"
+              class="peer [@media(pointer:coarse)]:min-h-[44px] flex items-center rounded-xl transition-all duration-200 motion-reduce:transition-none cursor-pointer w-full overflow-hidden focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent-500"
               :class="changelogButtonClass"
+              :aria-current="activeView === 'changelog' ? 'page' : undefined"
               :title="
                 isCollapsed || hasAvailableUpdate
                   ? changelogUpdateTitle
@@ -268,8 +264,9 @@
               >
                 <Icon
                   name="lucide:history"
-                  class="text-lg group-hover:scale-105 transition-transform"
+                  class="text-lg group-hover:scale-105 transition-transform motion-reduce:transition-none motion-reduce:transform-none"
                   :class="changelogIconClass"
+                  aria-hidden="true"
                 />
                 <div
                   v-if="hasAvailableUpdate && isCollapsed"
@@ -279,15 +276,14 @@
                 ></div>
               </div>
               <div
-                class="overflow-hidden whitespace-nowrap transition-all ease-in-out min-w-0 flex flex-col items-start justify-center flex-1 pr-2.5"
+                class="overflow-hidden whitespace-nowrap transition-all ease-in-out motion-reduce:transition-none min-w-0 flex flex-col items-start justify-center flex-1 pr-2.5"
                 :class="
                   isCollapsed
                     ? 'max-w-0 opacity-0 duration-80 -translate-x-1 pointer-events-none'
                     : 'max-w-[460px] opacity-100 duration-200 delay-75 translate-x-0'
                 "
               >
-                <span
-                  class="text-sm font-medium leading-tight truncate w-full text-left"
+                <span class="text-sm leading-tight truncate w-full text-left"
                   >Changelog</span
                 >
                 <span
@@ -303,7 +299,7 @@
             <div
               v-if="isCollapsed"
               data-testid="changelog-collapsed-tooltip"
-              class="absolute left-full top-1/2 -translate-y-1/2 ml-3 bg-[#121216] border border-white/15 rounded-lg text-white shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 peer-focus-visible:opacity-100 transition-all translate-x-1 group-hover:translate-x-0 peer-focus-visible:translate-x-0 z-[100] whitespace-nowrap flex flex-col items-start"
+              class="absolute left-full top-1/2 -translate-y-1/2 ml-3 bg-[#121216] border border-white/15 rounded-lg text-white shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 peer-focus-visible:opacity-100 transition-all motion-reduce:transition-none motion-reduce:transform-none translate-x-1 group-hover:translate-x-0 peer-focus-visible:translate-x-0 z-[100] whitespace-nowrap flex flex-col items-start"
               :class="
                 hasAvailableUpdate
                   ? 'py-1.5 px-2.5 gap-0.5'
@@ -539,8 +535,8 @@ const changelogButtonClass = computed(() => {
   const heightClass = isExpandedUpdateCard.value ? 'h-[52px]' : 'h-10';
   const stateClass =
     props.activeView === 'changelog'
-      ? 'bg-white/[0.06] text-white font-semibold'
-      : 'text-white/80 hover:text-white hover:bg-white/[0.04]';
+      ? 'bg-transparent text-white font-semibold'
+      : 'text-white/70 font-medium hover:text-white hover:bg-white/[0.04]';
   return `${heightClass} ${stateClass}`;
 });
 
