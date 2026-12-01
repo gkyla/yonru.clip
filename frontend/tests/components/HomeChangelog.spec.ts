@@ -581,4 +581,366 @@ describe('HomeChangelog Component', () => {
 
     expect(mockDismissFailure).toHaveBeenCalledTimes(1);
   });
+
+  it('renders Manual Archive Update Steps disclosure with direct ZIP link and preserved paths in archive mode', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.5.0';
+    mockLatestAvailableRelease.value = {
+      version: '0.5.0',
+      title: 'Archive Updater',
+      date: '2026-12-01',
+      githubReleaseUrl:
+        'https://github.com/gkyla/yonru.clip/releases/tag/v0.5.0'
+    };
+    const archivePreflight: SelfUpdatePreflightResponse = {
+      supported: true,
+      canUpdate: true,
+      installMode: 'archive',
+      currentVersion: '0.4.0',
+      targetVersion: '0.5.0',
+      targetTag: 'v0.5.0',
+      mode: 'production',
+      branch: '',
+      initialCommit: '',
+      checks: [
+        {
+          id: 'supervisor',
+          label: 'Managed by Yonru Launcher',
+          passed: true,
+          detail: null
+        }
+      ],
+      dirtyFiles: [],
+      activeJobs: [],
+      activeRenders: 0,
+      blockingReason: null,
+      manualCommand: '',
+      archiveUrl:
+        'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip',
+      manualSteps: [
+        'Close Yonru Clip completely.',
+        'Download the official v0.5.0 ZIP from https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip.'
+      ]
+    };
+    mockPreflight.value = archivePreflight;
+    mockRunPreflight.mockResolvedValue(archivePreflight);
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await flushPromises();
+
+    const banner = wrapper.find('[data-testid="available-update-banner"]');
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain('official GitHub release archive');
+    expect(banner.text()).not.toContain('git fetch origin --tags');
+
+    const summary = wrapper.find('[data-testid="manual-update-summary"]');
+    expect(summary.text()).toContain('Manual Archive Update Steps');
+    expect(summary.text()).not.toContain('Manual Git Update Commands');
+
+    const downloadLink = wrapper.find(
+      '[data-testid="manual-archive-download-link"]'
+    );
+    expect(downloadLink.exists()).toBe(true);
+    expect(downloadLink.attributes('href')).toBe(
+      'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
+    );
+
+    const details = wrapper.find('[data-testid="manual-update-details"]');
+    expect(details.find('ol').text()).toContain('Close Yonru Clip completely.');
+    expect(details.text()).toContain('backend/.env');
+    expect(details.text()).toContain('backend/temp_assets/');
+    expect(
+      wrapper.find('[data-testid="copy-update-command-btn"]').exists()
+    ).toBe(false);
+  });
+
+  it('opens Archive preflight dialog with archive confirmation copy and triggers update on confirm', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.5.0';
+    mockLatestAvailableRelease.value = {
+      version: '0.5.0',
+      title: 'Archive Updater',
+      date: '2026-12-01',
+      githubReleaseUrl:
+        'https://github.com/gkyla/yonru.clip/releases/tag/v0.5.0'
+    };
+    const passingArchive: SelfUpdatePreflightResponse = {
+      supported: true,
+      canUpdate: true,
+      installMode: 'archive',
+      currentVersion: '0.4.0',
+      targetVersion: '0.5.0',
+      targetTag: 'v0.5.0',
+      mode: 'production',
+      branch: '',
+      initialCommit: '',
+      checks: [
+        {
+          id: 'supervisor',
+          label: 'Managed by Yonru Launcher',
+          passed: true,
+          detail: null
+        },
+        {
+          id: 'target_version',
+          label: 'Upgrade path to v0.5.0 verified',
+          passed: true,
+          detail: null
+        },
+        {
+          id: 'archive_source',
+          label: 'Release archive v0.5.0 downloadable & folder writable',
+          passed: true,
+          detail: null
+        },
+        {
+          id: 'data_preserved',
+          label: 'User data and local settings preserved',
+          passed: true,
+          detail: null
+        }
+      ],
+      dirtyFiles: [],
+      activeJobs: [],
+      activeRenders: 0,
+      blockingReason: null,
+      manualCommand: '',
+      archiveUrl:
+        'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip',
+      manualSteps: ['Close Yonru Clip completely.']
+    };
+    mockPreflight.value = passingArchive;
+    mockRunPreflight.mockResolvedValue(passingArchive);
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await wrapper.find('[data-testid="update-now-btn"]').trigger('click');
+    await flushPromises();
+
+    const dialog = wrapper.find('[data-testid="self-update-dialog"]');
+    expect(dialog.text()).toContain('official GitHub release archive');
+    expect(dialog.text()).toContain('User data and local settings preserved');
+    expect(dialog.text()).toContain('Upgrade path to v0.5.0 verified');
+
+    const confirmBtn = wrapper.find('[data-testid="confirm-self-update-btn"]');
+    expect(confirmBtn.attributes('disabled')).toBeUndefined();
+    await confirmBtn.trigger('click');
+    await flushPromises();
+    expect(mockStartUpdate).toHaveBeenCalledWith('0.5.0');
+  });
+
+  it('shows Archive manual fallback in modal when Archive preflight is blocked and hides Git commands', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.5.0';
+    mockLatestAvailableRelease.value = {
+      version: '0.5.0',
+      title: 'Archive Updater',
+      date: '2026-12-01',
+      githubReleaseUrl:
+        'https://github.com/gkyla/yonru.clip/releases/tag/v0.5.0'
+    };
+    const blockedArchive: SelfUpdatePreflightResponse = {
+      supported: false,
+      canUpdate: false,
+      installMode: 'archive',
+      currentVersion: '0.4.0',
+      targetVersion: '0.5.0',
+      targetTag: 'v0.5.0',
+      mode: 'standalone',
+      branch: '',
+      initialCommit: '',
+      checks: [
+        {
+          id: 'supervisor',
+          label: 'Managed by Yonru Launcher',
+          passed: false,
+          detail: 'Run via python run.py to enable automatic restarts.'
+        }
+      ],
+      dirtyFiles: [],
+      activeJobs: [],
+      activeRenders: 0,
+      blockingReason: 'Run via python run.py to enable automatic restarts.',
+      manualCommand: '',
+      archiveUrl:
+        'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip',
+      manualSteps: ['Close Yonru Clip completely.', 'Extract the release ZIP.']
+    };
+    mockPreflight.value = blockedArchive;
+    mockRunPreflight.mockResolvedValue(blockedArchive);
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await flushPromises();
+
+    expect(
+      wrapper.find('[data-testid="manual-update-details"]').attributes('open')
+    ).toBeDefined();
+
+    await wrapper.find('[data-testid="update-now-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(
+      wrapper
+        .find('[data-testid="confirm-self-update-btn"]')
+        .attributes('disabled')
+    ).toBeDefined();
+
+    const modalFallback = wrapper.find('[data-testid="modal-manual-fallback"]');
+    expect(modalFallback.exists()).toBe(true);
+    expect(modalFallback.text()).toContain('Manual archive update fallback:');
+    expect(modalFallback.text()).toContain('Extract the release ZIP.');
+    expect(modalFallback.text()).toContain('backend/.env');
+    expect(modalFallback.text()).not.toContain('git fetch');
+
+    const modalLink = wrapper.find(
+      '[data-testid="modal-archive-download-link"]'
+    );
+    expect(modalLink.exists()).toBe(true);
+    expect(modalLink.attributes('href')).toBe(
+      'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
+    );
+  });
+
+  it('renders Archive recovery fallback and Dismiss clears Archive rollback failure', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.5.0';
+    mockUpdateStatus.value = {
+      state: 'failed',
+      step: 'building_frontend',
+      message: 'Update to v0.5.0 failed and was rolled back.',
+      currentVersion: '0.4.0',
+      targetVersion: '0.5.0',
+      targetTag: 'v0.5.0',
+      installMode: 'archive',
+      archiveUrl:
+        'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip',
+      rolledBack: true,
+      error: 'Nuxt generate failed',
+      steps: []
+    };
+    mockUpdateError.value = 'Nuxt generate failed';
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await flushPromises();
+
+    const dialog = wrapper.find('[data-testid="self-update-dialog"]');
+    expect(dialog.find('#self-update-dialog-title').text()).toBe(
+      'Self-Update Rolled Back'
+    );
+    expect(dialog.text()).toContain(
+      'settings, prompts, clips, and renders were kept intact'
+    );
+    expect(dialog.text()).toContain('backend/.env');
+    const recoveryFallback = wrapper.find(
+      '[data-testid="recovery-archive-fallback"]'
+    );
+    expect(recoveryFallback.exists()).toBe(true);
+    expect(recoveryFallback.text()).not.toContain('git fetch');
+    expect(recoveryFallback.find('a').attributes('href')).toBe(
+      'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
+    );
+
+    await wrapper
+      .find('[data-testid="dismiss-self-update-btn"]')
+      .trigger('click');
+    await flushPromises();
+    expect(mockDismissFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('titles pre-apply archive failures as Self-Update Failed rather than Rolled Back', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.5.0';
+    mockUpdateStatus.value = {
+      state: 'failed',
+      step: 'downloading_archive',
+      message: 'Update to v0.5.0 failed before applying files.',
+      currentVersion: '0.4.0',
+      targetVersion: '0.5.0',
+      targetTag: 'v0.5.0',
+      installMode: 'archive',
+      rolledBack: false,
+      error: 'HTTP 404 Not Found',
+      steps: []
+    };
+    mockUpdateError.value = 'HTTP 404 Not Found';
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await flushPromises();
+
+    const dialog = wrapper.find('[data-testid="self-update-dialog"]');
+    expect(dialog.find('#self-update-dialog-title').text()).toBe(
+      'Self-Update Failed'
+    );
+  });
+
+  it('renders single fail-fast git_cli check cleanly with Git manual fallback in Git mode', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.5.0';
+    mockLatestAvailableRelease.value = {
+      version: '0.5.0',
+      title: 'Git Update',
+      date: '2026-12-01',
+      githubReleaseUrl:
+        'https://github.com/gkyla/yonru.clip/releases/tag/v0.5.0'
+    };
+    const gitCliMissing: SelfUpdatePreflightResponse = {
+      supported: true,
+      canUpdate: false,
+      installMode: 'git',
+      currentVersion: '0.4.0',
+      targetVersion: '0.5.0',
+      targetTag: 'v0.5.0',
+      mode: 'production',
+      branch: '',
+      initialCommit: '',
+      checks: [
+        {
+          id: 'supervisor',
+          label: 'Managed by Yonru Launcher',
+          passed: true,
+          detail: null
+        },
+        {
+          id: 'git_cli',
+          label: 'Git repository and CLI available',
+          passed: false,
+          detail:
+            'Git CLI is not installed or not on PATH. Install Git to update this Git workspace.'
+        }
+      ],
+      dirtyFiles: [],
+      activeJobs: [],
+      activeRenders: 0,
+      blockingReason:
+        'Git CLI is not installed or not on PATH. Install Git to update this Git workspace.',
+      manualCommand:
+        'git fetch origin --tags && git merge --ff-only v0.5.0 && python run.py',
+      archiveUrl: null,
+      manualSteps: []
+    };
+    mockPreflight.value = gitCliMissing;
+    mockRunPreflight.mockResolvedValue(gitCliMissing);
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await wrapper.find('[data-testid="update-now-btn"]').trigger('click');
+    await flushPromises();
+
+    const dialog = wrapper.find('[data-testid="self-update-dialog"]');
+    expect(dialog.text()).toContain('Git repository and CLI available');
+    expect(dialog.text()).toContain('Git CLI is not installed or not on PATH.');
+    expect(
+      wrapper.find('[data-testid="modal-manual-fallback"]').text()
+    ).toContain('git fetch origin --tags && git merge --ff-only v0.5.0');
+  });
 });

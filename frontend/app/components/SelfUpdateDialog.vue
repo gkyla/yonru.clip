@@ -49,7 +49,48 @@
           </p>
         </div>
 
-        <div class="flex flex-col gap-1.5">
+        <div
+          v-if="isArchiveMode"
+          data-testid="recovery-archive-fallback"
+          class="flex flex-col gap-2"
+        >
+          <p class="text-xs text-slate-300 m-0">
+            Your settings, prompts, clips, and renders were kept intact. You can
+            also update manually using the release archive:
+          </p>
+          <a
+            v-if="safeArchiveUrl"
+            :href="safeArchiveUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="recovery-archive-download-link"
+            class="self-start inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/40 text-accent-300 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+          >
+            <Icon
+              name="lucide:download"
+              class="text-sm shrink-0"
+              aria-hidden="true"
+            />
+            <span>Download v{{ targetVersion }} Release ZIP</span>
+            <Icon
+              name="lucide:external-link"
+              class="text-xs shrink-0"
+              aria-hidden="true"
+            />
+          </a>
+          <ol
+            class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 pl-7 pr-3.5 py-2.5 list-decimal space-y-1 text-xs text-slate-200 leading-relaxed"
+          >
+            <li v-for="(step, idx) in manualArchiveSteps" :key="idx">
+              {{ step }}
+            </li>
+          </ol>
+          <p class="m-0 text-[11px] text-emerald-300/90">
+            Preserved automatically: {{ ARCHIVE_PRESERVED_PATHS.join(', ') }}
+          </p>
+        </div>
+
+        <div v-else class="flex flex-col gap-1.5">
           <p class="text-xs text-slate-400 m-0">
             Your local prompts were kept intact. You can inspect or run the
             release update manually:
@@ -158,8 +199,14 @@
           <strong class="text-white font-mono">v{{ installedVersion }}</strong>
           to
           <strong class="text-white font-mono">v{{ targetVersion }}</strong
-          >. Yonru will pause briefly while services restart and will preserve
-          your local prompts.
+          ><template v-if="isArchiveMode">
+            using the official GitHub release archive. Yonru will pause briefly
+            while services restart and will keep your local settings, prompts,
+            clips, and renders intact.</template
+          ><template v-else
+            >. Yonru will pause briefly while services restart and will preserve
+            your local prompts.</template
+          >
         </p>
 
         <div
@@ -171,7 +218,7 @@
             class="text-sm text-accent-300 animate-spin motion-reduce:animate-none shrink-0"
             aria-hidden="true"
           />
-          <span>Checking repository, active jobs, and launcher status...</span>
+          <span>Checking workspace, active jobs, and launcher status...</span>
         </div>
 
         <div
@@ -225,14 +272,51 @@
         <div
           v-if="blockMessage"
           data-testid="modal-manual-fallback"
-          class="flex flex-col gap-1.5"
+          class="flex flex-col gap-2"
         >
-          <p class="text-xs text-slate-400 m-0">
-            Manual terminal update fallback:
-          </p>
-          <pre
-            class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 px-3.5 py-2.5 overflow-x-auto text-xs font-mono text-slate-200"
-          ><code>{{ manualCommand }}</code></pre>
+          <template v-if="isArchiveMode">
+            <p class="text-xs text-slate-300 m-0">
+              Manual archive update fallback:
+            </p>
+            <a
+              v-if="safeArchiveUrl"
+              :href="safeArchiveUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="modal-archive-download-link"
+              class="self-start inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/40 text-accent-300 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+            >
+              <Icon
+                name="lucide:download"
+                class="text-sm shrink-0"
+                aria-hidden="true"
+              />
+              <span>Download v{{ targetVersion }} Release ZIP</span>
+              <Icon
+                name="lucide:external-link"
+                class="text-xs shrink-0"
+                aria-hidden="true"
+              />
+            </a>
+            <ol
+              class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 pl-7 pr-3.5 py-2.5 list-decimal space-y-1 text-xs text-slate-200 leading-relaxed"
+            >
+              <li v-for="(step, idx) in manualArchiveSteps" :key="idx">
+                {{ step }}
+              </li>
+            </ol>
+            <p class="m-0 text-[11px] text-emerald-300/90">
+              Preserved automatically: {{ ARCHIVE_PRESERVED_PATHS.join(', ') }}
+            </p>
+          </template>
+          <template v-else>
+            <p class="text-xs text-slate-400 m-0">
+              Manual terminal update fallback:
+            </p>
+            <pre
+              class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 px-3.5 py-2.5 overflow-x-auto text-xs font-mono text-slate-200"
+            ><code>{{ manualCommand }}</code></pre>
+          </template>
         </div>
 
         <div class="flex flex-wrap justify-end gap-2.5 pt-1">
@@ -263,10 +347,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import {
+  ARCHIVE_PRESERVED_PATHS,
   buildTagManualCommand,
+  resolveArchiveFallbackState,
   type SelfUpdatePreflightResponse,
   type SelfUpdateStatusResponse
 } from '~/composables/useSelfUpdate';
+import { sanitizeExternalUrl } from '~/utils/changelogMarkdown';
 
 const MAX_DIRTY_FILES_DISPLAY = 10;
 
@@ -322,7 +409,9 @@ const canDismiss = computed(() => {
 
 const dialogTitle = computed(() => {
   if (props.updateStatus?.state === 'failed') {
-    return 'Self-Update Rolled Back';
+    return props.updateStatus.rolledBack
+      ? 'Self-Update Rolled Back'
+      : 'Self-Update Failed';
   }
   if (isErrorRecoveryView.value) {
     return 'Update Verification Timed Out';
@@ -344,6 +433,19 @@ const recoveryHeading = computed(() => {
   return 'Could not confirm restart completion';
 });
 
+const archiveFallback = computed(() => {
+  return resolveArchiveFallbackState(
+    props.preflight,
+    props.updateStatus,
+    props.targetVersion,
+    sanitizeExternalUrl
+  );
+});
+
+const isArchiveMode = computed(() => archiveFallback.value.isArchiveMode);
+const safeArchiveUrl = computed(() => archiveFallback.value.archiveUrl);
+const manualArchiveSteps = computed(() => archiveFallback.value.manualSteps);
+
 const manualCommand = computed(() => {
   return buildTagManualCommand(props.targetVersion);
 });
@@ -358,7 +460,9 @@ const blockMessage = computed(() => {
   if (props.preflight && !props.preflight.canUpdate) {
     return (
       props.preflight.blockingReason ||
-      'Pre-flight checks failed. Use the manual commands below.'
+      (isArchiveMode.value
+        ? 'Pre-flight checks failed. Use the manual archive steps below.'
+        : 'Pre-flight checks failed. Use the manual commands below.')
     );
   }
   return null;

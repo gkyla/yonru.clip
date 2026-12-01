@@ -3,6 +3,8 @@ import { resolveApiBase } from '../utils/apiBase';
 import { normalizeVersion } from '../utils/changelogMarkdown';
 import { useAppNotifier, type ToastType } from './useAppNotifier';
 
+export type SelfUpdateInstallMode = 'git' | 'archive';
+
 export interface PreflightCheck {
   id: string;
   label: string;
@@ -18,6 +20,7 @@ export interface ActiveJobSummary {
 export interface SelfUpdatePreflightResponse {
   supported: boolean;
   canUpdate: boolean;
+  installMode?: SelfUpdateInstallMode;
   currentVersion: string;
   targetVersion: string;
   targetTag: string;
@@ -30,6 +33,8 @@ export interface SelfUpdatePreflightResponse {
   activeRenders: number;
   blockingReason: string | null;
   manualCommand: string;
+  archiveUrl?: string | null;
+  manualSteps?: string[];
 }
 
 export type SelfUpdateStepStatus = 'pending' | 'active' | 'done' | 'failed';
@@ -57,6 +62,8 @@ export interface SelfUpdateStatusResponse {
   targetVersion: string | null;
   targetTag: string | null;
   mode?: string;
+  installMode?: SelfUpdateInstallMode;
+  archiveUrl?: string | null;
   initialCommit?: string;
   rolledBack: boolean;
   error: string | null;
@@ -189,11 +196,68 @@ function formatUpdateFailureMessage(payload: SelfUpdateStatusResponse): string {
   );
 }
 
+export const ARCHIVE_PRESERVED_PATHS: readonly string[] = [
+  'backend/.env',
+  'backend/cookies.txt',
+  'backend/prompts/prompt.json',
+  'backend/temp_assets/',
+  'backend/static/output/',
+  'backend/models/',
+  'backend/venv/',
+  'frontend/node_modules/',
+  'shared/remotion/node_modules/'
+];
+
 export function buildTagManualCommand(version: string): string {
   const clean = normalizeVersion(version);
   return clean
     ? `git fetch origin --tags && git merge --ff-only v${clean} && python run.py`
     : 'git fetch origin --tags && python run.py';
+}
+
+export function buildReleaseArchiveUrl(version: string): string {
+  const clean = normalizeVersion(version);
+  return clean
+    ? `https://github.com/gkyla/yonru.clip/archive/refs/tags/v${clean}.zip`
+    : 'https://github.com/gkyla/yonru.clip/releases';
+}
+
+export function buildArchiveManualSteps(version: string): string[] {
+  const clean = normalizeVersion(version);
+  const tagLabel = clean ? `v${clean}` : 'latest';
+  const archiveUrl = buildReleaseArchiveUrl(version);
+  return [
+    'Close Yonru Clip completely (press Ctrl+C in the launcher terminal).',
+    `Download the official ${tagLabel} ZIP from ${archiveUrl} and extract it to a temporary folder.`,
+    'Copy the extracted files into your Yonru Clip folder while keeping backend/.env, backend/cookies.txt, backend/prompts/prompt.json, backend/temp_assets/, backend/static/output/, backend/models/, and your local venv and node_modules folders intact.',
+    'Run python run.py inside your Yonru Clip folder to refresh dependencies and start Yonru.'
+  ];
+}
+
+export function resolveArchiveFallbackState(
+  preflight: SelfUpdatePreflightResponse | null,
+  status: SelfUpdateStatusResponse | null,
+  targetVersion: string,
+  sanitizeUrl: (url: string | null | undefined) => string | null
+): {
+  isArchiveMode: boolean;
+  archiveUrl: string | null;
+  manualSteps: string[];
+} {
+  const isArchiveMode =
+    preflight?.installMode === 'archive' || status?.installMode === 'archive';
+  const rawUrl =
+    preflight?.archiveUrl ||
+    status?.archiveUrl ||
+    buildReleaseArchiveUrl(targetVersion);
+  const manualSteps = preflight?.manualSteps?.length
+    ? preflight.manualSteps
+    : buildArchiveManualSteps(targetVersion);
+  return {
+    isArchiveMode,
+    archiveUrl: sanitizeUrl(rawUrl),
+    manualSteps
+  };
 }
 
 export function useSelfUpdate(options: UseSelfUpdateOptions = {}) {

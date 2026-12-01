@@ -107,9 +107,16 @@
             </h2>
           </div>
           <p class="text-xs sm:text-sm text-slate-300">
-            Currently running v{{ installedVersion }}. Update automatically when
-            no renders or active jobs are running, or use the manual Git
-            commands below.
+            <template v-if="isArchiveMode">
+              Currently running v{{ installedVersion }}. Update automatically
+              from the official GitHub release archive, or follow the manual
+              update steps below.
+            </template>
+            <template v-else>
+              Currently running v{{ installedVersion }}. Update automatically
+              when no renders or active jobs are running, or use the manual Git
+              commands below.
+            </template>
           </p>
         </div>
 
@@ -157,11 +164,15 @@
         >
           <span class="flex items-center gap-2">
             <Icon
-              name="lucide:terminal"
+              :name="isArchiveMode ? 'lucide:archive' : 'lucide:terminal'"
               class="text-sm text-slate-400"
               aria-hidden="true"
             />
-            <span>Manual Git Update Commands</span>
+            <span>{{
+              isArchiveMode
+                ? 'Manual Archive Update Steps'
+                : 'Manual Git Update Commands'
+            }}</span>
           </span>
           <span class="text-[11px] font-mono text-slate-400">
             {{ isManualFallbackOpen ? 'Hide' : 'Show' }}
@@ -169,6 +180,65 @@
         </summary>
 
         <div
+          v-if="isArchiveMode"
+          data-testid="manual-archive-disclosure-body"
+          class="flex flex-col gap-3 px-3.5 py-3 border-t border-white/10 text-xs text-slate-300"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <span class="text-slate-300">
+              Download the release ZIP and update files while keeping your local
+              settings and media intact.
+            </span>
+            <a
+              v-if="safeArchiveUrl"
+              :href="safeArchiveUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="manual-archive-download-link"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/40 text-accent-300 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+            >
+              <Icon
+                name="lucide:download"
+                class="text-sm shrink-0"
+                aria-hidden="true"
+              />
+              <span>Download v{{ latestAvailableVersion }} Release ZIP</span>
+              <Icon
+                name="lucide:external-link"
+                class="text-xs shrink-0"
+                aria-hidden="true"
+              />
+            </a>
+          </div>
+
+          <ol
+            class="m-0 pl-5 list-decimal space-y-1.5 text-slate-200 leading-relaxed"
+          >
+            <li v-for="(step, idx) in manualArchiveSteps" :key="idx">
+              {{ step }}
+            </li>
+          </ol>
+
+          <div
+            class="rounded-lg bg-white/[0.03] border border-white/10 px-3 py-2 flex flex-col gap-1.5"
+          >
+            <span class="text-[11px] font-semibold text-emerald-300">
+              Folders and files always preserved:
+            </span>
+            <div class="flex flex-wrap gap-1.5">
+              <code
+                v-for="pathItem in ARCHIVE_PRESERVED_PATHS"
+                :key="pathItem"
+                class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-slate-200"
+              >
+                {{ pathItem }}
+              </code>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else
           class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 border-t border-white/10"
         >
           <pre
@@ -440,7 +510,9 @@ import SelfUpdateDialog from './SelfUpdateDialog.vue';
 import { useChangelog } from '~/composables/useChangelog';
 import { useAppNotifier } from '~/composables/useAppNotifier';
 import {
+  ARCHIVE_PRESERVED_PATHS,
   buildTagManualCommand,
+  resolveArchiveFallbackState,
   useSelfUpdate
 } from '~/composables/useSelfUpdate';
 import { sanitizeExternalUrl } from '~/utils/changelogMarkdown';
@@ -489,6 +561,19 @@ const latestReleaseUrl = computed(() => {
     'https://github.com/gkyla/yonru.clip/releases'
   );
 });
+
+const archiveFallback = computed(() => {
+  return resolveArchiveFallbackState(
+    updatePreflight.value,
+    updateStatus.value,
+    latestAvailableVersion.value ?? '',
+    sanitizeExternalUrl
+  );
+});
+
+const isArchiveMode = computed(() => archiveFallback.value.isArchiveMode);
+const safeArchiveUrl = computed(() => archiveFallback.value.archiveUrl);
+const manualArchiveSteps = computed(() => archiveFallback.value.manualSteps);
 
 const manualUpdateCommand = computed(() => {
   return buildTagManualCommand(latestAvailableVersion.value ?? '');

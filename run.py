@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
+import errno
 import os
+import posixpath
+import re
 import sys
 import json
 import shutil
 import socket
+import stat
 import subprocess
 import threading
 import time
 import signal
 import hashlib
+import urllib.error
+import urllib.request
+import zipfile
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +24,44 @@ from urllib.parse import urlparse
 # --- Port Configuration Constants ---
 DEFAULT_PORT = 8765
 DEFAULT_FRONTEND_PORT = 3765
+
+# --- Release Archive Self-Update Constants ---
+DEFAULT_GITHUB_REPO = "gkyla/yonru.clip"
+ALLOWED_ARCHIVE_HOSTS = frozenset({
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+})
+MAX_ARCHIVE_DOWNLOAD_BYTES = 100 * 1024 * 1024
+MAX_ARCHIVE_EXTRACTED_BYTES = 250 * 1024 * 1024
+_ARCHIVE_SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)$")
+
+_PROTECTED_EXACT_FILES = frozenset({
+    "backend/.env",
+    "backend/cookies.txt",
+    "backend/prompts/prompt.json",
+})
+_PROTECTED_DIR_PREFIXES = (
+    ".git",
+    "backend/temp_assets",
+    "backend/static/output",
+    "backend/models",
+    "backend/venv",
+    "backend/venv_win",
+    "backend/.venv",
+    "frontend/node_modules",
+    "frontend/.output",
+    "frontend/.nuxt",
+    "shared/remotion/node_modules",
+    "shared/remotion/src/assets/fonts",
+    "shared/remotion/.remotion",
+)
+_FIRST_HOP_CLEANUP_DIRS = (
+    "frontend/app",
+    "frontend/content",
+    "backend/core",
+    "shared/remotion/src",
+)
 
 # --- Formatting Helpers ---
 IS_WIN = (sys.platform == "win32")
@@ -233,15 +278,25 @@ def _build_update_steps(
     dev_mode: bool,
     active_step: str,
     failed_step: str | None = None,
+    install_mode: str = "git",
 ) -> list[dict[str, str]]:
     """Build ordered progress stepper matching SelfUpdateService steps."""
-    raw_steps = [
-        ("stopping_services", "Stopping services"),
-        ("backing_up_prompts", "Preserving local prompts"),
-        ("fetching_tags", f"Fetching release tag {tag}"),
-        ("merging_tag", f"Updating repository to {tag}"),
-        ("installing_dependencies", "Updating dependencies"),
-    ]
+    if install_mode == "archive":
+        raw_steps = [
+            ("stopping_services", "Stopping services"),
+            ("downloading_archive", f"Downloading release archive {tag}"),
+            ("backing_up_files", "Creating rollback snapshot"),
+            ("applying_archive", f"Applying release files for {tag}"),
+            ("installing_dependencies", "Updating dependencies"),
+        ]
+    else:
+        raw_steps = [
+            ("stopping_services", "Stopping services"),
+            ("backing_up_prompts", "Preserving local prompts"),
+            ("fetching_tags", f"Fetching release tag {tag}"),
+            ("merging_tag", f"Updating repository to {tag}"),
+            ("installing_dependencies", "Updating dependencies"),
+        ]
     if not dev_mode:
         raw_steps.append(("building_frontend", "Building interface"))
     raw_steps.append(("restarting", "Restarting Yonru"))
@@ -261,6 +316,297 @@ def _build_update_steps(
             status = "pending"
         steps.append({"id": step_id, "label": label, "status": status})
     return steps
+
+
+class _AllowedArchiveRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP redirects that downgrade TLS or leave trusted GitHub archive hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host not in ALLOWED_ARCHIVE_HOSTS:
+            raise urllib.error.HTTPError(
+                newurl,
+                403,
+                f"Blocked redirect to untrusted host: {host or newurl}",
+                headers,
+                fp,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _normalize_archive_semver(raw: str) -> tuple[str, str]:
+    """Validate and return (normalized_semver, canonical_tag) for archive updates."""
+    match = _ARCHIVE_SEMVER_RE.match(raw.strip())
+    if not match:
+        raise RuntimeError(f"Invalid target release version: {raw!r}")
+    version = f"{int(match.group(1))}.{int(match.group(2))}.{int(match.group(3))}"
+    return version, f"v{version}"
+
+
+def _is_protected_archive_path(rel_posix: str) -> bool:
+    """Return True for user data, credentials, caches, and runtime dirs shielded from archive sync."""
+    low = rel_posix.strip("/").lower()
+    if not low:
+        return True
+    if low in _PROTECTED_EXACT_FILES:
+        return True
+    for prefix in _PROTECTED_DIR_PREFIXES:
+        if low == prefix or low.startswith(f"{prefix}/"):
+            return True
+    if low.startswith("shared/remotion/public/") and low != "shared/remotion/public/.gitkeep":
+        return True
+    return False
+
+
+def _safe_resolve_under(base_dir: str, rel_posix: str) -> str:
+    """Resolve a forward-slash relative path strictly inside base_dir using commonpath."""
+    if not rel_posix or rel_posix.startswith("/") or "\\" in rel_posix:
+        raise RuntimeError(f"Unsafe archive path: {rel_posix!r}")
+    parts = [part for part in rel_posix.split("/") if part]
+    if not parts or any(part in (".", "..") or ":" in part for part in parts):
+        raise RuntimeError(f"Unsafe archive path: {rel_posix!r}")
+    base_abs = os.path.abspath(base_dir)
+    target_abs = os.path.abspath(os.path.join(base_abs, *parts))
+    if os.path.commonpath([base_abs, target_abs]) != base_abs or target_abs == base_abs:
+        raise RuntimeError(f"Archive path escapes destination root: {rel_posix!r}")
+    return target_abs
+
+
+def _validate_archive_url(url: str | None, target_tag: str) -> str:
+    """Validate and return the canonical HTTPS GitHub release archive URL for target_tag."""
+    canonical = f"https://github.com/{DEFAULT_GITHUB_REPO}/archive/refs/tags/{target_tag}.zip"
+    if not url:
+        return canonical
+    trimmed = url.strip()
+    parsed = urlparse(trimmed)
+    expected_path = f"/{DEFAULT_GITHUB_REPO}/archive/refs/tags/{target_tag}.zip"
+    if (
+        parsed.scheme != "https"
+        or (parsed.hostname or "").lower() != "github.com"
+        or parsed.path != expected_path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError(f"Untrusted release archive URL: {trimmed}")
+    return canonical
+
+
+def _download_release_archive(
+    url: str,
+    dest_path: str,
+    *,
+    max_bytes: int = MAX_ARCHIVE_DOWNLOAD_BYTES,
+    timeout: float = 60.0,
+) -> None:
+    """Stream official release ZIP over HTTPS while enforcing host allowlist and size cap."""
+    os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+    opener = urllib.request.build_opener(_AllowedArchiveRedirectHandler)
+    req = urllib.request.Request(url, headers={"User-Agent": "yonru-clip-updater"})
+    total = 0
+    with opener.open(req, timeout=timeout) as resp:
+        final_host = (urlparse(resp.geturl()).hostname or "").lower()
+        if final_host not in ALLOWED_ARCHIVE_HOSTS:
+            raise RuntimeError(f"Blocked download from untrusted host: {final_host}")
+        with open(dest_path, "wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise RuntimeError("Release archive exceeds maximum allowed download size.")
+                out.write(chunk)
+
+
+def _retry_on_permission_error(fn, *, retries: int = 5, base_delay: float = 0.25) -> None:
+    """Retry transient PermissionError (Windows AV/indexer file locks) with linear backoff."""
+    for attempt in range(retries + 1):
+        try:
+            fn()
+            return
+        except PermissionError:
+            if attempt >= retries:
+                raise
+            if base_delay > 0:
+                time.sleep(base_delay * (attempt + 1))
+
+
+def _replace_file_with_retry(src: str, dst: str, *, retries: int = 5, base_delay: float = 0.25) -> None:
+    """Atomically move src to dst with retry on Windows transient locks and EXDEV fallback."""
+    dst_dir = os.path.dirname(os.path.abspath(dst))
+    os.makedirs(dst_dir, exist_ok=True)
+
+    def _op() -> None:
+        try:
+            os.replace(src, dst)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            tmp_dst = f"{dst}.staging.{os.getpid()}"
+            shutil.copy2(src, tmp_dst)
+            os.replace(tmp_dst, dst)
+            _remove_file_if_exists(src)
+
+    _retry_on_permission_error(_op, retries=retries, base_delay=base_delay)
+
+
+def _remove_file_with_retry(path: str, *, retries: int = 5, base_delay: float = 0.25) -> None:
+    """Delete path with retry on Windows transient PermissionError locks."""
+    if not os.path.exists(path):
+        return
+    _retry_on_permission_error(lambda: os.remove(path), retries=retries, base_delay=base_delay)
+
+
+def _prune_empty_parents(start_dir: str, stop_root: str) -> None:
+    """Remove empty directories upward strictly below stop_root."""
+    root_abs = os.path.abspath(stop_root)
+    curr = os.path.abspath(start_dir)
+    while curr != root_abs and os.path.commonpath([root_abs, curr]) == root_abs:
+        try:
+            os.rmdir(curr)
+        except OSError:
+            break
+        curr = os.path.dirname(curr)
+
+
+def _extract_and_validate_archive(
+    zip_path: str,
+    staging_root: str,
+    target_version: str,
+) -> list[str]:
+    """Validate ZIP security constraints, strip wrapper folder, verify version, and return relative paths."""
+    staging_files_dir = os.path.join(staging_root, "files")
+    os.makedirs(staging_files_dir, exist_ok=True)
+    expected_version = target_version.lstrip("vV")
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        if not infos:
+            raise RuntimeError("Release archive is empty.")
+
+        wrapper_roots: set[str] = set()
+        member_specs: list[tuple[zipfile.ZipInfo, str]] = []
+        declared_total = 0
+
+        for info in infos:
+            raw_name = info.filename
+            if "\\" in raw_name or raw_name.startswith("/"):
+                raise RuntimeError(f"Unsafe archive entry path: {raw_name!r}")
+            file_mode = stat.S_IFMT(info.external_attr >> 16)
+            if file_mode == stat.S_IFLNK:
+                raise RuntimeError(f"Symlink entry rejected in archive: {raw_name!r}")
+            raw_parts = [p for p in raw_name.split("/") if p]
+            if not raw_parts:
+                continue
+            if any(p in (".", "..") or ":" in p for p in raw_parts):
+                raise RuntimeError(f"Path traversal entry rejected in archive: {raw_name!r}")
+            wrapper_roots.add(raw_parts[0])
+            if len(wrapper_roots) > 1:
+                raise RuntimeError("Release archive must contain a single top-level folder.")
+            if info.is_dir() or len(raw_parts) == 1:
+                continue
+            declared_total += max(0, info.file_size)
+            if declared_total > MAX_ARCHIVE_EXTRACTED_BYTES:
+                raise RuntimeError("Release archive uncompressed size exceeds limit.")
+            rel_posix = posixpath.normpath("/".join(raw_parts[1:]))
+            member_specs.append((info, rel_posix))
+
+        if len(wrapper_roots) != 1 or not member_specs:
+            raise RuntimeError("Release archive does not match GitHub release tag layout.")
+
+        extracted_total = 0
+        extracted_files: list[str] = []
+        for info, rel_posix in member_specs:
+            if _is_protected_archive_path(rel_posix):
+                continue
+            dest_file = _safe_resolve_under(staging_files_dir, rel_posix)
+            os.makedirs(os.path.dirname(dest_file), exist_ok=True)
+            with zf.open(info, "r") as src, open(dest_file, "wb") as out:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    extracted_total += len(chunk)
+                    if extracted_total > MAX_ARCHIVE_EXTRACTED_BYTES:
+                        raise RuntimeError("Release archive uncompressed size exceeds limit.")
+                    out.write(chunk)
+            extracted_files.append(rel_posix)
+
+    extracted_set = set(extracted_files)
+    required_files = ("run.py", "backend/main.py", "frontend/package.json")
+    missing = [req for req in required_files if req not in extracted_set]
+    if missing:
+        raise RuntimeError(f"Release archive missing required files: {', '.join(missing)}")
+
+    pkg_path = _safe_resolve_under(staging_files_dir, "frontend/package.json")
+    try:
+        with open(pkg_path, "r", encoding="utf-8") as f:
+            pkg_data = json.load(f)
+    except Exception as exc:
+        raise RuntimeError(f"Could not parse archive frontend/package.json: {exc}") from exc
+
+    archive_version = str((pkg_data or {}).get("version") or "").lstrip("vV")
+    if archive_version != expected_version:
+        raise RuntimeError(
+            f"Archive version mismatch: expected v{expected_version}, found v{archive_version or 'unknown'}."
+        )
+
+    return sorted(extracted_files)
+
+
+def _compute_stale_archive_files(
+    root: str,
+    new_files: set[str],
+    manifest_path: str,
+) -> list[str]:
+    """Identify obsolete tracked app files via archive_manifest.json or first-hop pure code dirs."""
+    candidates: list[str] = []
+    loaded_manifest = False
+
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("files"), list):
+                candidates = [
+                    str(entry).replace("\\", "/").lstrip("/")
+                    for entry in data["files"]
+                    if isinstance(entry, str)
+                ]
+                loaded_manifest = True
+        except Exception:
+            loaded_manifest = False
+
+    if not loaded_manifest:
+        for code_dir in _FIRST_HOP_CLEANUP_DIRS:
+            abs_code_dir = _safe_resolve_under(root, code_dir)
+            if not os.path.isdir(abs_code_dir):
+                continue
+            for dirpath, dirnames, filenames in os.walk(abs_code_dir):
+                dirnames[:] = [
+                    d
+                    for d in dirnames
+                    if d != "__pycache__"
+                    and not _is_protected_archive_path(
+                        os.path.relpath(os.path.join(dirpath, d), root).replace("\\", "/")
+                    )
+                ]
+                for fname in filenames:
+                    if fname.endswith((".pyc", ".pyo")):
+                        continue
+                    rel_posix = os.path.relpath(os.path.join(dirpath, fname), root).replace("\\", "/")
+                    if not _is_protected_archive_path(rel_posix):
+                        candidates.append(rel_posix)
+
+    stale: list[str] = []
+    for rel_posix in candidates:
+        if not rel_posix or rel_posix in new_files or _is_protected_archive_path(rel_posix):
+            continue
+        target_path = _safe_resolve_under(root, rel_posix)
+        if os.path.isfile(target_path):
+            stale.append(rel_posix)
+    return sorted(set(stale))
 
 
 def _wait_port_free(port: int, timeout: float = 5.0) -> None:
@@ -1170,20 +1516,264 @@ class BootstrappedLauncher:
         if remove_backup:
             _remove_file_if_exists(backup_path)
 
+    def _refresh_dependencies_and_frontend_build(self, *, set_step) -> None:
+        """Refresh Python/font/Node dependencies and rebuild production frontend SPA."""
+        set_step("installing_dependencies", "Updating backend and frontend dependencies...")
+        self.venv_python = self._bootstrap_backend()
+        if self.target in ["all", "frontend"]:
+            self._bootstrap_fonts()
+        if self.target in ["all", "backend"]:
+            self._bootstrap_node_project("shared/remotion", "Shared Remotion")
+        if self.dev and self.target in ["all", "frontend"]:
+            self._bootstrap_node_project("frontend", "Frontend")
+
+        if not self.dev and self.target in ["all", "frontend"]:
+            set_step("building_frontend", "Building production web interface...")
+            self._ensure_frontend_build()
+
+    def _execute_git_self_update(
+        self,
+        *,
+        root: str,
+        prev_cwd: str,
+        request_path: str,
+        target_tag: str,
+        initial_commit: str,
+        run_git,
+        publish_status,
+    ) -> None:
+        prompt_path = os.path.join(root, "backend", "prompts", "prompt.json")
+        prompt_backup_path = os.path.join(self.ipc_dir, "prompt.json.backup")
+        active_step = "backing_up_prompts"
+
+        def set_step(step_id: str, message: str) -> None:
+            nonlocal active_step
+            active_step = step_id
+            publish_status(state="updating", step=step_id, message=message)
+
+        try:
+            # Step 1: Backup prompt.json and reset tracked copy (if any) so fast-forward merge never conflicts
+            if os.path.isfile(prompt_path):
+                shutil.copy2(prompt_path, prompt_backup_path)
+                tracked = run_git(["ls-files", "--error-unmatch", "backend/prompts/prompt.json"], check=False)
+                if tracked.returncode == 0:
+                    run_git(["checkout", "--", "backend/prompts/prompt.json"])
+
+            # Step 2: Fetch release tags
+            set_step("fetching_tags", f"Fetching release tag {target_tag} from origin...")
+            run_git(["fetch", "origin", "--tags"])
+
+            # Step 3: Fast-forward current branch to exact release tag and restore user prompts
+            set_step("merging_tag", f"Updating repository to {target_tag}...")
+            run_git(["merge", "--ff-only", f"refs/tags/{target_tag}"])
+            self._restore_prompt_backup(prompt_backup_path, prompt_path)
+
+            if root != prev_cwd:
+                os.chdir(root)
+
+            # Step 4-5: Dependencies + production frontend build
+            self._refresh_dependencies_and_frontend_build(set_step=set_step)
+
+            # Step 6: Handoff back to fresh launcher process with --no-browser
+            active_step = "restarting"
+            _remove_file_if_exists(prompt_backup_path)
+            _remove_file_if_exists(request_path)
+            publish_status(
+                state="restarting",
+                step=active_step,
+                message=f"Update to {target_tag} complete. Restarting Yonru...",
+            )
+        except Exception as exc:
+            err_msg = _format_update_error(exc)
+            log_error(f"Self-update to {target_tag} failed during '{active_step}': {err_msg}")
+            log_system(f"Rolling back repository to {initial_commit[:8]}...")
+            run_git(["merge", "--abort"], check=False)
+            run_git(["reset", "--hard", initial_commit], check=False)
+            self._restore_prompt_backup(prompt_backup_path, prompt_path, remove_backup=True)
+            _remove_file_if_exists(request_path)
+            publish_status(
+                state="failed",
+                step=active_step,
+                message=f"Update to {target_tag} failed and was rolled back.",
+                rolled_back=True,
+                error=err_msg,
+                failed_step=active_step,
+            )
+
+    def _execute_archive_self_update(
+        self,
+        *,
+        root: str,
+        prev_cwd: str,
+        request_path: str,
+        update_id: str,
+        target_version: str,
+        target_tag: str,
+        archive_url: str | None,
+        publish_status,
+        archive_downloader=None,
+    ) -> None:
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", update_id) or "update"
+        staging_dir = os.path.join(self.ipc_dir, f"staging_{safe_id}")
+        backup_dir = os.path.join(self.ipc_dir, f"backup_{safe_id}")
+        manifest_path = os.path.join(self.ipc_dir, "archive_manifest.json")
+        manifest_backup_path = os.path.join(backup_dir, "archive_manifest.json")
+        active_step = "downloading_archive"
+
+        created_files: list[str] = []
+        backed_up_files: list[str] = []
+        had_prior_manifest = False
+        applied_started = False
+        preserve_backup = False
+
+        def set_step(step_id: str, message: str) -> None:
+            nonlocal active_step
+            active_step = step_id
+            publish_status(state="updating", step=step_id, message=message)
+
+        try:
+            if os.path.exists(os.path.join(root, ".git")):
+                raise RuntimeError("Workspace contains a .git directory; refusing archive self-update.")
+
+            norm_version, canonical_tag = _normalize_archive_semver(target_version or target_tag)
+            validated_url = _validate_archive_url(archive_url, canonical_tag)
+            zip_path = os.path.join(staging_dir, f"yonru-{canonical_tag}.zip")
+
+            # Step 1: Download & verify release archive
+            set_step("downloading_archive", f"Downloading release archive {canonical_tag}...")
+            os.makedirs(staging_dir, exist_ok=True)
+            downloader = archive_downloader or _download_release_archive
+            downloader(validated_url, zip_path)
+            new_files = _extract_and_validate_archive(zip_path, staging_dir, norm_version)
+
+            # Step 2: Snapshot only overwritten/removed app files before mutating workspace
+            set_step("backing_up_files", "Creating rollback snapshot...")
+            stale_files = _compute_stale_archive_files(root, set(new_files), manifest_path)
+            files_to_overwrite = [
+                rel
+                for rel in new_files
+                if os.path.exists(_safe_resolve_under(root, rel))
+            ]
+            snapshot_targets = sorted(set(files_to_overwrite + stale_files))
+
+            os.makedirs(backup_dir, exist_ok=True)
+            if os.path.isfile(manifest_path):
+                shutil.copy2(manifest_path, manifest_backup_path)
+                had_prior_manifest = True
+
+            backup_files_root = os.path.join(backup_dir, "files")
+            for rel in snapshot_targets:
+                src = _safe_resolve_under(root, rel)
+                if not os.path.isfile(src):
+                    continue
+                bak_dst = _safe_resolve_under(backup_files_root, rel)
+                os.makedirs(os.path.dirname(bak_dst), exist_ok=True)
+                shutil.copy2(src, bak_dst)
+                backed_up_files.append(rel)
+
+            # Step 3: Apply archive files, prune stale files, and update managed manifest
+            set_step("applying_archive", f"Applying release files for {canonical_tag}...")
+            applied_started = True
+            staging_files_root = os.path.join(staging_dir, "files")
+            backed_up_set = set(backed_up_files)
+
+            for rel in new_files:
+                src = _safe_resolve_under(staging_files_root, rel)
+                dst = _safe_resolve_under(root, rel)
+                if rel not in backed_up_set and not os.path.exists(dst):
+                    created_files.append(rel)
+                _replace_file_with_retry(src, dst)
+
+            for rel in stale_files:
+                stale_target = _safe_resolve_under(root, rel)
+                _remove_file_with_retry(stale_target)
+                _prune_empty_parents(os.path.dirname(stale_target), root)
+
+            _atomic_write_json(
+                manifest_path,
+                {
+                    "version": norm_version,
+                    "updatedAt": _utc_now_iso(),
+                    "files": new_files,
+                },
+            )
+
+            if root != prev_cwd:
+                os.chdir(root)
+
+            # Step 4-5: Dependencies + production frontend build
+            self._refresh_dependencies_and_frontend_build(set_step=set_step)
+
+            # Step 6: Handoff back to fresh launcher process with --no-browser
+            active_step = "restarting"
+            _remove_file_if_exists(request_path)
+            publish_status(
+                state="restarting",
+                step=active_step,
+                message=f"Update to {canonical_tag} complete. Restarting Yonru...",
+            )
+        except Exception as exc:
+            err_msg = _format_update_error(exc)
+            log_error(f"Archive self-update to {target_tag} failed during '{active_step}': {err_msg}")
+            rollback_ok = False
+            preserve_backup = False
+            if applied_started:
+                log_system("Rolling back modified archive files from snapshot...")
+                backup_files_root = os.path.join(backup_dir, "files")
+                try:
+                    for rel in created_files:
+                        created_target = _safe_resolve_under(root, rel)
+                        _remove_file_with_retry(created_target)
+                        _prune_empty_parents(os.path.dirname(created_target), root)
+                    for rel in backed_up_files:
+                        bak_src = _safe_resolve_under(backup_files_root, rel)
+                        if os.path.isfile(bak_src):
+                            _replace_file_with_retry(bak_src, _safe_resolve_under(root, rel))
+                    if had_prior_manifest and os.path.isfile(manifest_backup_path):
+                        _replace_file_with_retry(manifest_backup_path, manifest_path)
+                    else:
+                        _remove_file_with_retry(manifest_path)
+                    rollback_ok = True
+                except Exception as rb_exc:
+                    rb_msg = _format_update_error(rb_exc)
+                    log_error(f"Rollback encountered an error; backup preserved at '{backup_dir}': {rb_msg}")
+                    err_msg = f"{err_msg} | Rollback failed (backup preserved in self_update folder): {rb_msg}"
+                    preserve_backup = True
+                    rollback_ok = False
+
+            _remove_file_if_exists(request_path)
+            if rollback_ok:
+                fail_message = f"Update to {target_tag} failed and was rolled back."
+            elif applied_started:
+                fail_message = f"Update to {target_tag} failed during rollback. Backup snapshot preserved."
+            else:
+                fail_message = f"Update to {target_tag} failed before applying files."
+            publish_status(
+                state="failed",
+                step=active_step,
+                message=fail_message,
+                rolled_back=rollback_ok,
+                error=err_msg,
+                failed_step=active_step,
+            )
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            if not preserve_backup:
+                shutil.rmtree(backup_dir, ignore_errors=True)
+
     def _execute_self_update(
         self,
         update_req: dict,
         repo_root: str | None = None,
         start_status_server: bool = True,
         reexec_fn=None,
+        archive_downloader=None,
     ) -> None:
-        """Execute tag fast-forward self-update with prompt backup, temp status HTTP, rollback, and re-exec."""
+        """Execute supervised Git or Release Archive self-update with status HTTP, rollback, and re-exec."""
         root = os.path.abspath(repo_root or os.path.dirname(os.path.abspath(__file__)))
         os.makedirs(self.ipc_dir, exist_ok=True)
         request_path = os.path.join(self.ipc_dir, "request.json")
         status_path = os.path.join(self.ipc_dir, "status.json")
-        prompt_path = os.path.join(root, "backend", "prompts", "prompt.json")
-        prompt_backup_path = os.path.join(self.ipc_dir, "prompt.json.backup")
 
         def run_git(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
             res = subprocess.run(
@@ -1200,11 +1790,15 @@ class BootstrappedLauncher:
             return res
 
         update_id = str(update_req.get("updateId") or "")
+        install_mode = str(update_req.get("installMode") or "git").strip().lower()
+        if install_mode not in ("git", "archive"):
+            install_mode = "git"
+        archive_url = update_req.get("archiveUrl")
         target_version = str(update_req.get("targetVersion") or "")
         target_tag = str(update_req.get("targetTag") or f"v{target_version}")
         current_version = str(update_req.get("currentVersion") or "")
         initial_commit = str(update_req.get("initialCommit") or "").strip()
-        if not initial_commit:
+        if install_mode == "git" and not initial_commit:
             initial_commit = run_git(["rev-parse", "HEAD"]).stdout.strip()
 
         status_lock = threading.Lock()
@@ -1232,11 +1826,19 @@ class BootstrappedLauncher:
                 "targetVersion": target_version,
                 "targetTag": target_tag,
                 "mode": "dev" if self.dev else "production",
+                "installMode": install_mode,
+                "archiveUrl": archive_url,
                 "initialCommit": initial_commit,
                 "rolledBack": rolled_back,
                 "error": error,
                 "updatedAt": _utc_now_iso(),
-                "steps": _build_update_steps(target_tag, self.dev, active_step=step, failed_step=failed_step),
+                "steps": _build_update_steps(
+                    target_tag,
+                    self.dev,
+                    active_step=step,
+                    failed_step=failed_step,
+                    install_mode=install_mode,
+                ),
             }
             with status_lock:
                 current_status.clear()
@@ -1244,11 +1846,18 @@ class BootstrappedLauncher:
             _atomic_write_json(status_path, payload)
 
         status_server: UpdateStatusHttpServer | None = None
-        publish_status(
-            state="updating",
-            step="backing_up_prompts",
-            message=f"Preserving local prompts before updating to {target_tag}...",
-        )
+        if install_mode == "archive":
+            publish_status(
+                state="updating",
+                step="downloading_archive",
+                message=f"Downloading release archive {target_tag}...",
+            )
+        else:
+            publish_status(
+                state="updating",
+                step="backing_up_prompts",
+                message=f"Preserving local prompts before updating to {target_tag}...",
+            )
 
         if start_status_server:
             _wait_port_free(self.port, timeout=5.0)
@@ -1261,89 +1870,30 @@ class BootstrappedLauncher:
                     status_server = None
                     time.sleep(0.25)
 
-        active_step = "backing_up_prompts"
         prev_cwd = os.getcwd()
         try:
-            # Step 1: Backup prompt.json and reset tracked copy (if any) so fast-forward merge never conflicts
-            if os.path.isfile(prompt_path):
-                shutil.copy2(prompt_path, prompt_backup_path)
-                tracked = run_git(["ls-files", "--error-unmatch", "backend/prompts/prompt.json"], check=False)
-                if tracked.returncode == 0:
-                    run_git(["checkout", "--", "backend/prompts/prompt.json"])
-
-            # Step 2: Fetch release tags
-            active_step = "fetching_tags"
-            publish_status(
-                state="updating",
-                step=active_step,
-                message=f"Fetching release tag {target_tag} from origin...",
-            )
-            run_git(["fetch", "origin", "--tags"])
-
-            # Step 3: Fast-forward current branch to exact release tag and restore user prompts
-            active_step = "merging_tag"
-            publish_status(
-                state="updating",
-                step=active_step,
-                message=f"Updating repository to {target_tag}...",
-            )
-            run_git(["merge", "--ff-only", f"refs/tags/{target_tag}"])
-            self._restore_prompt_backup(prompt_backup_path, prompt_path)
-
-            # Ensure relative bootstrap/build calls operate against repo root
-            if root != prev_cwd:
-                os.chdir(root)
-
-            # Step 4: Update Python, font, and Node dependencies
-            active_step = "installing_dependencies"
-            publish_status(
-                state="updating",
-                step=active_step,
-                message="Updating backend and frontend dependencies...",
-            )
-            self.venv_python = self._bootstrap_backend()
-            if self.target in ["all", "frontend"]:
-                self._bootstrap_fonts()
-            if self.target in ["all", "backend"]:
-                self._bootstrap_node_project("shared/remotion", "Shared Remotion")
-            if self.dev and self.target in ["all", "frontend"]:
-                self._bootstrap_node_project("frontend", "Frontend")
-
-            # Step 5: Rebuild frontend production SPA when not running dev HMR
-            if not self.dev and self.target in ["all", "frontend"]:
-                active_step = "building_frontend"
-                publish_status(
-                    state="updating",
-                    step=active_step,
-                    message="Building production web interface...",
+            if install_mode == "archive":
+                self._execute_archive_self_update(
+                    root=root,
+                    prev_cwd=prev_cwd,
+                    request_path=request_path,
+                    update_id=update_id,
+                    target_version=target_version,
+                    target_tag=target_tag,
+                    archive_url=archive_url if isinstance(archive_url, str) else None,
+                    publish_status=publish_status,
+                    archive_downloader=archive_downloader,
                 )
-                self._ensure_frontend_build()
-
-            # Step 6: Handoff back to fresh launcher process with --no-browser
-            active_step = "restarting"
-            _remove_file_if_exists(prompt_backup_path)
-            _remove_file_if_exists(request_path)
-            publish_status(
-                state="restarting",
-                step=active_step,
-                message=f"Update to {target_tag} complete. Restarting Yonru...",
-            )
-        except Exception as exc:
-            err_msg = _format_update_error(exc)
-            log_error(f"Self-update to {target_tag} failed during '{active_step}': {err_msg}")
-            log_system(f"Rolling back repository to {initial_commit[:8]}...")
-            run_git(["merge", "--abort"], check=False)
-            run_git(["reset", "--hard", initial_commit], check=False)
-            self._restore_prompt_backup(prompt_backup_path, prompt_path, remove_backup=True)
-            _remove_file_if_exists(request_path)
-            publish_status(
-                state="failed",
-                step=active_step,
-                message=f"Update to {target_tag} failed and was rolled back.",
-                rolled_back=True,
-                error=err_msg,
-                failed_step=active_step,
-            )
+            else:
+                self._execute_git_self_update(
+                    root=root,
+                    prev_cwd=prev_cwd,
+                    request_path=request_path,
+                    target_tag=target_tag,
+                    initial_commit=initial_commit,
+                    run_git=run_git,
+                    publish_status=publish_status,
+                )
         finally:
             if os.getcwd() != prev_cwd and os.path.isdir(prev_cwd):
                 os.chdir(prev_cwd)
