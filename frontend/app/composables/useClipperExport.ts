@@ -83,7 +83,10 @@ export const useClipperExport = () => {
         typeof seg.duration === 'string'
           ? parseFloat(seg.duration)
           : seg.duration,
-      text: seg.text
+      text: seg.text,
+      ...(typeof seg.mediaStart === 'number' && Number.isFinite(seg.mediaStart)
+        ? { mediaStart: seg.mediaStart }
+        : {})
     }));
 
     const sensitivity =

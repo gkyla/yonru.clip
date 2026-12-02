@@ -21,6 +21,7 @@ import { TimelineFrameRetention } from './TimelineFrameRetention';
 import {
   computeCroppedImageStyles,
   createCensoredAudioIndex,
+  createSubtitleChunkIndex,
   createTimelineFramingIndex,
   createTimelineSegmentIndex,
   indexTimelineImageLayers,
@@ -391,6 +392,16 @@ const AdaptiveSubtitleLayer: React.FC<AdaptiveSubtitleLayerProps> = ({
   subtitleStyle
 }) => {
   const mainVideoFrame = useCurrentFrame();
+  // Memoize above coverage guard so hook order stays stable across blank timeline gaps
+  const subtitleIndex = useMemo(
+    () => createSubtitleChunkIndex(words, wordTimings),
+    [words, wordTimings]
+  );
+
+  if (!segmentIndex.isFrameCovered(mainVideoFrame)) {
+    return null;
+  }
+
   const activeMediaTime = segmentIndex.resolveMediaTime(mainVideoFrame);
   const isSplit = autoAdaptiveSubtitles
     ? framingIndex.isSplitAt(activeMediaTime)
@@ -419,6 +430,8 @@ const AdaptiveSubtitleLayer: React.FC<AdaptiveSubtitleLayerProps> = ({
       <AnimatedSubtitles
         words={words}
         wordTimings={wordTimings}
+        subtitleIndex={subtitleIndex}
+        currentTime={activeMediaTime}
         showDebug={showDebug}
         style={subtitleStyle}
       />

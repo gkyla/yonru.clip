@@ -660,6 +660,171 @@ export function resolveAudioFileDuration(
   });
 }
 
+export interface SourceCensoredInterval {
+  start: number;
+  duration?: number;
+  end?: number;
+  word?: string;
+  text?: string;
+}
+
+export interface SegmentLocalCensoredMarker<
+  T extends SourceCensoredInterval = SourceCensoredInterval
+> {
+  source: T;
+  localStart: number;
+  timelineStart: number;
+  duration: number;
+}
+
+export type ProjectedCensoredSegment = {
+  start: number;
+  duration: number;
+  word?: string;
+  text?: string;
+};
+
+export function resolveTranscriptBaseOffset(
+  transcript?: ReadonlyArray<{ start?: number; mediaStart?: number }> | null,
+  activeHook?: { start?: number } | null
+): number {
+  const hookStart = Number(activeHook?.start) || 0;
+  if (!activeHook || hookStart <= 0) return 0;
+  const firstEntry = transcript?.[0];
+  const firstStart = Number(firstEntry?.mediaStart ?? firstEntry?.start) || 0;
+  const isTranscriptZeroBased = firstStart < hookStart - 2;
+  return isTranscriptZeroBased ? 0 : hookStart;
+}
+
+export function projectCensoredSegmentsForVideoItem<
+  T extends SourceCensoredInterval
+>(
+  item:
+    Pick<TimelineItem, 'start' | 'duration' | 'mediaStart'> | null | undefined,
+  flaggedSegments: ReadonlyArray<T> | null | undefined,
+  baseOffset: number = 0
+): SegmentLocalCensoredMarker<T>[] {
+  if (
+    !item ||
+    typeof item.duration !== 'number' ||
+    !Number.isFinite(item.duration) ||
+    item.duration <= 0 ||
+    !flaggedSegments ||
+    flaggedSegments.length === 0
+  ) {
+    return [];
+  }
+
+  const segStart = Number.isFinite(item.start) ? item.start : 0;
+  const segMediaStart =
+    typeof item.mediaStart === 'number' && Number.isFinite(item.mediaStart)
+      ? item.mediaStart
+      : 0;
+  const segMediaEnd = segMediaStart + item.duration;
+  const markers: SegmentLocalCensoredMarker<T>[] = [];
+
+  for (const seg of flaggedSegments) {
+    if (!seg || typeof seg.start !== 'number' || !Number.isFinite(seg.start)) {
+      continue;
+    }
+    const rawDuration =
+      typeof seg.duration === 'number' && Number.isFinite(seg.duration)
+        ? seg.duration
+        : typeof seg.end === 'number' && Number.isFinite(seg.end)
+          ? seg.end - seg.start
+          : 0;
+    if (rawDuration <= 0) continue;
+
+    const sourceStart = seg.start - baseOffset;
+    const sourceEnd = sourceStart + rawDuration;
+    const overlapStart = Math.max(segMediaStart, sourceStart);
+    const overlapEnd = Math.min(segMediaEnd, sourceEnd);
+    const overlapDuration =
+      Math.round((overlapEnd - overlapStart) * 1000) / 1000;
+    if (overlapDuration <= 0) continue;
+
+    const localStart = Math.round((overlapStart - segMediaStart) * 1000) / 1000;
+    const timelineStart = Math.round((segStart + localStart) * 1000) / 1000;
+    markers.push({
+      source: seg,
+      localStart,
+      timelineStart,
+      duration: overlapDuration
+    });
+  }
+
+  return markers;
+}
+
+export function projectCensoredSegmentsToVideoTimeline<
+  T extends SourceCensoredInterval
+>(
+  videoItems:
+    | ReadonlyArray<Pick<TimelineItem, 'start' | 'duration' | 'mediaStart'>>
+    | null
+    | undefined,
+  flaggedSegments: ReadonlyArray<T> | null | undefined,
+  baseOffset: number = 0
+): ProjectedCensoredSegment[] {
+  if (!flaggedSegments || flaggedSegments.length === 0) {
+    return [];
+  }
+
+  const validItems = (videoItems ?? []).filter(
+    item =>
+      item &&
+      typeof item.duration === 'number' &&
+      Number.isFinite(item.duration) &&
+      item.duration > 0
+  );
+
+  if (validItems.length === 0) {
+    return flaggedSegments.map(seg => {
+      if (baseOffset === 0) {
+        return { ...seg } as unknown as ProjectedCensoredSegment;
+      }
+      const next: SourceCensoredInterval = {
+        ...seg,
+        start: Math.max(0, Math.round((seg.start - baseOffset) * 1000) / 1000)
+      };
+      if (typeof seg.end === 'number' && Number.isFinite(seg.end)) {
+        next.end = Math.max(
+          0,
+          Math.round((seg.end - baseOffset) * 1000) / 1000
+        );
+      }
+      return next as unknown as ProjectedCensoredSegment;
+    });
+  }
+
+  const sortedItems = [...validItems].sort((a, b) => a.start - b.start);
+  const projected: ProjectedCensoredSegment[] = [];
+
+  for (const item of sortedItems) {
+    const markers = projectCensoredSegmentsForVideoItem(
+      item,
+      flaggedSegments,
+      baseOffset
+    );
+    for (const marker of markers) {
+      const entry: ProjectedCensoredSegment = {
+        start: marker.timelineStart,
+        duration: marker.duration
+      };
+      if (marker.source.word !== undefined) {
+        entry.word = marker.source.word;
+      }
+      if (marker.source.text !== undefined) {
+        entry.text = marker.source.text;
+      }
+      projected.push(entry);
+    }
+  }
+
+  projected.sort((a, b) => a.start - b.start);
+  return projected;
+}
+
 export function getItemLeftPx(
   track:
     TimelineTrack | { id?: string; type?: string } | string | undefined | null,
@@ -766,6 +931,103 @@ export function calculateVideoTime(
   }
 
   return t;
+}
+
+function getSortedVideoSegments(
+  tracks?: ReadonlyArray<TimelineTrack> | null
+): TimelineTrackItem[] {
+  const videoTrack = findVideoTrack(tracks);
+  if (!videoTrack?.items || videoTrack.items.length === 0) return [];
+  return videoTrack.items
+    .filter(
+      item =>
+        item &&
+        typeof item.start === 'number' &&
+        Number.isFinite(item.start) &&
+        typeof item.duration === 'number' &&
+        Number.isFinite(item.duration) &&
+        item.duration > 0
+    )
+    .slice()
+    .sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Resolves the active source media time (seconds) under the playhead, or null
+ * when the playhead rests in the Cover Slide intro or a blank gap on Main Video.
+ */
+export function resolveActiveVideoMediaTime(
+  currentTime: number,
+  thumbnailEnabled: boolean,
+  thumbnailDuration: number,
+  tracks?: ReadonlyArray<TimelineTrack> | null
+): number | null {
+  const thumbSec = thumbnailEnabled
+    ? Math.max(0, Number(thumbnailDuration) || 0)
+    : 0;
+  const relTime = currentTime - thumbSec;
+  if (relTime < 0) return null;
+
+  const videoTrack = findVideoTrack(tracks);
+  if (!videoTrack || !videoTrack.items || videoTrack.items.length === 0) {
+    return relTime;
+  }
+
+  const active = getSortedVideoSegments(tracks).find(
+    item => relTime >= item.start && relTime < item.start + item.duration
+  );
+  if (!active) return null;
+
+  const segMediaStart =
+    typeof active.mediaStart === 'number' && Number.isFinite(active.mediaStart)
+      ? active.mediaStart
+      : 0;
+  return segMediaStart + (relTime - active.start);
+}
+
+/**
+ * Maps a source media timestamp back onto the global timeline coordinate inside
+ * the matching Main Video segment, accounting for Cover Slide offset.
+ */
+export function mapMediaTimeToTimelineTime(
+  mediaTime: number,
+  thumbnailEnabled: boolean,
+  thumbnailDuration: number,
+  tracks?: ReadonlyArray<TimelineTrack> | null
+): number {
+  const thumbSec = thumbnailEnabled
+    ? Math.max(0, Number(thumbnailDuration) || 0)
+    : 0;
+  const segments = getSortedVideoSegments(tracks);
+  if (segments.length === 0) {
+    return Math.max(0, thumbSec + mediaTime);
+  }
+
+  const matched = segments.find(item => {
+    const segMediaStart =
+      typeof item.mediaStart === 'number' && Number.isFinite(item.mediaStart)
+        ? item.mediaStart
+        : 0;
+    return (
+      mediaTime >= segMediaStart - 0.001 &&
+      mediaTime <= segMediaStart + item.duration + 0.001
+    );
+  });
+
+  if (matched) {
+    const segMediaStart =
+      typeof matched.mediaStart === 'number' &&
+      Number.isFinite(matched.mediaStart)
+        ? matched.mediaStart
+        : 0;
+    const localOffset = Math.max(
+      0,
+      Math.min(matched.duration, mediaTime - segMediaStart)
+    );
+    return Math.round((thumbSec + matched.start + localOffset) * 1000) / 1000;
+  }
+
+  return Math.max(0, thumbSec + mediaTime);
 }
 
 export function getCropEntryAtMediaTime(
@@ -944,6 +1206,10 @@ export function deleteTimelineItemWithRipple(
       transcript.forEach(s => {
         const segStart = s.start + offset;
         const segEnd = s.start + s.duration + offset;
+        const segMediaStart =
+          typeof s.mediaStart === 'number' && Number.isFinite(s.mediaStart)
+            ? s.mediaStart
+            : s.start;
 
         // Case 1: completely before deleted window
         if (segEnd <= delStart + 0.001) {
@@ -951,12 +1217,117 @@ export function deleteTimelineItemWithRipple(
         }
         // Case 2: completely after deleted window
         else if (segStart >= delEnd - 0.001) {
+          const shiftedWords = Array.isArray(s.words)
+            ? s.words.map((w: any) => {
+                const wStart = Number(w.start) || 0;
+                const wMediaStart =
+                  typeof w.mediaStart === 'number' &&
+                  Number.isFinite(w.mediaStart)
+                    ? w.mediaStart
+                    : wStart;
+                return {
+                  ...w,
+                  start: Math.max(0, wStart - itemToDelete.duration),
+                  ...(w.end !== undefined
+                    ? {
+                        end: Math.max(
+                          0,
+                          (Number(w.end) || 0) - itemToDelete.duration
+                        )
+                      }
+                    : {}),
+                  mediaStart: wMediaStart
+                };
+              })
+            : undefined;
           newTranscript.push({
             ...s,
-            start: Math.max(0, s.start - itemToDelete.duration)
+            start: Math.max(0, s.start - itemToDelete.duration),
+            mediaStart: segMediaStart,
+            ...(shiftedWords ? { words: shiftedWords } : {})
           });
         }
         // Case 3: overlaps with deleted window
+        else if (Array.isArray(s.words) && s.words.length > 0) {
+          const block1Words: any[] = [];
+          const block2Words: any[] = [];
+
+          s.words.forEach((w: any) => {
+            const wStart =
+              typeof w.start === 'string'
+                ? parseFloat(w.start)
+                : Number(w.start) || 0;
+            const wDur =
+              typeof w.duration === 'string'
+                ? parseFloat(w.duration)
+                : Number(w.duration) || 0;
+            const wEnd =
+              w.end !== undefined
+                ? typeof w.end === 'string'
+                  ? parseFloat(w.end)
+                  : Number(w.end) || wStart + wDur
+                : wStart + wDur;
+            const wMediaStart =
+              typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)
+                ? w.mediaStart
+                : wStart;
+
+            if (wEnd + offset <= delStart + 0.001) {
+              block1Words.push({ ...w, mediaStart: wMediaStart });
+            } else if (wStart + offset >= delEnd - 0.001) {
+              block2Words.push({
+                ...w,
+                start: Math.max(0, wStart - itemToDelete.duration),
+                ...(w.end !== undefined
+                  ? { end: Math.max(0, wEnd - itemToDelete.duration) }
+                  : {}),
+                mediaStart: wMediaStart
+              });
+            }
+          });
+
+          if (block1Words.length > 0) {
+            const first1 = block1Words[0]!;
+            const last1 = block1Words[block1Words.length - 1]!;
+            const last1End =
+              last1.end !== undefined
+                ? Number(last1.end)
+                : Number(last1.start) + (Number(last1.duration) || 0);
+            newTranscript.push({
+              ...s,
+              text: block1Words
+                .map(w => (w.text || '').trim())
+                .filter(Boolean)
+                .join(' '),
+              start: Number(first1.start) || 0,
+              duration: Math.max(0, last1End - (Number(first1.start) || 0)),
+              mediaStart: first1.mediaStart,
+              words: block1Words
+            });
+          }
+
+          if (block2Words.length > 0) {
+            const first2 = block2Words[0]!;
+            const last2 = block2Words[block2Words.length - 1]!;
+            const last2End =
+              last2.end !== undefined
+                ? Number(last2.end)
+                : Number(last2.start) + (Number(last2.duration) || 0);
+            newTranscript.push({
+              ...s,
+              id: s.id + '_shifted',
+              text: block2Words
+                .map(w => (w.text || '').trim())
+                .filter(Boolean)
+                .join(' '),
+              start: Number(first2.start) || 0,
+              duration: Math.max(0, last2End - (Number(first2.start) || 0)),
+              mediaStart: first2.mediaStart,
+              words: block2Words
+            });
+          }
+        }
+        // Case 3 fallback (no word-level timings): whitespace distribution
         else {
           const rawWords = (s.text || '').trim().split(/\s+/);
           if (!rawWords.length || !(s.text || '').trim()) return;
@@ -978,11 +1349,14 @@ export function deleteTimelineItemWithRipple(
             }
           });
 
+          const { words: _unusedWords, ...segWithoutWords } = s;
+
           if (block1Words.length > 0) {
             newTranscript.push({
-              ...s,
+              ...segWithoutWords,
               text: block1Words.join(' '),
-              duration: block1Words.length * wordDur
+              duration: block1Words.length * wordDur,
+              mediaStart: segMediaStart
             });
           }
 
@@ -990,11 +1364,12 @@ export function deleteTimelineItemWithRipple(
             const originalStart =
               segStart + block2StartIndex * wordDur - offset;
             newTranscript.push({
-              ...s,
+              ...segWithoutWords,
               id: s.id + '_shifted',
               text: block2Words.join(' '),
               start: Math.max(0, originalStart - itemToDelete.duration),
-              duration: block2Words.length * wordDur
+              duration: block2Words.length * wordDur,
+              mediaStart: segMediaStart + block2StartIndex * wordDur
             });
           }
         }

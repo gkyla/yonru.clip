@@ -543,7 +543,7 @@ export class ContentSafetyAuditor {
           const wText = (w.text || '').trim();
           const wRawText = (w.rawText || wText).trim();
           if (!wText && !wRawText) continue;
-          const wStart = Number(w.start) || 0;
+          const wStart = Number(w.mediaStart ?? w.start) || 0;
           const wDuration = Number(w.duration) || 0;
           const isWordMasked = Boolean(
             w.isMasked || (wText !== wRawText && wText.includes('*'))
@@ -558,6 +558,7 @@ export class ContentSafetyAuditor {
           });
         }
       } else {
+        const segAcousticStart = Number(seg.mediaStart ?? seg.start) || 0;
         const words = segText.split(/\s+/);
         const rawWords = segRawText.split(/\s+/);
         const isSegMasked = Boolean(seg.rawText && seg.rawText !== seg.text);
@@ -567,7 +568,7 @@ export class ContentSafetyAuditor {
             rawText: rawWords[0] || words[0] || '',
             isMasked: isSegMasked,
             parentSegLowerText,
-            start: seg.start,
+            start: segAcousticStart,
             duration: seg.duration
           });
         } else {
@@ -578,7 +579,7 @@ export class ContentSafetyAuditor {
               rawText: rawWords[idx] || w,
               isMasked: isSegMasked,
               parentSegLowerText,
-              start: seg.start + idx * wordDur,
+              start: segAcousticStart + idx * wordDur,
               duration: wordDur
             });
           });

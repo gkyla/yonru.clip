@@ -155,6 +155,7 @@ export interface TimelineTrack {
 export interface TranscriptWord {
   text: string;
   start: number;
+  mediaStart?: number;
   duration: number;
   end?: number;
   rawText?: string;
@@ -165,6 +166,7 @@ export interface TranscriptSegment {
   id?: string;
   text: string;
   start: number;
+  mediaStart?: number;
   duration: number;
   words?: TranscriptWord[];
   rawText?: string;

@@ -19,6 +19,11 @@ import {
   type ClipSessionTarget
 } from '../utils/clipSessionSaveScheduler';
 import { resolveClipHookLocation } from '../utils/hookClipMatcher';
+import {
+  findVideoTrack,
+  projectCensoredSegmentsToVideoTimeline,
+  resolveTranscriptBaseOffset
+} from '../utils/timelineHelpers';
 import { useAppNotifier } from './useAppNotifier';
 import { useCachedLibrary } from './useCachedLibrary';
 import { useTimelineState } from './useTimelineState';
@@ -55,6 +60,9 @@ export function sanitizeTranscript(
     if (seg.id !== undefined && seg.id !== null) {
       cleanSeg.id = String(seg.id);
     }
+    if (typeof seg.mediaStart === 'number' && Number.isFinite(seg.mediaStart)) {
+      cleanSeg.mediaStart = seg.mediaStart;
+    }
     if (seg.rawText !== undefined && seg.rawText !== null) {
       cleanSeg.rawText = String(seg.rawText);
     }
@@ -68,6 +76,9 @@ export function sanitizeTranscript(
             : typeof w.start === 'number' && !isNaN(w.start)
               ? w.start
               : 0,
+        ...(typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)
+          ? { mediaStart: w.mediaStart }
+          : {}),
         duration:
           typeof w.duration === 'string'
             ? parseFloat(w.duration as any) || 0
@@ -698,6 +709,22 @@ export const useClipEditorSession = (
   }
 
   function buildRenderSpec(hookIndex = 0, outputName?: string): RenderSpec {
+    const rawFlaggedSegments =
+      auditor.flaggedSegments?.value ??
+      auditor.contentAudit.value?.flaggedSegments ??
+      [];
+    const videoTrackItems =
+      findVideoTrack(timeline.timelineTracks.value)?.items ?? [];
+    const baseOffset = resolveTranscriptBaseOffset(
+      fullTranscript.value,
+      activeHook.value
+    );
+    const censoredSegments = projectCensoredSegmentsToVideoTimeline(
+      videoTrackItems,
+      rawFlaggedSegments,
+      baseOffset
+    );
+
     return {
       jobId: job.jobId.value || '',
       hookIndex,
@@ -727,10 +754,7 @@ export const useClipEditorSession = (
         audioBleepEnabled: auditor.audioBleepEnabled.value,
         audioBleepSource: auditor.audioBleepSource.value,
         customBleepFile: auditor.customBleepFile.value,
-        censoredSegments:
-          auditor.flaggedSegments?.value ??
-          auditor.contentAudit.value?.flaggedSegments ??
-          [],
+        censoredSegments,
         bleepPaddingOffset: auditor.bleepPaddingOffset.value,
         bleepMode: auditor.bleepMode.value,
         safetySensitivity: auditor.safetySensitivity.value,

@@ -39,14 +39,20 @@ class DefaultSubtitleEngine(SubtitleEngine):
 
         # 1. Adjust timing and flatten all matching segment words into absolute clip-relative timeline
         for s in segments:
+            raw_start = (
+                float(s["mediaStart"])
+                if isinstance(s.get("mediaStart"), (int, float))
+                and not isinstance(s.get("mediaStart"), bool)
+                else float(s["start"])
+            )
             if is_relative:
-                w_start_abs = s["start"] + offset_sec
-                w_end_abs = (s["start"] + s["duration"]) + offset_sec
+                w_start_abs = raw_start + offset_sec
+                w_end_abs = (raw_start + s["duration"]) + offset_sec
                 if w_start_abs >= clip_duration:
                     continue
             else:
-                seg_start = s["start"] + offset_sec
-                seg_end = (s["start"] + s["duration"]) + offset_sec
+                seg_start = raw_start + offset_sec
+                seg_end = (raw_start + s["duration"]) + offset_sec
                 if seg_end > clip_start and seg_start < clip_end:
                     w_start_abs = max(0.0, seg_start - clip_start)
                     w_end_abs = min(clip_duration, seg_end - clip_start)

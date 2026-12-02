@@ -1533,11 +1533,18 @@ class RenderEngine(ABC):
         if subtitle_engine is None:
             from core.subtitle_engine import DefaultSubtitleEngine
             subtitle_engine = DefaultSubtitleEngine()
+        max_media_end = 0.0
+        for item in timeline_video:
+            if isinstance(item, dict):
+                dur_val = float(item.get("duration", 0) or 0)
+                if dur_val > 0:
+                    media_start_val = float(item.get("mediaStart", 0) or 0)
+                    max_media_end = max(max_media_end, media_start_val + dur_val)
         words_data = subtitle_engine.format_subtitles(
             segments=segments,
             subtitle_mode=req.subtitle_mode,
             sync_offset_ms=req.subtitle_sync_offset,
-            clip_duration=clip_duration,
+            clip_duration=max(clip_duration, max_media_end),
             clip_start=clip_start,
             is_relative=is_relative
         )

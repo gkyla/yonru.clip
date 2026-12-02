@@ -486,6 +486,25 @@
               <span class="text-[7px] mono opacity-60 ml-auto shrink-0"
                 >{{ item.duration.toFixed(1) }}s</span
               >
+              <!-- Flagged bleep markers anchored to each Main Video segment block -->
+              <template
+                v-if="isVideoTrack(track) && flaggedSegments.length > 0"
+              >
+                <div
+                  v-for="(marker, i) in getItemFlaggedMarkers(item)"
+                  :key="`${item.id}-bleep-${i}`"
+                  data-testid="bleep-marker"
+                  class="absolute inset-y-0 rounded-[2px] bg-rose-500/25 border-x border-rose-500/50 pointer-events-none z-[5]"
+                  :style="{
+                    left: marker.localStart * pxPerSec + 'px',
+                    width: Math.max(2, marker.duration * pxPerSec) + 'px'
+                  }"
+                >
+                  <div
+                    class="absolute top-[1px] left-1/2 -translate-x-1/2 w-1.5 h-1.5 bg-rose-500 rounded-full shadow-[0_0_8px_rgba(244,63,94,0.8)]"
+                  ></div>
+                </div>
+              </template>
               <!-- Resize handles -->
               <div
                 class="absolute left-0 top-0 bottom-0 w-[5px] cursor-col-resize z-10 hover:bg-white/10"
@@ -504,24 +523,6 @@
                 ></div>
               </div>
             </div>
-
-            <!-- Flagged markers layer (rendered over Main Video track) -->
-            <template v-if="isVideoTrack(track) && flaggedSegments.length > 0">
-              <div
-                v-for="(v, i) in flaggedSegments"
-                :key="'v-' + i"
-                class="absolute top-[4px] rounded-[3px] bg-rose-500/25 border-x border-rose-500/50 pointer-events-none z-20"
-                :style="{
-                  left: getMarkerLeft(getRelativeMarkerTime(v.start)) + 'px',
-                  width: Math.max(2, v.duration * pxPerSec) + 'px',
-                  height: trackH - 8 + 'px'
-                }"
-              >
-                <div
-                  class="absolute -top-[1px] left-1/2 -translate-x-1/2 w-1.5 h-1.5 bg-rose-500 rounded-full shadow-[0_0_8px_rgba(244,63,94,0.8)]"
-                ></div>
-              </div>
-            </template>
           </div>
 
           <!-- Playhead vertical guide across all track lanes down to the bottom layer -->
@@ -635,6 +636,8 @@ import {
   deleteTimelineItemWithRipple,
   findTrackByItemId,
   getItemLeftPx,
+  projectCensoredSegmentsForVideoItem,
+  resolveTranscriptBaseOffset,
   canDeleteTimelineTrack,
   hasTrackIntervalOverlap,
   isAudioTrack,
@@ -683,6 +686,12 @@ const flaggedSegments = computed(
     state.flaggedSegments?.value ??
     state.contentAudit?.value?.flaggedSegments ??
     []
+);
+const transcriptBaseOffset = computed(() =>
+  resolveTranscriptBaseOffset(
+    state.fullTranscript?.value,
+    state.activeHook?.value
+  )
 );
 
 const pxPerSec = ref(100);
@@ -759,19 +768,12 @@ function getItemLeft(
   );
 }
 
-function getMarkerLeft(val: number) {
-  const base = val * pxPerSec.value;
-  return isCoverActive.value ? base + thumbOffsetPx.value : base;
-}
-
-function getRelativeMarkerTime(val: number) {
-  const firstStart = state.fullTranscript?.value?.[0]?.start || 0;
-  const isTranscriptZeroBased = state.activeHook?.value
-    ? firstStart < (state.activeHook.value.start || 0) - 2
-    : true;
-
-  if (isTranscriptZeroBased) return val;
-  return val - (state.activeHook?.value?.start || 0);
+function getItemFlaggedMarkers(item: TimelineTrackItem) {
+  return projectCensoredSegmentsForVideoItem(
+    item,
+    flaggedSegments.value,
+    transcriptBaseOffset.value
+  );
 }
 
 // --- Layout ---

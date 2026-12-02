@@ -1069,6 +1069,44 @@ class TestRenderEngine(unittest.TestCase):
             comp_empty = engine.compile_composition(mock_job, req_empty_video)
         self.assertEqual(comp_empty.timeline_video_items, [])
 
+    def test_compile_composition_trimmed_video_segment_preserves_subtitles(self):
+        import main as backend_main
+
+        req = backend_main.RenderRequest(
+            job_id="test_job_trimmed_subs",
+            subtitle_mode="word",
+            timeline_tracks=[
+                {
+                    "id": "video",
+                    "name": "Main Video",
+                    "type": "video",
+                    "items": [{"id": "v1", "start": 0.0, "duration": 3.0, "mediaStart": 5.0}],
+                }
+            ],
+            transcript=[{"start": 5.5, "duration": 1.0, "text": "trimmed speech"}],
+        )
+
+        mock_job = {
+            "clip_path": "temp_assets/sources/video.mp4",
+            "video_info": {"file_path": "temp_assets/sources/video.mp4", "duration": 10.0, "fps": 30.0},
+            "hooks": [],
+        }
+
+        engine = FakeRenderEngine()
+        orig_exists = os.path.exists
+
+        def fake_exists(p):
+            if str(p) == "temp_assets/sources/video.mp4":
+                return True
+            return orig_exists(p)
+
+        with patch("os.path.exists", side_effect=fake_exists):
+            comp = engine.compile_composition(mock_job, req)
+
+        self.assertEqual(comp.clip_duration, 3.0)
+        words = [w["word"] for w in (comp.words_data or [])]
+        self.assertEqual(words, ["trimmed", "speech"])
+
     def test_compile_composition_uses_clip_session_store_and_persists_crop_map(self):
         import tempfile
         import main as backend_main

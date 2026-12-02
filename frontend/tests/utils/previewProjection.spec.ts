@@ -402,6 +402,10 @@ describe('Preview Projection', () => {
   });
 
   describe('censorship', () => {
+    beforeEach(() => {
+      session.timelineTracks.value[1].items[0].mediaStart = 0;
+    });
+
     it('merges contiguous or overlapping flagged segments and sends custom bleep source', async () => {
       create();
       bridge.calls = [];
@@ -503,6 +507,35 @@ describe('Preview Projection', () => {
           censoredSegments: [{ start: 2, duration: 0.75 }]
         })
       );
+    });
+
+    it('re-projects and clips censoredSegments when Main Video segment moves or trims mediaStart', async () => {
+      session.audioBleepEnabled.value = true;
+      session.contentAudit.value = {
+        flaggedSegments: [
+          { start: 2, duration: 1.0, word: 'a' },
+          { start: 4.5, duration: 1.0, word: 'b' }
+        ]
+      };
+      create();
+      expect(lastPayload().censoredSegments).toEqual([
+        { start: 2, duration: 1 },
+        { start: 4.5, duration: 1 }
+      ]);
+
+      bridge.calls = [];
+      Object.assign(session.timelineTracks.value[1].items[0], {
+        start: 5,
+        duration: 4,
+        mediaStart: 1
+      });
+      await settle();
+
+      expect(updates()).toHaveLength(1);
+      expect(lastPayload().censoredSegments).toEqual([
+        { start: 6, duration: 1 },
+        { start: 8.5, duration: 0.5 }
+      ]);
     });
   });
 
