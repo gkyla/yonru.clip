@@ -198,7 +198,7 @@
 
         <!-- Main Content Area with Fixed Anchors and Asymmetrical Timing -->
         <div
-          class="flex-1 min-h-0 relative flex flex-col p-3 gap-3.5"
+          class="flex-1 min-h-0 relative flex flex-col p-3 gap-2"
           :class="
             isCollapsed
               ? 'overflow-visible select-none'
@@ -214,14 +214,6 @@
             "
             @navigate="handleNav"
           />
-
-          <!-- Divider -->
-          <div
-            class="border-t border-white/[0.08] transition-all duration-300 shrink-0"
-            :class="
-              isCollapsed ? 'w-7 mx-auto my-0.5 relative top-0.5' : 'hidden'
-            "
-          ></div>
 
           <!-- Section 3: Workspace Card -->
           <SidebarWorkspaceCard
@@ -243,7 +235,11 @@
               data-testid="changelog-active-indicator"
               aria-hidden="true"
               class="absolute -left-3 top-[calc(50%+4px)] -translate-y-1/2 h-[30px] w-0.5 bg-accent-500 transition-opacity duration-200 motion-reduce:transition-none pointer-events-none z-10"
-              :class="activeView === 'changelog' ? 'opacity-100' : 'opacity-0'"
+              :class="
+                activeView === 'changelog'
+                  ? 'opacity-100 changelog-indicator-active'
+                  : 'opacity-0'
+              "
             ></span>
             <button
               type="button"
@@ -737,5 +733,24 @@ onUnmounted(() => {
 .custom-scrollbar::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.08);
   border-radius: 9999px;
+}
+
+@keyframes changelog-indicator-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.changelog-indicator-active {
+  animation: changelog-indicator-fade-in 280ms ease-out 40ms backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .changelog-indicator-active {
+    animation: none;
+  }
 }
 </style>

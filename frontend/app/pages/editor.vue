@@ -17,7 +17,7 @@
 
       <!-- Navigation Sidebar -->
       <HomeSidebar
-        v-model:active-view="sidebarView"
+        active-view="editor"
         :cached-videos="state.cachedVideos.value"
         :is-processing="isProcessing"
         :processing-title="state.videoTitle.value"
@@ -27,7 +27,6 @@
         :API_BASE="API_BASE"
         :default-collapsed="true"
         :is-floating="true"
-        @update:active-view="handleSidebarNav"
       />
 
       <div class="flex-1 flex flex-col overflow-hidden relative">
@@ -277,7 +276,6 @@ const showBlacklistSettings = ref(false);
 const panelTab = ref<'generated' | 'saved'>(
   (route.query.tab as any) || 'generated'
 );
-const sidebarView = ref('editor');
 const hasBeenMounted = ref(false);
 
 const isRendering = computed(() => state?.renderStatus?.value === 'rendering');
@@ -402,12 +400,6 @@ function isActiveHook(hook: Hook) {
     typeof active.end === 'string' ? parseFloat(active.end) : active.end;
 
   return Math.abs(aStart - hStart) < 0.1 && Math.abs(aEnd - hEnd) < 0.1;
-}
-
-function handleSidebarNav(view: string) {
-  if (view !== 'editor') {
-    router.push('/');
-  }
 }
 
 function handleErrorBack() {
@@ -741,7 +733,6 @@ onActivated(() => {
   attachGlobalKeydown();
   if (hasBeenMounted.value) {
     console.log('[yonru] Editor activated (returned from cache)');
-    sidebarView.value = 'editor';
     state.isNavigatingToEditor.value = false;
     void syncEditorEntryData();
   }

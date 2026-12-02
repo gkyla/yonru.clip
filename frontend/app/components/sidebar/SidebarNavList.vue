@@ -4,13 +4,15 @@
     <!-- Navigation Buttons Stack -->
     <div class="relative flex flex-col gap-2 w-full">
       <!-- Persistent Single Sliding Active Indicator -->
-      <span
-        v-if="activeNavIndex >= 0"
-        data-testid="sidebar-nav-active-indicator"
-        aria-hidden="true"
-        class="sidebar-nav-active-indicator absolute -left-3 w-0.5 bg-accent-500 transition-all duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] motion-reduce:transition-none pointer-events-none z-10"
-        :style="activeIndicatorStyle"
-      ></span>
+      <Transition name="nav-indicator-fade">
+        <span
+          v-if="activeNavIndex >= 0"
+          data-testid="sidebar-nav-active-indicator"
+          aria-hidden="true"
+          class="sidebar-nav-active-indicator absolute -left-3 w-0.5 bg-accent-500 transition-all duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] motion-reduce:transition-none pointer-events-none z-10"
+          :style="activeIndicatorStyle"
+        ></span>
+      </Transition>
 
       <!-- Persistent Navigation Item Hitboxes -->
       <div
@@ -133,9 +135,39 @@ const activeIndicatorStyle = computed<Record<string, string | number>>(() => ({
   animation: pulse-amber 2s infinite;
 }
 
+@keyframes nav-indicator-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.sidebar-nav-active-indicator {
+  animation: nav-indicator-fade-in 280ms ease-out 40ms backwards;
+}
+
+.nav-indicator-fade-leave-active {
+  animation: none;
+  transition: opacity 200ms ease-in;
+}
+
+.nav-indicator-fade-leave-to {
+  opacity: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse-amber {
     animation: none;
+  }
+
+  .sidebar-nav-active-indicator {
+    animation: none;
+  }
+
+  .nav-indicator-fade-leave-active {
+    transition: none;
   }
 }
 </style>

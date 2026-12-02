@@ -137,11 +137,19 @@ describe('Editor Page', () => {
     expect(wrapper.exists()).toBe(true);
   });
 
-  it('resets sidebarView to editor on keep-alive activation', async () => {
+  it('keeps HomeSidebar locked to editor activeView without duplicate router push when navigating away', async () => {
+    const router = useRouter();
+    const pushSpy = vi.spyOn(router, 'push');
+
     const wrapper = mount(editor, {
       global: {
         stubs: {
-          HomeSidebar: true,
+          HomeSidebar: {
+            name: 'HomeSidebar',
+            props: ['activeView'],
+            emits: ['update:activeView'],
+            template: '<div data-testid="home-sidebar-stub" />'
+          },
           SidebarSettings: true,
           VideoPreview: true,
           TimelinePanel: true,
@@ -155,12 +163,24 @@ describe('Editor Page', () => {
       }
     });
 
-    // Wait for hasBeenMounted to become true via nextTick
     await wrapper.vm.$nextTick();
 
-    // Simulate navigating away to home page (which mutates sidebarView ref)
-    const vm = wrapper.vm as any;
-    vm.sidebarView = 'home';
+    const homeSidebar = wrapper.findComponent({ name: 'HomeSidebar' });
+    expect(homeSidebar.props('activeView')).toBe('editor');
+
+    homeSidebar.vm.$emit('update:activeView', 'prompts');
+    await wrapper.vm.$nextTick();
+
+    expect(homeSidebar.props('activeView')).toBe('editor');
+    expect(pushSpy).not.toHaveBeenCalled();
+
+    homeSidebar.vm.$emit('update:activeView', 'home');
+    await wrapper.vm.$nextTick();
+    homeSidebar.vm.$emit('update:activeView', 'changelog');
+    await wrapper.vm.$nextTick();
+
+    expect(homeSidebar.props('activeView')).toBe('editor');
+    expect(pushSpy).not.toHaveBeenCalled();
 
     // Trigger keep-alive activated hooks
     const instance = wrapper.vm.$.vnode.component as Record<
@@ -177,7 +197,8 @@ describe('Editor Page', () => {
 
     await wrapper.vm.$nextTick();
 
-    expect(vm.sidebarView).toBe('editor');
+    expect(homeSidebar.props('activeView')).toBe('editor');
+    pushSpy.mockRestore();
   });
 
   it('displays the error overlay when jobStatus is error and allows back/retry', async () => {

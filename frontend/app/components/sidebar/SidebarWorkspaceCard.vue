@@ -1,22 +1,51 @@
 <template>
-  <!-- Section 3: Workspace (Unified Anchor & Horizontal Unfold) -->
-  <div
-    class="flex flex-col gap-1 shrink-0 relative w-full"
-    :class="isCollapsed ? '-mt-[19px]' : ''"
-  >
-    <!-- Header Label (Synchronous 0ms Delay, Fixed Height, Identical to Main Navigation) -->
+  <!-- Section 3: Workspace (Zero-Shift Anchor & Horizontal Unfold) -->
+  <div class="flex flex-col shrink-0 relative w-full">
+    <!-- Shared Separator / Header Slot (Fixed 20px Height + 8px Bottom Margin) -->
     <div
-      class="overflow-hidden whitespace-nowrap transition-all duration-150 ease-out h-5 flex items-center"
-      :class="
-        isCollapsed
-          ? 'max-w-0 opacity-0 pointer-events-none'
-          : 'max-w-[200px] opacity-100 pointer-events-auto'
-      "
+      data-testid="workspace-section-header"
+      class="relative h-5 mb-2 flex items-center w-full shrink-0"
     >
-      <span
-        class="px-2 text-[10px] font-bold uppercase tracking-wider text-white/50"
-        >Workspace</span
+      <div
+        aria-hidden="true"
+        class="absolute inset-y-0 left-0 w-10 flex items-center justify-center transition-opacity motion-reduce:transition-none pointer-events-none"
+        :class="
+          isCollapsed
+            ? 'opacity-100 duration-150 delay-75'
+            : 'opacity-0 duration-80'
+        "
       >
+        <span
+          data-testid="workspace-collapsed-divider"
+          class="w-7 border-t border-white/[0.08]"
+        ></span>
+      </div>
+
+      <div
+        data-testid="workspace-expanded-header"
+        :aria-hidden="isCollapsed ? 'true' : undefined"
+        class="absolute inset-y-0 -inset-x-3 flex items-center gap-2 overflow-hidden whitespace-nowrap transition-[opacity,transform] ease-in-out motion-reduce:transition-none motion-reduce:transform-none"
+        :class="
+          isCollapsed
+            ? 'opacity-0 duration-80 -translate-x-1 pointer-events-none'
+            : 'opacity-100 duration-200 delay-75 translate-x-0 pointer-events-auto'
+        "
+      >
+        <span
+          data-testid="workspace-header-leading-line"
+          aria-hidden="true"
+          class="w-3.5 shrink-0 border-t border-white/[0.08]"
+        ></span>
+        <span
+          class="text-[11px] font-medium text-white/50 shrink-0 leading-none"
+          >Workspace</span
+        >
+        <span
+          data-testid="workspace-header-trailing-line"
+          aria-hidden="true"
+          class="flex-1 border-t border-white/[0.08]"
+        ></span>
+      </div>
     </div>
 
     <!-- Unified Workspace Card Container -->
@@ -24,53 +53,39 @@
       <!-- Case 1: Active Job Processing -->
       <div
         v-if="isProcessing"
-        class="border border-transparent flex items-center gap-2.5 rounded-xl transition-all duration-200 ease-out w-full overflow-hidden"
-        :class="
-          isCollapsed
-            ? 'h-10 p-0 bg-transparent border-transparent duration-80 ease-in'
-            : 'h-[68px] p-2 bg-amber-500/5 border-amber-500/20 delay-75'
-        "
+        data-testid="workspace-processing-row"
+        class="flex items-start bg-transparent transition-colors duration-200 motion-reduce:transition-none"
+        :class="rowLayoutClass"
       >
         <!-- Stationary Left Anchor -->
         <div
-          class="rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 animate-pulse-subtle transition-all duration-200 ease-out"
-          :class="isCollapsed ? 'w-10 h-10 rounded-xl' : 'w-12 h-12 rounded-lg'"
+          class="w-10 h-10 shrink-0 flex items-center justify-center text-amber-400"
         >
           <Icon
             name="lucide:loader-2"
-            class="animate-spin text-amber-400"
-            :class="isCollapsed ? 'text-base' : 'text-lg'"
+            class="text-lg animate-spin motion-reduce:animate-none text-amber-400"
+            aria-hidden="true"
           />
         </div>
 
         <!-- Right Details (Horizontal Unfold) -->
         <div
-          class="overflow-hidden whitespace-nowrap transition-all ease-in-out min-w-0 flex-1"
-          :class="
-            isCollapsed
-              ? 'max-w-0 opacity-0 duration-80 -translate-x-1 pointer-events-none'
-              : 'max-w-[240px] opacity-100 duration-200 delay-75 translate-x-0'
-          "
+          class="overflow-hidden whitespace-nowrap transition-all ease-in-out motion-reduce:transition-none min-w-0 flex-1"
+          :class="unfoldContentClass"
         >
-          <div class="flex flex-col justify-center min-w-0 pr-1">
-            <div class="flex items-center gap-1.5 leading-none">
-              <span
-                class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0"
-              ></span>
-              <span
-                class="text-[9.5px] font-bold text-amber-400 tracking-wider uppercase"
-                >Active Job</span
-              >
-            </div>
+          <div class="flex flex-col justify-center min-w-0">
             <p
-              class="text-xs text-white font-semibold truncate leading-tight mt-1"
+              class="text-[11px] font-medium leading-[14px] text-amber-400 truncate"
             >
-              {{ processingTitle }}
+              {{ workspaceView.eyebrow }}
             </p>
             <p
-              class="text-[10px] text-amber-300/70 uppercase tracking-wider font-mono truncate mt-0.5"
+              class="text-[13px] font-medium leading-[17px] text-white truncate"
             >
-              {{ processingStatus }}
+              {{ workspaceView.title }}
+            </p>
+            <p class="text-[11px] leading-[14px] text-white/50 truncate">
+              {{ workspaceView.subtitle }}
             </p>
           </div>
         </div>
@@ -78,102 +93,63 @@
 
       <!-- Case 2: Continue Editing / Last Accessed Clip Available -->
       <button
-        v-else-if="lastClip && (lastVideo || lastClip.video_title)"
+        v-else-if="hasLastClip"
+        type="button"
+        data-testid="workspace-clip-button"
         :disabled="isCurrentClipActive"
-        class="border border-transparent flex items-center gap-2.5 rounded-xl transition-all duration-200 ease-out group w-full text-left"
+        :aria-current="isCurrentClipActive ? 'page' : undefined"
+        :aria-label="isCollapsed ? collapsedClipAriaLabel : undefined"
+        class="peer [@media(pointer:coarse)]:min-h-[44px] flex items-start bg-transparent transition-[background-color,color,padding-left] duration-200 motion-reduce:transition-none text-left focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent-500"
         :class="[
           isCurrentClipActive
-            ? 'cursor-default opacity-85'
-            : 'cursor-pointer hover:border-accent-500/40 hover:bg-white/[0.06]',
-          isCollapsed
-            ? 'h-10 p-0 bg-transparent border-transparent duration-80 ease-in overflow-visible'
-            : 'h-[68px] p-2 bg-white/[0.03] border-white/[0.08] delay-75 overflow-hidden'
+            ? 'cursor-not-allowed'
+            : 'cursor-pointer hover:bg-white/[0.04]',
+          clipRowLayoutClass
         ]"
-        :title="
-          isCollapsed
-            ? `${lastClip.theme || lastClip.title || 'Last Accessed Clip'}${lastClip.video_title || lastVideo?.title ? ' • ' + (lastClip.video_title || lastVideo?.title) : ''}`
-            : undefined
-        "
         @click="isCurrentClipActive ? null : $emit('continue-editing')"
       >
-        <!-- Media Anchor Wrapper (overflow-visible for unclipped badge) -->
+        <!-- Media Anchor Wrapper (Stationary 40x40 Rail Column) -->
         <div
-          class="shrink-0 relative flex items-center justify-center transition-all duration-200 ease-out"
-          :class="isCollapsed ? 'w-10 h-10' : 'w-12 h-12'"
+          class="w-10 h-10 shrink-0 bg-[#141419] overflow-hidden border border-white/[0.08] relative flex items-center justify-center transition-colors duration-200 motion-reduce:transition-none"
+          :class="
+            !isCurrentClipActive ? 'group-hover:border-accent-500/40' : ''
+          "
         >
-          <!-- Inner Thumbnail Box (overflow-hidden to round the image) -->
-          <div
-            class="w-full h-full bg-[#141419] overflow-hidden border border-white/[0.08] relative flex items-center justify-center transition-all duration-200 ease-out group-hover:border-accent-500/30"
-            :class="isCollapsed ? 'rounded-xl' : 'rounded-lg'"
-          >
-            <img
-              v-if="lastClipThumbnail"
-              :src="lastClipThumbnail"
-              class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-              alt="Clip Thumbnail"
-              @error="$emit('thumbnail-error')"
-            />
-            <Icon
-              v-else
-              name="lucide:clapperboard"
-              class="text-white/60"
-              :class="isCollapsed ? 'text-base' : 'text-lg'"
-            />
-
-            <!-- Hover Play Overlay in Expanded Mode -->
-            <div
-              v-if="!isCurrentClipActive && !isCollapsed"
-              class="absolute inset-0 bg-black/45 backdrop-blur-[1px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200"
-            >
-              <div
-                class="w-6 h-6 rounded-full bg-accent-500 flex items-center justify-center shadow-lg shadow-accent-500/30"
-              >
-                <Icon
-                  name="lucide:play"
-                  class="text-black text-xs fill-black"
-                />
-              </div>
-            </div>
-          </div>
-
-          <!-- Active Notification Dot in Collapsed Mode (Unclipped Floating Badge) -->
-          <div
-            v-if="isCollapsed"
-            class="absolute -top-1 -right-1 w-2.5 h-2.5 bg-accent-500 rounded-full border-2 border-[#09090b] shadow-[0_0_8px_rgba(255,215,0,0.8)] z-20 pointer-events-none"
-          ></div>
+          <img
+            v-if="lastClipThumbnail"
+            :src="lastClipThumbnail"
+            width="40"
+            height="40"
+            class="w-full h-full object-cover"
+            alt="Clip Thumbnail"
+            @error="$emit('thumbnail-error')"
+          />
+          <Icon
+            v-else
+            name="lucide:clapperboard"
+            class="text-base text-white/60"
+            aria-hidden="true"
+          />
         </div>
 
         <!-- Right Details (Horizontal Unfold) -->
         <div
-          class="overflow-hidden whitespace-nowrap transition-all ease-in-out min-w-0 flex-1"
-          :class="
-            isCollapsed
-              ? 'max-w-0 opacity-0 duration-80 -translate-x-1 pointer-events-none'
-              : 'max-w-[240px] opacity-100 duration-200 delay-75 translate-x-0'
-          "
+          class="overflow-hidden whitespace-nowrap transition-all ease-in-out motion-reduce:transition-none min-w-0 flex-1"
+          :class="[unfoldContentClass, isCollapsed ? 'pl-0' : 'pl-2.5']"
         >
-          <div class="flex flex-col justify-center min-w-0 pr-1">
-            <div class="flex items-center gap-1.5 leading-none">
-              <span
-                v-if="isCurrentClipActive"
-                class="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0"
-              ></span>
-              <p
-                class="text-[9.5px] font-bold uppercase tracking-wider"
-                :class="
-                  isCurrentClipActive ? 'text-indigo-400' : 'text-accent-500'
-                "
-              >
-                {{ isCurrentClipActive ? 'ON EDITING' : 'CONTINUE EDITING' }}
-              </p>
-            </div>
+          <div class="flex flex-col justify-center min-w-0">
             <p
-              class="text-xs text-white font-semibold truncate leading-tight mt-1"
+              class="text-[11px] font-medium leading-[14px] text-accent-500 truncate"
             >
-              {{ lastClip.theme || lastClip.title || 'Untitled Clip' }}
+              {{ workspaceView.eyebrow }}
             </p>
-            <p class="text-[10px] text-white/50 truncate mt-0.5">
-              {{ lastClip.video_title || lastVideo?.title || 'Untitled Video' }}
+            <p
+              class="text-[13px] font-medium leading-[17px] text-white truncate"
+            >
+              {{ workspaceView.title }}
+            </p>
+            <p class="text-[11px] leading-[14px] text-white/50 truncate">
+              {{ workspaceView.subtitle }}
             </p>
           </div>
         </div>
@@ -182,159 +158,139 @@
       <!-- Case 3: Empty State (No Recent Clip) -->
       <div
         v-else
-        class="border border-transparent flex items-center gap-2.5 rounded-xl transition-all duration-200 ease-out w-full overflow-hidden"
-        :class="
-          isCollapsed
-            ? 'h-10 p-0 bg-transparent border-transparent duration-80 ease-in'
-            : 'h-[68px] p-2 bg-white/[0.02] border-dashed border-white/[0.08] delay-75'
-        "
+        data-testid="workspace-empty-row"
+        class="flex items-start bg-transparent"
+        :class="rowLayoutClass"
       >
         <!-- Media Anchor -->
         <div
-          class="bg-white/[0.03] border border-white/[0.08] text-white/35 flex items-center justify-center shrink-0 transition-all duration-200 ease-out"
-          :class="isCollapsed ? 'w-10 h-10 rounded-xl' : 'w-12 h-12 rounded-lg'"
+          class="w-10 h-10 shrink-0 flex items-center justify-center text-white/40"
         >
-          <Icon
-            name="lucide:clapperboard"
-            :class="isCollapsed ? 'text-base' : 'text-lg'"
-          />
+          <Icon name="lucide:clapperboard" class="text-lg" aria-hidden="true" />
         </div>
 
         <!-- Right Details (Horizontal Unfold) -->
         <div
-          class="overflow-hidden whitespace-nowrap transition-all ease-in-out min-w-0 flex-1"
-          :class="
-            isCollapsed
-              ? 'max-w-0 opacity-0 duration-80 -translate-x-1 pointer-events-none'
-              : 'max-w-[240px] opacity-100 duration-200 delay-75 translate-x-0'
-          "
+          class="overflow-hidden whitespace-nowrap transition-all ease-in-out motion-reduce:transition-none min-w-0 flex-1"
+          :class="unfoldContentClass"
         >
-          <div class="flex flex-col justify-center min-w-0 pr-1">
+          <div class="flex flex-col justify-center min-h-[40px] min-w-0">
             <p
-              class="text-[9.5px] font-bold uppercase tracking-wider text-white/40 leading-none"
+              class="text-[13px] font-medium leading-[18px] text-white/60 truncate"
             >
-              Last Accessed Clip
+              {{ workspaceView.title }}
             </p>
-            <p class="text-xs text-white/60 font-medium truncate mt-1">
-              No recent clip
-            </p>
-            <p class="text-[10px] text-white/35 truncate mt-0.5">
-              Open a clip to begin
+            <p class="text-[11px] leading-[15px] text-white/50 truncate">
+              {{ workspaceView.subtitle }}
             </p>
           </div>
         </div>
       </div>
 
-      <!-- Collapsed Mode Workspace Hover Card Drawer -->
+      <!-- Collapsed Flyout Tooltip (Keyboard & Hover Accessible, Matches Changelog Style) -->
       <div
         v-if="isCollapsed"
-        class="absolute left-full top-0 ml-3 bg-[#121216] border border-white/10 backdrop-blur-xl rounded-2xl shadow-2xl p-3 w-64 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-all translate-x-1 group-hover:translate-x-0 z-[100] flex flex-col gap-2 cursor-default"
+        data-testid="workspace-collapsed-tooltip"
+        aria-hidden="true"
+        class="absolute left-full top-1/2 -translate-y-1/2 ml-3 bg-[#121216] border border-white/15 rounded-lg py-1.5 px-2.5 text-white shadow-xl opacity-0 pointer-events-none group-hover:opacity-100 peer-focus-visible:opacity-100 transition-all motion-reduce:transition-none motion-reduce:transform-none translate-x-1 group-hover:translate-x-0 peer-focus-visible:translate-x-0 z-[100] w-max max-w-[220px] flex flex-col items-start gap-0.5"
       >
         <span
-          class="text-[9px] font-bold uppercase tracking-wider text-white/50 pb-1 border-b border-white/[0.06]"
-          >Workspace</span
+          v-if="workspaceView.eyebrow"
+          class="text-[10px] font-medium leading-tight"
+          :class="workspaceView.eyebrowClass"
         >
-
-        <div
-          v-if="isProcessing"
-          class="bg-amber-500/5 rounded-xl p-2.5 border border-amber-500/10"
+          {{ workspaceView.eyebrow }}
+        </span>
+        <span
+          class="text-[11px] font-semibold leading-tight max-w-full truncate"
+          :class="workspaceView.tooltipTitleClass"
         >
-          <div class="flex items-center gap-1.5 mb-1">
-            <Icon
-              name="lucide:loader-2"
-              class="text-xs text-amber-400 animate-spin"
-            />
-            <span class="text-[9px] font-bold text-amber-400 uppercase"
-              >Active Job</span
-            >
-          </div>
-          <p class="text-xs text-white font-medium line-clamp-1">
-            {{ processingTitle }}
-          </p>
-          <p class="text-[9px] text-amber-300/70 font-mono mt-0.5">
-            {{ processingStatus }}
-          </p>
-        </div>
-
-        <div
-          v-else-if="lastClip && (lastVideo || lastClip.video_title)"
-          class="flex items-center gap-2.5 p-1 rounded-xl transition-all"
-          :class="
-            !isCurrentClipActive ? 'hover:bg-white/[0.04] cursor-pointer' : ''
-          "
-          @click="!isCurrentClipActive && $emit('continue-editing')"
+          {{ workspaceView.title }}
+        </span>
+        <span
+          class="text-[10px] leading-tight text-white/50 max-w-full truncate"
         >
-          <div
-            class="w-11 h-11 rounded-lg bg-[#141419] overflow-hidden shrink-0 border border-white/[0.08] relative flex items-center justify-center"
-          >
-            <img
-              v-if="lastClipThumbnail"
-              :src="lastClipThumbnail"
-              class="w-full h-full object-cover"
-              alt="Clip Thumbnail"
-              @error="$emit('thumbnail-error')"
-            />
-            <Icon
-              v-else
-              name="lucide:clapperboard"
-              class="text-white/60 text-sm"
-            />
-          </div>
-          <div class="flex flex-col gap-0.5 min-w-0 flex-1">
-            <p
-              class="text-[9px] font-bold uppercase tracking-wider"
-              :class="
-                isCurrentClipActive ? 'text-indigo-400' : 'text-accent-500'
-              "
-            >
-              {{ isCurrentClipActive ? 'ON EDITING' : 'LAST ACCESSED CLIP' }}
-            </p>
-            <p class="text-xs text-white font-medium truncate leading-tight">
-              {{ lastClip.theme || lastClip.title || 'Untitled Clip' }}
-            </p>
-            <p class="text-[9px] text-white/60 truncate">
-              {{ lastClip.video_title || lastVideo?.title || 'Untitled Video' }}
-            </p>
-          </div>
-        </div>
-        <div v-else class="text-[10px] text-white/45 italic text-center py-1">
-          No last accessed clip.
-        </div>
+          {{ workspaceView.subtitle }}
+        </span>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-defineProps<{
+import { computed } from 'vue';
+import type { CachedVideo, LastAccessedClip } from '~/types/clipper';
+
+const props = defineProps<{
   isCollapsed: boolean;
   isProcessing: boolean;
   processingTitle?: string;
   processingStatus?: string;
-  lastClip?: any;
-  lastVideo?: any;
+  lastClip?: Partial<LastAccessedClip> | null;
+  lastVideo?: Partial<CachedVideo> | null;
   lastClipThumbnail?: string | null;
   isCurrentClipActive: boolean;
 }>();
 
 defineEmits<{
-  (e: 'continue-editing'): void;
-  (e: 'thumbnail-error'): void;
+  (e: 'continue-editing' | 'thumbnail-error'): void;
 }>();
+
+const rowLayoutClass = computed(() =>
+  props.isCollapsed
+    ? 'w-10 h-10 p-0 overflow-visible'
+    : 'w-full py-1.5 -my-1.5 pr-2.5 overflow-hidden'
+);
+
+const clipRowLayoutClass = computed(() =>
+  props.isCollapsed
+    ? 'w-10 h-10 p-0 overflow-visible'
+    : 'w-full py-1.5 -my-1.5 px-2.5 overflow-hidden'
+);
+
+const unfoldContentClass = computed(() =>
+  props.isCollapsed
+    ? 'max-w-0 opacity-0 duration-80 -translate-x-1 pointer-events-none'
+    : 'max-w-[460px] opacity-100 duration-200 delay-75 translate-x-0'
+);
+
+const hasLastClip = computed(() =>
+  Boolean(props.lastClip && (props.lastVideo || props.lastClip.video_title))
+);
+
+const workspaceView = computed(() => {
+  if (props.isProcessing) {
+    return {
+      eyebrow: 'Active job',
+      eyebrowClass: 'text-amber-400',
+      title: props.processingTitle || 'Processing video',
+      subtitle: props.processingStatus || 'Working',
+      tooltipTitleClass: 'text-white'
+    };
+  }
+  if (hasLastClip.value) {
+    return {
+      eyebrow: props.isCurrentClipActive ? 'Editing now' : 'Continue editing',
+      eyebrowClass: 'text-accent-500',
+      title: props.lastClip?.theme || props.lastClip?.title || 'Untitled Clip',
+      subtitle:
+        props.lastClip?.video_title ||
+        props.lastVideo?.title ||
+        'Untitled Video',
+      tooltipTitleClass: 'text-white'
+    };
+  }
+  return {
+    eyebrow: null,
+    eyebrowClass: '',
+    title: 'No recent clip',
+    subtitle: 'Open a clip to begin',
+    tooltipTitleClass: 'text-white/70'
+  };
+});
+
+const collapsedClipAriaLabel = computed(
+  () =>
+    `${workspaceView.value.eyebrow}: ${workspaceView.value.title}, ${workspaceView.value.subtitle}`
+);
 </script>
-
-<style scoped>
-@keyframes pulse-subtle {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.85;
-  }
-}
-
-.animate-pulse-subtle {
-  animation: pulse-subtle 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-</style>

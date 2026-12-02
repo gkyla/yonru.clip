@@ -112,9 +112,8 @@ describe('HomeSidebar Component', () => {
     expect(wrapper.text()).toContain('Documentation');
     expect(wrapper.text()).toContain('Settings');
     expect(wrapper.text()).toContain('Changelog');
-    expect(wrapper.text()).toContain('Support on');
-    expect(wrapper.text()).toContain('Saweria');
-    expect(wrapper.text()).toContain('Trakteer');
+    expect(wrapper.text()).toContain('Support me on Saweria');
+    expect(wrapper.text()).not.toContain('Trakteer');
   });
 
   it('emits update:activeView event on navigation clicks', async () => {
@@ -264,7 +263,7 @@ describe('HomeSidebar Component', () => {
 
     const continueBtn = wrapper
       .findAll('button')
-      .find(b => b.text().includes('CONTINUE EDITING'));
+      .find(b => b.text().includes('Continue editing'));
     expect(continueBtn).toBeDefined();
     await continueBtn!.trigger('click');
     await new Promise(r => setTimeout(r, 700));
@@ -281,7 +280,7 @@ describe('HomeSidebar Component', () => {
     });
   });
 
-  it('disables the card, displays ON EDITING, and prevents click handlers when activeView is editor', async () => {
+  it('disables the card, omits active indicator, displays Editing now, and prevents click handlers when activeView is editor', async () => {
     const mockClip = { clip_id: '0_30', theme: 'Clip Theme 1' };
     const mockVideos = [
       {
@@ -310,9 +309,14 @@ describe('HomeSidebar Component', () => {
       }
     });
 
-    expect(wrapper.text()).toContain('ON EDITING');
+    expect(wrapper.text()).toContain('Editing now');
+    expect(wrapper.text()).not.toContain('ON EDITING');
     const button = wrapper.find('button[disabled]');
     expect(button.exists()).toBe(true);
+    expect(button.attributes('aria-current')).toBe('page');
+    expect(
+      wrapper.find('[data-testid="workspace-active-indicator"]').exists()
+    ).toBe(false);
   });
 
   it('renders correct navigation in collapsed mode and handles clicks directly', async () => {
@@ -339,7 +343,7 @@ describe('HomeSidebar Component', () => {
     ).toBe(true);
     expect(
       wrapper.find('a[title*="Support @gitkyla on Trakteer"]').exists()
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('restores collapsed state from localStorage on mount', () => {
@@ -581,18 +585,31 @@ describe('HomeSidebar Component', () => {
       'top-2'
     );
 
-    // Collapsed rail uses uniform p-3 padding, single Workspace divider, and overflow-visible select-none
+    // Collapsed rail uses uniform p-3 padding, gap-2 vertical spacing, single Workspace divider, and overflow-visible select-none
     const contentBody = wrapper.find('.flex-1.min-h-0');
     expect(contentBody.classes()).toContain('p-3');
+    expect(contentBody.classes()).toContain('gap-2');
+    expect(contentBody.classes()).not.toContain('gap-0.5');
+    expect(contentBody.classes()).not.toContain('gap-3.5');
     expect(contentBody.classes()).not.toContain('pt-2');
     expect(contentBody.classes()).toContain('overflow-visible');
     expect(contentBody.classes()).toContain('select-none');
     expect(contentBody.classes()).not.toContain('overflow-y-auto');
 
-    const collapsedDividers = contentBody.findAll('.border-t');
-    expect(collapsedDividers).toHaveLength(1);
-    expect(collapsedDividers[0]?.classes()).toContain('w-7');
-    expect(collapsedDividers[0]?.classes()).toContain('top-0.5');
+    const standaloneDivider = Array.from(contentBody.element.children).find(
+      el => el.classList.contains('border-t')
+    );
+    expect(standaloneDivider).toBeUndefined();
+
+    const workspaceCollapsedDivider = contentBody.find(
+      '[data-testid="workspace-collapsed-divider"]'
+    );
+    expect(workspaceCollapsedDivider.exists()).toBe(true);
+    expect(workspaceCollapsedDivider.classes()).toContain('w-7');
+    expect(workspaceCollapsedDivider.classes()).not.toContain('top-0.5');
+    expect(
+      workspaceCollapsedDivider.element.parentElement?.className
+    ).toContain('opacity-100');
 
     // Single active indicator bar is present
     const activeIndicator = wrapper.find(
@@ -607,6 +624,9 @@ describe('HomeSidebar Component', () => {
     await toggleBtn.trigger('click');
 
     expect((wrapper.vm as any).isCollapsed).toBe(false);
+    expect(
+      workspaceCollapsedDivider.element.parentElement?.className
+    ).toContain('opacity-0');
     // In expanded mode, content body becomes scrollable
     expect(contentBody.classes()).toContain('overflow-y-auto');
     // Search button blends seamlessly with other nav items in expanded mode (borderless)
@@ -622,12 +642,13 @@ describe('HomeSidebar Component', () => {
     const changelogContainer = wrapper.find('.relative.group.w-full.mt-auto');
     expect(changelogContainer.exists()).toBe(true);
 
-    const footer = wrapper.find('.h-\\[116px\\]');
+    const footer = wrapper.find('[data-testid="sidebar-utility-footer"]');
     expect(footer.exists()).toBe(true);
+    expect(footer.classes()).toContain('h-[96px]');
     expect(footer.classes()).not.toContain('mt-auto');
   });
 
-  it('renders Workspace card as h-[68px] horizontal media object in expanded mode and h-10 in collapsed mode', async () => {
+  it('renders Workspace card as borderless zero-shift row in expanded mode and h-10 in collapsed mode', async () => {
     const mockClip = {
       clip_id: '0_30',
       folder_name: 'test_folder',
@@ -658,25 +679,31 @@ describe('HomeSidebar Component', () => {
       }
     });
 
-    // In expanded mode, card has h-[68px] and p-2 padding
-    const continueBtn = wrapper
-      .findAll('button')
-      .find(b => b.text().includes('CONTINUE EDITING'));
-    expect(continueBtn).toBeDefined();
-    expect(continueBtn!.classes()).toContain('h-[68px]');
-    expect(continueBtn!.classes()).toContain('p-2');
+    // In expanded mode, borderless row uses symmetric py-1.5 / -my-1.5 and px-2.5 with stationary 40x40 thumbnail
+    const continueBtn = wrapper.find('[data-testid="workspace-clip-button"]');
+    expect(continueBtn.exists()).toBe(true);
+    expect(continueBtn.classes()).toContain('bg-transparent');
+    expect(continueBtn.classes()).toContain('py-1.5');
+    expect(continueBtn.classes()).toContain('-my-1.5');
+    expect(continueBtn.classes()).toContain('px-2.5');
+    expect(continueBtn.classes()).not.toContain('h-[68px]');
+    expect(continueBtn.classes()).not.toContain('p-2');
+    expect(continueBtn.classes()).not.toContain('border');
+    expect(continueBtn.find('.w-10.h-10').exists()).toBe(true);
 
     // Collapse the sidebar
     const toggleBtn = wrapper.find('button[title*="Sidebar"]');
     await toggleBtn.trigger('click');
     expect((wrapper.vm as any).isCollapsed).toBe(true);
 
-    // In collapsed mode, card switches to h-10 and p-0
-    expect(continueBtn!.classes()).toContain('h-10');
-    expect(continueBtn!.classes()).toContain('p-0');
+    // In collapsed mode, button switches to h-10 and p-0 while keeping w-10 h-10 thumbnail stationary
+    expect(continueBtn.classes()).toContain('h-10');
+    expect(continueBtn.classes()).toContain('p-0');
+    expect(continueBtn.classes()).not.toContain('px-2.5');
+    expect(continueBtn.find('.w-10.h-10').exists()).toBe(true);
   });
 
-  it('renders canonical glossary empty state ("No recent clip") when no clip is present in expanded mode', () => {
+  it('renders simplified empty state ("No recent clip" / "Open a clip to begin") when no clip is present in expanded mode', () => {
     const wrapper = mount(HomeSidebar, {
       props: {
         activeView: 'home',
@@ -696,8 +723,9 @@ describe('HomeSidebar Component', () => {
       }
     });
 
-    expect(wrapper.text()).toContain('Last Accessed Clip');
+    expect(wrapper.text()).not.toContain('Last Accessed Clip');
     expect(wrapper.text()).toContain('No recent clip');
+    expect(wrapper.text()).toContain('Open a clip to begin');
     expect(wrapper.text()).not.toContain('No active projects');
   });
 
@@ -993,7 +1021,7 @@ describe('HomeSidebar Component', () => {
 
     const continueBtn = wrapper
       .findAll('button')
-      .find(b => b.text().includes('CONTINUE EDITING'));
+      .find(b => b.text().includes('Continue editing'));
     expect(continueBtn).toBeDefined();
 
     await continueBtn!.trigger('click');
@@ -1044,7 +1072,7 @@ describe('HomeSidebar Component', () => {
 
     const continueBtn = wrapper
       .findAll('button')
-      .find(b => b.text().includes('CONTINUE EDITING'));
+      .find(b => b.text().includes('Continue editing'));
     await continueBtn!.trigger('click');
 
     await vi.waitFor(() => {
@@ -1113,6 +1141,7 @@ describe('HomeSidebar Component', () => {
       expect(indicator.classes()).toContain('duration-200');
       expect(indicator.classes()).toContain('motion-reduce:transition-none');
       expect(indicator.classes()).toContain('opacity-100');
+      expect(indicator.classes()).toContain('changelog-indicator-active');
       expect(indicator.classes()).not.toContain('rounded-r-full');
       expect(indicator.classes()).not.toContain(
         'shadow-[0_0_8px_rgba(255,215,0,0.6)]'
@@ -1151,6 +1180,9 @@ describe('HomeSidebar Component', () => {
     expect(inactiveIndicator.exists()).toBe(true);
     expect(inactiveIndicator.classes()).toContain('opacity-0');
     expect(inactiveIndicator.classes()).not.toContain('opacity-100');
+    expect(inactiveIndicator.classes()).not.toContain(
+      'changelog-indicator-active'
+    );
 
     const inactiveBtn = inactiveWrapper.find(
       '[data-testid="changelog-nav-button"]'
@@ -1167,9 +1199,16 @@ describe('HomeSidebar Component', () => {
         .find('[data-testid="sidebar-nav-active-indicator"]')
         .exists()
     ).toBe(false);
+    const editorChangelogIndicator = editorWrapper.find(
+      '[data-testid="changelog-active-indicator"]'
+    );
+    expect(editorChangelogIndicator.classes()).toContain('opacity-0');
+    expect(editorChangelogIndicator.classes()).not.toContain(
+      'changelog-indicator-active'
+    );
     expect(
-      editorWrapper.find('[data-testid="changelog-active-indicator"]').classes()
-    ).toContain('opacity-0');
-    expect(editorWrapper.text()).toContain('ON EDITING');
+      editorWrapper.find('[data-testid="workspace-active-indicator"]').exists()
+    ).toBe(false);
+    expect(editorWrapper.text()).toContain('Editing now');
   });
 });
