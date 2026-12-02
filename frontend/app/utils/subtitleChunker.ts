@@ -8,6 +8,7 @@ import type { TranscriptSegment } from '../types/clipper';
 export interface ChunkerFlatWord {
   text: string;
   start: number;
+  mediaStart?: number;
   duration: number;
   end: number;
   originalSegment?: ChunkerSegment;
@@ -16,6 +17,7 @@ export interface ChunkerFlatWord {
 export interface ChunkerSegment {
   text: string;
   start: number;
+  mediaStart?: number;
   duration: number;
   end?: number;
   flatWords?: ChunkerFlatWord[];
@@ -30,6 +32,7 @@ export interface ChunkLookupOptions {
   isZeroBased?: boolean;
   hookStart?: number;
   thumbnailDuration?: number;
+  useMediaTime?: boolean;
 }
 
 export interface RemotionWord {
@@ -146,8 +149,12 @@ export class SubtitleLayoutEngine {
           typeof seg.duration === 'string'
             ? parseFloat(seg.duration)
             : seg.duration;
-        const segmentStart =
+        const rawSegmentStart =
           typeof seg.start === 'string' ? parseFloat(seg.start) : seg.start;
+        const segmentStart =
+          typeof seg.mediaStart === 'number' && Number.isFinite(seg.mediaStart)
+            ? seg.mediaStart
+            : rawSegmentStart;
         if (segmentDuration <= 0) return;
 
         const relativeStart = segmentStart + syncOffsetSec;
@@ -157,19 +164,36 @@ export class SubtitleLayoutEngine {
           seg.words.forEach(w => {
             const wText = (w.text || '').trim();
             if (!wText) return;
-            const wStartRaw =
+            const hasMediaStart =
+              typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart);
+            const rawWordStart =
               typeof w.start === 'string' ? parseFloat(w.start) : w.start;
+            const wStartRaw = hasMediaStart ? w.mediaStart! : rawWordStart;
             const wDurRaw =
               typeof w.duration === 'string'
                 ? parseFloat(w.duration)
                 : w.duration;
             const wStart = (wStartRaw || 0) + syncOffsetSec;
-            const wDur = wDurRaw || 0;
-            const wEnd =
-              w.end !== undefined
-                ? (typeof w.end === 'string' ? parseFloat(w.end) : w.end) +
-                  syncOffsetSec
-                : wStart + wDur;
+            let wDur = wDurRaw || 0;
+            let wEnd: number;
+            if (hasMediaStart) {
+              const rawEnd =
+                w.end !== undefined
+                  ? typeof w.end === 'string'
+                    ? parseFloat(w.end)
+                    : w.end
+                  : (rawWordStart || 0) + wDur;
+              const resolvedDur =
+                wDur > 0 ? wDur : Math.max(0, rawEnd - (rawWordStart || 0));
+              wDur = resolvedDur;
+              wEnd = wStart + resolvedDur;
+            } else {
+              wEnd =
+                w.end !== undefined
+                  ? (typeof w.end === 'string' ? parseFloat(w.end) : w.end) +
+                    syncOffsetSec
+                  : wStart + wDur;
+            }
 
             flatWords.push({
               text: wText,
@@ -316,6 +340,10 @@ export class SubtitleLayoutEngine {
           const wordObj: ChunkerFlatWord = {
             text: wText,
             start: wStart,
+            ...(typeof w.mediaStart === 'number' &&
+            Number.isFinite(w.mediaStart)
+              ? { mediaStart: w.mediaStart }
+              : {}),
             duration: wDuration,
             end: w.end !== undefined ? Number(w.end) : wStart + wDuration,
             originalSegment: chunkerSeg
@@ -327,6 +355,10 @@ export class SubtitleLayoutEngine {
         const wordObj: ChunkerFlatWord = {
           text: seg.text || '',
           start: seg.start,
+          ...(typeof seg.mediaStart === 'number' &&
+          Number.isFinite(seg.mediaStart)
+            ? { mediaStart: seg.mediaStart }
+            : {}),
           duration: seg.duration,
           end: seg.start + seg.duration,
           originalSegment: chunkerSeg
@@ -345,6 +377,9 @@ export class SubtitleLayoutEngine {
       grouped = flatWords.map(w => ({
         text: w.text,
         start: w.start,
+        ...(typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)
+          ? { mediaStart: w.mediaStart }
+          : {}),
         duration: w.duration,
         end: w.end,
         words: [w]
@@ -367,6 +402,10 @@ export class SubtitleLayoutEngine {
               .filter(t => t.length > 0)
               .join(' '),
             start: first.start,
+            ...(typeof first.mediaStart === 'number' &&
+            Number.isFinite(first.mediaStart)
+              ? { mediaStart: first.mediaStart }
+              : {}),
             duration: last.end - first.start,
             end: last.end,
             words: chunk
@@ -384,6 +423,10 @@ export class SubtitleLayoutEngine {
               .filter(t => t.length > 0)
               .join(' '),
             start: first.start,
+            ...(typeof first.mediaStart === 'number' &&
+            Number.isFinite(first.mediaStart)
+              ? { mediaStart: first.mediaStart }
+              : {}),
             duration: last.end - first.start,
             end: last.end,
             words: [...flatWords]
@@ -394,6 +437,9 @@ export class SubtitleLayoutEngine {
       grouped = flatWords.map(w => ({
         text: w.text,
         start: w.start,
+        ...(typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)
+          ? { mediaStart: w.mediaStart }
+          : {}),
         duration: w.duration,
         end: w.end,
         words: [w]
@@ -415,14 +461,31 @@ export class SubtitleLayoutEngine {
     const offsetSec = (options.syncOffsetMs || 0) / 1000;
     const thumbSec = options.thumbnailDuration || 0;
     const relativeTime = Math.max(0, currentTime - thumbSec);
+    const useMediaTime = Boolean(options.useMediaTime);
 
-    const firstStart = this._masterTranscript[0]?.start || 0;
+    const firstSeg = this._masterTranscript[0];
+    const firstStart = useMediaTime
+      ? (firstSeg?.mediaStart ?? firstSeg?.start ?? 0)
+      : (firstSeg?.start ?? 0);
     const hookStart = options.hookStart || 0;
     const isZeroBased = options.isZeroBased ?? firstStart < hookStart - 2;
 
     const searchTime = isZeroBased
       ? relativeTime + offsetSec
       : hookStart + relativeTime + offsetSec;
+
+    if (useMediaTime) {
+      return this._chunks.findIndex(chunk => {
+        const hasMediaStart =
+          typeof chunk.mediaStart === 'number' &&
+          Number.isFinite(chunk.mediaStart);
+        const chunkStart = hasMediaStart ? chunk.mediaStart! : chunk.start;
+        const chunkEnd = hasMediaStart
+          ? chunkStart + chunk.duration
+          : (chunk.end ?? chunk.start + chunk.duration);
+        return searchTime >= chunkStart && searchTime < chunkEnd;
+      });
+    }
 
     if (this._isMonotonic) {
       let lo = 0;
@@ -590,6 +653,12 @@ export class SubtitleLayoutEngine {
 
     const delta = newStart - chunk.start;
     chunk.start = newStart;
+    if (
+      typeof chunk.mediaStart === 'number' &&
+      Number.isFinite(chunk.mediaStart)
+    ) {
+      chunk.mediaStart += delta;
+    }
     if (chunk.end !== undefined) {
       chunk.end = chunk.end + delta;
     }
@@ -597,6 +666,9 @@ export class SubtitleLayoutEngine {
     if (chunk.words && chunk.words.length) {
       chunk.words.forEach(w => {
         w.start += delta;
+        if (typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)) {
+          w.mediaStart += delta;
+        }
         w.end += delta;
       });
     }
@@ -614,6 +686,12 @@ export class SubtitleLayoutEngine {
         const last = originalSeg.flatWords[originalSeg.flatWords.length - 1];
         if (first && last) {
           originalSeg.start = first.start;
+          if (
+            typeof originalSeg.mediaStart === 'number' &&
+            Number.isFinite(originalSeg.mediaStart)
+          ) {
+            originalSeg.mediaStart += delta;
+          }
           originalSeg.duration = last.end - first.start;
         }
       }
@@ -779,6 +857,9 @@ export class SubtitleLayoutEngine {
     return this._masterTranscript.map(s => ({
       text: s.text,
       start: s.start,
+      ...(typeof s.mediaStart === 'number' && Number.isFinite(s.mediaStart)
+        ? { mediaStart: s.mediaStart }
+        : {}),
       duration: s.duration,
       ...(s.words ? { words: JSON.parse(JSON.stringify(s.words)) } : {}),
       ...(s.id ? { id: s.id } : {})
@@ -929,6 +1010,9 @@ export function updateSegmentStart(
 ): void {
   const delta = newStart - seg.start;
   seg.start = newStart;
+  if (typeof seg.mediaStart === 'number' && Number.isFinite(seg.mediaStart)) {
+    seg.mediaStart += delta;
+  }
   if (seg.end !== undefined) {
     seg.end = seg.end + delta;
   }
@@ -936,6 +1020,9 @@ export function updateSegmentStart(
   if (seg.words && seg.words.length) {
     seg.words.forEach(w => {
       w.start += delta;
+      if (typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)) {
+        w.mediaStart += delta;
+      }
       w.end += delta;
     });
   }
@@ -953,6 +1040,12 @@ export function updateSegmentStart(
       const last = originalSeg.flatWords[originalSeg.flatWords.length - 1];
       if (first && last) {
         originalSeg.start = first.start;
+        if (
+          typeof originalSeg.mediaStart === 'number' &&
+          Number.isFinite(originalSeg.mediaStart)
+        ) {
+          originalSeg.mediaStart += delta;
+        }
         originalSeg.duration = last.end - first.start;
       }
     }

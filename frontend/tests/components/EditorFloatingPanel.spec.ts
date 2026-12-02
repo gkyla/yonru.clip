@@ -12,6 +12,8 @@ const mockSubtitlesEnabled = ref(true);
 const mockThumbnailEnabled = ref(false);
 const mockThumbnailDuration = ref(0);
 const mockIsSessionSaving = ref(false);
+const mockTimelineTracks = ref<any[] | undefined>(undefined);
+const mockSeekTo = vi.fn();
 const mockActiveHook = ref<any>({
   start: 0,
   end: 10,
@@ -33,11 +35,12 @@ vi.mock('../../app/composables/useClipperState', () => ({
     thumbnailEnabled: mockThumbnailEnabled,
     thumbnailDuration: mockThumbnailDuration,
     isSessionSaving: mockIsSessionSaving,
+    timelineTracks: mockTimelineTracks,
     activeHook: mockActiveHook,
     fullTranscript: mockFullTranscript,
     hooks: ref([mockActiveHook.value]),
     savedHooks: ref([]),
-    seekTo: vi.fn(),
+    seekTo: mockSeekTo,
     toggleSubtitles: vi.fn(),
     scheduleSessionSave: vi.fn()
   })
@@ -46,6 +49,8 @@ vi.mock('../../app/composables/useClipperState', () => ({
 describe('EditorFloatingPanel Gating & Local State Persistence', () => {
   beforeEach(() => {
     mockCurrentTime.value = 0;
+    mockTimelineTracks.value = undefined;
+    mockSeekTo.mockClear();
   });
 
   it('performs 0 findChunkIndexAt scans while closed or on quote/thumbnail tabs and preserves auto-scroll toggle', async () => {
@@ -114,5 +119,48 @@ describe('EditorFloatingPanel Gating & Local State Persistence', () => {
     expect(wrapper.text()).toContain('Auto-Scroll OFF');
 
     findSpy.mockRestore();
+  });
+
+  it('does not highlight segments on blank timeline gaps and jumps into moved Main Video block coordinates', async () => {
+    mockTimelineTracks.value = [
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [{ id: 'v1', start: 4, duration: 10, mediaStart: 0 }]
+      }
+    ];
+    mockCurrentTime.value = 1.0;
+
+    const wrapper = mount(EditorFloatingPanel, {
+      props: {
+        isPanelOpen: true,
+        editorTab: 'edit'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          CoverEditor: true,
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    await nextTick();
+    // Blank timeline at 1.0s (< 4.0s): no active highlight
+    expect(wrapper.findAll('.border-accent-500\\/60')).toHaveLength(0);
+
+    // Move playhead to 5.5s (media 1.5s) -> #seg-1 ('world', 1..2s) highlighted
+    mockCurrentTime.value = 5.5;
+    await nextTick();
+    const seg1 = wrapper.find('#seg-1');
+    expect(seg1.exists()).toBe(true);
+    expect(seg1.classes().join(' ')).toContain('border-accent-500/60');
+
+    // Clicking play on #seg-1 seeks to 4 + 1 = 5.0s
+    const playBtn = seg1.find('button[title="Play from this segment start"]');
+    expect(playBtn.exists()).toBe(true);
+    await playBtn.trigger('click');
+    expect(mockSeekTo).toHaveBeenCalledWith(5);
   });
 });

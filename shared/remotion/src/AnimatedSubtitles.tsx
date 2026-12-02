@@ -19,6 +19,8 @@ export interface AnimatedSubtitlesProps {
   words: SubtitleWord[];
   wordTimings?: SubtitleWord[];
   subtitleIndex?: SubtitleChunkIndex;
+  /** Optional media-time override (seconds) anchoring word lookup and spring/fade animations to active video segments. */
+  currentTime?: number;
   showDebug?: boolean;
   style?: SubtitleStyle;
 }
@@ -27,12 +29,17 @@ export const AnimatedSubtitles: React.FC<AnimatedSubtitlesProps> = ({
   words = [],
   wordTimings = [],
   subtitleIndex,
+  currentTime: currentTimeProp,
   showDebug,
   style: styleProp
 }) => {
-  const frame = useCurrentFrame();
+  const rawFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const currentTime = frame / fps;
+  const hasExplicitTime =
+    typeof currentTimeProp === 'number' && Number.isFinite(currentTimeProp);
+  const currentTime = hasExplicitTime ? currentTimeProp : rawFrame / fps;
+  // Re-anchor animation frame to active media time so springs/fades trigger on segment entry
+  const frame = hasExplicitTime ? currentTime * fps : rawFrame;
 
   const activeIndex = useMemo(
     () => subtitleIndex ?? createSubtitleChunkIndex(words, wordTimings),

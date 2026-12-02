@@ -102,6 +102,30 @@ def test_subtitle_engine_absolute_timing_bounds():
     assert inside_word["start"] == 1.0
 
 
+def test_subtitle_engine_prefers_media_start_when_present():
+    """Verify mediaStart overrides shifted timeline start so audio-locked subtitles stay synced."""
+    engine = DefaultSubtitleEngine()
+    segments = [
+        {"start": 12.0, "mediaStart": 22.0, "duration": 2.0, "text": "ending section"}
+    ]
+
+    rel_words = engine.format_subtitles(segments, "word", 0, 30.0, 0.0, True)
+    assert [w["word"] for w in rel_words] == ["ending", "section"]
+    assert rel_words[0]["start"] == 22.0
+    assert rel_words[1]["start"] == 23.0
+
+    abs_words = engine.format_subtitles(
+        segments=segments,
+        subtitle_mode="word",
+        sync_offset_ms=0,
+        clip_duration=10.0,
+        clip_start=20.0,
+        is_relative=False,
+    )
+    assert [w["word"] for w in abs_words] == ["ending", "section"]
+    assert abs_words[0]["start"] == 2.0
+
+
 def test_mock_subtitle_engine():
     """Verify mock subtitle engine captures calls and returns mocked output."""
     mock_output = [{"start": 0.0, "end": 1.0, "word": "mocked"}]

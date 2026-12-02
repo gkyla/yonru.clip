@@ -12,7 +12,13 @@ import type { useClipperState } from '../composables/useClipperState';
 import { resolveApiBase } from './apiBase';
 import { SubtitleLayoutEngine } from './subtitleChunker';
 import { SubtitleStyleCoordinator } from './subtitleStyleCoordinator';
-import { findVideoTrack, isAudioTrack, isImageTrack } from './timelineHelpers';
+import {
+  findVideoTrack,
+  isAudioTrack,
+  isImageTrack,
+  projectCensoredSegmentsToVideoTimeline,
+  resolveTranscriptBaseOffset
+} from './timelineHelpers';
 import type { PlayerBridge, PlayerBridgeEvent } from './playerBridge';
 import type { TimelineTrackItem } from '../types/clipper';
 
@@ -475,22 +481,54 @@ export function createPreviewProjection(
     readFlaggedSegments()
       .map(s => `${s.start}:${s.duration}`)
       .join('|');
+  const readCensorshipBaseOffset = () =>
+    resolveTranscriptBaseOffset(
+      session.fullTranscript.value,
+      session.activeHook.value
+    );
+  const readCensorshipVideoSignature = () => {
+    if (
+      !session.audioBleepEnabled.value ||
+      readFlaggedSegments().length === 0
+    ) {
+      return '';
+    }
+    const items = findVideoTrack(session.timelineTracks.value)?.items ?? [];
+    return `${readCensorshipBaseOffset()}|${items
+      .map(i => `${i.start}:${i.duration}:${i.mediaStart ?? 0}`)
+      .join('|')}`;
+  };
   const censorship: Slice = {
     sources: [
       () => session.audioBleepEnabled.value,
       () => session.audioBleepSource.value,
       () => session.customBleepFile.value?.data,
-      readFlaggedSignature
+      readFlaggedSignature,
+      readCensorshipVideoSignature
     ],
     invalidation: 'none',
     build() {
       const enabled = session.audioBleepEnabled.value;
+      if (!enabled) {
+        return {
+          censoredSegments: [],
+          bleepAudioSrc: undefined
+        };
+      }
       const segments = toRaw(readFlaggedSegments());
+      const videoItems = toRaw(
+        findVideoTrack(session.timelineTracks.value)?.items ?? []
+      ).map(item => ({ ...item }));
+      const projected = projectCensoredSegmentsToVideoTimeline(
+        videoItems,
+        segments,
+        readCensorshipBaseOffset()
+      );
       return {
         // Composition.tsx ducks and bleeps these frame-locked (ADR-0018).
-        censoredSegments: enabled ? mergeCensoredSegments(segments) : [],
+        censoredSegments: mergeCensoredSegments(projected),
         bleepAudioSrc:
-          enabled && session.audioBleepSource.value === 'custom'
+          session.audioBleepSource.value === 'custom'
             ? session.customBleepFile.value?.data || '/audio/bleep.wav'
             : undefined
       };

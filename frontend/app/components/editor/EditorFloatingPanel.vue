@@ -256,7 +256,7 @@
                 <button
                   class="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-accent-500 hover:bg-white/10 rounded-lg transition-all shrink-0 active:scale-95"
                   title="Play from this segment start"
-                  @click="jumpTo(seg.start)"
+                  @click="jumpTo(seg.mediaStart ?? seg.start)"
                 >
                   <Icon name="ri:play-mini-fill" class="text-base" />
                 </button>
@@ -421,6 +421,10 @@ import {
   updateSegmentStart,
   updateSegmentDuration
 } from '../../utils/subtitleChunker';
+import {
+  mapMediaTimeToTimelineTime,
+  resolveActiveVideoMediaTime
+} from '../../utils/timelineHelpers';
 import type { Hook } from '../../types/clipper';
 import { useClipperState } from '../../composables/useClipperState';
 
@@ -524,12 +528,18 @@ const visibleSegments = computed(() => layoutEngine.value.chunks);
 const activeSegIdx = computed(() => {
   if (!isEditPanelVisible.value) return -1;
   if (!state?.fullTranscript?.value || !state?.activeHook?.value) return -1;
-  return layoutEngine.value.findChunkIndexAt(state?.currentTime?.value || 0, {
+  const activeMediaTime = resolveActiveVideoMediaTime(
+    state?.currentTime?.value || 0,
+    Boolean(state?.thumbnailEnabled?.value),
+    state?.thumbnailDuration?.value || 0,
+    state?.timelineTracks?.value
+  );
+  if (activeMediaTime === null) return -1;
+  return layoutEngine.value.findChunkIndexAt(activeMediaTime, {
     syncOffsetMs: state?.subtitleSyncOffset?.value || 0,
     hookStart: state?.activeHook?.value?.start || 0,
-    thumbnailDuration: state?.thumbnailEnabled?.value
-      ? state?.thumbnailDuration?.value || 0
-      : 0
+    thumbnailDuration: 0,
+    useMediaTime: true
   });
 });
 
@@ -554,10 +564,8 @@ watch(activeSegIdx, idx => {
 function jumpTo(segmentStart: number) {
   if (!state?.currentTime) return;
 
-  const thumbSec = state?.thumbnailEnabled?.value
-    ? state?.thumbnailDuration?.value || 0
-    : 0;
-  const firstStart = state?.fullTranscript?.value?.[0]?.start || 0;
+  const firstSeg = state?.fullTranscript?.value?.[0];
+  const firstStart = firstSeg?.mediaStart ?? firstSeg?.start ?? 0;
   const hookStart = state?.activeHook?.value?.start || 0;
   const isTranscriptZeroBased = firstStart < hookStart - 2;
 
@@ -565,7 +573,12 @@ function jumpTo(segmentStart: number) {
     ? segmentStart
     : Math.max(0, segmentStart - hookStart);
 
-  const targetTime = thumbSec + relativeSegStart;
+  const targetTime = mapMediaTimeToTimelineTime(
+    relativeSegStart,
+    Boolean(state?.thumbnailEnabled?.value),
+    state?.thumbnailDuration?.value || 0,
+    state?.timelineTracks?.value
+  );
   state.seekTo(targetTime);
 }
 
