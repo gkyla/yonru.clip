@@ -456,18 +456,52 @@ async function handleSave(isSilent = false) {
   }
 }
 
+let sidebarSwitchSeq = 0;
+
 async function selectSidebarHook(hook: Hook) {
   if (state.jobStatus.value === 'cutting' || isActiveHook(hook)) return;
-
-  if (state?.activeHook?.value && state?.clipId?.value) {
-    console.log('[editor] Saving current hook state before switching...');
-    await handleSave(true);
-  }
 
   const hooksList =
     panelTab.value === 'saved' ? state.savedHooks.value : state.hooks.value;
   const hookIndex = hooksList.indexOf(hook);
   const matchingClip = findMatchingClip(hook);
+  const switchSeq = ++sidebarSwitchSeq;
+  const wasAlreadySwitching = Boolean(state.isSwitchingClip?.value);
+  const shouldStartClipSwitch =
+    Boolean(matchingClip) && (state.canStartClipSwitch?.() ?? false);
+
+  if (state.isPlaying) {
+    state.isPlaying.value = false;
+  }
+
+  if (shouldStartClipSwitch && matchingClip) {
+    state.beginClipSwitch?.(matchingClip.clip_id);
+  } else {
+    state.cancelClipSwitch?.(true);
+  }
+
+  const hadActiveClipToSave = Boolean(
+    state?.activeHook?.value && state?.clipId?.value
+  );
+  // Highlight clicked Studio Hook Card immediately; clipId stays on the outgoing
+  // clip until atomic swap so handleSave persists to the outgoing clip cleanly.
+  if (state?.activeHook) {
+    state.activeHook.value = hook;
+  }
+
+  if (!wasAlreadySwitching && hadActiveClipToSave) {
+    console.log('[editor] Saving current hook state before switching...');
+    try {
+      await handleSave(true);
+    } catch (e) {
+      console.error(
+        '[editor] Failed to save current hook state before switching:',
+        e
+      );
+    }
+  }
+
+  if (switchSeq !== sidebarSwitchSeq) return;
 
   const query: Record<string, string | number | (string | null)[] | null> = {
     ...(route.query as Record<string, string | number | (string | null)[]>),

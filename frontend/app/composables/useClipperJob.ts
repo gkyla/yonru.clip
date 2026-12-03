@@ -58,6 +58,11 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     'isNavigatingToEditor',
     () => false
   );
+  const isSwitchingClip = useState<boolean>('isSwitchingClip', () => false);
+  const clipSwitchGeneration = useState<number>(
+    'clipSwitchGeneration',
+    () => 0
+  );
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
   const downloadPercent = useState<number>('downloadPercent', () => 0);
   const hdReady = useState<boolean>('hdReady', () => false);
@@ -65,6 +70,38 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     'hydratedSession',
     () => null
   );
+
+  let readyClipLoadSeq = 0;
+  let pendingSwitchClipId: string | null = null;
+  let saveUnlockTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  function canStartClipSwitch(): boolean {
+    return (
+      Boolean(videoUrl.value) &&
+      Boolean(clipId.value) &&
+      !isNavigatingToEditor.value &&
+      jobStatus.value === 'ready'
+    );
+  }
+
+  function beginClipSwitch(targetClipId?: string) {
+    isSwitchingClip.value = true;
+    pendingSwitchClipId = targetClipId ?? null;
+    clipSwitchGeneration.value += 1;
+  }
+
+  function cancelClipSwitch(invalidateInFlight = false) {
+    if (invalidateInFlight) {
+      readyClipLoadSeq += 1;
+      if (saveUnlockTimeout) {
+        clearTimeout(saveUnlockTimeout);
+        saveUnlockTimeout = null;
+      }
+      timeline.isSavingLocked.value = false;
+    }
+    isSwitchingClip.value = false;
+    pendingSwitchClipId = null;
+  }
 
   // Shared state references needed by polling and actions
   const videoTitle = useState<string>('videoTitle', () => '');
@@ -623,6 +660,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   async function extractClip(hook: Hook) {
     if (!jobId.value) return;
 
+    cancelClipSwitch(true);
+
     clearHydratedSession();
     isPlaying.value = false;
     currentTime.value = 0;
@@ -664,14 +703,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     }
   }
 
-  async function loadReadyClipIntoEditor(folder: string, id: string) {
-    clearHydratedSession();
-    if (jobStatus.value === 'error') {
-      jobStatus.value = 'idle';
-    }
-    setJobError(null);
-    hdReady.value = true;
-
+  function buildFallbackHookFromClipId(folder: string, id: string): Hook {
     let start_time = 0;
     let end_time = 0;
     let theme = 'Ready Clip';
@@ -691,21 +723,27 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       }
     }
 
-    isPlaying.value = false;
-    currentTime.value = 0;
     const calculatedThumb =
       folder && id ? `/assets/clips/${folder}/${id}/thumbnail.jpg` : undefined;
-    activeHook.value = {
-      theme: theme,
+    return {
+      theme,
       start: start_time,
       end: end_time,
       duration: end_time - start_time,
       thumbnail_url: calculatedThumb
     };
+  }
+
+  function resetPerClipSessionState(
+    folder: string,
+    id: string,
+    fallbackHook: Hook
+  ) {
+    clearHydratedSession();
+    currentTime.value = 0;
+    activeHook.value = fallbackHook;
     clipId.value = id;
     folderName.value = folder;
-    // Lock saving immediately during state initialization and fetch
-    timeline.isSavingLocked.value = true;
     videoUrl.value = null;
     outputUrl.value = null;
     renderStatus.value = 'idle';
@@ -716,8 +754,39 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     if (videoTrack) {
       videoTrack.items = [];
     }
-    isMediaLoading.value = true;
     resetThumbnailState(true);
+  }
+
+  async function loadReadyClipIntoEditor(folder: string, id: string) {
+    const seq = ++readyClipLoadSeq;
+    if (saveUnlockTimeout) {
+      clearTimeout(saveUnlockTimeout);
+      saveUnlockTimeout = null;
+    }
+
+    const isInEditorClipSwitch = canStartClipSwitch();
+
+    isPlaying.value = false;
+    // Lock saving immediately during state initialization and fetch
+    timeline.isSavingLocked.value = true;
+    if (jobStatus.value === 'error') {
+      jobStatus.value = 'idle';
+    }
+    setJobError(null);
+    hdReady.value = true;
+
+    const fallbackHook = buildFallbackHookFromClipId(folder, id);
+
+    if (isInEditorClipSwitch) {
+      if (!isSwitchingClip.value || pendingSwitchClipId !== id) {
+        beginClipSwitch(id);
+      }
+      isMediaLoading.value = true;
+    } else {
+      cancelClipSwitch(false);
+      resetPerClipSessionState(folder, id, fallbackHook);
+      isMediaLoading.value = true;
+    }
 
     try {
       const bundle = await coordinator.loadReadyClip(
@@ -725,16 +794,28 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         id,
         whisperModel.value
       );
+      if (seq !== readyClipLoadSeq) return;
+
+      if (isInEditorClipSwitch) {
+        // Apply incoming clip state in one synchronous tick so preview and timeline
+        // stay populated while the fetch is in flight and swap cleanly together.
+        resetPerClipSessionState(folder, id, fallbackHook);
+      }
+
       jobId.value = coordinator.getActiveJobId();
       jobStatus.value = bundle.status || 'ready';
 
       applyHydratedClipBundle(bundle);
+      cancelClipSwitch(false);
+
       if (jobStatus.value !== 'ready') {
         startPolling('extracting_clip');
       } else {
         isMediaLoading.value = false;
       }
     } catch (e: unknown) {
+      if (seq !== readyClipLoadSeq) return;
+      cancelClipSwitch(false);
       isMediaLoading.value = false;
       jobStatus.value = 'error';
       setJobError(
@@ -743,9 +824,12 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         { clearRetryTarget: true }
       );
     } finally {
-      setTimeout(() => {
-        timeline.isSavingLocked.value = false;
-      }, 500);
+      if (seq === readyClipLoadSeq) {
+        saveUnlockTimeout = setTimeout(() => {
+          timeline.isSavingLocked.value = false;
+          saveUnlockTimeout = null;
+        }, 500);
+      }
     }
   }
 
@@ -766,6 +850,10 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   if (getCurrentInstance()) {
     onBeforeUnmount(() => {
       stopPolling();
+      if (saveUnlockTimeout) {
+        clearTimeout(saveUnlockTimeout);
+        saveUnlockTimeout = null;
+      }
     });
   }
 
@@ -780,6 +868,11 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     setJobError,
     clearJobError,
     isNavigatingToEditor,
+    isSwitchingClip,
+    clipSwitchGeneration,
+    canStartClipSwitch,
+    beginClipSwitch,
+    cancelClipSwitch,
     analyzeUrl,
     analyzeCached,
     retryLastAnalysis,

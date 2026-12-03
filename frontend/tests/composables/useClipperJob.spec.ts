@@ -31,6 +31,20 @@ vi.mock('../../app/utils/thumbnailHelpers', () => ({
   mapThumbnailOverlays: vi.fn().mockReturnValue([])
 }));
 
+function resetSharedClipSwitchState() {
+  useState<boolean>('isSwitchingClip').value = false;
+  useState<number>('clipSwitchGeneration').value = 0;
+  useState<boolean>('isNavigatingToEditor').value = false;
+  useState<string | null>('videoUrl').value = null;
+  useState<string | null>('clipId').value = null;
+  useState<string | null>('folderName').value = null;
+  useState<string>('jobStatus').value = 'idle';
+  useState<boolean>('isMediaLoading').value = false;
+  useState<boolean>('isPlaying').value = false;
+  useState<unknown[]>('fullTranscript').value = [];
+  useState<CropMapPoint[]>('cropMap').value = [];
+}
+
 describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
   let mockSessionResponse: Partial<ClipSessionData> | null = null;
   let mockLoadReadyStatus = 'ready';
@@ -39,6 +53,10 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     mockSessionResponse = null;
     mockLoadReadyStatus = 'ready';
     mockIsSavingLocked.value = false;
+    mockTimelineTracks.value = [
+      { id: 'video', name: 'Main Video', type: 'video', items: [] }
+    ];
+    resetSharedClipSwitchState();
 
     const font = useState<string>('font');
     const fontSize = useState<number>('fontSize');
@@ -619,5 +637,390 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     expect(isMediaLoading.value).toBe(false);
 
     stopPolling();
+  });
+
+  it('performs an atomic state swap and tracks isSwitchingClip on in-editor Ready Clip switch without blanking media or timeline', async () => {
+    let resolveLoad!: (value: unknown) => void;
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        if (String(url).includes('/api/load-ready-clip')) {
+          return new Promise(res => {
+            resolveLoad = res;
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const videoUrl = useState<string | null>('videoUrl', () => null);
+    const clipId = useState<string | null>('clipId', () => null);
+    const folderName = useState<string | null>('folderName', () => null);
+    const jobStatus = useState<string>('jobStatus', () => 'idle');
+    const isNavigatingToEditor = useState<boolean>(
+      'isNavigatingToEditor',
+      () => false
+    );
+    const isPlaying = useState<boolean>('isPlaying', () => false);
+    const fullTranscript = useState<
+      Array<{ text: string; start: number; duration: number }>
+    >('fullTranscript', () => []);
+    const cropMap = useState<CropMapPoint[]>('cropMap', () => []);
+
+    folderName.value = 'folder';
+    clipId.value = '8_25_Hook_A';
+    videoUrl.value = '/assets/clips/folder/8_25_Hook_A/video.mp4';
+    jobStatus.value = 'ready';
+    isNavigatingToEditor.value = false;
+    isPlaying.value = true;
+    fullTranscript.value = [{ text: 'Outgoing word', start: 0, duration: 1 }];
+    cropMap.value = [{ time: 0, x: 320 }];
+    mockTimelineTracks.value = [
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [
+          {
+            id: 'main-video',
+            name: 'Main Video',
+            start: 0,
+            mediaStart: 0,
+            duration: 17
+          }
+        ]
+      }
+    ];
+
+    const job = useClipperJob();
+    const startGen = job.clipSwitchGeneration.value;
+
+    const switchPromise = job.loadReadyClipIntoEditor('folder', '28_45_Hook_B');
+
+    expect(isPlaying.value).toBe(false);
+    expect(job.isSwitchingClip.value).toBe(true);
+    expect(job.clipSwitchGeneration.value).toBe(startGen + 1);
+    expect(videoUrl.value).toBe('/assets/clips/folder/8_25_Hook_A/video.mp4');
+    expect(clipId.value).toBe('8_25_Hook_A');
+    expect(fullTranscript.value).toHaveLength(1);
+    expect(cropMap.value).toHaveLength(1);
+    expect(mockTimelineTracks.value[0]?.items).toHaveLength(1);
+
+    resolveLoad({
+      job_id: 'job-b',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/28_45_Hook_B/video.mp4',
+        duration: 17
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '28_45_Hook_B',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: [],
+        asset_url: '/assets/clips/folder/28_45_Hook_B/video.mp4'
+      }
+    });
+
+    await switchPromise;
+
+    expect(job.isSwitchingClip.value).toBe(false);
+    expect(clipId.value).toBe('28_45_Hook_B');
+    expect(videoUrl.value).toBe(
+      `${resolveApiBase()}/assets/clips/folder/28_45_Hook_B/video.mp4`
+    );
+    expect(fullTranscript.value).toEqual([]);
+    expect(cropMap.value).toEqual([]);
+    const hydratedVideoTrack = mockTimelineTracks.value.find(
+      t => t.type === 'video'
+    );
+    expect(hydratedVideoTrack?.items).toHaveLength(1);
+    expect(hydratedVideoTrack?.items[0]?.duration).toBe(17);
+  });
+
+  it('does not trigger Clip Switch Transition on cold load or Home navigation', async () => {
+    let resolveLoad!: (value: unknown) => void;
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        if (String(url).includes('/api/load-ready-clip')) {
+          return new Promise(res => {
+            resolveLoad = res;
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const job = useClipperJob();
+    const isNavigatingToEditor = useState<boolean>('isNavigatingToEditor');
+    const videoUrl = useState<string | null>('videoUrl');
+    const clipId = useState<string | null>('clipId');
+    const jobStatus = useState<string>('jobStatus');
+
+    const startGen = job.clipSwitchGeneration.value;
+
+    // 1. Cold load (no prior videoUrl)
+    const coldPromise = job.loadReadyClipIntoEditor('folder', '10_20_clip');
+    expect(job.isSwitchingClip.value).toBe(false);
+    expect(job.clipSwitchGeneration.value).toBe(startGen);
+    expect(clipId.value).toBe('10_20_clip');
+    expect(videoUrl.value).toBeNull();
+
+    resolveLoad({
+      job_id: 'job-cold',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/10_20_clip/video.mp4',
+        duration: 10
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '10_20_clip',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: []
+      }
+    });
+    await coldPromise;
+
+    // 2. Navigating from Home (isNavigatingToEditor = true)
+    isNavigatingToEditor.value = true;
+    jobStatus.value = 'ready';
+    const homePromise = job.loadReadyClipIntoEditor('folder', '28_45_Hook_B');
+    expect(job.isSwitchingClip.value).toBe(false);
+    expect(job.clipSwitchGeneration.value).toBe(startGen);
+    expect(videoUrl.value).toBeNull();
+
+    resolveLoad({
+      job_id: 'job-home',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/28_45_Hook_B/video.mp4',
+        duration: 17
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '28_45_Hook_B',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: []
+      }
+    });
+    await homePromise;
+    expect(job.isSwitchingClip.value).toBe(false);
+  });
+
+  it('supersedes stale switches cleanly on rapid switching, clears isSwitchingClip on escalation/error, and cancels on extractClip', async () => {
+    const resolvers = new Map<string, (value: unknown) => void>();
+    const rejecters = new Map<string, (err: unknown) => void>();
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, opts) => {
+        if (String(url).includes('/api/load-ready-clip')) {
+          const targetId = String(
+            (opts?.body as { clip_id?: string })?.clip_id
+          );
+          return new Promise((res, rej) => {
+            resolvers.set(targetId, res);
+            rejecters.set(targetId, rej);
+          });
+        }
+        if (String(url).includes('/api/extract-clip')) {
+          return Promise.resolve({ job_id: 'job-extract', status: 'cutting' });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const videoUrl = useState<string | null>('videoUrl');
+    const clipId = useState<string | null>('clipId');
+    const folderName = useState<string | null>('folderName');
+    const jobStatus = useState<string>('jobStatus');
+    const jobId = useState<string | null>('jobId');
+
+    folderName.value = 'folder';
+    clipId.value = '8_25_Hook_A';
+    videoUrl.value = '/assets/clips/folder/8_25_Hook_A/video.mp4';
+    jobStatus.value = 'ready';
+    jobId.value = 'job-a';
+
+    const job = useClipperJob();
+    const startGen = job.clipSwitchGeneration.value;
+
+    // 1. Rapid B -> C: C resolves first, then stale B resolves and must be ignored
+    const switchB = job.loadReadyClipIntoEditor('folder', '28_45_Hook_B');
+    expect(job.isSwitchingClip.value).toBe(true);
+    expect(job.clipSwitchGeneration.value).toBe(startGen + 1);
+
+    const switchC = job.loadReadyClipIntoEditor('folder', '58_80_Hook_C');
+    expect(job.isSwitchingClip.value).toBe(true);
+    expect(job.clipSwitchGeneration.value).toBe(startGen + 2);
+
+    resolvers.get('58_80_Hook_C')?.({
+      job_id: 'job-c',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/58_80_Hook_C/video.mp4',
+        duration: 20
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '58_80_Hook_C',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: [],
+        asset_url: '/assets/clips/folder/58_80_Hook_C/video.mp4'
+      }
+    });
+    await switchC;
+
+    expect(clipId.value).toBe('58_80_Hook_C');
+    expect(job.isSwitchingClip.value).toBe(false);
+
+    resolvers.get('28_45_Hook_B')?.({
+      job_id: 'job-b-stale',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/28_45_Hook_B/video.mp4',
+        duration: 17
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '28_45_Hook_B',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: [],
+        asset_url: '/assets/clips/folder/28_45_Hook_B/video.mp4'
+      }
+    });
+    await switchB;
+    expect(clipId.value).toBe('58_80_Hook_C');
+
+    // 2. Escalation to transcribing clears isSwitchingClip immediately
+    vi.useFakeTimers();
+    const escalateSwitch = job.loadReadyClipIntoEditor(
+      'folder',
+      '28_45_Hook_B'
+    );
+    expect(job.isSwitchingClip.value).toBe(true);
+    resolvers.get('28_45_Hook_B')?.({
+      job_id: 'job-transcribing',
+      status: 'transcribing',
+      clip: {
+        asset_url: '/assets/clips/folder/28_45_Hook_B/video.mp4',
+        duration: 17
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '28_45_Hook_B',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: []
+      }
+    });
+    await escalateSwitch;
+    expect(jobStatus.value).toBe('transcribing');
+    expect(job.isSwitchingClip.value).toBe(false);
+    job.stopPolling();
+    vi.useRealTimers();
+
+    // 3. Rejection clears isSwitchingClip immediately
+    jobStatus.value = 'ready';
+    const failSwitch = job.loadReadyClipIntoEditor('folder', '8_25_Hook_A');
+    expect(job.isSwitchingClip.value).toBe(true);
+    rejecters.get('8_25_Hook_A')?.(new Error('Network fail'));
+    await failSwitch;
+    expect(jobStatus.value).toBe('error');
+    expect(job.isSwitchingClip.value).toBe(false);
+
+    // 4. Starting extractClip clears pending isSwitchingClip and discards late ready-clip response
+    jobStatus.value = 'ready';
+    videoUrl.value = '/assets/clips/folder/58_80_Hook_C/video.mp4';
+    clipId.value = '58_80_Hook_C';
+    const abortedSwitch = job.loadReadyClipIntoEditor('folder', '8_25_Hook_A');
+    expect(job.isSwitchingClip.value).toBe(true);
+    await job.extractClip({ start: 90, end: 110, theme: 'Hook D' });
+    expect(job.isSwitchingClip.value).toBe(false);
+
+    resolvers.get('8_25_Hook_A')?.({
+      job_id: 'job-a-late',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/8_25_Hook_A/video.mp4',
+        duration: 15
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '8_25_Hook_A',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: [],
+        asset_url: '/assets/clips/folder/8_25_Hook_A/video.mp4'
+      }
+    });
+    await abortedSwitch;
+    expect(clipId.value).toBeNull();
+
+    // 5. cancelClipSwitch(true) invalidates pending switch and releases saving lock
+    jobStatus.value = 'ready';
+    videoUrl.value = '/assets/clips/folder/58_80_Hook_C/video.mp4';
+    clipId.value = '58_80_Hook_C';
+    const cancelledSwitch = job.loadReadyClipIntoEditor(
+      'folder',
+      '8_25_Hook_A'
+    );
+    expect(job.isSwitchingClip.value).toBe(true);
+    expect(mockIsSavingLocked.value).toBe(true);
+
+    job.cancelClipSwitch(true);
+    expect(job.isSwitchingClip.value).toBe(false);
+    expect(mockIsSavingLocked.value).toBe(false);
+
+    resolvers.get('8_25_Hook_A')?.({
+      job_id: 'job-a-cancelled',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/8_25_Hook_A/video.mp4',
+        duration: 15
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '8_25_Hook_A',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: [],
+        asset_url: '/assets/clips/folder/8_25_Hook_A/video.mp4'
+      }
+    });
+    await cancelledSwitch;
+    expect(clipId.value).toBe('58_80_Hook_C');
+    job.stopPolling();
   });
 });

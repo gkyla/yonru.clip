@@ -264,6 +264,10 @@ _Avoid_: Loading screen, wait modal, editor spinner, cinematic loading overlay
 The workspace overlay in the Studio Editor displayed while a selected **Hook** is cut from its source video, transcribed into word-level timestamps, and prepared as an editable **Ready Clip**, tracking progress through Cut, Transcribe, and Ready stages.
 _Avoid_: Pipeline loading overlay, cut modal, extraction spinner
 
+**Clip Switch Transition**:
+The brief frosted dark curtain and minimal Brand Gold spinner scoped strictly to the Video Preview canvas when switching between already-rendered Ready Clips inside the Studio Editor, bridging playback handoff until the target clip's first frame is ready.
+_Avoid_: Clip loading overlay, cutting overlay, switch spinner
+
 **Render Progress Overlay**:
 The workspace overlay in the Studio Editor displayed during video export, tracking Bundle, Render, and Encode progress, live frame telemetry, completion actions, and error recovery.
 _Avoid_: Remotion rendering overlay, export loading screen, render popup

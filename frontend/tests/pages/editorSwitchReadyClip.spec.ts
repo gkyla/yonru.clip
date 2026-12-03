@@ -137,7 +137,7 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
 
   let fetchHandler: (
     url: string,
-    opts?: { method?: string }
+    opts?: { method?: string; body?: Record<string, unknown> }
   ) => Promise<unknown>;
 
   beforeEach(() => {
@@ -236,6 +236,9 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
     state.jobStatus.value = 'ready';
     state.jobError.value = null;
     state.isMediaLoading.value = false;
+    state.isSwitchingClip.value = false;
+    state.isNavigatingToEditor.value = false;
+    state.isPlaying.value = false;
     state.videoUrl.value = '/assets/clips/test_folder/8_25_Hook_A/video.mp4';
     state.hooks.value = [hookA, hookB, hookC];
     state.savedHooks.value = [];
@@ -543,5 +546,329 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
     const overlayEl = wrapper.find('[data-testid="clip-preparation-overlay"]');
     expect(overlayEl.text()).toContain('Extraction Failed');
     expect(overlayEl.text()).toContain('Failed to load clip from disk');
+  });
+
+  it('starts Clip Switch Transition immediately on ready hook click, pauses playback, and swaps media/timeline atomically', async () => {
+    const deferredSave = createDeferred<Record<string, unknown>>();
+    const deferredLoad = createDeferred<Record<string, unknown>>();
+    const baseHandler = fetchHandler;
+
+    fetchHandler = (url, opts) => {
+      if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+        return deferredSave.promise;
+      }
+      if (url.includes('/api/load-ready-clip')) {
+        return deferredLoad.promise;
+      }
+      return baseHandler(url, opts);
+    };
+
+    const state = useClipperState();
+    const isOverlayVisible = useState<boolean>('isOverlayVisible', () => false);
+    state.isPlaying.value = true;
+    state.fullTranscript.value = [{ text: 'Outgoing', start: 0, duration: 1 }];
+    state.timelineTracks.value = [
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [
+          {
+            id: 'main-video',
+            name: 'Main Video',
+            start: 0,
+            mediaStart: 0,
+            duration: 15
+          }
+        ]
+      }
+    ];
+
+    const wrapper = mountEditorWithRealHooksAndOverlay();
+    await nextTick();
+    await nextTick();
+
+    const hookBBtn = wrapper
+      .findAll('button')
+      .find(btn => btn.text().includes('Hook B'));
+    expect(hookBBtn).toBeDefined();
+
+    try {
+      await hookBBtn!.trigger('click');
+
+      // Immediately on click (even while PUT save is still pending):
+      // playback pauses, Clip Switch Transition starts, Clip Preparation Overlay stays closed,
+      // and outgoing media/timeline remain intact.
+      expect(state.isPlaying.value).toBe(false);
+      expect(state.isSwitchingClip.value).toBe(true);
+      expect(isOverlayVisible.value).toBe(false);
+      expect(state.clipId.value).toBe('8_25_Hook_A');
+      expect(state.videoUrl.value).toBe(
+        '/assets/clips/test_folder/8_25_Hook_A/video.mp4'
+      );
+      expect(state.fullTranscript.value).toHaveLength(1);
+      expect(state.timelineTracks.value[0]?.items).toHaveLength(1);
+
+      deferredSave.resolve({
+        status: 'ok',
+        folder_name: 'test_folder',
+        clip_id: '8_25_Hook_A'
+      });
+      await flushPromises();
+      await nextTick();
+
+      // Still in-flight on /api/load-ready-clip -> curtain remains active, no blank wipe
+      expect(state.isSwitchingClip.value).toBe(true);
+      expect(isOverlayVisible.value).toBe(false);
+      expect(state.clipId.value).toBe('8_25_Hook_A');
+
+      deferredLoad.resolve({
+        job_id: 'job-b',
+        status: 'ready',
+        clip: {
+          asset_url: '/assets/clips/test_folder/28_45_Hook_B/video.mp4',
+          duration: 17,
+          start: 28,
+          end: 45,
+          theme: 'Hook B',
+          transcript_quote: 'Quote B'
+        },
+        session: {
+          folder_name: 'test_folder',
+          clip_id: '28_45_Hook_B',
+          transcript: [],
+          style_settings: {},
+          timeline: [],
+          history: { undo_stack: [], redo_stack: [] },
+          cover_config: { enabled: false },
+          crop_map: [],
+          asset_url: '/assets/clips/test_folder/28_45_Hook_B/video.mp4'
+        }
+      });
+      await flushPromises();
+      await nextTick();
+
+      expect(state.isSwitchingClip.value).toBe(false);
+      expect(isOverlayVisible.value).toBe(false);
+      expect(state.clipId.value).toBe('28_45_Hook_B');
+      expect(state.videoUrl.value).toContain(
+        '/assets/clips/test_folder/28_45_Hook_B/video.mp4'
+      );
+    } finally {
+      deferredSave.resolve({
+        status: 'ok',
+        folder_name: 'test_folder',
+        clip_id: '8_25_Hook_A'
+      });
+      deferredLoad.resolve({
+        job_id: 'job-b',
+        status: 'ready',
+        clip: {
+          asset_url: '/assets/clips/test_folder/28_45_Hook_B/video.mp4',
+          duration: 17
+        },
+        session: {
+          folder_name: 'test_folder',
+          clip_id: '28_45_Hook_B',
+          transcript: [],
+          style_settings: {},
+          timeline: [],
+          history: { undo_stack: [], redo_stack: [] },
+          cover_config: { enabled: false },
+          crop_map: [],
+          asset_url: '/assets/clips/test_folder/28_45_Hook_B/video.mp4'
+        }
+      });
+    }
+  });
+
+  it('allows rapid Hook B -> Hook C clicks, saves only Hook A, and discards late Hook B response', async () => {
+    const hookCRecord: ReadyClip = {
+      folder_name: 'test_folder',
+      clip_id: '58_80_Hook_C',
+      duration: 22,
+      created_at: '2026-01-01T00:00:02Z'
+    };
+    const readyClips = useState<ReadyClip[]>('readyClips');
+    readyClips.value = [...readyClipsFixture, hookCRecord];
+
+    const putUrls: string[] = [];
+    const deferredLoads = new Map<
+      string,
+      ReturnType<typeof createDeferred<Record<string, unknown>>>
+    >();
+    const baseHandler = fetchHandler;
+
+    fetchHandler = (url, opts) => {
+      if (url.includes('/api/ready-clips')) {
+        return Promise.resolve({ clips: [...readyClipsFixture, hookCRecord] });
+      }
+      if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+        putUrls.push(url);
+        return Promise.resolve({ status: 'ok' });
+      }
+      if (url.includes('/api/load-ready-clip')) {
+        const targetId = String(opts?.body?.clip_id || '');
+        const deferred = createDeferred<Record<string, unknown>>();
+        deferredLoads.set(targetId, deferred);
+        return deferred.promise;
+      }
+      return baseHandler(url, opts);
+    };
+
+    const state = useClipperState();
+    const wrapper = mountEditorWithRealHooksAndOverlay();
+    await nextTick();
+    await nextTick();
+
+    const hookBBtn = wrapper
+      .findAll('button')
+      .find(btn => btn.text().includes('Hook B'));
+    const hookCBtn = wrapper
+      .findAll('button')
+      .find(btn => btn.text().includes('Hook C'));
+
+    expect(hookBBtn).toBeDefined();
+    expect(hookCBtn).toBeDefined();
+
+    const buildReadyPayload = (
+      id: string,
+      theme: string,
+      duration: number
+    ) => ({
+      job_id: `job-${id}`,
+      status: 'ready',
+      clip: {
+        asset_url: `/assets/clips/test_folder/${id}/video.mp4`,
+        duration,
+        theme,
+        transcript_quote: `Quote ${theme}`
+      },
+      session: {
+        folder_name: 'test_folder',
+        clip_id: id,
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: [],
+        asset_url: `/assets/clips/test_folder/${id}/video.mp4`
+      }
+    });
+
+    try {
+      await hookBBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      // Hooks Panel remains clickable while Clip Switch Transition is active
+      expect(state.isSwitchingClip.value).toBe(true);
+      expect(hookCBtn!.attributes('disabled')).toBeUndefined();
+
+      await hookCBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      // Outgoing clip save must ONLY hit Hook A, never Hook B
+      expect(putUrls).toHaveLength(1);
+      expect(putUrls[0]).toContain('/8_25_Hook_A');
+      expect(putUrls.some(u => u.includes('28_45_Hook_B'))).toBe(false);
+
+      // Resolve Hook C first, then let stale Hook B resolve afterward
+      deferredLoads
+        .get('58_80_Hook_C')
+        ?.resolve(buildReadyPayload('58_80_Hook_C', 'Hook C', 22));
+      await flushPromises();
+      await nextTick();
+
+      expect(state.clipId.value).toBe('58_80_Hook_C');
+      expect(state.isSwitchingClip.value).toBe(false);
+
+      deferredLoads
+        .get('28_45_Hook_B')
+        ?.resolve(buildReadyPayload('28_45_Hook_B', 'Hook B', 17));
+      await flushPromises();
+      await nextTick();
+
+      expect(state.clipId.value).toBe('58_80_Hook_C');
+      expect(state.isSwitchingClip.value).toBe(false);
+    } finally {
+      for (const [id, deferred] of deferredLoads.entries()) {
+        deferred.resolve(buildReadyPayload(id, id, 15));
+      }
+    }
+  });
+
+  it('hands off from Clip Switch Transition to Clip Preparation Overlay when load escalates to transcribing', async () => {
+    vi.useFakeTimers();
+    const deferredLoad = createDeferred<Record<string, unknown>>();
+    const baseHandler = fetchHandler;
+
+    fetchHandler = (url, opts) => {
+      if (url.includes('/api/load-ready-clip')) {
+        return deferredLoad.promise;
+      }
+      if (url.includes('/api/job/job-heal')) {
+        return Promise.resolve({ status: 'transcribing' });
+      }
+      return baseHandler(url, opts);
+    };
+
+    const state = useClipperState();
+    const isOverlayVisible = useState<boolean>('isOverlayVisible', () => false);
+    const wrapper = mountEditorWithRealHooksAndOverlay();
+    await nextTick();
+    await nextTick();
+
+    const buildTranscribingPayload = () => ({
+      job_id: 'job-heal',
+      status: 'transcribing',
+      clip: {
+        asset_url: '/assets/clips/test_folder/28_45_Hook_B/video.mp4',
+        duration: 17,
+        start: 28,
+        end: 45,
+        theme: 'Hook B',
+        transcript_quote: 'Quote B'
+      },
+      session: {
+        folder_name: 'test_folder',
+        clip_id: '28_45_Hook_B',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: []
+      }
+    });
+
+    const hookBBtn = wrapper
+      .findAll('button')
+      .find(btn => btn.text().includes('Hook B'));
+
+    try {
+      await hookBBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(state.isSwitchingClip.value).toBe(true);
+      expect(isOverlayVisible.value).toBe(false);
+
+      deferredLoad.resolve(buildTranscribingPayload());
+      await flushPromises();
+      await nextTick();
+
+      expect(state.isSwitchingClip.value).toBe(false);
+      expect(state.jobStatus.value).toBe('transcribing');
+      expect(isOverlayVisible.value).toBe(true);
+      const overlayEl = wrapper.find(
+        '[data-testid="clip-preparation-overlay"]'
+      );
+      expect(overlayEl.text()).toContain('Transcribing');
+    } finally {
+      deferredLoad.resolve(buildTranscribingPayload());
+    }
   });
 });
