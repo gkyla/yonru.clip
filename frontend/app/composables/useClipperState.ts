@@ -155,6 +155,11 @@ function createClipperState() {
     lastAnalysisRequest,
     canRetryLastAnalysis,
     isNavigatingToEditor,
+    isSwitchingClip,
+    clipSwitchGeneration,
+    canStartClipSwitch,
+    beginClipSwitch,
+    cancelClipSwitch,
     hydratedSession,
     startSafetyBuffer,
     isCachedAnalysis,
@@ -432,6 +437,7 @@ function createClipperState() {
 
   function resetWorkspace() {
     stopPolling();
+    cancelClipSwitch(true);
     clearHydratedSession();
     editorSession.resetSession();
     jobId.value = null;
@@ -507,6 +513,8 @@ function createClipperState() {
     isCachedAnalysis,
     isOverlayVisible,
     isNavigatingToEditor,
+    isSwitchingClip,
+    clipSwitchGeneration,
     downloadPercent,
     hdReady,
     startSafetyBuffer,
@@ -635,6 +643,9 @@ function createClipperState() {
     retryLastAnalysis,
     extractClip,
     loadReadyClipIntoEditor,
+    canStartClipSwitch,
+    beginClipSwitch,
+    cancelClipSwitch,
     isClipSessionHydrated,
     activateClipSession,
     openReadyClipInEditor,

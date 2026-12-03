@@ -585,11 +585,15 @@
         >
           <!-- Thumbnail Background Image -->
           <img
+            ref="coverSlideImgRef"
+            data-testid="cover-slide-image"
             :src="state.thumbnailUrl.value ?? undefined"
             class="absolute inset-0 w-full h-full object-cover select-none"
             :style="{
               objectPosition: `${state.thumbnailXOffset.value}% center`
             }"
+            @load="onCoverSlideImageSettled"
+            @error="onCoverSlideImageSettled"
           />
 
           <!-- Thumbnail Text Overlays (Konva for dragging) -->
@@ -882,6 +886,28 @@
         </Transition>
       </svg>
     </div>
+
+    <!-- Clip Switch Transition (scoped strictly to Video Preview canvas) -->
+    <Transition name="clip-switch-curtain">
+      <div
+        v-if="isSwitchCurtainVisible"
+        data-testid="clip-switch-transition"
+        role="status"
+        aria-live="polite"
+        class="clip-switch-curtain absolute inset-0 z-40 overflow-hidden bg-[#060608]/80 backdrop-blur-md flex items-center justify-center select-none pointer-events-auto"
+        :style="{ borderRadius: containerStyle.borderRadius }"
+      >
+        <div
+          class="relative w-10 h-10 rounded-full border-2 border-white/15"
+          aria-hidden="true"
+        >
+          <div
+            class="clip-switch-spinner-arc absolute inset-[-2px] rounded-full border-2 border-transparent border-t-accent-500"
+          ></div>
+        </div>
+        <span class="sr-only">Switching clip</span>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -1484,8 +1510,156 @@ const {
 
 const preview = usePreviewProjection();
 
+const CLIP_SWITCH_MIN_BEAT_MS = 220;
+const CLIP_SWITCH_SAFETY_TIMEOUT_MS = 4000;
+
+const isOverlayVisible = useState<boolean>('isOverlayVisible', () => false);
+const isSwitchCurtainVisible = ref(false);
+const coverSlideImgRef = ref<HTMLImageElement | null>(null);
+let switchStartVideoUrl: string | null = null;
+let hasSwitchedVideoUrl = false;
+let isMinBeatComplete = false;
+let awaitingMediaFrame = false;
+let awaitingCoverImageUrl: string | null = null;
+let coverCheckSeq = 0;
+let minBeatTimer: ReturnType<typeof setTimeout> | null = null;
+let switchSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearClipSwitchTimers() {
+  if (minBeatTimer) {
+    clearTimeout(minBeatTimer);
+    minBeatTimer = null;
+  }
+  if (switchSafetyTimer) {
+    clearTimeout(switchSafetyTimer);
+    switchSafetyTimer = null;
+  }
+}
+
+function shouldAbortClipSwitch() {
+  const status = state.jobStatus?.value || 'idle';
+  return (
+    ['cutting', 'transcribing', 'error'].includes(status) ||
+    Boolean(isOverlayVisible.value) ||
+    Boolean(state.isNavigatingToEditor?.value) ||
+    Boolean(state.outputUrl?.value)
+  );
+}
+
+function abortClipSwitch() {
+  clearClipSwitchTimers();
+  isSwitchCurtainVisible.value = false;
+  switchStartVideoUrl = null;
+  hasSwitchedVideoUrl = false;
+  isMinBeatComplete = false;
+  awaitingMediaFrame = false;
+  awaitingCoverImageUrl = null;
+  coverCheckSeq++;
+}
+
+function tryFinishClipSwitch() {
+  if (!isSwitchCurtainVisible.value) return;
+  if (state.isSwitchingClip?.value) return;
+  if (!isMinBeatComplete || awaitingMediaFrame) return;
+  clearClipSwitchTimers();
+  isSwitchCurtainVisible.value = false;
+  switchStartVideoUrl = null;
+  hasSwitchedVideoUrl = false;
+  isMinBeatComplete = false;
+  awaitingCoverImageUrl = null;
+  coverCheckSeq++;
+}
+
+function startClipSwitchCurtain() {
+  if (shouldAbortClipSwitch()) {
+    abortClipSwitch();
+    return;
+  }
+  clearClipSwitchTimers();
+  isSwitchCurtainVisible.value = true;
+  switchStartVideoUrl = state.videoUrl.value;
+  hasSwitchedVideoUrl = false;
+  isMinBeatComplete = false;
+  awaitingMediaFrame = true;
+  awaitingCoverImageUrl = null;
+  coverCheckSeq++;
+
+  minBeatTimer = setTimeout(() => {
+    isMinBeatComplete = true;
+    minBeatTimer = null;
+    tryFinishClipSwitch();
+  }, CLIP_SWITCH_MIN_BEAT_MS);
+
+  switchSafetyTimer = setTimeout(() => {
+    abortClipSwitch();
+  }, CLIP_SWITCH_SAFETY_TIMEOUT_MS);
+}
+
 // --- SINGLE-DECODER MEDIA METADATA & READINESS ---
 let safetyTimeout: ReturnType<typeof setTimeout> | null = null;
+
+function completeCoverSlideMediaReadiness() {
+  awaitingCoverImageUrl = null;
+  coverCheckSeq++;
+  if (safetyTimeout) {
+    clearTimeout(safetyTimeout);
+    safetyTimeout = null;
+  }
+  if (state.isMediaLoading.value) {
+    state.isMediaLoading.value = false;
+  }
+  if (awaitingMediaFrame && !state.isSwitchingClip?.value) {
+    awaitingMediaFrame = false;
+    tryFinishClipSwitch();
+  }
+}
+
+function scheduleCoverSlideReadinessCheck() {
+  if (state.isSwitchingClip?.value) return;
+  if (!isInThumbnailWindow.value) {
+    awaitingCoverImageUrl = null;
+    coverCheckSeq++;
+    return;
+  }
+
+  const targetCoverUrl = state.thumbnailUrl.value;
+  if (!targetCoverUrl) {
+    // Cover Slide window is active (Remotion MainVideo is unmounted at frame 0)
+    // and no cover image URL exists to load.
+    completeCoverSlideMediaReadiness();
+    return;
+  }
+
+  awaitingCoverImageUrl = targetCoverUrl;
+  const seq = ++coverCheckSeq;
+
+  nextTick(() => {
+    if (seq !== coverCheckSeq) return;
+    if (state.isSwitchingClip?.value) return;
+    if (!isInThumbnailWindow.value) return;
+    if (awaitingCoverImageUrl !== targetCoverUrl) return;
+    if (state.thumbnailUrl.value !== targetCoverUrl) return;
+
+    const img = coverSlideImgRef.value;
+    if (!img) return;
+    const attrSrc = img.getAttribute('src');
+    const resolvedMatches =
+      attrSrc === targetCoverUrl &&
+      (!img.currentSrc || img.currentSrc === img.src);
+    if (resolvedMatches && img.complete && img.naturalWidth > 0) {
+      completeCoverSlideMediaReadiness();
+    }
+  });
+}
+
+function onCoverSlideImageSettled(event: Event) {
+  if (state.isSwitchingClip?.value) return;
+  if (!awaitingCoverImageUrl) return;
+  const img = event.target as HTMLImageElement | null;
+  const attrSrc = img?.getAttribute('src') ?? null;
+  if (attrSrc !== awaitingCoverImageUrl) return;
+  completeCoverSlideMediaReadiness();
+}
 const stopPreviewMediaListener = preview.bridge.onMessage(event => {
   if (event.type === 'REMOTION_MEDIA_METADATA') {
     if (event.width > 0 && event.height > 0) {
@@ -1500,6 +1674,10 @@ const stopPreviewMediaListener = preview.bridge.onMessage(event => {
       clearTimeout(safetyTimeout);
       safetyTimeout = null;
     }
+    if (awaitingMediaFrame && !state.isSwitchingClip?.value) {
+      awaitingMediaFrame = false;
+      tryFinishClipSwitch();
+    }
   }
 });
 
@@ -1511,13 +1689,102 @@ watch(
       safetyTimeout = null;
     }
     if (url) {
+      if (
+        isSwitchCurtainVisible.value &&
+        url !== switchStartVideoUrl &&
+        !hasSwitchedVideoUrl
+      ) {
+        hasSwitchedVideoUrl = true;
+        awaitingMediaFrame = true;
+      }
       state.isMediaLoading.value = true;
       safetyTimeout = setTimeout(() => {
         if (state.isMediaLoading.value) state.isMediaLoading.value = false;
       }, 4000);
+      scheduleCoverSlideReadinessCheck();
     }
   },
   { immediate: true }
+);
+
+watch(
+  [
+    () => state.isSwitchingClip?.value ?? false,
+    () => state.clipSwitchGeneration?.value ?? 0
+  ],
+  ([switching, gen], [prevSwitching, prevGen]) => {
+    if (switching) {
+      if (!isSwitchCurtainVisible.value || !prevSwitching || gen !== prevGen) {
+        startClipSwitchCurtain();
+      }
+      return;
+    }
+    if (prevSwitching && isSwitchCurtainVisible.value) {
+      if (
+        state.videoUrl.value &&
+        state.videoUrl.value !== switchStartVideoUrl
+      ) {
+        if (!hasSwitchedVideoUrl) {
+          hasSwitchedVideoUrl = true;
+          awaitingMediaFrame = true;
+          state.isMediaLoading.value = true;
+        }
+        if (
+          awaitingMediaFrame &&
+          isInThumbnailWindow.value &&
+          (!state.thumbnailUrl.value ||
+            awaitingCoverImageUrl !== state.thumbnailUrl.value)
+        ) {
+          scheduleCoverSlideReadinessCheck();
+        }
+      } else {
+        awaitingMediaFrame = false;
+      }
+      tryFinishClipSwitch();
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => state.isMediaLoading.value,
+  loading => {
+    if (!loading && awaitingMediaFrame && !state.isSwitchingClip?.value) {
+      awaitingMediaFrame = false;
+      tryFinishClipSwitch();
+    }
+  }
+);
+
+watch(
+  () => state.thumbnailUrl.value,
+  url => {
+    if (state.isSwitchingClip?.value) return;
+    if (!isInThumbnailWindow.value) return;
+    if (url && awaitingCoverImageUrl !== url) {
+      if (awaitingMediaFrame || state.isMediaLoading.value) {
+        scheduleCoverSlideReadinessCheck();
+      }
+      return;
+    }
+    if (!url && awaitingCoverImageUrl) {
+      completeCoverSlideMediaReadiness();
+    }
+  }
+);
+
+watch(
+  [
+    () => state.jobStatus?.value ?? 'idle',
+    () => isOverlayVisible.value,
+    () => state.isNavigatingToEditor?.value ?? false,
+    () => Boolean(state.outputUrl?.value)
+  ],
+  () => {
+    if (isSwitchCurtainVisible.value && shouldAbortClipSwitch()) {
+      abortClipSwitch();
+    }
+  }
 );
 
 // --- THUMBNAIL BACKGROUND INTERACTION ---
@@ -1809,6 +2076,7 @@ onDeactivated(() => {
     }
   }
   isRenderedPlaying.value = false;
+  abortClipSwitch();
   detachRenderedKeydown();
   detachResizeListeners();
   cleanupTransientPreviewListeners();
@@ -1816,6 +2084,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   stopPreviewMediaListener();
+  abortClipSwitch();
   if (safetyTimeout) {
     clearTimeout(safetyTimeout);
     safetyTimeout = null;
@@ -1872,3 +2141,37 @@ const canDragCanvas = computed(() => {
   return false;
 });
 </script>
+
+<style scoped>
+@keyframes clipSwitchSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.clip-switch-curtain-enter-active {
+  transition: opacity 120ms ease-out;
+}
+
+.clip-switch-curtain-leave-active {
+  transition: opacity 180ms ease-out;
+}
+
+.clip-switch-curtain-enter-from,
+.clip-switch-curtain-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .clip-switch-spinner-arc {
+    animation: clipSwitchSpin 0.85s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clip-switch-curtain-enter-active,
+  .clip-switch-curtain-leave-active {
+    transition-duration: 80ms;
+  }
+}
+</style>

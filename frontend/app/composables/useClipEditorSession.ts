@@ -221,6 +221,7 @@ export const useClipEditorSession = (
     key: string;
     promise: Promise<void>;
   } | null = null;
+  let sessionLoadSeq = 0;
 
   function buildCoverConfigPayload() {
     return {
@@ -321,8 +322,10 @@ export const useClipEditorSession = (
       return inFlightClipLoad.promise;
     }
 
+    const seq = ++sessionLoadSeq;
     const loadPromise = (async () => {
       await job.loadReadyClipIntoEditor(folder, id);
+      if (seq !== sessionLoadSeq) return;
       const parentVideo = library.cachedVideos.value.find(
         v => v.folder_name === folder || v.video_id === folder
       );

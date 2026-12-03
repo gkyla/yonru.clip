@@ -456,18 +456,52 @@ async function handleSave(isSilent = false) {
   }
 }
 
+let sidebarSwitchSeq = 0;
+
 async function selectSidebarHook(hook: Hook) {
   if (state.jobStatus.value === 'cutting' || isActiveHook(hook)) return;
-
-  if (state?.activeHook?.value && state?.clipId?.value) {
-    console.log('[editor] Saving current hook state before switching...');
-    await handleSave(true);
-  }
 
   const hooksList =
     panelTab.value === 'saved' ? state.savedHooks.value : state.hooks.value;
   const hookIndex = hooksList.indexOf(hook);
   const matchingClip = findMatchingClip(hook);
+  const switchSeq = ++sidebarSwitchSeq;
+  const wasAlreadySwitching = Boolean(state.isSwitchingClip?.value);
+  const shouldStartClipSwitch =
+    Boolean(matchingClip) && (state.canStartClipSwitch?.() ?? false);
+
+  if (state.isPlaying) {
+    state.isPlaying.value = false;
+  }
+
+  if (shouldStartClipSwitch && matchingClip) {
+    state.beginClipSwitch?.(matchingClip.clip_id);
+  } else {
+    state.cancelClipSwitch?.(true);
+  }
+
+  const hadActiveClipToSave = Boolean(
+    state?.activeHook?.value && state?.clipId?.value
+  );
+  // Highlight clicked Studio Hook Card immediately; clipId stays on the outgoing
+  // clip until atomic swap so handleSave persists to the outgoing clip cleanly.
+  if (state?.activeHook) {
+    state.activeHook.value = hook;
+  }
+
+  if (!wasAlreadySwitching && hadActiveClipToSave) {
+    console.log('[editor] Saving current hook state before switching...');
+    try {
+      await handleSave(true);
+    } catch (e) {
+      console.error(
+        '[editor] Failed to save current hook state before switching:',
+        e
+      );
+    }
+  }
+
+  if (switchSeq !== sidebarSwitchSeq) return;
 
   const query: Record<string, string | number | (string | null)[] | null> = {
     ...(route.query as Record<string, string | number | (string | null)[]>),
@@ -619,37 +653,48 @@ const pipelineStepIdx = computed(() => {
   return map[pipelineStep.value] ?? 2;
 });
 
-const isPipelineActive = computed(
-  () =>
-    ['cutting', 'transcribing', 'error'].includes(
-      state?.jobStatus?.value || ''
-    ) || state?.isMediaLoading?.value
+const isPreparationStage = computed(() =>
+  ['cutting', 'transcribing', 'error'].includes(state?.jobStatus?.value || '')
 );
 
 watch(
-  [isPipelineActive, () => state?.jobStatus?.value],
-  ([active, status]) => {
-    if (active) {
+  [
+    isPreparationStage,
+    () => state?.isMediaLoading?.value ?? false,
+    () => state?.jobStatus?.value
+  ],
+  ([preparing, mediaLoading, status]) => {
+    if (preparing) {
       isOverlayVisible.value = true;
       if (overlayTimeout) {
         clearTimeout(overlayTimeout);
         overlayTimeout = null;
       }
-    } else {
-      if (status === 'ready') {
-        if (!overlayTimeout) {
-          overlayTimeout = setTimeout(() => {
-            isOverlayVisible.value = false;
-            overlayTimeout = null;
-          }, 800);
-        }
-      } else {
-        isOverlayVisible.value = false;
-        if (overlayTimeout) {
-          clearTimeout(overlayTimeout);
-          overlayTimeout = null;
-        }
+      return;
+    }
+
+    if (mediaLoading && isOverlayVisible.value) {
+      if (overlayTimeout) {
+        clearTimeout(overlayTimeout);
+        overlayTimeout = null;
       }
+      return;
+    }
+
+    if (status === 'ready' && isOverlayVisible.value) {
+      if (!overlayTimeout) {
+        overlayTimeout = setTimeout(() => {
+          isOverlayVisible.value = false;
+          overlayTimeout = null;
+        }, 800);
+      }
+      return;
+    }
+
+    isOverlayVisible.value = false;
+    if (overlayTimeout) {
+      clearTimeout(overlayTimeout);
+      overlayTimeout = null;
     }
   },
   { immediate: true }

@@ -15,6 +15,11 @@ describe('VideoPreview Component', () => {
     state.outputUrl.value = null;
     state.isPlaying.value = false;
     state.isMediaLoading.value = false;
+    state.jobStatus.value = 'idle';
+    state.clipId.value = null;
+    state.isSwitchingClip.value = false;
+    state.isNavigatingToEditor.value = false;
+    useState<boolean>('isOverlayVisible', () => false).value = false;
     state.videoDuration.value = 0;
     state.thumbnailEditMode.value = false;
     state.thumbnailEnabled.value = false;
@@ -1160,5 +1165,535 @@ describe('VideoPreview Component', () => {
     await panContainer.trigger('mousemove', { clientX: 450 });
     await panContainer.trigger('mouseup');
     expect(state.cropPercentX.value).toBe(50);
+  });
+
+  describe('Clip Switch Transition', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function mountVideoPreviewWithBridge() {
+      let capturedBridge: DirectPlayerBridge | null = null;
+      const wrapper = mount(VideoPreview, {
+        global: {
+          stubs: {
+            Icon: true,
+            ClientOnly: { template: '<div><slot /></div>' },
+            RemotionPlayer: {
+              props: ['bridge'],
+              setup(props: Record<string, unknown>) {
+                capturedBridge = props.bridge as DirectPlayerBridge;
+                return {};
+              },
+              template: '<div class="remotion-player-stub"></div>'
+            },
+            Stage: true,
+            Layer: true,
+            Label: true,
+            Tag: true,
+            Text: true,
+            Rect: true,
+            Transformer: true
+          }
+        }
+      });
+      return {
+        wrapper,
+        getBridge: () => capturedBridge!
+      };
+    }
+
+    function seedActiveReadyClip(
+      state: ReturnType<typeof useClipperState>,
+      id = '8_25_Hook_A'
+    ) {
+      state.clipId.value = id;
+      state.videoUrl.value = `/assets/clips/test_folder/${id}/video.mp4`;
+      state.jobStatus.value = 'ready';
+      state.isMediaLoading.value = false;
+      state.isNavigatingToEditor.value = false;
+      state.isSwitchingClip.value = false;
+    }
+
+    it('renders minimal frosted curtain scoped to preview without headings or unmounting RemotionPlayer', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+
+      const { wrapper } = mountVideoPreviewWithBridge();
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      const curtain = wrapper.find('[data-testid="clip-switch-transition"]');
+      expect(curtain.exists()).toBe(true);
+      expect(curtain.attributes('role')).toBe('status');
+      expect(curtain.attributes('aria-live')).toBe('polite');
+      expect(curtain.find('h1, h2, h3, p, ol').exists()).toBe(false);
+      expect(curtain.find('.sr-only').text()).toBe('Switching clip');
+      expect(wrapper.find('.remotion-player-stub').exists()).toBe(true);
+    });
+
+    it('holds the curtain for a ~220ms minimum beat even when bundle and media settle faster', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+
+      const { wrapper, getBridge } = mountVideoPreviewWithBridge();
+      await nextTick();
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.isSwitchingClip.value = false;
+      state.isMediaLoading.value = false;
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      getBridge().emitMediaReady();
+      await nextTick();
+
+      // At t=60ms and t=219ms the 220ms beat keeps the curtain visible
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+      await vi.advanceTimersByTimeAsync(159);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      // At t=220ms the beat completes and curtain fades away
+      await vi.advanceTimersByTimeAsync(1);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('waits for REMOTION_MEDIA_READY after the 220ms beat when video decode is slower', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+
+      const { wrapper, getBridge } = mountVideoPreviewWithBridge();
+      await nextTick();
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(50);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.isSwitchingClip.value = false;
+      await nextTick();
+
+      // Even after 220ms beat passes (t=300ms), curtain remains until REMOTION_MEDIA_READY
+      await vi.advanceTimersByTimeAsync(250);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(200);
+      getBridge().emitMediaReady();
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('clears the curtain after the 4000ms safety timeout if REMOTION_MEDIA_READY never fires', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+
+      const { wrapper } = mountVideoPreviewWithBridge();
+      await nextTick();
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.isSwitchingClip.value = false;
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(3999);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('stays continuously visible across rapid superseding switches without premature dismissal', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+
+      const { wrapper, getBridge } = mountVideoPreviewWithBridge();
+      await nextTick();
+
+      // Switch 1 at t=0ms
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      // Switch 2 supersedes at t=100ms
+      await vi.advanceTimersByTimeAsync(100);
+      state.beginClipSwitch('58_80_Hook_C');
+      await nextTick();
+
+      // t=220ms: Switch 1 timer would have fired here, must remain visible
+      await vi.advanceTimersByTimeAsync(120);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      // Switch 2 resolves and decodes before its fresh 220ms beat finishes at t=320ms
+      await vi.advanceTimersByTimeAsync(20);
+      state.clipId.value = '58_80_Hook_C';
+      state.videoUrl.value = '/assets/clips/test_folder/58_80_Hook_C/video.mp4';
+      state.isSwitchingClip.value = false;
+      state.isMediaLoading.value = false;
+      await nextTick();
+
+      getBridge().emitMediaReady();
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      // At t=319ms still visible; at t=320ms dismissed cleanly
+      await vi.advanceTimersByTimeAsync(79);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('dismisses the curtain immediately on pipeline escalation, error, overlay opening, or Home navigation', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      const isOverlayVisible = useState<boolean>(
+        'isOverlayVisible',
+        () => false
+      );
+      const { wrapper } = mountVideoPreviewWithBridge();
+
+      // 1. Escalation to transcribing
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      await nextTick();
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+      state.jobStatus.value = 'transcribing';
+      state.isSwitchingClip.value = false;
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+
+      // 2. Load error
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      await nextTick();
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+      state.jobStatus.value = 'error';
+      state.isSwitchingClip.value = false;
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+
+      // 3. Clip Preparation Overlay opens
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      await nextTick();
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+      isOverlayVisible.value = true;
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+      isOverlayVisible.value = false;
+
+      // 4. Editor Transition Overlay takes over
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      await nextTick();
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+      state.isNavigatingToEditor.value = true;
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('gates Cover Slide readiness on cover image load plus 220ms beat without REMOTION_MEDIA_READY', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      state.coverEnabled.value = false;
+      state.coverUrl.value = null;
+
+      const { wrapper } = mountVideoPreviewWithBridge();
+      await nextTick();
+
+      // Slow cover image load: non-cover -> Cover Slide
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/28_45_Hook_B/cover.jpg?t=2';
+      state.currentTime.value = 0;
+      state.isSwitchingClip.value = false;
+      state.isMediaLoading.value = false;
+      await nextTick();
+
+      const coverImg = wrapper.find('[data-testid="cover-slide-image"]');
+      expect(coverImg.exists()).toBe(true);
+
+      // Curtain stays visible past 220ms beat while cover image has not loaded yet
+      await vi.advanceTimersByTimeAsync(270); // t = 300ms
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      // Cover image load settles readiness immediately (without REMOTION_MEDIA_READY or 4000ms timeout)
+      await coverImg.trigger('load');
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+      expect(state.isMediaLoading.value).toBe(false);
+
+      // Fast cover image load: holds until 220ms minimum beat completes
+      state.beginClipSwitch('58_80_Hook_C');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '58_80_Hook_C';
+      state.videoUrl.value = '/assets/clips/test_folder/58_80_Hook_C/video.mp4';
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/58_80_Hook_C/cover.jpg?t=3';
+      state.currentTime.value = 0;
+      state.isSwitchingClip.value = false;
+      state.isMediaLoading.value = false;
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(20); // t = 50ms
+      const nextCoverImg = wrapper.find('[data-testid="cover-slide-image"]');
+      expect(nextCoverImg.exists()).toBe(true);
+      await nextCoverImg.trigger('load');
+      await nextTick();
+      expect(state.isMediaLoading.value).toBe(false);
+
+      // Still visible at t = 219ms; dismisses at t = 220ms
+      await vi.advanceTimersByTimeAsync(169);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('ignores stale Cover A loads during switch, handles cover image error, and resolves already-cached covers', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/8_25_Hook_A/cover.jpg?t=1';
+      state.currentTime.value = 0;
+
+      const { wrapper } = mountVideoPreviewWithBridge();
+      await nextTick();
+
+      const initialCoverImg = wrapper.find('[data-testid="cover-slide-image"]');
+      expect(initialCoverImg.exists()).toBe(true);
+
+      // Begin switch to Cover B; stale Cover A load while isSwitchingClip=true must be ignored
+      state.beginClipSwitch('28_45_Hook_B');
+      state.isMediaLoading.value = true;
+      await nextTick();
+
+      await initialCoverImg.trigger('load');
+      await nextTick();
+      expect(state.isMediaLoading.value).toBe(true);
+
+      // Atomic swap to Cover B
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/28_45_Hook_B/cover.jpg?t=2';
+      state.isSwitchingClip.value = false;
+      await nextTick();
+
+      // Past 220ms beat (t = 300ms): still waiting on Cover B image
+      await vi.advanceTimersByTimeAsync(270);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+      expect(state.isMediaLoading.value).toBe(true);
+
+      // Cover B image errors: dismisses immediately and clears isMediaLoading
+      await wrapper.find('[data-testid="cover-slide-image"]').trigger('error');
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+      expect(state.isMediaLoading.value).toBe(false);
+
+      // Already-cached Cover C (img.complete && img.naturalWidth > 0 without firing @load)
+      const imgEl = wrapper.find('[data-testid="cover-slide-image"]')
+        .element as HTMLImageElement;
+      Object.defineProperty(imgEl, 'complete', {
+        get: () => true,
+        configurable: true
+      });
+      Object.defineProperty(imgEl, 'naturalWidth', {
+        get: () => 1080,
+        configurable: true
+      });
+
+      state.beginClipSwitch('58_80_Hook_C');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '58_80_Hook_C';
+      state.videoUrl.value = '/assets/clips/test_folder/58_80_Hook_C/video.mp4';
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/58_80_Hook_C/cover.jpg?t=3';
+      state.isSwitchingClip.value = false;
+      await nextTick();
+      await nextTick();
+
+      expect(state.isMediaLoading.value).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(189); // t = 219ms
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1); // t = 220ms
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('dismisses at 220ms minimum beat when Cover Slide is enabled but coverUrl is null', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+
+      const { wrapper } = mountVideoPreviewWithBridge();
+      await nextTick();
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value = null;
+      state.currentTime.value = 0;
+      state.isSwitchingClip.value = false;
+      await nextTick();
+
+      expect(state.isMediaLoading.value).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(189); // t = 219ms
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1); // t = 220ms
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+
+      // If external sibling clears coverUrl mid-load (e.g. CoverEditor @error), still settles cleanly
+      state.beginClipSwitch('60_85_Hook_D');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '60_85_Hook_D';
+      state.videoUrl.value = '/assets/clips/test_folder/60_85_Hook_D/video.mp4';
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/60_85_Hook_D/cover.jpg?t=4';
+      state.currentTime.value = 0;
+      state.isSwitchingClip.value = false;
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(270);
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      state.coverUrl.value = null;
+      await nextTick();
+      expect(state.isMediaLoading.value).toBe(false);
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
   });
 });
