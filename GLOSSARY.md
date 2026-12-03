@@ -260,6 +260,14 @@ _Avoid_: Download history, video cache list, saved files
 The transient full-screen loading state displayed while preparing media assets, timeline tracks, and studio components when transitioning from the Home workspace to the Studio Editor.
 _Avoid_: Loading screen, wait modal, editor spinner, cinematic loading overlay
 
+**Clip Preparation Overlay**:
+The workspace overlay in the Studio Editor displayed while a selected **Hook** is cut from its source video, transcribed into word-level timestamps, and prepared as an editable **Ready Clip**, tracking progress through Cut, Transcribe, and Ready stages.
+_Avoid_: Pipeline loading overlay, cut modal, extraction spinner
+
+**Render Progress Overlay**:
+The workspace overlay in the Studio Editor displayed during video export, tracking Bundle, Render, and Encode progress, live frame telemetry, completion actions, and error recovery.
+_Avoid_: Remotion rendering overlay, export loading screen, render popup
+
 **Application Toast**:
 The global transient notification banner anchored at the bottom-center viewport that communicates non-blocking asynchronous feedback (such as save confirmations, clipboard actions, and runtime errors) without interrupting creator editing workflows.
 _Avoid_: Alert popup, notification snackbar, floating banner, center toast
