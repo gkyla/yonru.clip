@@ -331,4 +331,43 @@ describe('useChangelog Composable', () => {
     expect(releases.value[0]?.badge).toBe('Latest');
     expect(releases.value[1]?.badge).toBeUndefined();
   });
+
+  it('propagates ReleaseCheckResult from refreshReleases for up_to_date, update_available, and offline states', async () => {
+    const mockQuery = vi.fn().mockReturnValue({
+      order: vi.fn().mockReturnValue({
+        all: vi
+          .fn()
+          .mockResolvedValue([
+            { version: '0.3.0', date: '2026-11-13', title: 'Local Release' }
+          ])
+      })
+    });
+    const fetcher = vi
+      .fn<() => Promise<ReleasesApiResponse>>()
+      .mockResolvedValueOnce({ currentVersion: '0.3.0', releases: [] })
+      .mockResolvedValueOnce({
+        currentVersion: '0.3.0',
+        releases: [
+          { version: '0.4.0', title: 'New Release', date: '2026-11-18' }
+        ]
+      })
+      .mockRejectedValueOnce(new Error('Network down'));
+
+    const { refreshReleases } = useChangelog({
+      queryOverride: mockQuery,
+      fetcher,
+      apiBase: 'http://localhost:8765'
+    });
+
+    expect(await refreshReleases()).toEqual({
+      status: 'up_to_date',
+      installedVersion: '0.3.0'
+    });
+    expect(await refreshReleases()).toEqual({
+      status: 'update_available',
+      installedVersion: '0.3.0',
+      latestVersion: '0.4.0'
+    });
+    expect(await refreshReleases()).toEqual({ status: 'offline' });
+  });
 });

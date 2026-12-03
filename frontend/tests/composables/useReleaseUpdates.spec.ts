@@ -155,4 +155,207 @@ describe('useReleaseUpdates Composable', () => {
     expect(updates.remoteOffline.value).toBe(false);
     expect(updates.remoteError.value).toBeNull();
   });
+
+  it('returns typed up_to_date, update_available, and skipped results across check scenarios', async () => {
+    const fetcher = vi
+      .fn<() => Promise<ReleasesApiResponse>>()
+      .mockResolvedValueOnce({
+        currentVersion: '0.3.0',
+        releases: [
+          {
+            version: '0.4.0',
+            title: 'Available Release',
+            date: '2026-11-18'
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        currentVersion: '0.5.0',
+        releases: [
+          {
+            version: '0.5.0',
+            title: 'Current Release',
+            date: '2026-12-01'
+          },
+          {
+            version: '0.6.0-rc.1',
+            title: 'Prerelease Should Be Ignored',
+            date: '2026-12-02',
+            prerelease: true
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        currentVersion: '0.5.0',
+        releases: []
+      })
+      .mockResolvedValueOnce({
+        currentVersion: '0.6.0',
+        releases: [
+          {
+            version: '0.5.0',
+            title: 'Older Remote Release',
+            date: '2026-12-01'
+          }
+        ]
+      });
+
+    const updates = useReleaseUpdates();
+
+    const availableResult = await updates.checkForUpdates({
+      apiBase: 'http://localhost:8765',
+      fetcher
+    });
+    expect(availableResult).toEqual({
+      status: 'update_available',
+      installedVersion: '0.3.0',
+      latestVersion: '0.4.0'
+    });
+
+    const skippedResult = await updates.checkForUpdates({
+      apiBase: 'http://localhost:8765',
+      fetcher
+    });
+    expect(skippedResult).toEqual({ status: 'skipped' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    const exactMatchResult = await updates.checkForUpdates({
+      force: true,
+      apiBase: 'http://localhost:8765',
+      fetcher
+    });
+    expect(exactMatchResult).toEqual({
+      status: 'up_to_date',
+      installedVersion: '0.5.0'
+    });
+
+    const emptyReleasesResult = await updates.checkForUpdates({
+      force: true,
+      apiBase: 'http://localhost:8765',
+      fetcher
+    });
+    expect(emptyReleasesResult).toEqual({
+      status: 'up_to_date',
+      installedVersion: '0.5.0'
+    });
+
+    const aheadOfRemoteResult = await updates.checkForUpdates({
+      force: true,
+      apiBase: 'http://localhost:8765',
+      fetcher
+    });
+    expect(aheadOfRemoteResult).toEqual({
+      status: 'up_to_date',
+      installedVersion: '0.6.0'
+    });
+  });
+
+  it('returns offline on offline payload (even with stale cached releases) and network failures, and returns superseded for stale checks', async () => {
+    const offlineWithStaleFetcher = vi
+      .fn<() => Promise<ReleasesApiResponse>>()
+      .mockResolvedValueOnce({
+        currentVersion: '0.3.0',
+        offline: true,
+        stale: true,
+        error: 'Rate limited (403)',
+        releases: [
+          {
+            version: '0.4.0',
+            title: 'Stale Cached Update',
+            date: '2026-11-18'
+          }
+        ]
+      })
+      .mockRejectedValueOnce(new Error('Network down'));
+
+    const updates = useReleaseUpdates();
+
+    expect(
+      await updates.checkForUpdates({
+        force: true,
+        apiBase: 'http://localhost:8765',
+        fetcher: offlineWithStaleFetcher
+      })
+    ).toEqual({ status: 'offline' });
+
+    expect(
+      await updates.checkForUpdates({
+        force: true,
+        apiBase: 'http://localhost:8765',
+        fetcher: offlineWithStaleFetcher
+      })
+    ).toEqual({ status: 'offline' });
+
+    let resolveSlow!: (value: ReleasesApiResponse) => void;
+    let rejectSlow!: (reason?: unknown) => void;
+    const slowResolvePromise = new Promise<ReleasesApiResponse>(resolve => {
+      resolveSlow = resolve;
+    });
+    const slowRejectPromise = new Promise<ReleasesApiResponse>((_, reject) => {
+      rejectSlow = reject;
+    });
+
+    let seq = 0;
+    const raceFetcher = vi.fn(() => {
+      seq += 1;
+      if (seq === 1) return slowResolvePromise;
+      if (seq === 2) {
+        return Promise.resolve({
+          currentVersion: '0.3.0',
+          releases: [
+            {
+              version: '0.4.0',
+              title: 'Newer Release',
+              date: '2026-11-18'
+            }
+          ]
+        });
+      }
+      if (seq === 3) return slowRejectPromise;
+      return Promise.resolve({
+        currentVersion: '0.3.0',
+        releases: []
+      });
+    });
+
+    const slowResolveRun = updates.checkForUpdates({
+      force: true,
+      apiBase: 'http://localhost:8765',
+      fetcher: raceFetcher
+    });
+    const winningResolveRun = updates.checkForUpdates({
+      force: true,
+      apiBase: 'http://localhost:8765',
+      fetcher: raceFetcher
+    });
+
+    expect(await winningResolveRun).toEqual({
+      status: 'update_available',
+      installedVersion: '0.3.0',
+      latestVersion: '0.4.0'
+    });
+    resolveSlow({
+      currentVersion: '0.3.0',
+      releases: []
+    });
+    expect(await slowResolveRun).toEqual({ status: 'superseded' });
+
+    const slowRejectRun = updates.checkForUpdates({
+      force: true,
+      apiBase: 'http://localhost:8765',
+      fetcher: raceFetcher
+    });
+    const winningUpToDateRun = updates.checkForUpdates({
+      force: true,
+      apiBase: 'http://localhost:8765',
+      fetcher: raceFetcher
+    });
+
+    expect(await winningUpToDateRun).toEqual({
+      status: 'up_to_date',
+      installedVersion: '0.3.0'
+    });
+    rejectSlow(new Error('Stale network failure'));
+    expect(await slowRejectRun).toEqual({ status: 'superseded' });
+  });
 });
