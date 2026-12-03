@@ -300,6 +300,14 @@ _Avoid_: Startup script, run script, dev runner, bootstrapper
 The dedicated release notes workspace displaying chronological version milestones, combining local **Installed Version** release documents with any newer **Available Update** releases published on GitHub.
 _Avoid_: Commit log, update history, version list, release modal
 
+**Release Card**:
+The collapsible version entry in the **Changelog View** presenting a single release's borderless version metadata, a darker title header band with expand and collapse controls, and its structured release notes body. Newer releases and any **Available Update** start expanded while older releases start collapsed to a faded preview.
+_Avoid_: Version box, changelog item, update card, release accordion
+
+**Release Index**:
+The sticky table-of-contents navigation in the **Changelog View** listing available release tags in chronological order with scroll-synced active tracking, quick jump-to-release auto-expansion, and a global expand-all or collapse-all control.
+_Avoid_: Version sidebar, tag bar, sticky TOC, anchor menu
+
 **Installed Version**:
 The synchronized semantic version currently running in the creator's local workspace, displayed in the sidebar footer and marked as installed in the **Changelog View**.
 _Avoid_: Local tag, build number, app version, current tag

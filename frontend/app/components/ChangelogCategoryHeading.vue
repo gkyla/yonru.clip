@@ -1,29 +1,19 @@
 <template>
   <h3
     :id="id"
-    class="changelog-category-header flex items-center gap-3 text-xl sm:text-2xl font-bold tracking-tight mt-8 mb-3.5"
+    class="changelog-category-header flex items-center gap-2 text-sm sm:text-base font-semibold tracking-tight mt-6 pt-5 border-t border-surface-border/70 mb-3"
   >
+    <Icon
+      v-if="categoryMeta.icon"
+      :name="categoryMeta.icon"
+      :class="categoryMeta.iconColor"
+      class="text-base shrink-0"
+      aria-hidden="true"
+    />
     <span
-      v-if="categoryMeta.emoji || categoryMeta.icon"
-      class="inline-flex items-center justify-center w-8 h-8 rounded-lg shrink-0 shadow-sm"
-      :class="categoryMeta.badgeClass"
+      class="changelog-category-title font-semibold tracking-tight text-white"
     >
-      <span
-        v-if="categoryMeta.emoji"
-        class="category-emoji text-2xl leading-none select-none"
-        role="img"
-      >
-        {{ categoryMeta.emoji }}
-      </span>
-      <Icon
-        v-else-if="categoryMeta.icon"
-        :name="categoryMeta.icon"
-        :class="categoryMeta.iconColor"
-        class="text-lg shrink-0"
-      />
-    </span>
-    <span class="changelog-category-title font-bold tracking-tight text-white">
-      <slot></slot>
+      <slot />
     </span>
   </h3>
 </template>
@@ -36,46 +26,56 @@ const props = defineProps<{
 }>();
 
 interface CategoryConfig {
-  emoji?: string;
   icon?: string;
   iconColor?: string;
-  badgeClass?: string;
 }
 
 const categoryMeta = computed<CategoryConfig>(() => {
   const headingId = (props.id || '').toLowerCase();
 
-  // Features (Violet / Chef 👨‍🍳)
+  // Features category icon (per ADR 0025 category taxonomy)
   if (headingId.includes('feature') || headingId.includes('new')) {
     return {
-      emoji: '👨‍🍳',
-      badgeClass: ''
+      icon: 'lucide:sparkles',
+      iconColor: 'text-accent-400'
     };
   }
 
-  // Improvements / Enhancements / Performance (Amber / Wrench 🔧)
+  // Improvements / Performance category icon
   if (
     headingId.includes('improve') ||
     headingId.includes('perf') ||
     headingId.includes('enhanc')
   ) {
     return {
-      emoji: '🔧',
-      badgeClass: ''
+      icon: 'lucide:wrench',
+      iconColor: 'text-sky-400'
     };
   }
 
-  // Bug Fixes (Rose / Ladybug 🐞)
+  // Bug Fixes category icon
   if (headingId.includes('fix') || headingId.includes('bug')) {
     return {
-      emoji: '🐞',
-      badgeClass: ''
+      icon: 'lucide:bug',
+      iconColor: 'text-rose-400'
     };
   }
 
   // Fallback for standard headings
-  return {
-    badgeClass: 'bg-white/[0.04] border-white/10'
-  };
+  return {};
 });
 </script>
+
+<style scoped>
+/* Omit top divider on the first category heading even when preceded by an intro paragraph */
+.changelog-category-header:first-of-type {
+  margin-top: 0;
+  padding-top: 0;
+  border-top-width: 0;
+}
+
+/* Keep clear breathing room between an intro description and the first category section */
+.changelog-category-header:first-of-type:not(:first-child) {
+  margin-top: 1.75rem;
+}
+</style>

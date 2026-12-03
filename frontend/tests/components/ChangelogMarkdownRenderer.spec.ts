@@ -39,9 +39,13 @@ describe('ChangelogMarkdownRenderer Component', () => {
 
     const headings = wrapper.findAll('h3.changelog-category-header');
     expect(headings.length).toBe(2);
-    expect(headings[0]?.text()).toContain('👨‍🍳');
+    expect(headings[0]?.find('.icon-stub').attributes('data-icon')).toBe(
+      'lucide:sparkles'
+    );
     expect(headings[0]?.text()).toContain('Features');
-    expect(headings[1]?.text()).toContain('🐞');
+    expect(headings[1]?.find('.icon-stub').attributes('data-icon')).toBe(
+      'lucide:bug'
+    );
     expect(headings[1]?.text()).toContain('Bug Fixes');
 
     // Nested list structure (ul > li > ul > li)

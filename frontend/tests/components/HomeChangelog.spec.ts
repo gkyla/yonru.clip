@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { ref } from 'vue';
 import HomeChangelog from '../../app/components/HomeChangelog.vue';
@@ -158,6 +158,10 @@ describe('HomeChangelog Component', () => {
     mockStartUpdate.mockResolvedValue('completed');
     mockDismissFailure.mockResolvedValue(undefined);
     mockReconcileStatusOnMount.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('renders header with plain inline installed version, refresh button, and GitHub releases link', () => {
@@ -1167,5 +1171,334 @@ describe('HomeChangelog Component', () => {
       'Update available: v0.4.0.',
       'info'
     );
+  });
+
+  it('renders borderless metadata without badge boxes and suppresses Latest when Installed is shown', () => {
+    mockReleases.value = [
+      {
+        version: '0.3.0',
+        date: '2026-11-13',
+        title: 'Multi-Track NLE Timeline & Audio Library',
+        badge: 'Latest',
+        isLatest: true,
+        isInstalled: true,
+        isAvailableUpdate: false,
+        source: 'local',
+        githubReleaseUrl:
+          'https://github.com/gkyla/yonru.clip/releases/tag/v0.3.0'
+      },
+      mockReleasesData[1]!
+    ];
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+
+    const metaColumns = wrapper.findAll('[data-testid="release-meta-column"]');
+    expect(metaColumns).toHaveLength(2);
+
+    const firstMeta = metaColumns[0]!;
+    const versionEl = firstMeta.find('[data-testid="release-meta-version"]');
+    const statusEl = firstMeta.find('[data-testid="release-meta-status"]');
+    const dateEl = firstMeta.find('[data-testid="release-meta-date"]');
+
+    expect(versionEl.text()).toContain('v0.3.0');
+    expect(statusEl.text()).toContain('Installed');
+    expect(firstMeta.text()).not.toContain('Latest');
+    expect(firstMeta.find('[data-testid="release-meta-badge"]').exists()).toBe(
+      false
+    );
+
+    for (const el of [versionEl, statusEl, dateEl]) {
+      const classes = el.classes();
+      expect(classes.some(cls => cls.startsWith('bg-'))).toBe(false);
+      expect(classes.some(cls => cls.startsWith('border'))).toBe(false);
+    }
+
+    // Older release keeps Initial Release as plain borderless text
+    const secondBadge = metaColumns[1]!.find(
+      '[data-testid="release-meta-badge"]'
+    );
+    expect(secondBadge.exists()).toBe(true);
+    expect(secondBadge.text()).toBe('Initial Release');
+    expect(
+      secondBadge
+        .classes()
+        .some(cls => cls.startsWith('bg-') || cls.startsWith('border'))
+    ).toBe(false);
+  });
+
+  it('defaults newest and Available Update cards expanded while clamping older cards, and supports header toggle, footer expand, and focusin auto-expand', async () => {
+    mockReleases.value = [
+      {
+        version: '0.4.0',
+        date: '2026-11-16',
+        title: 'Hybrid Release Discovery',
+        badge: 'Available Update',
+        isAvailableUpdate: true,
+        isInstalled: false,
+        source: 'remote',
+        rawBody: '### Features\n\n- Remote checks'
+      },
+      ...mockReleasesData
+    ];
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+
+    const cards = wrapper.findAll('[data-testid="release-card"]');
+    expect(cards).toHaveLength(3);
+
+    // Card 0 (newest / Available Update) starts expanded with icon-only header toggle
+    const firstHeaderBtn = cards[0]!.find('[data-testid="release-toggle-btn"]');
+    expect(firstHeaderBtn.attributes('aria-expanded')).toBe('true');
+    expect(firstHeaderBtn.text().trim()).toBe('');
+    expect(firstHeaderBtn.attributes('aria-label')).toBe(
+      'Collapse release v0.4.0'
+    );
+    expect(
+      cards[0]!.find('[data-testid="release-card-body"]').classes()
+    ).toContain('release-card-body--expanded');
+    expect(cards[0]!.find('[data-testid="release-card-fade"]').exists()).toBe(
+      false
+    );
+    expect(
+      cards[0]!.find('[data-testid="release-expand-footer-btn"]').exists()
+    ).toBe(false);
+    expect(cards[0]!.find('[data-testid="release-card-header"]').exists()).toBe(
+      true
+    );
+
+    // Older cards (0.3.0 and 0.1.0) start collapsed with clamped fade, footer CTA, and mounted content
+    const secondHeaderBtn = cards[1]!.find(
+      '[data-testid="release-toggle-btn"]'
+    );
+    expect(secondHeaderBtn.attributes('aria-expanded')).toBe('false');
+    expect(secondHeaderBtn.text().trim()).toBe('');
+    expect(secondHeaderBtn.attributes('aria-label')).toBe(
+      'Expand release v0.3.0'
+    );
+    expect(cards[1]!.find('[data-testid="release-card-fade"]').exists()).toBe(
+      true
+    );
+    expect(
+      cards[1]!.find('[data-testid="release-expand-footer-btn"]').exists()
+    ).toBe(true);
+    const secondBodyClasses = cards[1]!
+      .find('[data-testid="release-card-body"]')
+      .classes();
+    expect(secondBodyClasses).toContain('overflow-hidden');
+    expect(secondBodyClasses).toContain('release-card-body--collapsed');
+    expect(cards[1]!.find('.content-renderer-stub').exists()).toBe(true);
+
+    // Header toggle collapses card 0
+    await firstHeaderBtn.trigger('click');
+    expect(firstHeaderBtn.attributes('aria-expanded')).toBe('false');
+    expect(firstHeaderBtn.attributes('aria-label')).toBe(
+      'Expand release v0.4.0'
+    );
+    expect(
+      cards[0]!.find('[data-testid="release-card-body"]').classes()
+    ).toContain('release-card-body--collapsed');
+    expect(cards[0]!.find('[data-testid="release-card-fade"]').exists()).toBe(
+      true
+    );
+
+    // Collapsed footer CTA expands card 1
+    await cards[1]!
+      .find('[data-testid="release-expand-footer-btn"]')
+      .trigger('click');
+    expect(secondHeaderBtn.attributes('aria-expanded')).toBe('true');
+    expect(secondHeaderBtn.attributes('aria-label')).toBe(
+      'Collapse release v0.3.0'
+    );
+    expect(
+      cards[1]!.find('[data-testid="release-card-body"]').classes()
+    ).toContain('release-card-body--expanded');
+    expect(cards[1]!.find('[data-testid="release-card-fade"]').exists()).toBe(
+      false
+    );
+    expect(
+      cards[1]!.find('[data-testid="release-expand-footer-btn"]').exists()
+    ).toBe(false);
+
+    // Focusing inside collapsed card 2 auto-expands it
+    const thirdToggleBtn = cards[2]!.find('[data-testid="release-toggle-btn"]');
+    expect(thirdToggleBtn.attributes('aria-expanded')).toBe('false');
+    await cards[2]!
+      .find('[data-testid="release-card-body"]')
+      .trigger('focusin');
+    expect(thirdToggleBtn.attributes('aria-expanded')).toBe('true');
+  });
+
+  it('renders sticky release index rail and bar, toggles all cards, and auto-expands on index jump', async () => {
+    vi.stubGlobal('CSS', { supports: () => false });
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.4.0';
+    mockReleases.value = [
+      {
+        version: '0.4.0',
+        date: '2026-11-16',
+        title: 'Hybrid Release Discovery',
+        badge: 'Available Update',
+        isAvailableUpdate: true,
+        isInstalled: false,
+        source: 'remote',
+        rawBody: '### Features\n\n- Remote checks'
+      },
+      ...mockReleasesData
+    ];
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+
+    const rail = wrapper.find('[data-testid="release-index-rail"]');
+    const bar = wrapper.find('[data-testid="release-index-bar"]');
+    expect(rail.exists()).toBe(true);
+    expect(bar.exists()).toBe(true);
+
+    const articles = wrapper.findAll('article');
+    expect(articles).toHaveLength(3);
+    expect(articles[0]!.attributes('id')).toBe('release-0-4-0');
+    expect(articles[1]!.attributes('id')).toBe('release-0-3-0');
+    expect(articles[2]!.attributes('id')).toBe('release-0-1-0');
+
+    expect(
+      rail.find('[data-testid="release-index-link-0.4.0"]').attributes('href')
+    ).toBe('#release-0-4-0');
+    expect(
+      bar
+        .find('[data-testid="release-index-bar-link-0.1.0"]')
+        .attributes('href')
+    ).toBe('#release-0-1-0');
+
+    const toggleAllBtn = wrapper.find(
+      '[data-testid="changelog-toggle-all-btn"]'
+    );
+    expect(toggleAllBtn.text()).toBe('Expand all');
+    expect(toggleAllBtn.attributes('aria-expanded')).toBe('false');
+
+    // Expand all cards
+    await toggleAllBtn.trigger('click');
+    expect(toggleAllBtn.text()).toBe('Collapse all');
+    expect(toggleAllBtn.attributes('aria-expanded')).toBe('true');
+    for (const btn of wrapper.findAll('[data-testid="release-toggle-btn"]')) {
+      expect(btn.attributes('aria-expanded')).toBe('true');
+    }
+
+    // Collapse all cards
+    await toggleAllBtn.trigger('click');
+    expect(toggleAllBtn.text()).toBe('Expand all');
+    expect(toggleAllBtn.attributes('aria-expanded')).toBe('false');
+    for (const btn of wrapper.findAll('[data-testid="release-toggle-btn"]')) {
+      expect(btn.attributes('aria-expanded')).toBe('false');
+    }
+
+    // Click collapsed 0.1.0 link in sticky index -> auto-expands, marks aria-current, scrolls target
+    const targetArticle = articles[2]!.element as HTMLElement;
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(targetArticle, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true
+    });
+
+    const targetLink = rail.find('[data-testid="release-index-link-0.1.0"]');
+    await targetLink.trigger('click');
+    await flushPromises();
+
+    expect(targetLink.attributes('aria-current')).toBe('true');
+    expect(targetLink.classes()).toContain('target-current');
+    expect(
+      rail.find('[data-testid="release-index-link-0.4.0"]').classes()
+    ).not.toContain('target-current');
+    expect(
+      wrapper
+        .findAll('[data-testid="release-toggle-btn"]')[2]!
+        .attributes('aria-expanded')
+    ).toBe('true');
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it('renders plain text instead of anchor when githubReleaseUrl fails URL sanitization', () => {
+    mockReleases.value = [
+      {
+        version: '0.3.0',
+        date: '2026-11-13',
+        title: 'Sanitized URL Check',
+        isInstalled: true,
+        isAvailableUpdate: false,
+        source: 'local',
+        githubReleaseUrl: 'javascript:alert(1)'
+      }
+    ];
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+
+    const versionEl = wrapper.find('[data-testid="release-meta-version"]');
+    expect(versionEl.element.tagName).toBe('SPAN');
+    expect(versionEl.attributes('href')).toBeUndefined();
+  });
+
+  it('animates block-size fallback when calc-size is unsupported and skips motion when reduced motion is enabled', async () => {
+    vi.stubGlobal('CSS', { supports: () => false });
+    let reducedMotion = false;
+    vi.stubGlobal('matchMedia', () => ({
+      matches: reducedMotion,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn()
+    }));
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+
+    const cards = wrapper.findAll('[data-testid="release-card"]');
+    const secondCard = cards[1]!;
+    const bodyEl = secondCard.find('[data-testid="release-card-body"]')
+      .element as HTMLElement;
+    const toggleBtn = secondCard.find('[data-testid="release-toggle-btn"]');
+
+    vi.spyOn(bodyEl, 'getBoundingClientRect').mockReturnValue({
+      height: 280,
+      width: 600,
+      top: 0,
+      left: 0,
+      right: 600,
+      bottom: 280,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    });
+    Object.defineProperty(bodyEl, 'scrollHeight', {
+      value: 640,
+      configurable: true
+    });
+
+    await toggleBtn.trigger('click');
+    expect(bodyEl.style.blockSize).toBe('640px');
+    expect(bodyEl.style.maxBlockSize).toBe('none');
+
+    const transitionEvent = new Event('transitionend');
+    Object.defineProperty(transitionEvent, 'propertyName', {
+      value: 'block-size'
+    });
+    bodyEl.dispatchEvent(transitionEvent);
+
+    expect(bodyEl.style.blockSize).toBe('');
+    expect(bodyEl.style.maxBlockSize).toBe('');
+
+    // Reduced motion should skip programmatic height animation
+    reducedMotion = true;
+    await toggleBtn.trigger('click');
+    expect(bodyEl.style.blockSize).toBe('');
   });
 });
