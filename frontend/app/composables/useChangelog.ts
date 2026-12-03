@@ -6,6 +6,7 @@ import {
 } from '../utils/changelogMarkdown';
 import {
   useReleaseUpdates,
+  type ReleaseCheckResult,
   type ReleasesApiResponse
 } from './useReleaseUpdates';
 
@@ -141,7 +142,9 @@ export function useChangelog(
     );
   });
 
-  async function fetchReleases(fetchOpts?: { force?: boolean }): Promise<void> {
+  async function fetchReleases(fetchOpts?: {
+    force?: boolean;
+  }): Promise<ReleaseCheckResult> {
     if (!hasLoaded.value || status.value === 'error') {
       status.value = 'pending';
     }
@@ -163,7 +166,7 @@ export function useChangelog(
       }
     };
 
-    await Promise.all([
+    const [, checkResult] = await Promise.all([
       loadLocal(),
       releaseUpdates.checkForUpdates({
         force: fetchOpts?.force,
@@ -174,10 +177,11 @@ export function useChangelog(
 
     hasLoaded.value = true;
     status.value = localFailed ? 'error' : 'success';
+    return checkResult;
   }
 
-  async function refreshReleases(): Promise<void> {
-    await fetchReleases({ force: true });
+  async function refreshReleases(): Promise<ReleaseCheckResult> {
+    return await fetchReleases({ force: true });
   }
 
   return {

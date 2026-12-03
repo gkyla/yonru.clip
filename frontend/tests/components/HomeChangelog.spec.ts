@@ -3,7 +3,10 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { ref } from 'vue';
 import HomeChangelog from '../../app/components/HomeChangelog.vue';
 import type { ChangelogItem } from '../../app/composables/useChangelog';
-import type { RemoteReleaseDto } from '../../app/composables/useReleaseUpdates';
+import type {
+  ReleaseCheckResult,
+  RemoteReleaseDto
+} from '../../app/composables/useReleaseUpdates';
 import type {
   SelfUpdatePreflightResponse,
   SelfUpdateStatusResponse
@@ -113,6 +116,23 @@ const defaultStubs = {
   }
 };
 
+const buildMockCheckResult = (): ReleaseCheckResult => {
+  if (mockIsOffline.value) {
+    return { status: 'offline' };
+  }
+  if (mockHasAvailableUpdate.value && mockLatestAvailableVersion.value) {
+    return {
+      status: 'update_available',
+      installedVersion: mockInstalledVersion.value,
+      latestVersion: mockLatestAvailableVersion.value
+    };
+  }
+  return {
+    status: 'up_to_date',
+    installedVersion: mockInstalledVersion.value
+  };
+};
+
 describe('HomeChangelog Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -125,6 +145,8 @@ describe('HomeChangelog Component', () => {
     mockIsRefreshing.value = false;
     mockIsOffline.value = false;
     mockRemoteError.value = null;
+    mockFetchReleases.mockImplementation(async () => buildMockCheckResult());
+    mockRefreshReleases.mockImplementation(async () => buildMockCheckResult());
     mockPreflight.value = null;
     mockPreflightError.value = null;
     mockIsCheckingPreflight.value = false;
@@ -942,5 +964,208 @@ describe('HomeChangelog Component', () => {
     expect(
       wrapper.find('[data-testid="modal-manual-fallback"]').text()
     ).toContain('git fetch origin --tags && git merge --ff-only v0.5.0');
+  });
+
+  it('shows success toast when clicking Check for Updates confirms Installed Version is up to date', async () => {
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+
+    await wrapper
+      .find('[data-testid="changelog-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockRefreshReleases).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Yonru Clip is up to date (v0.3.0).',
+      'success'
+    );
+  });
+
+  it('shows info toast when clicking Check for Updates finds or re-confirms an Available Update, and stays silent when offline', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.4.0';
+    mockLatestAvailableRelease.value = {
+      version: '0.4.0',
+      title: 'Hybrid Release Discovery',
+      date: '2026-11-16',
+      githubReleaseUrl:
+        'https://github.com/gkyla/yonru.clip/releases/tag/v0.4.0'
+    };
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+
+    expect(
+      wrapper.find('[data-testid="available-update-banner"]').exists()
+    ).toBe(true);
+
+    await wrapper
+      .find('[data-testid="changelog-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockShowToast).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Update available: v0.4.0.',
+      'info'
+    );
+
+    mockShowToast.mockClear();
+    mockIsOffline.value = true;
+    mockRefreshReleases.mockResolvedValueOnce({ status: 'offline' });
+
+    await wrapper
+      .find('[data-testid="changelog-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockShowToast).not.toHaveBeenCalled();
+  });
+
+  it('notifies after offline notice Retry recovery and keeps non-manual triggers silent', async () => {
+    mockIsOffline.value = true;
+    mockRemoteError.value = 'Network unreachable.';
+
+    let capturedOnCompleted: (() => Promise<void>) | undefined;
+    mockReconcileStatusOnMount.mockImplementation(
+      async (opts?: { onCompleted?: () => Promise<void> }) => {
+        capturedOnCompleted = opts?.onCompleted;
+      }
+    );
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await flushPromises();
+
+    // Initial mount fetch and post-Self-Update refresh stay silent
+    expect(mockShowToast).not.toHaveBeenCalled();
+    expect(capturedOnCompleted).toBeTypeOf('function');
+    await capturedOnCompleted?.();
+    expect(mockShowToast).not.toHaveBeenCalled();
+
+    const offlineRetryBtn = wrapper.find(
+      '[data-testid="remote-offline-notice"] button'
+    );
+    expect(offlineRetryBtn.exists()).toBe(true);
+
+    // Offline notice Retry when still offline stays silent
+    await offlineRetryBtn.trigger('click');
+    await flushPromises();
+    expect(mockShowToast).not.toHaveBeenCalled();
+
+    // Offline notice Retry recovering to up to date emits success toast
+    mockIsOffline.value = false;
+    mockRemoteError.value = null;
+    await offlineRetryBtn.trigger('click');
+    await flushPromises();
+    expect(mockShowToast).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Yonru Clip is up to date (v0.3.0).',
+      'success'
+    );
+
+    // Offline notice Retry recovering with Available Update emits info toast
+    mockShowToast.mockClear();
+    mockIsOffline.value = true;
+    mockRemoteError.value = 'Network unreachable.';
+    await flushPromises();
+
+    const offlineRetryBtnAgain = wrapper.find(
+      '[data-testid="remote-offline-notice"] button'
+    );
+    mockIsOffline.value = false;
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.4.0';
+    await offlineRetryBtnAgain.trigger('click');
+    await flushPromises();
+    expect(mockShowToast).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Update available: v0.4.0.',
+      'info'
+    );
+
+    // Local changelog load-error Retry stays silent
+    mockShowToast.mockClear();
+    mockStatus.value = 'error';
+    mockReleases.value = [];
+    await flushPromises();
+
+    await wrapper.find('[data-testid="changelog-retry-btn"]').trigger('click');
+    await flushPromises();
+    expect(mockShowToast).not.toHaveBeenCalled();
+  });
+
+  it('suppresses toast when unmounted mid-flight or when a manual check is superseded', async () => {
+    let resolveUnmountedCheck!: (result: ReleaseCheckResult) => void;
+    mockRefreshReleases.mockImplementationOnce(
+      () =>
+        new Promise<ReleaseCheckResult>(resolve => {
+          resolveUnmountedCheck = resolve;
+        })
+    );
+
+    const wrapperToUnmount = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await wrapperToUnmount
+      .find('[data-testid="changelog-refresh-btn"]')
+      .trigger('click');
+
+    wrapperToUnmount.unmount();
+    resolveUnmountedCheck({ status: 'up_to_date', installedVersion: '0.3.0' });
+    await flushPromises();
+    expect(mockShowToast).not.toHaveBeenCalled();
+
+    // Direct superseded result suppresses toast
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    mockRefreshReleases.mockResolvedValueOnce({ status: 'superseded' });
+    await wrapper
+      .find('[data-testid="changelog-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+    expect(mockShowToast).not.toHaveBeenCalled();
+
+    // Overlapping manual checks: slow first check resolves after newer second check
+    mockIsOffline.value = true;
+    mockRemoteError.value = 'Network unreachable.';
+    await flushPromises();
+
+    let resolveFirst!: (result: ReleaseCheckResult) => void;
+    mockRefreshReleases
+      .mockImplementationOnce(
+        () =>
+          new Promise<ReleaseCheckResult>(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        status: 'update_available',
+        installedVersion: '0.3.0',
+        latestVersion: '0.4.0'
+      });
+
+    await wrapper
+      .find('[data-testid="changelog-refresh-btn"]')
+      .trigger('click');
+    await wrapper
+      .find('[data-testid="remote-offline-notice"] button')
+      .trigger('click');
+    await flushPromises();
+
+    resolveFirst({ status: 'up_to_date', installedVersion: '0.3.0' });
+    await flushPromises();
+
+    expect(mockShowToast).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Update available: v0.4.0.',
+      'info'
+    );
   });
 });

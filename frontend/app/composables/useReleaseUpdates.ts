@@ -36,8 +36,19 @@ export interface CheckUpdatesOptions {
   fetcher?: (url: string) => Promise<ReleasesApiResponse>;
 }
 
+export type ReleaseCheckResult =
+  | { status: 'up_to_date'; installedVersion: string }
+  | {
+      status: 'update_available';
+      installedVersion: string;
+      latestVersion: string;
+    }
+  | { status: 'offline' }
+  | { status: 'superseded' }
+  | { status: 'skipped' };
+
 const DEFAULT_INSTALLED_VERSION = normalizeVersion(pkg.version || '0.3.0');
-let inFlightCheckPromise: Promise<void> | null = null;
+let inFlightCheckPromise: Promise<ReleaseCheckResult> | null = null;
 let checkRequestSeq = 0;
 
 function normalizeRemoteReleaseList(
@@ -134,14 +145,13 @@ export function useReleaseUpdates() {
 
   async function checkForUpdates(
     options: CheckUpdatesOptions = {}
-  ): Promise<void> {
+  ): Promise<ReleaseCheckResult> {
     const force = Boolean(options.force);
     if (!force && hasCheckedUpdates.value) {
-      return;
+      return { status: 'skipped' };
     }
     if (!force && inFlightCheckPromise) {
-      await inFlightCheckPromise;
-      return;
+      return await inFlightCheckPromise;
     }
 
     const base = options.apiBase ?? resolveApiBase();
@@ -149,12 +159,12 @@ export function useReleaseUpdates() {
     const querySuffix = force ? '?force=true' : '';
     const requestSeq = ++checkRequestSeq;
 
-    const runCheck = async () => {
+    const runCheck = async (): Promise<ReleaseCheckResult> => {
       isCheckingUpdates.value = true;
       try {
         const payload = await fetcher(`${base}/api/releases${querySuffix}`);
         if (requestSeq !== checkRequestSeq) {
-          return;
+          return { status: 'superseded' };
         }
         if (payload.currentVersion && parseSemver(payload.currentVersion)) {
           installedVersion.value = normalizeVersion(payload.currentVersion);
@@ -168,14 +178,32 @@ export function useReleaseUpdates() {
         remoteError.value = payload.error ?? null;
         lastCheckedAt.value = payload.fetchedAt ?? new Date().toISOString();
         hasCheckedUpdates.value = true;
+
+        if (remoteOffline.value) {
+          return { status: 'offline' };
+        }
+        const currentVersion =
+          installedVersion.value || DEFAULT_INSTALLED_VERSION;
+        if (hasAvailableUpdate.value && latestAvailableVersion.value) {
+          return {
+            status: 'update_available',
+            installedVersion: currentVersion,
+            latestVersion: latestAvailableVersion.value
+          };
+        }
+        return {
+          status: 'up_to_date',
+          installedVersion: currentVersion
+        };
       } catch {
         if (requestSeq !== checkRequestSeq) {
-          return;
+          return { status: 'superseded' };
         }
         remoteOffline.value = true;
         remoteError.value =
           'Unable to reach GitHub Releases right now. Showing local release notes.';
         hasCheckedUpdates.value = true;
+        return { status: 'offline' };
       } finally {
         if (requestSeq === checkRequestSeq) {
           isCheckingUpdates.value = false;
@@ -186,7 +214,7 @@ export function useReleaseUpdates() {
 
     const pending = runCheck();
     inFlightCheckPromise = pending;
-    await pending;
+    return await pending;
   }
 
   return {

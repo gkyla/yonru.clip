@@ -29,7 +29,7 @@
           data-testid="changelog-refresh-btn"
           class="inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] sm:min-h-[36px] rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-white text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
           :disabled="isRefreshing"
-          @click="refreshReleases()"
+          @click="handleCheckForUpdates()"
         >
           <Icon
             name="lucide:refresh-cw"
@@ -79,7 +79,7 @@
       <button
         type="button"
         class="self-start sm:self-auto px-2.5 py-1 min-h-[44px] sm:min-h-[32px] rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
-        @click="refreshReleases()"
+        @click="handleCheckForUpdates()"
       >
         Retry
       </button>
@@ -551,6 +551,8 @@ const copyState = ref<'idle' | 'copied' | 'failed'>('idle');
 const copyStatusMessage = ref<string>('');
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAnnouncement = '';
+let isUnmounted = false;
+let manualCheckSeq = 0;
 
 const isDialogRequestedOpen = ref<boolean>(false);
 const manualFallbackOverride = ref<boolean | null>(null);
@@ -629,11 +631,29 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  isUnmounted = true;
   if (copyResetTimer) {
     clearTimeout(copyResetTimer);
     copyResetTimer = null;
   }
 });
+
+async function handleCheckForUpdates() {
+  const seq = ++manualCheckSeq;
+  const result = await refreshReleases();
+  if (isUnmounted || seq !== manualCheckSeq) {
+    return;
+  }
+
+  if (result.status === 'up_to_date') {
+    notifier.showToast?.(
+      `Yonru Clip is up to date (v${result.installedVersion}).`,
+      'success'
+    );
+  } else if (result.status === 'update_available') {
+    notifier.showToast?.(`Update available: v${result.latestVersion}.`, 'info');
+  }
+}
 
 function handleManualToggle(event: Event) {
   if (event.target instanceof HTMLDetailsElement) {
