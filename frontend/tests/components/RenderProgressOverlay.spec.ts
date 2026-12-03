@@ -56,6 +56,11 @@ describe('RenderProgressOverlay Component', () => {
     });
 
     expect(wrapper.find('[data-testid="render-overlay"]').exists()).toBe(true);
+    const stepper = wrapper.find('ol[aria-label="Render stages"]');
+    expect(stepper.exists()).toBe(true);
+    expect(stepper.classes()).toContain('mb-10');
+    expect(stepper.classes()).not.toContain('m-0');
+
     const stages = wrapper.findAll('[data-testid="stepper-stage"]');
     expect(stages.length).toBe(3);
   });
@@ -130,5 +135,83 @@ describe('RenderProgressOverlay Component', () => {
     expect(retryBtn.exists()).toBe(true);
     await retryBtn.trigger('click');
     expect(mockState.renderClip).toHaveBeenCalled();
+
+    const dismissBtn = wrapper.find('[data-testid="dismiss-error-btn"]');
+    expect(dismissBtn.attributes('type')).toBe('button');
+    expect(dismissBtn.classes()).toContain('rounded-none');
+    expect(retryBtn.attributes('type')).toBe('button');
+    expect(retryBtn.classes()).toContain('rounded-none');
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true);
+    for (const marker of ['blur-[160px]', 'blur-[60px]', 'shadow-[0_0_']) {
+      expect(wrapper.html()).not.toContain(marker);
+    }
+  });
+
+  it('renders native progress element, accessible stepper pills, and zero glows during rendering', () => {
+    mockState.renderStatus.value = 'rendering';
+    mockState.renderStage.value = 'rendering';
+    mockState.renderProgress.value = 48;
+    mockState.renderFrame.value = 120;
+    mockState.renderTotalFrames.value = 250;
+
+    const wrapper = mount(RenderProgressOverlay, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+
+    const progress = wrapper.find('[data-testid="render-progress-bar"]');
+    expect(progress.exists()).toBe(true);
+    expect(progress.element.tagName).toBe('PROGRESS');
+    expect(progress.attributes('value')).toBe('48');
+    expect(progress.attributes('max')).toBe('100');
+    expect(progress.attributes('aria-label')).toBe('Clip render progress');
+
+    const stepper = wrapper.find('ol[aria-label="Render stages"]');
+    expect(stepper.exists()).toBe(true);
+    expect(stepper.classes()).toContain('mb-10');
+    expect(stepper.classes()).not.toContain('m-0');
+
+    const stages = wrapper.findAll('[data-testid="stepper-stage"]');
+    expect(stages).toHaveLength(3);
+    expect(stages[0]!.attributes('aria-current')).toBeUndefined();
+    expect(stages[0]!.classes()).toContain('bg-surface-card');
+    expect(stages[1]!.attributes('aria-current')).toBe('step');
+    expect(stages[1]!.classes()).toContain('border-accent-500/70');
+    expect(stages[2]!.attributes('aria-current')).toBeUndefined();
+    expect(stages[2]!.classes()).toContain('text-slate-400');
+
+    for (const marker of [
+      'blur-[160px]',
+      'blur-[60px]',
+      'shadow-[0_0_',
+      'via-emerald-400',
+      'animate-shimmer-wave'
+    ]) {
+      expect(wrapper.html()).not.toContain(marker);
+    }
+  });
+
+  it('omits stepper pills and renders sharp action buttons without glows in done state', () => {
+    mockState.renderStatus.value = 'done';
+    mockState.outputUrl.value =
+      'http://localhost:8000/static/output/sample.mp4';
+
+    const wrapper = mount(RenderProgressOverlay, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+
+    expect(wrapper.findAll('[data-testid="stepper-stage"]')).toHaveLength(0);
+    for (const testId of [
+      'preview-close-btn',
+      'open-folder-btn',
+      'download-btn'
+    ]) {
+      const btn = wrapper.find(`[data-testid="${testId}"]`);
+      expect(btn.attributes('type')).toBe('button');
+      expect(btn.classes()).toContain('rounded-none');
+    }
+
+    for (const marker of ['blur-[160px]', 'blur-[60px]', 'shadow-[0_0_']) {
+      expect(wrapper.html()).not.toContain(marker);
+    }
   });
 });

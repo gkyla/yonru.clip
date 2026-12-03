@@ -1,254 +1,168 @@
 <template>
   <Transition
-    enter-active-class="transition duration-400 ease-out"
+    enter-active-class="transition duration-300 ease-out"
     enter-from-class="opacity-0"
     enter-to-class="opacity-100"
-    leave-active-class="transition duration-300 ease-in"
+    leave-active-class="transition duration-200 ease-in"
     leave-from-class="opacity-100"
     leave-to-class="opacity-0"
   >
     <div
       v-show="isOverlayVisible"
-      class="absolute inset-0 z-[70] bg-[#060608]/95 backdrop-blur-xl flex flex-col items-center justify-center text-center"
+      data-testid="clip-preparation-overlay"
+      class="absolute inset-0 z-[70] bg-[#060608]/95 backdrop-blur-md flex flex-col items-center justify-center text-center p-4 sm:p-6 select-none overflow-hidden"
     >
-      <template v-if="state.jobStatus.value === 'error'">
+      <div
+        v-if="state.jobStatus.value === 'error'"
+        role="alert"
+        aria-live="assertive"
+        class="w-full max-w-md flex flex-col items-center justify-center"
+      >
         <div
-          class="absolute w-[50vw] h-[50vw] rounded-full blur-[160px] -top-1/3 -right-1/3 mix-blend-screen bg-rose-500/10 pointer-events-none"
-        ></div>
-        <div
-          class="absolute inset-0 bg-noise opacity-[0.03] mix-blend-overlay pointer-events-none"
-        ></div>
-
-        <div class="relative mb-8 z-10 flex items-center justify-center">
-          <div
-            class="absolute w-40 h-40 bg-rose-500/10 rounded-full blur-[60px]"
-          ></div>
-          <div
-            class="w-24 h-24 rounded-full border-[4px] border-rose-500/20 relative z-10 flex items-center justify-center shadow-[0_0_20px_rgba(239,68,68,0.2)_inset,0_0_40px_rgba(239,68,68,0.3)]"
-          >
-            <Icon name="ri:error-warning-fill" class="text-4xl text-rose-500" />
-          </div>
+          class="w-20 h-20 rounded-full border-2 border-rose-500/40 bg-rose-500/10 flex items-center justify-center mb-6"
+        >
+          <Icon
+            name="ri:error-warning-fill"
+            class="text-3xl text-rose-400"
+            aria-hidden="true"
+          />
         </div>
 
         <h2
-          class="text-2xl font-black tracking-tight text-white mb-2 z-10 uppercase italic"
+          class="text-xl sm:text-2xl font-bold tracking-tight text-white mb-2"
         >
           Extraction Failed
         </h2>
-        <p
-          class="text-slate-400 text-sm max-w-md mb-8 px-4 z-10 leading-relaxed font-medium"
-        >
+        <p class="text-slate-400 text-sm max-w-md mb-8 px-2 leading-relaxed">
           {{
             state.jobError.value ||
-            'An unexpected error occurred during clip ingestion.'
+            'An unexpected error occurred during clip preparation.'
           }}
         </p>
 
-        <div class="flex items-center gap-4 z-10">
+        <div class="flex flex-wrap items-center justify-center gap-3">
           <button
-            class="px-6 py-2.5 rounded-full border border-surface-border text-xs font-bold uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all"
+            type="button"
+            class="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-none border border-surface-border bg-surface-dark hover:bg-white/[0.06] active:bg-white/[0.1] text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060608]"
             @click="emit('error-back')"
           >
             Go Back
           </button>
           <button
             v-if="state.activeHook.value"
-            class="px-6 py-2.5 rounded-full bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold uppercase tracking-widest transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)]"
+            type="button"
+            class="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-none bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060608]"
             @click="emit('error-retry')"
           >
-            Retry Cut
+            <Icon name="ri:refresh-line" class="text-sm" aria-hidden="true" />
+            <span>Retry Cut</span>
           </button>
         </div>
-      </template>
-      <template v-else>
-        <!-- Ambient glow -->
-        <div
-          class="absolute w-[50vw] h-[50vw] rounded-full blur-[160px] -top-1/3 -right-1/3 mix-blend-screen transition-colors duration-1000"
-          :class="
-            pipelineStep === 'cutting'
-              ? 'bg-sky-500/8'
-              : pipelineStep === 'transcribing'
-                ? 'bg-violet-500/8'
-                : state.isMediaLoading?.value
-                  ? 'bg-accent-500/8'
-                  : ''
-          "
-        ></div>
-        <div
-          class="absolute inset-0 bg-noise opacity-[0.03] mix-blend-overlay pointer-events-none"
-        ></div>
+      </div>
 
-        <!-- Main spinner -->
-        <div class="relative mb-10 z-10 flex items-center justify-center">
+      <div
+        v-else
+        role="status"
+        aria-live="polite"
+        class="w-full max-w-md flex flex-col items-center justify-center"
+      >
+        <!-- Centerpiece indicator -->
+        <div class="w-20 h-20 mb-6 relative flex items-center justify-center">
           <div
-            class="absolute w-40 h-40 bg-accent-500/10 rounded-full blur-[60px] animate-pulse"
-          ></div>
+            v-if="isReadyComplete"
+            class="w-20 h-20 rounded-full border-2 border-accent-500/60 bg-accent-500/10 flex items-center justify-center"
+          >
+            <Icon
+              name="ri:check-double-fill"
+              class="text-3xl text-accent-400"
+              aria-hidden="true"
+            />
+          </div>
           <div
-            class="w-28 h-28 rounded-full border-[4px] border-surface-border relative transition-all duration-700 z-10 flex items-center justify-center"
-            :class="
-              pipelineStep === 'cutting'
-                ? 'shadow-[0_0_30px_#38bdf8_inset,0_0_50px_rgba(56,189,248,0.4)]'
-                : pipelineStep === 'transcribing'
-                  ? 'shadow-[0_0_30px_#a78bfa_inset,0_0_50px_rgba(167,139,250,0.4)]'
-                  : 'shadow-[0_0_30px_#ffd700_inset,0_0_50px_rgba(255,215,0,0.4)]'
-            "
+            v-else
+            class="w-20 h-20 rounded-full border-2 border-white/10 bg-surface-card/60 relative flex items-center justify-center"
           >
             <div
-              class="absolute inset-[-4px] rounded-full border-[4px] border-transparent animate-spin transition-colors duration-700"
-              :class="
-                pipelineStep === 'cutting'
-                  ? 'border-t-sky-500'
-                  : pipelineStep === 'transcribing'
-                    ? 'border-t-violet-400'
-                    : 'border-t-accent-500'
-              "
+              class="overlay-spinner-arc absolute inset-[-2px] rounded-full border-2 border-transparent border-t-accent-500"
+              aria-hidden="true"
             ></div>
-            <div class="absolute inset-0 flex items-center justify-center">
-              <!-- Scissors (Cutting) -->
-              <Icon
-                name="ri:scissors-cut-fill"
-                class="absolute text-4xl text-sky-400 transition-all duration-300 ease-out transform"
-                :class="
-                  pipelineStep === 'cutting' &&
-                  state.jobStatus.value !== 'ready'
-                    ? 'opacity-100 scale-100 animate-pulse'
-                    : 'opacity-0 scale-75 pointer-events-none'
-                "
-              />
-
-              <!-- Microphone (Transcribing) -->
-              <Icon
-                name="ri:mic-ai-fill"
-                class="absolute text-4xl text-violet-400 transition-all duration-300 ease-out transform"
-                :class="
-                  pipelineStep === 'transcribing' &&
-                  state.jobStatus.value !== 'ready'
-                    ? 'opacity-100 scale-100 animate-pulse'
-                    : 'opacity-0 scale-75 pointer-events-none'
-                "
-              />
-
-              <!-- Double Check (Ready) -->
-              <Icon
-                name="ri:check-double-fill"
-                class="absolute text-4xl text-accent-500 transition-all duration-300 ease-out transform"
-                :class="
-                  state.jobStatus.value === 'ready'
-                    ? 'opacity-100 scale-100 animate-pulse'
-                    : 'opacity-0 scale-75 pointer-events-none'
-                "
-              />
-            </div>
+            <Icon
+              :name="activeStageIcon"
+              class="text-2xl text-accent-400"
+              aria-hidden="true"
+            />
           </div>
         </div>
 
-        <!-- Title -->
-        <h2 class="text-2xl font-black tracking-tight text-white mb-2 z-10">
-          {{
-            pipelineStep === 'cutting'
-              ? 'Cutting Segment'
-              : pipelineStep === 'transcribing'
-                ? `Transcribing (${(state.whisperModel?.value || '').toUpperCase()})`
-                : state.isMediaLoading?.value
-                  ? 'Loading Media...'
-                  : 'Ready!'
-          }}
+        <!-- Title & subtitle -->
+        <h2
+          class="text-xl sm:text-2xl font-bold tracking-tight text-white mb-2"
+        >
+          {{ statusHeading }}
         </h2>
-        <p class="text-slate-500 text-sm max-w-sm mb-10 z-10">
-          {{
-            state.isMediaLoading?.value
-              ? 'Synchronizing assets and buffering video stream...'
-              : pipelineStep === 'cutting'
-                ? 'Extracting clip from cached 1080p video via local FFmpeg...'
-                : pipelineStep === 'transcribing'
-                  ? `Running Whisper AI ${(state.whisperModel?.value || '').toUpperCase()} for high-precision word-level timestamps...`
-                  : 'Finalizing assets and preparing editor...'
-          }}
+        <p class="text-slate-400 text-sm max-w-sm mb-8 leading-relaxed">
+          {{ statusDescription }}
         </p>
 
-        <!-- Step indicators -->
-        <div class="flex items-center gap-3 z-10 mb-6">
-          <!-- Step 1: Cut -->
-          <div
-            class="flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-bold uppercase tracking-widest transition-all duration-500"
-            :class="
-              pipelineStep === 'cutting'
-                ? 'bg-sky-500/10 border-sky-500/40 text-sky-400'
-                : pipelineStepIdx > 0
-                  ? 'bg-accent-500/10 border-accent-500/30 text-accent-500'
-                  : 'bg-surface-dark/50 border-surface-border/30 text-slate-600'
-            "
-          >
-            <Icon
-              :name="
-                pipelineStepIdx > 0 ? 'ri:check-line' : 'ri:scissors-cut-line'
+        <!-- Connected 3-stage pill stepper -->
+        <ol
+          aria-label="Clip preparation stages"
+          class="flex items-center justify-center gap-2 sm:gap-2.5 mt-0 mx-0 mb-10 flex-nowrap list-none p-0"
+        >
+          <template v-for="(stage, idx) in PREPARATION_STAGES" :key="stage.id">
+            <li
+              data-testid="pipeline-stepper-stage"
+              :aria-current="
+                getStageState(idx) === 'active' ? 'step' : undefined
               "
-              class="text-sm"
-            />
-            <span>Cut</span>
-          </div>
-          <div
-            class="w-8 h-px transition-colors duration-500"
-            :class="
-              pipelineStepIdx > 0 ? 'bg-accent-500/50' : 'bg-surface-border/30'
-            "
-          ></div>
-          <!-- Step 2: Transcribe -->
-          <div
-            class="flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-bold uppercase tracking-widest transition-all duration-500"
-            :class="
-              pipelineStep === 'transcribing'
-                ? 'bg-violet-500/10 border-violet-500/40 text-violet-400'
-                : pipelineStepIdx > 1
-                  ? 'bg-accent-500/10 border-accent-500/30 text-accent-500'
-                  : 'bg-surface-dark/50 border-surface-border/30 text-slate-600'
-            "
-          >
-            <Icon
-              :name="pipelineStepIdx > 1 ? 'ri:check-line' : 'ri:mic-ai-line'"
-              class="text-sm"
-            />
-            <span>Transcribe</span>
-          </div>
-          <div
-            class="w-8 h-px transition-colors duration-500"
-            :class="
-              pipelineStepIdx > 1 ? 'bg-accent-500/50' : 'bg-surface-border/30'
-            "
-          ></div>
-          <!-- Step 3: Ready -->
-          <div
-            class="flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-bold uppercase tracking-widest transition-all duration-500"
-            :class="
-              pipelineStepIdx > 1
-                ? 'bg-accent-500/10 border-accent-500/30 text-accent-500'
-                : 'bg-surface-dark/50 border-surface-border/30 text-slate-600'
-            "
-          >
-            <Icon name="ri:check-double-line" class="text-sm" />
-            <span>Ready</span>
-          </div>
-        </div>
+              class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-semibold tracking-wide transition-colors duration-300 whitespace-nowrap"
+              :class="stagePillClasses(getStageState(idx))"
+            >
+              <Icon
+                :name="
+                  getStageState(idx) === 'completed'
+                    ? 'ri:check-line'
+                    : stage.icon
+                "
+                class="text-sm"
+                :class="
+                  getStageState(idx) === 'completed' ? 'text-accent-400' : ''
+                "
+                aria-hidden="true"
+              />
+              <span>{{ stage.label }}</span>
+            </li>
+            <li
+              v-if="idx < PREPARATION_STAGES.length - 1"
+              aria-hidden="true"
+              class="w-6 sm:w-8 h-px transition-colors duration-300"
+              :class="
+                idx < pipelineStepIdx
+                  ? 'bg-accent-500/45'
+                  : 'bg-surface-border/70'
+              "
+            ></li>
+          </template>
+        </ol>
 
-        <!-- Hook info -->
+        <!-- Processing Hook metadata card -->
         <div
           v-if="state?.activeHook?.value"
-          class="bg-surface-dark/60 border border-surface-border/40 rounded-xl px-5 py-3 z-10 max-w-md"
+          data-testid="processing-hook-card"
+          class="w-full max-w-sm bg-surface-card border border-surface-border rounded-none px-5 py-3.5 text-center"
         >
-          <p
-            class="text-[10px] uppercase tracking-widest text-slate-600 font-bold mb-1"
-          >
+          <p class="text-[11px] font-medium text-slate-400 mb-1">
             Processing Hook
           </p>
-          <p class="text-white font-bold text-sm truncate">
+          <p class="text-white font-semibold text-sm truncate">
             {{ state?.activeHook?.value?.theme || 'Untitled Hook' }}
           </p>
-          <p class="text-slate-500 text-[10px] mt-1 font-mono">
-            {{ state?.formatDuration(state?.activeHook?.value?.start) }} →
+          <p class="text-slate-400 text-xs mt-1 font-mono tabular-nums">
+            {{ state?.formatDuration(state?.activeHook?.value?.start) }} -
             {{ state?.formatDuration(state?.activeHook?.value?.end) }}
           </p>
         </div>
-      </template>
+      </div>
     </div>
   </Transition>
 </template>
@@ -256,16 +170,99 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
+type StageState = 'active' | 'completed' | 'pending';
+
+const PREPARATION_STAGES = [
+  { id: 'cut', label: 'Cut', icon: 'ri:scissors-cut-line' },
+  { id: 'transcribe', label: 'Transcribe', icon: 'ri:mic-ai-line' },
+  { id: 'ready', label: 'Ready', icon: 'ri:check-double-line' }
+] as const;
+
 const props = defineProps<{
   pipelineStep: string;
   pipelineStepIdx: number;
 }>();
 
 const emit = defineEmits<{
-  (e: 'error-back'): void;
-  (e: 'error-retry'): void;
+  (e: 'error-back' | 'error-retry'): void;
 }>();
 
 const state = useClipperState();
 const isOverlayVisible = useState<boolean>('isOverlayVisible', () => false);
+
+const isReadyComplete = computed(
+  () => state.jobStatus.value === 'ready' && !state.isMediaLoading?.value
+);
+
+const whisperModelLabel = computed(() =>
+  (state.whisperModel?.value || '').trim().toUpperCase()
+);
+
+const activeStageIcon = computed(() => {
+  if (props.pipelineStep === 'cutting') return 'ri:scissors-cut-fill';
+  if (props.pipelineStep === 'transcribing') return 'ri:mic-ai-fill';
+  return 'ri:movie-2-fill';
+});
+
+const statusHeading = computed(() => {
+  if (props.pipelineStep === 'cutting') return 'Cutting Hook';
+  if (props.pipelineStep === 'transcribing') {
+    return whisperModelLabel.value
+      ? `Transcribing (${whisperModelLabel.value})`
+      : 'Transcribing';
+  }
+  if (state.isMediaLoading?.value) return 'Loading Media...';
+  return 'Ready!';
+});
+
+const statusDescription = computed(() => {
+  if (state.isMediaLoading?.value) {
+    return 'Synchronizing assets and buffering video stream...';
+  }
+  if (props.pipelineStep === 'cutting') {
+    return 'Extracting clip from cached 1080p video via local FFmpeg...';
+  }
+  if (props.pipelineStep === 'transcribing') {
+    return whisperModelLabel.value
+      ? `Running Whisper ${whisperModelLabel.value} for word-level timestamps...`
+      : 'Running Whisper for word-level timestamps...';
+  }
+  return 'Finalizing assets and preparing editor...';
+});
+
+function getStageState(idx: number): StageState {
+  if (idx < 2 && props.pipelineStepIdx > idx) return 'completed';
+  if (idx === 2 ? props.pipelineStepIdx >= 2 : props.pipelineStepIdx === idx) {
+    return 'active';
+  }
+  return 'pending';
+}
+
+function stagePillClasses(stageState: StageState): string {
+  if (stageState === 'active') {
+    return 'bg-accent-500/15 border-accent-500/70 text-accent-400';
+  }
+  if (stageState === 'completed') {
+    return 'bg-surface-card border-white/15 text-slate-200';
+  }
+  return 'bg-surface-dark/60 border-surface-border/70 text-slate-400';
+}
 </script>
+
+<style scoped>
+@keyframes overlaySpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.overlay-spinner-arc {
+  animation: overlaySpin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay-spinner-arc {
+    animation-duration: 6s;
+  }
+}
+</style>

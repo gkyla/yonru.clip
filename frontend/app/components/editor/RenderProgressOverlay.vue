@@ -1,133 +1,111 @@
 <template>
   <Transition
-    enter-active-class="transition duration-400 ease-out"
-    enter-from-class="opacity-0 scale-95"
-    enter-to-class="opacity-100 scale-100"
-    leave-active-class="transition duration-300 ease-in"
-    leave-from-class="opacity-100 scale-100"
-    leave-to-class="opacity-0 scale-95"
+    enter-active-class="transition duration-300 ease-out"
+    enter-from-class="opacity-0"
+    enter-to-class="opacity-100"
+    leave-active-class="transition duration-200 ease-in"
+    leave-from-class="opacity-100"
+    leave-to-class="opacity-0"
   >
     <div
       v-if="isVisible"
       data-testid="render-overlay"
-      class="absolute inset-0 z-[70] bg-[#060608]/95 backdrop-blur-xl flex flex-col items-center justify-center text-center p-4 sm:p-6 select-none animate-in fade-in duration-300 overflow-hidden"
+      class="absolute inset-0 z-[70] bg-[#060608]/95 backdrop-blur-md flex flex-col items-center justify-center text-center p-4 sm:p-6 select-none overflow-hidden"
     >
-      <!-- Ambient Dynamic Stage Glow -->
       <div
-        class="absolute w-[50vw] h-[50vw] rounded-full blur-[160px] -top-1/3 -right-1/3 mix-blend-screen transition-colors duration-1000 pointer-events-none -z-10"
-        :class="ambientGlowColor"
-      ></div>
-      <div
-        class="absolute inset-0 bg-noise opacity-[0.03] mix-blend-overlay pointer-events-none -z-10"
-      ></div>
-
-      <!-- Inner Scaled Wrapper with Auto-Centering to Prevent Any Clipping -->
-      <div
-        class="w-full max-w-lg flex flex-col items-center justify-center my-auto py-2 z-10"
+        class="w-full max-w-lg flex flex-col items-center justify-center my-auto py-2"
       >
         <Transition
           mode="out-in"
-          enter-active-class="transition duration-500 ease-out"
-          enter-from-class="opacity-0 scale-95"
-          enter-to-class="opacity-100 scale-100"
-          leave-active-class="transition duration-300 ease-in"
-          leave-from-class="opacity-100 scale-100"
-          leave-to-class="opacity-0 scale-95"
+          enter-active-class="transition duration-250 ease-out"
+          enter-from-class="opacity-0"
+          enter-to-class="opacity-100"
+          leave-active-class="transition duration-200 ease-in"
+          leave-from-class="opacity-100"
+          leave-to-class="opacity-0"
         >
-          <!-- ========================================================= -->
-          <!-- STATE 1: ACTIVE RENDERING (3-STAGE PIPELINE STYLE) -->
-          <!-- ========================================================= -->
+          <!-- State 1: Active Rendering -->
           <div
             v-if="renderStatus === 'rendering'"
             key="rendering"
+            role="status"
+            aria-live="polite"
             class="w-full flex flex-col items-center justify-center"
           >
-            <!-- Hero Centerpiece Spinner (Matching PipelineOverlay.vue 1:1) -->
-            <div class="relative mb-10 z-10 flex items-center justify-center">
+            <!-- Centerpiece spinner -->
+            <div
+              class="w-20 h-20 mb-6 relative flex items-center justify-center"
+            >
               <div
-                class="absolute w-40 h-40 rounded-full blur-[60px] animate-pulse transition-colors duration-700"
-                :class="spinnerPulseColor"
-              ></div>
-              <div
-                class="w-28 h-28 rounded-full border-[4px] border-surface-border relative transition-all duration-700 z-10 flex items-center justify-center"
-                :class="spinnerGlowShadow"
+                class="w-20 h-20 rounded-full border-2 border-white/10 bg-surface-card/60 relative flex items-center justify-center"
               >
-                <!-- Spinning Outer Ring Accent -->
                 <div
-                  class="absolute inset-[-4px] rounded-full border-[4px] border-transparent animate-spin transition-colors duration-700"
-                  :class="spinnerBorderAccent"
+                  class="overlay-spinner-arc absolute inset-[-2px] rounded-full border-2 border-transparent border-t-accent-500"
+                  aria-hidden="true"
                 ></div>
-                <!-- Central Active Animated Icon -->
-                <div class="absolute inset-0 flex items-center justify-center">
-                  <Icon
-                    :name="currentStageIcon"
-                    class="text-4xl transition-all duration-300 ease-out transform animate-pulse"
-                    :class="spinnerIconColor"
-                  />
-                </div>
+                <Icon
+                  :name="currentStageIcon"
+                  class="text-2xl text-accent-400"
+                  aria-hidden="true"
+                />
               </div>
             </div>
 
-            <!-- Title & Subtitle (Dynamic per Stage) -->
+            <!-- Title & subtitle -->
             <h2
-              class="text-2xl font-black tracking-tight text-white mb-2 z-10 flex items-center justify-center gap-2"
+              class="text-xl sm:text-2xl font-bold tracking-tight text-white mb-2"
             >
-              <span>{{ currentStageTitle }}</span>
+              {{ currentStageTitle }}
             </h2>
             <p
-              class="text-slate-500 text-sm max-w-sm mb-8 z-10 font-medium h-5 flex items-center justify-center"
+              class="text-slate-400 text-sm max-w-md mb-8 min-h-[20px] flex items-center justify-center"
             >
               <span class="truncate">{{ currentStatusMessage }}</span>
             </p>
 
-            <!-- Connected 3-Stage Horizontal Pill Stepper (Matching PipelineOverlay.vue Exactly) -->
-            <div
-              class="flex items-center justify-center gap-2 sm:gap-3 z-10 mb-10 flex-nowrap"
+            <!-- Connected 3-stage pill stepper -->
+            <ol
+              aria-label="Render stages"
+              class="flex items-center justify-center gap-2 sm:gap-2.5 mt-0 mx-0 mb-10 flex-nowrap list-none p-0"
             >
               <template v-for="(stage, idx) in PIPELINE_STAGES" :key="stage.id">
-                <!-- Step Pill Badge -->
-                <div
+                <li
                   data-testid="stepper-stage"
-                  class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-bold uppercase tracking-widest transition-all duration-500 whitespace-nowrap shadow-sm"
-                  :class="[
-                    idx < activeStageIndex
-                      ? 'bg-accent-500/10 border-accent-500/40 text-accent-500 shadow-[0_0_12px_rgba(255,215,0,0.15)]'
-                      : idx === activeStageIndex
-                        ? stageActivePillStyle(stage.id)
-                        : 'bg-surface-dark/50 border-surface-border/30 text-slate-600'
-                  ]"
+                  :aria-current="idx === activeStageIndex ? 'step' : undefined"
+                  class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-semibold tracking-wide transition-colors duration-300 whitespace-nowrap"
+                  :class="stagePillClasses(idx)"
                 >
                   <Icon
                     :name="
                       idx < activeStageIndex ? 'ri:check-line' : stage.icon
                     "
                     class="text-sm"
+                    :class="idx < activeStageIndex ? 'text-accent-400' : ''"
+                    aria-hidden="true"
                   />
                   <span>{{ stage.label }}</span>
-                </div>
-
-                <!-- Connecting Line between badges -->
-                <div
+                </li>
+                <li
                   v-if="idx < PIPELINE_STAGES.length - 1"
-                  class="w-6 sm:w-8 h-px transition-colors duration-500"
+                  aria-hidden="true"
+                  class="w-6 sm:w-8 h-px transition-colors duration-300"
                   :class="
                     idx < activeStageIndex
-                      ? 'bg-accent-500/50'
-                      : 'bg-surface-border/30'
+                      ? 'bg-accent-500/45'
+                      : 'bg-surface-border/70'
                   "
-                ></div>
+                ></li>
               </template>
-            </div>
+            </ol>
 
-            <!-- Telemetry & Progress Deck (Card style) -->
+            <!-- Telemetry & Progress Deck -->
             <div
-              class="w-full bg-surface-dark/80 border border-surface-border/60 rounded-2xl p-4 sm:p-5 z-10 backdrop-blur-md shadow-2xl mb-3 text-left"
+              class="w-full bg-surface-card border border-surface-border rounded-none p-4 sm:p-5 mb-3 text-left"
             >
-              <!-- Top Row: Percentage, Frame Counter & Live Timers -->
-              <div class="flex items-center justify-between mb-2">
-                <div class="flex items-baseline gap-2">
+              <div class="flex items-center justify-between gap-3 mb-3">
+                <div class="flex items-baseline gap-2.5 min-w-0">
                   <span
-                    class="text-lg sm:text-xl font-black tracking-tight text-accent-500 tabular-nums"
+                    class="text-lg sm:text-xl font-bold tracking-tight text-accent-400 tabular-nums"
                   >
                     {{ Math.round(effectiveProgress) }}%
                   </span>
@@ -137,28 +115,35 @@
                       renderFrame > 0 &&
                       renderTotalFrames > 0
                     "
-                    class="text-xs text-slate-300"
+                    class="text-xs text-slate-300 tabular-nums truncate"
                   >
-                    Frame {{ renderFrame }} / {{ renderTotalFrames }} · 30 FPS
+                    Frame {{ renderFrame }} / {{ renderTotalFrames }} (30 FPS)
                   </span>
                   <span v-else class="text-xs text-slate-400">
                     Remotion 30 FPS
                   </span>
                 </div>
 
-                <!-- Live Timers (Elapsed & Countdown ETA) -->
-                <div class="flex items-center gap-2.5 text-xs">
+                <div
+                  class="flex items-center gap-2.5 text-xs shrink-0 tabular-nums"
+                >
                   <div class="flex items-center gap-1 text-slate-300">
-                    <Icon name="ri:time-line" class="text-xs text-slate-500" />
+                    <Icon
+                      name="ri:time-line"
+                      class="text-xs text-slate-400"
+                      aria-hidden="true"
+                    />
                     <span>{{ elapsedFormatted }}</span>
                   </div>
                   <div
                     v-if="etaFormatted"
                     class="flex items-center gap-1 text-slate-300"
                   >
-                    <span class="text-slate-700">|</span>
-                    <span class="text-slate-500">ETA:</span>
-                    <span class="text-accent-400 font-bold">{{
+                    <span class="text-surface-border" aria-hidden="true"
+                      >|</span
+                    >
+                    <span class="text-slate-400">ETA</span>
+                    <span class="text-accent-400 font-semibold">{{
                       etaFormatted
                     }}</span>
                   </div>
@@ -167,49 +152,47 @@
                       activeStageIndex === 0 ||
                       (activeStageIndex === 1 && renderFrame === 0)
                     "
-                    class="text-slate-500 text-[11px]"
+                    class="text-slate-400 text-xs"
                   >
-                    prep...
+                    Preparing...
                   </div>
                 </div>
               </div>
 
-              <!-- Progress Bar with Luminous Animated Shimmer Wave -->
-              <div
-                class="relative h-2.5 bg-surface-border/40 rounded-full overflow-hidden p-[1px]"
-              >
-                <div
-                  class="relative h-full bg-gradient-to-r from-accent-500 via-emerald-400 to-accent-500 rounded-full transition-all duration-300 ease-out shadow-[0_0_15px_rgba(255,215,0,0.5)] overflow-hidden"
-                  :style="{ width: `${effectiveProgress}%` }"
-                >
-                  <div
-                    class="absolute inset-0 bg-gradient-to-r from-transparent via-white/50 to-transparent animate-shimmer-wave"
-                  ></div>
-                </div>
-              </div>
+              <progress
+                data-testid="render-progress-bar"
+                :value="Math.round(effectiveProgress)"
+                max="100"
+                aria-label="Clip render progress"
+                class="render-progress block w-full h-1.5 rounded-none"
+              ></progress>
             </div>
 
-            <!-- Rotating Creator Pro Tips Pill (Fixed Height 48px to Eliminate Layout Shift) -->
+            <!-- Quiet Pro Tips Strip -->
             <div
-              class="w-full bg-surface-dark/50 border border-surface-border/40 rounded-xl px-4 py-2 z-10 flex items-center gap-3 text-left backdrop-blur-sm h-12 min-h-[48px] max-h-[48px] overflow-hidden"
+              class="w-full bg-surface-dark border border-surface-border rounded-none px-4 py-2.5 flex items-center gap-3 text-left min-h-[52px] sm:h-[52px]"
             >
               <div
-                class="w-6 h-6 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0"
+                class="w-6 h-6 rounded-none bg-accent-500/10 border border-accent-500/25 flex items-center justify-center shrink-0"
               >
-                <Icon name="ri:lightbulb-fill" class="text-xs text-amber-400" />
+                <Icon
+                  name="ri:lightbulb-line"
+                  class="text-xs text-accent-400"
+                  aria-hidden="true"
+                />
               </div>
-              <div class="flex-1 min-w-0 flex items-center h-full">
+              <div class="flex-1 min-w-0 flex items-center">
                 <Transition
                   mode="out-in"
-                  enter-active-class="transition duration-300 ease-out"
-                  enter-from-class="opacity-0 translate-y-1"
-                  leave-active-class="transition duration-200 ease-in"
+                  enter-active-class="transition duration-200 ease-out"
+                  enter-from-class="opacity-0"
+                  leave-active-class="transition duration-150 ease-in"
                   leave-from-class="opacity-100"
-                  leave-to-class="opacity-0 -translate-y-1"
+                  leave-to-class="opacity-0"
                 >
                   <p
                     :key="currentTipIndex"
-                    class="text-[11px] text-slate-300 font-medium leading-snug line-clamp-2"
+                    class="text-xs text-slate-300 leading-snug line-clamp-2"
                   >
                     {{ PRO_TIPS[currentTipIndex] }}
                   </p>
@@ -218,122 +201,126 @@
             </div>
           </div>
 
-          <!-- ========================================================= -->
-          <!-- STATE 2: SUCCESS CELEBRATION STATE -->
-          <!-- ========================================================= -->
+          <!-- State 2: Done -->
           <div
             v-else-if="renderStatus === 'done'"
             key="done"
+            role="status"
+            aria-live="polite"
             class="w-full flex flex-col items-center justify-center"
           >
-            <!-- Hero Centerpiece Spinner (Double Check / Ready) -->
-            <div class="relative mb-10 z-10 flex items-center justify-center">
-              <div
-                class="w-28 h-28 rounded-full border-[4px] border-surface-border relative z-10 flex items-center justify-center shadow-[0_0_30px_#ffd700_inset,0_0_50px_rgba(255,215,0,0.4)]"
-              >
-                <div
-                  class="absolute inset-[-4px] rounded-full border-[4px] border-transparent border-t-accent-500"
-                ></div>
-                <Icon
-                  name="ri:check-double-fill"
-                  class="text-5xl text-accent-500 animate-in zoom-in-75 duration-500"
-                />
-              </div>
+            <div
+              class="w-20 h-20 rounded-full border-2 border-accent-500/60 bg-accent-500/10 flex items-center justify-center mb-6"
+            >
+              <Icon
+                name="ri:check-double-fill"
+                class="text-3xl text-accent-400"
+                aria-hidden="true"
+              />
             </div>
 
-            <h2 class="text-2xl font-black tracking-tight text-white mb-2 z-10">
+            <h2
+              class="text-xl sm:text-2xl font-bold tracking-tight text-white mb-2"
+            >
               Clip Rendered Successfully!
             </h2>
-            <p class="text-slate-400 text-sm max-w-md mb-8 z-10 font-medium">
+            <p class="text-slate-400 text-sm max-w-md mb-8">
               Rendered in
-              <span class="text-accent-400 font-bold font-mono">{{
-                finalElapsedDuration
-              }}</span>
-              · Full HD 1080x1920 MP4
+              <span
+                class="text-accent-400 font-semibold font-mono tabular-nums"
+                >{{ finalElapsedDuration }}</span
+              >, Full HD 1080x1920 MP4
             </p>
 
-            <!-- Action Buttons -->
-            <div class="flex items-center gap-3 z-10">
+            <div class="flex flex-wrap items-center justify-center gap-3">
               <button
+                type="button"
                 data-testid="preview-close-btn"
-                class="px-6 py-2.5 rounded-full border border-surface-border text-xs font-bold uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all"
+                class="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-none border border-surface-border bg-surface-dark hover:bg-white/[0.06] active:bg-white/[0.1] text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060608]"
                 @click="dismissOverlay"
               >
                 Preview / Close
               </button>
               <button
+                type="button"
                 data-testid="open-folder-btn"
-                class="px-5 py-2.5 rounded-full border border-surface-border bg-surface-dark/60 hover:bg-white/10 text-xs font-bold uppercase tracking-widest text-slate-300 hover:text-white transition-all flex items-center gap-2"
+                class="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-none border border-surface-border bg-surface-card hover:bg-white/[0.08] active:bg-white/[0.12] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060608]"
                 :disabled="isOpeningFolder"
                 @click="handleOpenFolder"
               >
                 <Icon
                   name="ri:folder-open-line"
                   class="text-sm text-accent-400"
+                  aria-hidden="true"
                 />
                 <span>Open Folder</span>
               </button>
               <button
+                type="button"
                 data-testid="download-btn"
-                class="px-6 py-2.5 rounded-full bg-accent-500 hover:bg-accent-400 text-black text-xs font-extrabold uppercase tracking-widest transition-all shadow-[0_0_15px_rgba(255,215,0,0.4)] flex items-center gap-2 hover:scale-[1.02] active:scale-[0.98]"
+                class="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-none bg-accent-500 hover:bg-accent-400 active:bg-accent-600 text-black text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060608]"
                 @click="downloadVideo"
               >
-                <Icon name="ri:download-2-fill" class="text-sm" />
+                <Icon
+                  name="ri:download-2-fill"
+                  class="text-sm"
+                  aria-hidden="true"
+                />
                 <span>Download Video</span>
               </button>
             </div>
           </div>
 
-          <!-- ========================================================= -->
-          <!-- STATE 3: ERROR STATE -->
-          <!-- ========================================================= -->
+          <!-- State 3: Error -->
           <div
             v-else-if="renderStatus === 'error'"
             key="error"
-            class="w-full flex flex-col items-center justify-center"
+            role="alert"
+            aria-live="assertive"
+            class="w-full max-w-md flex flex-col items-center justify-center"
           >
-            <!-- Hero Centerpiece Spinner (Error Warning) -->
-            <div class="relative mb-10 z-10 flex items-center justify-center">
-              <div
-                class="absolute w-40 h-40 bg-rose-500/15 rounded-full blur-[60px]"
-              ></div>
-              <div
-                class="w-28 h-28 rounded-full border-[4px] border-rose-500/20 relative z-10 flex items-center justify-center shadow-[0_0_20px_rgba(239,68,68,0.2)_inset,0_0_40px_rgba(239,68,68,0.3)]"
-              >
-                <Icon
-                  name="ri:error-warning-fill"
-                  class="text-4xl text-rose-500"
-                />
-              </div>
+            <div
+              class="w-20 h-20 rounded-full border-2 border-rose-500/40 bg-rose-500/10 flex items-center justify-center mb-6"
+            >
+              <Icon
+                name="ri:error-warning-fill"
+                class="text-3xl text-rose-400"
+                aria-hidden="true"
+              />
             </div>
 
             <h2
-              class="text-2xl font-black tracking-tight text-white mb-2 z-10 uppercase"
+              class="text-xl sm:text-2xl font-bold tracking-tight text-white mb-2"
             >
               Render Encountered an Issue
             </h2>
-            <p class="text-slate-400 text-sm max-w-md mb-8 z-10 font-medium">
+            <p class="text-slate-400 text-sm max-w-md mb-8 leading-relaxed">
               {{
                 jobError ||
                 'An unexpected error occurred during Remotion video rendering.'
               }}
             </p>
 
-            <!-- Action Buttons -->
-            <div class="flex items-center gap-3 z-10">
+            <div class="flex flex-wrap items-center justify-center gap-3">
               <button
+                type="button"
                 data-testid="dismiss-error-btn"
-                class="px-6 py-2.5 rounded-full border border-surface-border text-xs font-bold uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all"
+                class="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-none border border-surface-border bg-surface-dark hover:bg-white/[0.06] active:bg-white/[0.1] text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060608]"
                 @click="dismissOverlay"
               >
                 Dismiss
               </button>
               <button
+                type="button"
                 data-testid="retry-render-btn"
-                class="px-6 py-2.5 rounded-full bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold uppercase tracking-widest transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] flex items-center gap-2"
+                class="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-none bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060608]"
                 @click="retryRender"
               >
-                <Icon name="ri:refresh-line" class="text-sm" />
+                <Icon
+                  name="ri:refresh-line"
+                  class="text-sm"
+                  aria-hidden="true"
+                />
                 <span>Retry Render</span>
               </button>
             </div>
@@ -349,21 +336,20 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 
 const state = useClipperState();
 
-// 3-STAGE CANONICAL PIPELINE SPECIFICATION (MATCHING PIPELINEOVERLAY.VUE EXACTLY)
+// 3-Stage Canonical Pipeline Specification (aligned with PipelineOverlay.vue)
 const PIPELINE_STAGES = [
   { id: 'bundle', label: 'Bundle', icon: 'ri:code-box-line' },
   { id: 'render', label: 'Render', icon: 'ri:film-line' },
   { id: 'encode', label: 'Encode', icon: 'ri:music-2-line' }
-];
+] as const;
 
-// CURATED CREATOR PRO TIPS (4s cycle)
 const PRO_TIPS = [
-  'Bold text with high-contrast outlines significantly improves caption readability on mobile feeds.',
-  'Keeping subtitle word counts to 1–3 words per chunk boosts viewer retention by up to 24%.',
-  "Always check Social Safe Zones to ensure platform UI buttons don't cover your captions.",
-  'Adding an Elastic Spring Pop animation creates energetic pacing that captures viewers in the first 3s.',
-  'Automated audio bleeping protects your clips from profanity shadowbans on TikTok and Instagram Reels.',
-  "Highlighting spoken words with vibrant colors seamlessly guides your viewer's attention."
+  'Bold text with high-contrast outlines makes captions easier to read on mobile feeds.',
+  'Short subtitle chunks of 1 to 3 words keep caption pacing crisp and readable.',
+  "Check Social Safe Zones so platform UI buttons don't cover your captions.",
+  'An Elastic Spring Pop animation adds energetic pacing in the opening 3 seconds.',
+  'Automated audio bleeping helps protect clips from profanity mute filters on short-form platforms.',
+  "Highlighting active spoken words guides your viewer's eye through every line."
 ];
 
 // Reactive state references
@@ -395,68 +381,6 @@ const activeStageIndex = computed(() => {
   return 0;
 });
 
-// Visual Styles matching PipelineOverlay.vue
-const ambientGlowColor = computed(() => {
-  if (renderStatus.value === 'error') return 'bg-rose-500/10';
-  if (renderStatus.value === 'done') return 'opacity-0';
-  switch (activeStageIndex.value) {
-    case 0:
-      return 'bg-sky-500/8';
-    case 1:
-      return renderFrame.value === 0 ? 'bg-violet-500/8' : 'bg-accent-500/8';
-    default:
-      return 'bg-accent-500/8';
-  }
-});
-
-const spinnerPulseColor = computed(() => {
-  switch (activeStageIndex.value) {
-    case 0:
-      return 'bg-sky-500/10';
-    case 1:
-      return renderFrame.value === 0 ? 'bg-violet-500/10' : 'bg-accent-500/10';
-    default:
-      return 'bg-accent-500/10';
-  }
-});
-
-const spinnerGlowShadow = computed(() => {
-  switch (activeStageIndex.value) {
-    case 0:
-      return 'shadow-[0_0_30px_#38bdf8_inset,0_0_50px_rgba(56,189,248,0.4)]';
-    case 1:
-      return renderFrame.value === 0
-        ? 'shadow-[0_0_30px_#a78bfa_inset,0_0_50px_rgba(167,139,250,0.4)]'
-        : 'shadow-[0_0_30px_#ffd700_inset,0_0_50px_rgba(255,215,0,0.4)]';
-    default:
-      return 'shadow-[0_0_30px_#ffd700_inset,0_0_50px_rgba(255,215,0,0.4)]';
-  }
-});
-
-const spinnerBorderAccent = computed(() => {
-  switch (activeStageIndex.value) {
-    case 0:
-      return 'border-t-sky-500';
-    case 1:
-      return renderFrame.value === 0
-        ? 'border-t-violet-400'
-        : 'border-t-accent-500';
-    default:
-      return 'border-t-accent-500';
-  }
-});
-
-const spinnerIconColor = computed(() => {
-  switch (activeStageIndex.value) {
-    case 0:
-      return 'text-sky-400';
-    case 1:
-      return renderFrame.value === 0 ? 'text-violet-400' : 'text-accent-500';
-    default:
-      return 'text-accent-500';
-  }
-});
-
 const currentStageIcon = computed(() => {
   if (activeStageIndex.value === 0) {
     return renderStage.value === 'starting'
@@ -472,16 +396,14 @@ const currentStageIcon = computed(() => {
   return 'ri:movie-2-fill';
 });
 
-function stageActivePillStyle(stageId: string): string {
-  if (stageId === 'bundle') {
-    return 'bg-sky-500/10 border-sky-500/40 text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)]';
+function stagePillClasses(idx: number): string {
+  if (idx === activeStageIndex.value) {
+    return 'bg-accent-500/15 border-accent-500/70 text-accent-400';
   }
-  if (stageId === 'render') {
-    return renderFrame.value === 0
-      ? 'bg-violet-500/10 border-violet-500/40 text-violet-400 shadow-[0_0_12px_rgba(167,139,250,0.25)]'
-      : 'bg-accent-500/10 border-accent-500/40 text-accent-400 shadow-[0_0_12px_rgba(255,215,0,0.25)]';
+  if (idx < activeStageIndex.value) {
+    return 'bg-surface-card border-white/15 text-slate-200';
   }
-  return 'bg-accent-500/10 border-accent-500/40 text-accent-400 shadow-[0_0_12px_rgba(255,215,0,0.25)]';
+  return 'bg-surface-dark/60 border-surface-border/70 text-slate-400';
 }
 
 const currentStageTitle = computed(() => {
@@ -501,10 +423,12 @@ const currentStageTitle = computed(() => {
 
 const currentStatusMessage = computed(() => {
   const stage = renderStage.value;
-  if (stage === 'starting')
+  if (stage === 'starting') {
     return 'Assembling clip timeline, tracks & style configurations...';
-  if (stage === 'bundling')
+  }
+  if (stage === 'bundling') {
     return 'Bundling Remotion React animation components...';
+  }
   if (stage === 'rendering') {
     if (renderFrame.value === 0) {
       return 'Engine & Canvas Prep: Launching Chromium renderer & hydrating Google Fonts...';
@@ -560,7 +484,7 @@ watch(
 
 const maxObservedProgress = ref(0);
 
-const effectiveProgress = computed(() => {
+const rawEffectiveProgress = computed(() => {
   if (renderStatus.value === 'done') return 100;
   let current = renderProgress.value;
   if (renderStage.value === 'rendering' && renderFrame.value === 0) {
@@ -568,11 +492,22 @@ const effectiveProgress = computed(() => {
   } else if (renderStage.value === 'encoding') {
     current = Math.max(current, 96);
   }
-  if (current > maxObservedProgress.value) {
-    maxObservedProgress.value = current;
-  }
-  return Math.max(current, maxObservedProgress.value);
+  return current;
 });
+
+watch(
+  rawEffectiveProgress,
+  current => {
+    if (current > maxObservedProgress.value) {
+      maxObservedProgress.value = current;
+    }
+  },
+  { immediate: true, flush: 'sync' }
+);
+
+const effectiveProgress = computed(() =>
+  Math.max(rawEffectiveProgress.value, maxObservedProgress.value)
+);
 
 // ----------------------------------------------------
 // TIMERS: ELAPSED TIME & DYNAMIC ETA
@@ -752,16 +687,52 @@ async function retryRender() {
 </script>
 
 <style scoped>
-@keyframes shimmerWave {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(250%);
+@keyframes overlaySpin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
-.animate-shimmer-wave {
-  animation: shimmerWave 2s infinite linear;
+.overlay-spinner-arc {
+  animation: overlaySpin 1s linear infinite;
+}
+
+.render-progress {
+  appearance: none;
+  border: 0 solid;
+  border-radius: 0;
+  overflow: clip;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.render-progress::-webkit-progress-bar {
+  background-color: transparent;
+  border-radius: 0;
+}
+
+.render-progress::-webkit-progress-value {
+  background-color: #ffd700;
+  border-radius: 0;
+  transition: inline-size 300ms ease-out;
+}
+
+.render-progress::-moz-progress-bar {
+  background-color: #ffd700;
+  border-radius: 0;
+  transition: inline-size 300ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay-spinner-arc {
+    animation-duration: 6s;
+  }
+
+  .render-progress::-webkit-progress-value {
+    transition: none;
+  }
+
+  .render-progress::-moz-progress-bar {
+    transition: none;
+  }
 }
 </style>

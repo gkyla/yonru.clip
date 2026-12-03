@@ -53,7 +53,7 @@
                 <div
                   class="flex-1 flex items-center justify-center p-5 relative overflow-hidden"
                 >
-                  <!-- Pipeline Loading Overlay -->
+                  <!-- Clip Preparation Overlay -->
                   <EditorPipelineOverlay
                     :pipeline-step="pipelineStep"
                     :pipeline-step-idx="pipelineStepIdx"
@@ -61,7 +61,7 @@
                     @error-retry="handleErrorRetry"
                   />
 
-                  <!-- Remotion Rendering Overlay -->
+                  <!-- Render Progress Overlay -->
                   <EditorRenderProgressOverlay />
 
                   <!-- Video Preview + Action Rail Group -->
