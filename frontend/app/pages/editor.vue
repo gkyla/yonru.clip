@@ -619,37 +619,48 @@ const pipelineStepIdx = computed(() => {
   return map[pipelineStep.value] ?? 2;
 });
 
-const isPipelineActive = computed(
-  () =>
-    ['cutting', 'transcribing', 'error'].includes(
-      state?.jobStatus?.value || ''
-    ) || state?.isMediaLoading?.value
+const isPreparationStage = computed(() =>
+  ['cutting', 'transcribing', 'error'].includes(state?.jobStatus?.value || '')
 );
 
 watch(
-  [isPipelineActive, () => state?.jobStatus?.value],
-  ([active, status]) => {
-    if (active) {
+  [
+    isPreparationStage,
+    () => state?.isMediaLoading?.value ?? false,
+    () => state?.jobStatus?.value
+  ],
+  ([preparing, mediaLoading, status]) => {
+    if (preparing) {
       isOverlayVisible.value = true;
       if (overlayTimeout) {
         clearTimeout(overlayTimeout);
         overlayTimeout = null;
       }
-    } else {
-      if (status === 'ready') {
-        if (!overlayTimeout) {
-          overlayTimeout = setTimeout(() => {
-            isOverlayVisible.value = false;
-            overlayTimeout = null;
-          }, 800);
-        }
-      } else {
-        isOverlayVisible.value = false;
-        if (overlayTimeout) {
-          clearTimeout(overlayTimeout);
-          overlayTimeout = null;
-        }
+      return;
+    }
+
+    if (mediaLoading && isOverlayVisible.value) {
+      if (overlayTimeout) {
+        clearTimeout(overlayTimeout);
+        overlayTimeout = null;
       }
+      return;
+    }
+
+    if (status === 'ready' && isOverlayVisible.value) {
+      if (!overlayTimeout) {
+        overlayTimeout = setTimeout(() => {
+          isOverlayVisible.value = false;
+          overlayTimeout = null;
+        }, 800);
+      }
+      return;
+    }
+
+    isOverlayVisible.value = false;
+    if (overlayTimeout) {
+      clearTimeout(overlayTimeout);
+      overlayTimeout = null;
     }
   },
   { immediate: true }

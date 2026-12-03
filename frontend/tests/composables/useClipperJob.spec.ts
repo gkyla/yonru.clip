@@ -545,4 +545,79 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     expect(jobErrorDetail.value).toBeNull();
     expect(jobStatus.value).toBe('idle');
   });
+
+  it('does not set jobStatus to queued before /api/load-ready-clip resolves when loading a ready clip', async () => {
+    let resolveLoad!: (value: unknown) => void;
+    let rejectLoad!: (reason?: unknown) => void;
+    let mode: 'deferred' | 'reject' = 'deferred';
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (String(url).includes('/api/load-ready-clip')) {
+          if (mode === 'reject') {
+            return Promise.reject(new Error('Load failed'));
+          }
+          return new Promise((res, rej) => {
+            resolveLoad = res;
+            rejectLoad = rej;
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const { loadReadyClipIntoEditor, jobStatus, isMediaLoading, stopPolling } =
+      useClipperJob();
+
+    // 1. Starting from ready: stays 'ready' (not 'queued') while fetch is in flight
+    jobStatus.value = 'ready';
+    const readyPromise = loadReadyClipIntoEditor('folder', '10_20_clip');
+    expect(jobStatus.value).toBe('ready');
+    expect(jobStatus.value).not.toBe('queued');
+
+    resolveLoad({
+      job_id: 'job-ready',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/10_20_clip/video.mp4',
+        duration: 10
+      },
+      session: {
+        folder_name: 'folder',
+        clip_id: '10_20_clip',
+        transcript: [],
+        style_settings: {},
+        timeline: [],
+        history: { undo_stack: [], redo_stack: [] },
+        cover_config: { enabled: false },
+        crop_map: []
+      }
+    });
+    await readyPromise;
+    expect(jobStatus.value).toBe('ready');
+    expect(isMediaLoading.value).toBe(false);
+
+    // 2. Starting from error: resets to 'idle' (not 'queued') while fetch is in flight
+    jobStatus.value = 'error';
+    const errorRecoveryPromise = loadReadyClipIntoEditor(
+      'folder',
+      '10_20_clip'
+    );
+    expect(jobStatus.value).toBe('idle');
+    expect(jobStatus.value).not.toBe('queued');
+
+    rejectLoad(new Error('Disk unavailable'));
+    await errorRecoveryPromise;
+    expect(jobStatus.value).toBe('error');
+    expect(isMediaLoading.value).toBe(false);
+
+    // 3. Rejection directly sets error and clears isMediaLoading
+    mode = 'reject';
+    await loadReadyClipIntoEditor('folder', '10_20_clip');
+    expect(jobStatus.value).toBe('error');
+    expect(isMediaLoading.value).toBe(false);
+
+    stopPolling();
+  });
 });

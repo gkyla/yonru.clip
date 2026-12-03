@@ -666,7 +666,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   async function loadReadyClipIntoEditor(folder: string, id: string) {
     clearHydratedSession();
-    jobStatus.value = 'queued';
+    if (jobStatus.value === 'error') {
+      jobStatus.value = 'idle';
+    }
     setJobError(null);
     hdReady.value = true;
 
@@ -733,6 +735,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         isMediaLoading.value = false;
       }
     } catch (e: unknown) {
+      isMediaLoading.value = false;
       jobStatus.value = 'error';
       setJobError(
         e instanceof Error ? e.message : 'Failed to load clip',
