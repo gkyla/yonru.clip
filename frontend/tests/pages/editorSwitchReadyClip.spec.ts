@@ -5,7 +5,7 @@ import { nextTick, reactive, watch } from 'vue';
 import { useState } from '#app';
 import editor from '../../app/pages/editor.vue';
 import { useClipperState } from '../../app/composables/useClipperState';
-import type { Hook, ReadyClip } from '../../app/types/clipper';
+import type { Hook, ReadyClip, TimelineTrack } from '../../app/types/clipper';
 
 enableAutoUnmount(afterEach);
 
@@ -870,5 +870,364 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
     } finally {
       deferredLoad.resolve(buildTranscribingPayload());
     }
+  });
+
+  describe('Timeline track clearing on clip switch', () => {
+    const createDefaultEmptyTracks = (): TimelineTrack[] => [
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ];
+
+    const createMultiTrackFixture = (): TimelineTrack[] => [
+      {
+        id: 'text-2',
+        name: 'Text 2',
+        type: 'text',
+        items: [{ id: 't2', start: 1, duration: 3, content: 'Extra Text' }]
+      },
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 0, duration: 4, content: 'Clip A Text' }]
+      },
+      {
+        id: 'image-2',
+        name: 'Image 2',
+        type: 'image',
+        items: [{ id: 'img2', start: 2, duration: 3, name: 'Img 2' }]
+      },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [{ id: 'img1', start: 0, duration: 5, name: 'Img 1' }]
+      },
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [
+          {
+            id: 'main-video',
+            name: 'Main Video',
+            start: 0,
+            mediaStart: 0,
+            duration: 15
+          }
+        ]
+      },
+      {
+        id: 'audio',
+        name: 'Audio 1',
+        type: 'audio',
+        items: [{ id: 'a1', start: 0, duration: 6, name: 'BGM' }]
+      },
+      {
+        id: 'audio-2',
+        name: 'Audio 2',
+        type: 'audio',
+        items: [{ id: 'a2', start: 1, duration: 2, name: 'SFX' }]
+      }
+    ];
+
+    const createMinimalTrackFixture = (): TimelineTrack[] => [
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 0, duration: 4, content: 'Clip A Text' }]
+      },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [{ id: 'img1', start: 0, duration: 5, name: 'Img 1' }]
+      },
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [
+          {
+            id: 'main-video',
+            name: 'Main Video',
+            start: 0,
+            mediaStart: 0,
+            duration: 15
+          }
+        ]
+      },
+      {
+        id: 'audio',
+        name: 'Audio 1',
+        type: 'audio',
+        items: [{ id: 'a1', start: 0, duration: 6, name: 'BGM' }]
+      }
+    ];
+
+    const snapshotTracks = (tracks: TimelineTrack[]) =>
+      tracks.map(t => ({
+        id: t.id,
+        type: t.type,
+        itemIds: t.items.map(i => i.id)
+      }));
+
+    const configureUnrenderedHookCMock = () => {
+      let jobPollCount = 0;
+      const baseHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/extract-clip')) {
+          return Promise.resolve({
+            job_id: 'job-1',
+            status: 'cutting'
+          });
+        }
+        if (url.includes('/api/job/job-1')) {
+          jobPollCount += 1;
+          if (jobPollCount === 1) {
+            return Promise.resolve({ status: 'cutting' });
+          }
+          return Promise.resolve({
+            status: 'ready',
+            clip: {
+              asset_url: '/assets/clips/test_folder/58_80_Hook_C/video.mp4',
+              duration: 22
+            }
+          });
+        }
+        if (url.includes('/api/clip-session/test_folder/58_80_Hook_C')) {
+          return Promise.resolve({
+            status: 'ok',
+            session: {
+              folder_name: 'test_folder',
+              clip_id: '58_80_Hook_C',
+              transcript: [],
+              style_settings: {},
+              timeline: [],
+              history: { undo_stack: [], redo_stack: [] },
+              cover_config: { enabled: false },
+              crop_map: [],
+              asset_url: '/assets/clips/test_folder/58_80_Hook_C/video.mp4'
+            }
+          });
+        }
+        return baseHandler(url, opts);
+      };
+    };
+
+    const assertDefaultEmptyTracks = (
+      snap: Array<{ id: string; type: string; itemIds: string[] }>
+    ) => {
+      expect(snap).toEqual([
+        { id: 'text', type: 'text', itemIds: [] },
+        { id: 'image', type: 'image', itemIds: [] },
+        { id: 'video', type: 'video', itemIds: [] },
+        { id: 'audio', type: 'audio', itemIds: [] }
+      ]);
+    };
+
+    const assertHydratedEmptyOverlayTracks = (
+      snap: Array<{ id: string; type: string; itemIds: string[] }>,
+      actualVideoDuration: number | undefined,
+      expectedDuration: number
+    ) => {
+      expect(snap).toEqual([
+        { id: 'text', type: 'text', itemIds: [] },
+        { id: 'image', type: 'image', itemIds: [] },
+        { id: 'video', type: 'video', itemIds: ['main-video'] },
+        { id: 'audio', type: 'audio', itemIds: [] }
+      ]);
+      expect(actualVideoDuration).toBe(expectedDuration);
+    };
+
+    it('clears multi-track Text, Image, Video, Audio, extra -2 tracks, selectedTimelineItem, and activeTrackIds immediately when switching from Ready Clip to unrendered Hook C', async () => {
+      vi.useFakeTimers();
+      const putUrls: string[] = [];
+      configureUnrenderedHookCMock();
+      const unrenderedHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+          putUrls.push(url);
+        }
+        return unrenderedHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      state.timelineTracks.value = createMultiTrackFixture();
+      state.selectedTimelineItem.value =
+        state.timelineTracks.value[1]!.items[0]!;
+      state.activeTrackIds.value = {
+        text: 'text-2',
+        image: 'image-2',
+        audio: 'audio-2'
+      };
+
+      try {
+        const wrapper = mountEditorWithRealHooksAndOverlay();
+        await nextTick();
+        await nextTick();
+
+        const hookCBtn = wrapper
+          .findAll('button')
+          .find(btn => btn.text().includes('Hook C'));
+        expect(hookCBtn).toBeDefined();
+
+        await hookCBtn!.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        expect(state.jobStatus.value).toBe('cutting');
+        assertDefaultEmptyTracks(snapshotTracks(state.timelineTracks.value));
+        expect(state.selectedTimelineItem.value).toBeNull();
+        expect(state.activeTrackIds.value).toEqual({
+          text: 'text',
+          image: 'image',
+          audio: 'audio'
+        });
+
+        await vi.advanceTimersByTimeAsync(2000);
+        await flushPromises();
+        await nextTick();
+        if (state.jobStatus.value !== 'ready') {
+          await vi.advanceTimersByTimeAsync(2000);
+          await flushPromises();
+          await nextTick();
+        }
+
+        expect(state.jobStatus.value).toBe('ready');
+        expect(putUrls.some(u => u.includes('58_80_Hook_C'))).toBe(false);
+        expect(state.selectedTimelineItem.value).toBeNull();
+        expect(state.activeTrackIds.value).toEqual({
+          text: 'text',
+          image: 'image',
+          audio: 'audio'
+        });
+
+        const afterDuration = state.timelineTracks.value.find(
+          t => t.type === 'video'
+        )?.items[0]?.duration;
+        assertHydratedEmptyOverlayTracks(
+          snapshotTracks(state.timelineTracks.value),
+          afterDuration,
+          22
+        );
+      } finally {
+        state.stopPolling();
+        state.timelineTracks.value = createDefaultEmptyTracks();
+        state.selectedTimelineItem.value = null;
+        state.activeTrackIds.value = {
+          text: 'text',
+          image: 'image',
+          audio: 'audio'
+        };
+      }
+    });
+
+    it('clears primary Text, Image, Video, and Audio tracks immediately and leaves them cleared when /api/extract-clip rejects', async () => {
+      const deferredExtract = createDeferred<Record<string, unknown>>();
+      const baseHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/extract-clip')) {
+          return deferredExtract.promise;
+        }
+        return baseHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      state.timelineTracks.value = createMinimalTrackFixture();
+      state.selectedTimelineItem.value =
+        state.timelineTracks.value[0]!.items[0]!;
+
+      try {
+        const wrapper = mountEditorWithRealHooksAndOverlay();
+        await nextTick();
+        await nextTick();
+
+        const hookCBtn = wrapper
+          .findAll('button')
+          .find(btn => btn.text().includes('Hook C'));
+        expect(hookCBtn).toBeDefined();
+
+        await hookCBtn!.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        assertDefaultEmptyTracks(snapshotTracks(state.timelineTracks.value));
+        expect(state.selectedTimelineItem.value).toBeNull();
+
+        deferredExtract.reject(new Error('Extraction failed'));
+        await flushPromises();
+        await nextTick();
+
+        expect(state.jobStatus.value).toBe('error');
+        assertDefaultEmptyTracks(snapshotTracks(state.timelineTracks.value));
+        expect(state.selectedTimelineItem.value).toBeNull();
+      } finally {
+        deferredExtract.reject(new Error('cleanup'));
+        await deferredExtract.promise.catch(() => undefined);
+        state.stopPolling();
+        state.timelineTracks.value = createDefaultEmptyTracks();
+        state.selectedTimelineItem.value = null;
+        state.activeTrackIds.value = {
+          text: 'text',
+          image: 'image',
+          audio: 'audio'
+        };
+      }
+    });
+
+    it('clears multi-track Text, Image, Audio, extra -2 tracks, selectedTimelineItem, and activeTrackIds when switching from Ready Clip A to Ready Clip B with empty timeline', async () => {
+      const state = useClipperState();
+      state.timelineTracks.value = createMultiTrackFixture();
+      state.selectedTimelineItem.value =
+        state.timelineTracks.value[1]!.items[0]!;
+      state.activeTrackIds.value = {
+        text: 'text-2',
+        image: 'image-2',
+        audio: 'audio-2'
+      };
+
+      try {
+        const wrapper = mountEditorWithRealHooksAndOverlay();
+        await nextTick();
+        await nextTick();
+
+        const hookBBtn = wrapper
+          .findAll('button')
+          .find(btn => btn.text().includes('Hook B'));
+        expect(hookBBtn).toBeDefined();
+
+        await hookBBtn!.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        expect(state.clipId.value).toBe('28_45_Hook_B');
+        expect(state.selectedTimelineItem.value).toBeNull();
+        expect(state.activeTrackIds.value).toEqual({
+          text: 'text',
+          image: 'image',
+          audio: 'audio'
+        });
+        const afterDuration = state.timelineTracks.value.find(
+          t => t.type === 'video'
+        )?.items[0]?.duration;
+        assertHydratedEmptyOverlayTracks(
+          snapshotTracks(state.timelineTracks.value),
+          afterDuration,
+          17
+        );
+      } finally {
+        state.timelineTracks.value = createDefaultEmptyTracks();
+        state.selectedTimelineItem.value = null;
+        state.activeTrackIds.value = {
+          text: 'text',
+          image: 'image',
+          audio: 'audio'
+        };
+      }
+    });
   });
 });

@@ -1023,4 +1023,211 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     expect(clipId.value).toBe('58_80_Hook_C');
     job.stopPolling();
   });
+
+  it('extractClip resets multi-track timelineTracks to default empty tracks and clears cropMap and transcript', async () => {
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockResolvedValue({ job_id: 'job-extract', status: 'cutting' })
+    );
+
+    const job = useClipperJob();
+    const jobId = useState<string | null>('jobId');
+    const cropMap = useState<CropMapPoint[]>('cropMap');
+    const fullTranscript = useState<unknown[]>('fullTranscript');
+
+    jobId.value = 'job-1';
+    cropMap.value = [{ time: 0, x: 50 }];
+    fullTranscript.value = [{ text: 'Previous', start: 0, duration: 2 }];
+    mockTimelineTracks.value = [
+      {
+        id: 'text-2',
+        name: 'Text 2',
+        type: 'text',
+        items: [{ id: 't2', start: 1, duration: 2, content: 'Extra' }]
+      },
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 0, duration: 3, content: 'Main' }]
+      },
+      {
+        id: 'image-2',
+        name: 'Image 2',
+        type: 'image',
+        items: [{ id: 'img2', start: 0, duration: 2, name: 'Img 2' }]
+      },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [{ id: 'img1', start: 0, duration: 2, name: 'Img 1' }]
+      },
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [{ id: 'main-video', start: 0, mediaStart: 0, duration: 15 }]
+      },
+      {
+        id: 'audio',
+        name: 'Audio 1',
+        type: 'audio',
+        items: [{ id: 'a1', start: 0, duration: 5, name: 'BGM' }]
+      },
+      {
+        id: 'audio-2',
+        name: 'Audio 2',
+        type: 'audio',
+        items: [{ id: 'a2', start: 1, duration: 2, name: 'SFX' }]
+      }
+    ];
+
+    await job.extractClip({ start: 20, end: 40, theme: 'Unrendered Hook' });
+
+    expect(cropMap.value).toEqual([]);
+    expect(fullTranscript.value).toEqual([]);
+    expect(mockTimelineTracks.value).toEqual([
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ]);
+
+    job.stopPolling();
+  });
+
+  it('loadReadyClipIntoEditor immediately clears all non-video and extra tracks on cold/Home load and keeps them cleared if fetch rejects', async () => {
+    let rejectLoad!: (err: unknown) => void;
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        if (String(url).includes('/api/load-ready-clip')) {
+          return new Promise((_, rej) => {
+            rejectLoad = rej;
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const job = useClipperJob();
+    const isNavigatingToEditor = useState<boolean>('isNavigatingToEditor');
+    isNavigatingToEditor.value = true;
+
+    mockTimelineTracks.value = [
+      {
+        id: 'text-2',
+        name: 'Text 2',
+        type: 'text',
+        items: [{ id: 't2', start: 0, duration: 2, content: 'Stale' }]
+      },
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 0, duration: 2, content: 'Stale' }]
+      },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [{ id: 'img1', start: 0, duration: 2, name: 'Img' }]
+      },
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [{ id: 'main-video', start: 0, mediaStart: 0, duration: 15 }]
+      },
+      {
+        id: 'audio',
+        name: 'Audio 1',
+        type: 'audio',
+        items: [{ id: 'a1', start: 0, duration: 4, name: 'BGM' }]
+      }
+    ];
+
+    const pendingLoad = job.loadReadyClipIntoEditor('folder', 'new_clip');
+
+    expect(mockTimelineTracks.value).toEqual([
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ]);
+
+    rejectLoad(new Error('Load failed'));
+    await pendingLoad;
+
+    expect(mockTimelineTracks.value).toEqual([
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ]);
+
+    job.stopPolling();
+  });
+
+  it('analyzeCached resets all non-video and extra tracks to default empty tracks and clears cropMap', async () => {
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockResolvedValue({
+        job_id: 'job-cached-reset',
+        status: 'hooks_ready',
+        video: {
+          title: 'Source Video',
+          duration: 90,
+          fps: 30,
+          asset_url: '/assets/sources/folder/full.mp4',
+          folder_name: 'folder',
+          hd_ready: true
+        },
+        hooks: []
+      })
+    );
+
+    const cropMap = useState<CropMapPoint[]>('cropMap');
+    cropMap.value = [{ time: 0, x: 40 }];
+    mockTimelineTracks.value = [
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 0, duration: 2, content: 'Old text' }]
+      },
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [{ id: 'img1', start: 0, duration: 2, name: 'Old image' }]
+      },
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [{ id: 'main-video', start: 0, mediaStart: 0, duration: 15 }]
+      },
+      {
+        id: 'audio-2',
+        name: 'Audio 2',
+        type: 'audio',
+        items: [{ id: 'a2', start: 0, duration: 2, name: 'Old audio' }]
+      }
+    ];
+
+    const job = useClipperJob();
+    await job.analyzeCached('vid-reset');
+
+    expect(cropMap.value).toEqual([]);
+    expect(mockTimelineTracks.value).toEqual([
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ]);
+
+    job.stopPolling();
+  });
 });

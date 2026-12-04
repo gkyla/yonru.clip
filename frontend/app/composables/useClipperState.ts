@@ -6,7 +6,6 @@ import {
   CATEGORIZED_BLACKLIST
 } from '../utils/safetyEngine';
 import { useTimelineState } from './useTimelineState';
-import { createDefaultTimelineTracks } from '../utils/timelineHelpers';
 import { useClipperJob } from './useClipperJob';
 import { useClipperCover } from './useClipperCover';
 import { useClipperExport } from './useClipperExport';
@@ -445,7 +444,7 @@ function createClipperState() {
     clearJobError();
     lastAnalysisRequest.value = null;
     savedHooks.value = [];
-    timeline.timelineTracks.value = createDefaultTimelineTracks();
+    timeline.resetTimeline();
     videoUrl.value = null;
     outputUrl.value = null;
     renderStatus.value = 'idle';
@@ -621,6 +620,7 @@ function createClipperState() {
     cachedVideosSortOrder,
     cachedVideosHasMore,
     timelineTracks: timeline.timelineTracks,
+    resetTimeline: timeline.resetTimeline,
     activeTrackIds: timeline.activeTrackIds,
     timelineDuration: timeline.timelineDuration,
     selectedTimelineItem: timeline.selectedTimelineItem,
