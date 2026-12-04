@@ -2,6 +2,7 @@
 import { useTimelineState } from './useTimelineState';
 import { mapThumbnailOverlays } from '../utils/thumbnailHelpers';
 import {
+  createDefaultTimelineTracks,
   findVideoTrack,
   normalizeTimelineTracks
 } from '../utils/timelineHelpers';
@@ -305,6 +306,42 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       subtitlesEnabled.value = styles.subtitlesEnabled;
   }
 
+  function resetTimelineTracksState() {
+    if (typeof timeline.resetTimeline === 'function') {
+      timeline.resetTimeline();
+      return;
+    }
+    timeline.timelineTracks.value = createDefaultTimelineTracks();
+    if (timeline.selectedTimelineItem) {
+      timeline.selectedTimelineItem.value = null;
+    }
+    if (timeline.activeTrackIds) {
+      timeline.activeTrackIds.value = {
+        text: 'text',
+        image: 'image',
+        audio: 'audio'
+      };
+    }
+  }
+
+  function syncTimelineUiSelectionAfterHydration() {
+    if (timeline.selectedTimelineItem) {
+      timeline.selectedTimelineItem.value = null;
+    }
+    if (timeline.activeTrackIds) {
+      const tracks = timeline.timelineTracks.value;
+      const resolveDefaultActive = (type: 'text' | 'image' | 'audio') =>
+        tracks.find(t => t.id === type && t.type === type)?.id ??
+        tracks.find(t => t.type === type)?.id ??
+        type;
+      timeline.activeTrackIds.value = {
+        text: resolveDefaultActive('text'),
+        image: resolveDefaultActive('image'),
+        audio: resolveDefaultActive('audio')
+      };
+    }
+  }
+
   function resetThumbnailState(keepLocked = false) {
     if (!keepLocked) {
       timeline.isSavingLocked.value = true;
@@ -365,6 +402,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         }
       ];
     }
+    syncTimelineUiSelectionAfterHydration();
 
     if (bundle.thumbnailConfig) {
       const enabled = bundle.thumbnailConfig.enabled ?? false;
@@ -530,6 +568,14 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     outputUrl.value = null;
     activeHook.value = null;
     clipId.value = null;
+    timeline.isSavingLocked.value = true;
+    fullTranscript.value = [];
+    cropMap.value = [];
+    resetTimelineTracksState();
+    resetThumbnailState(true);
+    nextTick(() => {
+      timeline.isSavingLocked.value = false;
+    });
 
     try {
       const currentPrompt = promptsList.value.find(
@@ -580,11 +626,10 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     activeHook.value = null;
     clipId.value = null;
     timeline.isSavingLocked.value = true;
-    const videoTrack = findVideoTrack(timeline.timelineTracks.value);
-    if (videoTrack) {
-      videoTrack.items = [];
-    }
-    resetThumbnailState();
+    fullTranscript.value = [];
+    cropMap.value = [];
+    resetTimelineTracksState();
+    resetThumbnailState(true);
 
     const cachedVideos = useState<CachedVideo[]>('cachedVideos', () => []);
     const cached = cachedVideos.value.find(v => v.video_id === videoId);
@@ -662,6 +707,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
     cancelClipSwitch(true);
 
+    timeline.isSavingLocked.value = true;
     clearHydratedSession();
     isPlaying.value = false;
     currentTime.value = 0;
@@ -671,11 +717,12 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     outputUrl.value = null;
     renderStatus.value = 'idle';
     fullTranscript.value = [];
-    const videoTrack = findVideoTrack(timeline.timelineTracks.value);
-    if (videoTrack) {
-      videoTrack.items = [];
-    }
-    resetThumbnailState();
+    cropMap.value = [];
+    resetTimelineTracksState();
+    resetThumbnailState(true);
+    nextTick(() => {
+      timeline.isSavingLocked.value = false;
+    });
 
     isMediaLoading.value = true;
     jobStatus.value = 'idle';
@@ -750,10 +797,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     fullTranscript.value = [];
     cropMap.value = [];
 
-    const videoTrack = findVideoTrack(timeline.timelineTracks.value);
-    if (videoTrack) {
-      videoTrack.items = [];
-    }
+    resetTimelineTracksState();
     resetThumbnailState(true);
   }
 

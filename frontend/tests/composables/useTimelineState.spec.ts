@@ -429,4 +429,53 @@ describe('useTimelineState Multi-Track Behavior', () => {
       timeline.timelineTracks.value.find(t => t.id === 'image')?.hidden
     ).toBe(true);
   });
+
+  it('resetTimeline restores default empty tracks, clears selectedTimelineItem, and resets activeTrackIds', () => {
+    const timeline = useTimelineState();
+
+    timeline.addTrack('text');
+    timeline.addTrack('image');
+    timeline.addTrack('audio');
+    timeline.addTimelineItem('text-2', {
+      id: 't2',
+      start: 0,
+      duration: 3,
+      content: 'Extra'
+    });
+    timeline.addTimelineItem('image-2', {
+      id: 'img2',
+      start: 0,
+      duration: 3,
+      name: 'Img'
+    });
+    timeline.addTimelineItem('audio-2', {
+      id: 'a2',
+      start: 0,
+      duration: 3,
+      name: 'Audio'
+    });
+
+    expect(timeline.timelineTracks.value.length).toBeGreaterThan(4);
+    expect(timeline.selectedTimelineItem.value).not.toBeNull();
+    expect(timeline.activeTrackIds.value).toEqual({
+      text: 'text-2',
+      image: 'image-2',
+      audio: 'audio-2'
+    });
+
+    timeline.resetTimeline();
+
+    expect(timeline.timelineTracks.value).toEqual([
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ]);
+    expect(timeline.selectedTimelineItem.value).toBeNull();
+    expect(timeline.activeTrackIds.value).toEqual({
+      text: 'text',
+      image: 'image',
+      audio: 'audio'
+    });
+  });
 });

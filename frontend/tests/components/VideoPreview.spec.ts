@@ -1172,7 +1172,9 @@ describe('VideoPreview Component', () => {
       vi.useRealTimers();
     });
 
-    function mountVideoPreviewWithBridge() {
+    function mountVideoPreviewWithBridge(
+      options: { realTransition?: boolean } = {}
+    ) {
       let capturedBridge: DirectPlayerBridge | null = null;
       const wrapper = mount(VideoPreview, {
         global: {
@@ -1193,7 +1195,8 @@ describe('VideoPreview Component', () => {
             Tag: true,
             Text: true,
             Rect: true,
-            Transformer: true
+            Transformer: true,
+            ...(options.realTransition ? { transition: false } : {})
           }
         }
       });
@@ -1694,6 +1697,209 @@ describe('VideoPreview Component', () => {
       expect(
         wrapper.find('[data-testid="clip-switch-transition"]').exists()
       ).toBe(false);
+    });
+
+    it('suppresses Cover Slide leave fade when switching from a Cover Slide clip to a non-cover clip', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/8_25_Hook_A/cover.jpg?t=1';
+      state.currentTime.value = 0;
+
+      const { wrapper, getBridge } = mountVideoPreviewWithBridge({
+        realTransition: true
+      });
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(wrapper.find('[data-testid="cover-slide-preview"]').exists()).toBe(
+        true
+      );
+      const initialBadge = wrapper.find('[data-testid="cover-slide-badge"]');
+      expect(initialBadge.exists()).toBe(true);
+      expect((initialBadge.element as HTMLElement).style.display).not.toBe(
+        'none'
+      );
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.coverEnabled.value = false;
+      state.coverUrl.value = null;
+      state.isSwitchingClip.value = false;
+      state.isMediaLoading.value = false;
+      await nextTick();
+
+      // Cover Slide DOM unmounts and badge hides immediately without leaving for a 200ms fade-out
+      expect(wrapper.find('[data-testid="cover-slide-preview"]').exists()).toBe(
+        false
+      );
+      const badgeAfterSwap = wrapper.find('[data-testid="cover-slide-badge"]');
+      expect((badgeAfterSwap.element as HTMLElement).style.display).toBe(
+        'none'
+      );
+      expect(badgeAfterSwap.classes()).not.toContain('duration-200');
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(true);
+
+      // Curtain settles normally after media ready and 220ms beat
+      getBridge().emitMediaReady();
+      await vi.advanceTimersByTimeAsync(190);
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(
+        wrapper.find('[data-testid="clip-switch-transition"]').exists()
+      ).toBe(false);
+    });
+
+    it('suppresses Cover Slide enter fade when switching from a non-cover clip to a Cover Slide clip', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      state.coverEnabled.value = false;
+      state.coverUrl.value = null;
+
+      const { wrapper } = mountVideoPreviewWithBridge({
+        realTransition: true
+      });
+      await nextTick();
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/28_45_Hook_B/cover.jpg?t=2';
+      state.currentTime.value = 0;
+      state.isSwitchingClip.value = false;
+      await nextTick();
+
+      const coverPreview = wrapper.find('[data-testid="cover-slide-preview"]');
+      const coverBadge = wrapper.find('[data-testid="cover-slide-badge"]');
+      expect(coverPreview.exists()).toBe(true);
+      expect(coverBadge.exists()).toBe(true);
+      expect((coverBadge.element as HTMLElement).style.display).not.toBe(
+        'none'
+      );
+      expect(coverPreview.classes()).not.toContain('opacity-0');
+      expect(coverPreview.classes()).not.toContain('duration-300');
+      expect(coverBadge.classes()).not.toContain('opacity-0');
+      expect(coverBadge.classes()).not.toContain('duration-300');
+    });
+
+    it('keeps Cover Slide leave fade suppressed when curtain finishes in the same tick after 220ms beat', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/8_25_Hook_A/cover.jpg?t=1';
+      state.currentTime.value = 0;
+
+      const { wrapper } = mountVideoPreviewWithBridge({
+        realTransition: true
+      });
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(50);
+
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      // Advance past 220ms beat while fetch is still in flight
+      await vi.advanceTimersByTimeAsync(250);
+      await nextTick();
+
+      // Clip B resolves with coverEnabled=true and coverUrl=null, closing the curtain synchronously
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value = null;
+      state.currentTime.value = 0;
+      state.isSwitchingClip.value = false;
+      await nextTick();
+
+      expect(wrapper.find('[data-testid="cover-slide-preview"]').exists()).toBe(
+        false
+      );
+      const badge = wrapper.find('[data-testid="cover-slide-badge"]');
+      expect((badge.element as HTMLElement).style.display).toBe('none');
+      expect(badge.classes()).not.toContain('duration-200');
+    });
+
+    it('preserves normal in-clip Cover Slide enter and leave transitions outside of a clip switch', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      seedActiveReadyClip(state, '8_25_Hook_A');
+      state.coverEnabled.value = false;
+      state.coverUrl.value = null;
+
+      const { wrapper, getBridge } = mountVideoPreviewWithBridge({
+        realTransition: true
+      });
+      await nextTick();
+
+      // Run a clip switch with Cover Slide enabled on the incoming clip
+      state.beginClipSwitch('28_45_Hook_B');
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(30);
+      state.clipId.value = '28_45_Hook_B';
+      state.videoUrl.value = '/assets/clips/test_folder/28_45_Hook_B/video.mp4';
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/test_folder/28_45_Hook_B/cover.jpg?t=2';
+      state.currentTime.value = 0;
+      state.isSwitchingClip.value = false;
+      state.isMediaLoading.value = false;
+      await nextTick();
+
+      const coverImg = wrapper.find('[data-testid="cover-slide-image"]');
+      await coverImg.trigger('load');
+      await vi.advanceTimersByTimeAsync(190);
+      await nextTick();
+      getBridge().emitMediaReady();
+      // Let curtain dismissal and releaseCoverTransitionSuppression nextTick + rAF settle
+      await vi.advanceTimersByTimeAsync(50);
+      await nextTick();
+
+      // Scrubbing past the Cover Slide window triggers normal 200ms leave transition
+      state.currentTime.value = 2.0;
+      await nextTick();
+      const leavingPreview = wrapper.find(
+        '[data-testid="cover-slide-preview"]'
+      );
+      const leavingBadge = wrapper.find('[data-testid="cover-slide-badge"]');
+      expect(leavingPreview.exists()).toBe(true);
+      expect(leavingPreview.classes()).toContain('duration-200');
+      expect(leavingBadge.classes()).toContain('duration-200');
+
+      // Settle the leave transition, then scrub back to t=0 for normal 300ms enter transition
+      await vi.advanceTimersByTimeAsync(50);
+      await nextTick();
+      state.currentTime.value = 0;
+      await nextTick();
+
+      const enteringPreview = wrapper.find(
+        '[data-testid="cover-slide-preview"]'
+      );
+      const enteringBadge = wrapper.find('[data-testid="cover-slide-badge"]');
+      expect(enteringPreview.exists()).toBe(true);
+      expect(enteringPreview.classes()).toContain('duration-300');
+      expect(enteringBadge.classes()).toContain('duration-300');
     });
   });
 });

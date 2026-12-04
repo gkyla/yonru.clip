@@ -561,6 +561,7 @@
       <!-- Thumbnail Preview Mode (active in edit mode OR during thumbnail time window) -->
       <Transition
         v-if="!state.outputUrl?.value"
+        :css="shouldAnimateCoverTransition"
         enter-active-class="transition duration-300 ease-out"
         enter-from-class="opacity-0"
         enter-to-class="opacity-100"
@@ -707,6 +708,7 @@
       <!-- Editing indicator (moved outside of the z-[50] container to escape its CSS stacking context) -->
       <Transition
         v-if="!state.outputUrl?.value"
+        :css="shouldAnimateCoverTransition"
         enter-active-class="transition duration-300 ease-out"
         enter-from-class="opacity-0"
         enter-to-class="opacity-100"
@@ -719,6 +721,7 @@
             (state.thumbnailEditMode.value || isInThumbnailWindow) &&
             state.thumbnailUrl.value
           "
+          data-testid="cover-slide-badge"
           class="absolute left-1/2 -translate-x-1/2 z-[80] pointer-events-none"
         >
           <div
@@ -1515,6 +1518,7 @@ const CLIP_SWITCH_SAFETY_TIMEOUT_MS = 4000;
 
 const isOverlayVisible = useState<boolean>('isOverlayVisible', () => false);
 const isSwitchCurtainVisible = ref(false);
+const isCoverTransitionSuppressed = ref(false);
 const coverSlideImgRef = ref<HTMLImageElement | null>(null);
 let switchStartVideoUrl: string | null = null;
 let hasSwitchedVideoUrl = false;
@@ -1522,8 +1526,27 @@ let isMinBeatComplete = false;
 let awaitingMediaFrame = false;
 let awaitingCoverImageUrl: string | null = null;
 let coverCheckSeq = 0;
+let coverTransitionReleaseSeq = 0;
 let minBeatTimer: ReturnType<typeof setTimeout> | null = null;
 let switchSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+const shouldAnimateCoverTransition = computed(
+  () =>
+    !isSwitchCurtainVisible.value &&
+    !state.isSwitchingClip?.value &&
+    !isCoverTransitionSuppressed.value
+);
+
+function releaseCoverTransitionSuppression() {
+  if (!isCoverTransitionSuppressed.value) return;
+  const releaseSeq = ++coverTransitionReleaseSeq;
+  nextTick(() => {
+    if (releaseSeq !== coverTransitionReleaseSeq) return;
+    if (!isSwitchCurtainVisible.value && !state.isSwitchingClip?.value) {
+      isCoverTransitionSuppressed.value = false;
+    }
+  });
+}
 
 function clearClipSwitchTimers() {
   if (minBeatTimer) {
@@ -1549,6 +1572,7 @@ function shouldAbortClipSwitch() {
 function abortClipSwitch() {
   clearClipSwitchTimers();
   isSwitchCurtainVisible.value = false;
+  releaseCoverTransitionSuppression();
   switchStartVideoUrl = null;
   hasSwitchedVideoUrl = false;
   isMinBeatComplete = false;
@@ -1563,6 +1587,7 @@ function tryFinishClipSwitch() {
   if (!isMinBeatComplete || awaitingMediaFrame) return;
   clearClipSwitchTimers();
   isSwitchCurtainVisible.value = false;
+  releaseCoverTransitionSuppression();
   switchStartVideoUrl = null;
   hasSwitchedVideoUrl = false;
   isMinBeatComplete = false;
@@ -1577,6 +1602,8 @@ function startClipSwitchCurtain() {
   }
   clearClipSwitchTimers();
   isSwitchCurtainVisible.value = true;
+  coverTransitionReleaseSeq++;
+  isCoverTransitionSuppressed.value = true;
   switchStartVideoUrl = state.videoUrl.value;
   hasSwitchedVideoUrl = false;
   isMinBeatComplete = false;

@@ -268,6 +268,16 @@ export const useTimelineState = () => {
     }
   }
 
+  function resetTimeline() {
+    timelineTracks.value = createDefaultTimelineTracks();
+    selectedTimelineItem.value = null;
+    activeTrackIds.value = {
+      text: 'text',
+      image: 'image',
+      audio: 'audio'
+    };
+  }
+
   function getActiveTrackId(type: 'text' | 'image' | 'audio'): string {
     const candidateId = activeTrackIds.value[type];
     const exists = timelineTracks.value.some(
@@ -572,6 +582,7 @@ export const useTimelineState = () => {
     timelineDuration,
     videoTime,
     setActiveTrack,
+    resetTimeline,
     canDeleteTrack,
     addTrack,
     deleteTrack,
