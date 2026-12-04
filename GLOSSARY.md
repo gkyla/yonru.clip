@@ -308,6 +308,10 @@ _Avoid_: Settings modal, monolith config, options tab
 The self-healing cross-platform bootstrap orchestrator (`run.py`) responsible for preparing runtimes, validating dependencies, executing port sweeps, managing service processes, and automatically opening creator access in the browser upon service readiness.
 _Avoid_: Startup script, run script, dev runner, bootstrapper
 
+**Desktop Launcher**:
+An OS-specific double-clickable entrypoint in the repository root (`yonru-clip_windows.bat`, `yonru-clip_macos.command`, `yonru-clip_linux.sh`) that starts the **Unified Launcher** exclusively in production mode without requiring terminal commands.
+_Avoid_: Startup script, shortcut file, app launcher, boot script
+
 **Changelog View**:
 The dedicated release notes workspace displaying chronological version milestones, combining local **Installed Version** release documents with any newer **Available Update** releases published on GitHub.
 _Avoid_: Commit log, update history, version list, release modal

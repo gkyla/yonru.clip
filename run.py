@@ -77,13 +77,20 @@ def enable_colors():
         except Exception:
             pass
 
+def _safe_write(stream, msg: str) -> None:
+    if stream is None:
+        return
+    try:
+        stream.write(msg)
+        stream.flush()
+    except (OSError, ValueError):
+        pass
+
 def log_system(msg):
-    sys.stdout.write(f"\033[33m[SYSTEM]\033[0m {msg}\n")
-    sys.stdout.flush()
+    _safe_write(sys.stdout, f"\033[33m[SYSTEM]\033[0m {msg}\n")
 
 def log_error(msg):
-    sys.stderr.write(f"\033[31m[ERROR]\033[0m {msg}\n")
-    sys.stderr.flush()
+    _safe_write(sys.stderr, f"\033[31m[ERROR]\033[0m {msg}\n")
 
 def clear_console():
     """Clears the terminal screen cleanly on all platforms."""
@@ -531,6 +538,12 @@ def _extract_and_validate_archive(
                     if extracted_total > MAX_ARCHIVE_EXTRACTED_BYTES:
                         raise RuntimeError("Release archive uncompressed size exceeds limit.")
                     out.write(chunk)
+            if not IS_WIN:
+                unix_mode = stat.S_IMODE(info.external_attr >> 16)
+                if unix_mode & 0o111:
+                    # Keep execute bits while stripping special/group-write/world-write bits and ensuring owner rw
+                    safe_mode = (unix_mode & 0o755) | 0o600
+                    os.chmod(dest_file, safe_mode)
             extracted_files.append(rel_posix)
 
     extracted_set = set(extracted_files)
@@ -621,11 +634,16 @@ def _wait_port_free(port: int, timeout: float = 5.0) -> None:
 
 
 def _reexec_self(argv: list[str]) -> None:
-    """Replace the current launcher process (POSIX) or respawn and exit (Windows)."""
+    """Replace the current launcher process (POSIX) or wait on the respawned child (Windows)."""
     if IS_WIN:
-        subprocess.Popen(argv, cwd=os.path.dirname(os.path.abspath(__file__)))
-        sys.exit(0)
-    os.execv(argv[0], argv)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        sigbreak = getattr(signal, "SIGBREAK", None)
+        if sigbreak is not None:
+            signal.signal(sigbreak, signal.SIG_IGN)
+        res = subprocess.run(argv, cwd=os.path.dirname(os.path.abspath(__file__)))
+        sys.exit(res.returncode)
+    else:
+        os.execv(argv[0], argv)
 
 
 class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
@@ -2043,9 +2061,23 @@ class BootstrappedLauncher:
 # --- Global Coordinator Instance for Signal Handlers ---
 coordinator = None
 
+
+def _handled_signals() -> tuple[signal.Signals, ...]:
+    sigs: list[signal.Signals] = [signal.SIGINT, signal.SIGTERM]
+    sighup = getattr(signal, "SIGHUP", None)
+    if sighup is not None:
+        sigs.append(sighup)
+    return tuple(sigs)
+
+
+def _install_signal_handlers() -> None:
+    for sig in _handled_signals():
+        signal.signal(sig, handle_signal)
+
+
 def handle_signal(sig, frame):
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    for handled_sig in _handled_signals():
+        signal.signal(handled_sig, signal.SIG_IGN)
     log_system("Interruption signal received. Cleaning up services safely (do not force quit)...")
     if coordinator:
         coordinator.shutdown()
@@ -2057,8 +2089,7 @@ def main():
     enable_colors()
     
     # Setup Signal Handlers
-    signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
+    _install_signal_handlers()
     
     import argparse
     parser = argparse.ArgumentParser(description="Yonru Services Launcher")

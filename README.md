@@ -124,13 +124,16 @@ Select and configure active prompt templates with live parameter tuning and prev
 
 ```
 yonru.clip/
-├── frontend/             # Nuxt 4 (^4.4.x) + Vue 3.5 + TailwindCSS UI
-│   └── app/              # Clean Nuxt 4 directory structure & stores
-├── backend/              # FastAPI + Python 3.12 core service
-│   ├── services/         # Pipeline, Whisper STT, Gemini hooks, auto-reframe
-│   └── main.py           # REST APIs & background task orchestrator
-├── shared/remotion/      # Remotion multi-track compositor & in-memory player
-└── run.py                # Unified cross-platform self-healing launcher
+├── frontend/                 # Nuxt 4 (^4.4.x) + Vue 3.5 + TailwindCSS UI
+│   └── app/                  # Clean Nuxt 4 directory structure & stores
+├── backend/                  # FastAPI + Python 3.12 core service
+│   ├── services/             # Pipeline, Whisper STT, Gemini hooks, auto-reframe
+│   └── main.py               # REST APIs & background task orchestrator
+├── shared/remotion/          # Remotion multi-track compositor & in-memory player
+├── yonru-clip_windows.bat    # Windows one-click production Desktop Launcher
+├── yonru-clip_macos.command  # macOS one-click production Desktop Launcher
+├── yonru-clip_linux.sh       # Linux one-click production Desktop Launcher
+└── run.py                    # Unified cross-platform self-healing launcher
 ```
 
 For complete architectural patterns, state management rules, and ADRs:
@@ -170,20 +173,28 @@ Choose either installation method:
 ```bash
 git clone https://github.com/gkyla/yonru.clip.git
 cd yonru.clip
-python run.py
 ```
 
 **Option B: Download Release ZIP (No Git required)**
 1. Download `Source code (zip)` from the latest release on [GitHub Releases](https://github.com/gkyla/yonru.clip/releases).
-2. Extract the archive and open a terminal inside the extracted **Release Archive Workspace** folder (`yonru.clip-*`).
-3. Run `python run.py`. In-app Self-Update from the **Changelog** view works directly without installing Git.
+2. Extract the archive and open the extracted **Release Archive Workspace** folder (`yonru.clip-*`). *(In-app Self-Update from the **Changelog** view works directly without installing Git).*
+
+**Launch Yonru Clip (Production Mode via Desktop Launcher):**
+Inside your Yonru Clip folder, double-click the launcher for your operating system:
+- **Windows**: `yonru-clip_windows.bat`
+- **macOS**: `yonru-clip_macos.command` *(first time after downloading a ZIP: Right-click → **Open** to approve macOS Gatekeeper)*
+- **Linux**: `yonru-clip_linux.sh` *(or Right-click → **Run as a Program**)*
+
+**Or launch via Terminal:**
+- Production mode: `python run.py` (or `python3 run.py`)
+- Development mode & custom flags (terminal only): `python run.py --dev`
 
 > [!TIP]
 > The unified `run.py` launcher handles all heavy lifting automatically: creating virtual environments, installing dependencies (auto-detecting `uv` and `bun` with safe fallback to `pip` and `npm`), syncing offline creator fonts, and starting all services.
 
 ### 3. Open Yonru & Add Gemini API Key
-1. Open your browser and navigate to **`http://localhost:3000`**.
-2. Go to **Settings** (`http://localhost:3000/settings`) from the navigation sidebar.
+1. Wait for Yonru to finish starting — it opens your browser automatically once ready (or navigate manually to **`http://localhost:8765`**).
+2. Go to **Settings** (`http://localhost:8765/settings`) from the navigation sidebar.
 3. Paste your free [Gemini API Key from Google AI Studio](https://aistudio.google.com/apikey).
 *(Alternatively, you can add `GEMINI_API_KEY="your_api_key_here"` directly inside `backend/.env`).*
 
@@ -195,5 +206,5 @@ YouTube can restrict video downloads with bot verification or rate limits. Impor
 
 1. **Install Browser Extension**: Add the open-source "Get cookies.txt LOCALLY" extension for [Chrome / Brave](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc) or [Firefox](https://addons.mozilla.org/en-US/firefox/addon/get-cookies-txt-locally/).
 2. **Export YouTube Cookies**: Open [YouTube](https://youtube.com) while signed in, click the extension icon, and choose **Export** (Netscape format) to save a `.txt` file.
-3. **Upload in Settings**: In Yonru Clip, go to **Settings > YouTube Cookies** (`http://localhost:3000/settings`) and drag-and-drop your `.txt` file onto the upload card.
+3. **Upload in Settings**: In Yonru Clip, go to **Settings > YouTube Cookies** (`http://localhost:8765/settings`) and drag-and-drop your `.txt` file onto the upload card.
 
