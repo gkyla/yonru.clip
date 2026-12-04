@@ -41,6 +41,74 @@ def test_handle_signal_immunizes_and_shuts_down(mocker):
     mock_exit.assert_called_once_with(0)
 
 
+def test_handle_signal_and_registration_cover_sighup_on_posix(mocker, monkeypatch):
+    """Verify main() registers SIGHUP on POSIX and handle_signal ignores SIGHUP while shutting down."""
+    sighup = getattr(run.signal, "SIGHUP", None)
+    if sighup is None:
+        pytest.skip("SIGHUP is only available on POSIX platforms")
+
+    monkeypatch.setattr(sys, "argv", ["run.py"])
+    mocker.patch("run.enable_colors")
+    mock_signal = mocker.patch("run.signal.signal")
+    mocker.patch("run.BootstrappedLauncher")
+
+    run.main()
+
+    mock_signal.assert_any_call(run.signal.SIGINT, run.handle_signal)
+    mock_signal.assert_any_call(run.signal.SIGTERM, run.handle_signal)
+    mock_signal.assert_any_call(sighup, run.handle_signal)
+
+    mock_signal.reset_mock()
+    mock_coordinator = mocker.MagicMock()
+    mocker.patch("run.coordinator", mock_coordinator)
+    mock_exit = mocker.patch("run.sys.exit")
+    mocker.patch("run.log_system")
+
+    run.handle_signal(sighup, None)
+
+    mock_signal.assert_any_call(run.signal.SIGINT, run.signal.SIG_IGN)
+    mock_signal.assert_any_call(run.signal.SIGTERM, run.signal.SIG_IGN)
+    mock_signal.assert_any_call(sighup, run.signal.SIG_IGN)
+    mock_coordinator.shutdown.assert_called_once()
+    mock_exit.assert_called_once_with(0)
+
+
+def test_handle_signal_and_shutdown_succeed_when_pty_closed(mocker, monkeypatch):
+    """Closing a terminal PTY raises OSError on stdout/stderr; SIGHUP and coordinator.shutdown must still terminate children."""
+    import errno
+
+    sighup = getattr(run.signal, "SIGHUP", None)
+    if sighup is None:
+        pytest.skip("SIGHUP is only available on POSIX platforms")
+
+    class _ClosedPtyStream:
+        def write(self, _text):
+            raise OSError(errno.EIO, "Input/output error")
+
+        def flush(self):
+            raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(run.sys, "stdout", _ClosedPtyStream())
+    monkeypatch.setattr(run.sys, "stderr", _ClosedPtyStream())
+    mocker.patch("run.signal.signal")
+    mock_exit = mocker.patch("run.sys.exit")
+
+    coord = run.ServiceCoordinator("backend")
+    mock_proc = mocker.MagicMock()
+    mock_proc.pid = 4321
+    mock_proc.poll.return_value = None
+    coord._procs["Backend"] = mock_proc
+    mocker.patch("run.coordinator", coord)
+
+    mock_killpg = mocker.patch("run.os.killpg")
+    mocker.patch("run.os.getpgid", return_value=4321)
+
+    run.handle_signal(sighup, None)
+
+    mock_killpg.assert_called_once_with(4321, run.signal.SIGTERM)
+    mock_exit.assert_called_once_with(0)
+
+
 def test_service_coordinator_spawn_and_shutdown(mocker):
     """
     Test ServiceCoordinator spawning and shutdown logic using mocked subprocesses.
@@ -849,6 +917,37 @@ def test_bootstrapped_launcher_builds_reexec_argv_with_no_browser_and_skips_brow
     assert launcher.browser_opener.open_url("http://localhost:4100") is False
 
 
+def test_reexec_self_windows_waits_for_child_and_propagates_exit_code(mocker):
+    """On Windows, _reexec_self ignores parent console interrupts and waits on the restarted child."""
+    mocker.patch("run.IS_WIN", True)
+    mock_signal = mocker.patch("run.signal.signal")
+    mocker.patch.object(run.signal, "SIGBREAK", 21, create=True)
+    mock_popen = mocker.patch("run.subprocess.Popen")
+    mock_run = mocker.patch("run.subprocess.run", return_value=mocker.MagicMock(returncode=7))
+    mock_exit = mocker.patch("run.sys.exit")
+
+    run._reexec_self(["python", "run.py", "--no-browser"])
+
+    mock_signal.assert_any_call(run.signal.SIGINT, run.signal.SIG_IGN)
+    mock_signal.assert_any_call(21, run.signal.SIG_IGN)
+    mock_popen.assert_not_called()
+    mock_run.assert_called_once_with(
+        ["python", "run.py", "--no-browser"],
+        cwd=os.path.dirname(os.path.abspath(run.__file__)),
+    )
+    mock_exit.assert_called_once_with(7)
+
+
+def test_reexec_self_posix_replaces_current_process(mocker):
+    """On POSIX, _reexec_self replaces the current process via os.execv."""
+    mocker.patch("run.IS_WIN", False)
+    mock_execv = mocker.patch("run.os.execv")
+
+    run._reexec_self(["/usr/bin/python3", "run.py", "--no-browser"])
+
+    mock_execv.assert_called_once_with("/usr/bin/python3", ["/usr/bin/python3", "run.py", "--no-browser"])
+
+
 def test_service_coordinator_detects_ipc_update_request_and_status_server_serves_cors(mocker, tmp_path):
     """ServiceCoordinator.run_loop returns IPC request when written; UpdateStatusHttpServer serves status with CORS."""
     import json
@@ -1242,7 +1341,7 @@ def test_compute_frontend_hash_detects_shared_font_css_changes(tmp_path):
     assert h3 != h2
 
 
-def _build_release_zip(dest_path, top_dir, files, *, symlinks=None):
+def _build_release_zip(dest_path, top_dir, files, *, symlinks=None, modes=None):
     """Create a deterministic ZIP release archive fixture on disk."""
     import stat as stat_mod
     import zipfile
@@ -1251,7 +1350,13 @@ def _build_release_zip(dest_path, top_dir, files, *, symlinks=None):
         for rel_path, content in files.items():
             arcname = f"{top_dir}/{rel_path}" if top_dir else rel_path
             data = content.encode("utf-8") if isinstance(content, str) else content
-            zf.writestr(arcname, data)
+            if modes and rel_path in modes:
+                info = zipfile.ZipInfo(arcname)
+                info.create_system = 3
+                info.external_attr = (stat_mod.S_IFREG | modes[rel_path]) << 16
+                zf.writestr(info, data)
+            else:
+                zf.writestr(arcname, data)
         if symlinks:
             for rel_path, link_target in symlinks.items():
                 arcname = f"{top_dir}/{rel_path}" if top_dir else rel_path
@@ -1817,6 +1922,71 @@ def test_execute_self_update_archive_preserves_backup_and_publishes_status_if_ro
     assert status_data["rolledBack"] is False
     assert "Locked during restore" in status_data["error"]
     assert (ipc_dir / "backup_upd-rb-err" / "files" / "backend" / "main.py").is_file()
+
+
+@pytest.mark.skipif(run.IS_WIN, reason="POSIX permission bits are not used on Windows")
+def test_execute_self_update_archive_preserves_posix_executable_bits(mocker, tmp_path):
+    """Archive self-update preserves safe POSIX +x bits on scripts and strips special/group-write/world-write bits."""
+    import shutil as sh
+    import stat as stat_mod
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.log_error")
+
+    workspace = tmp_path / "zip_exec_ws"
+    (workspace / "backend").mkdir(parents=True)
+    (workspace / "frontend").mkdir(parents=True)
+    (workspace / "run.py").write_text("# v0.4.0\n", encoding="utf-8")
+    (workspace / "backend" / "main.py").write_text("v4\n", encoding="utf-8")
+    (workspace / "frontend" / "package.json").write_text('{"name": "frontend", "version": "0.4.0"}', encoding="utf-8")
+
+    zip_v050 = tmp_path / "v0.5.0.zip"
+    _build_release_zip(
+        zip_v050,
+        "yonru.clip-0.5.0",
+        {
+            "run.py": "# v0.5.0\n",
+            "backend/main.py": "v5\n",
+            "frontend/package.json": '{"name": "frontend", "version": "0.5.0"}',
+            "yonru-clip_macos.command": "#!/usr/bin/env bash\n",
+            "yonru-clip_linux.sh": "#!/usr/bin/env bash\n",
+            "scripts/unsafe_perm.sh": "#!/usr/bin/env bash\n",
+        },
+        modes={
+            "yonru-clip_macos.command": 0o755,
+            "yonru-clip_linux.sh": 0o755,
+            "scripts/unsafe_perm.sh": 0o4777,
+            "backend/main.py": 0o644,
+        },
+    )
+
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    ipc_dir.mkdir(parents=True, exist_ok=True)
+    launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir))
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(launcher, "_ensure_frontend_build")
+
+    launcher._execute_self_update(
+        {
+            "updateId": "upd-exec-bits",
+            "installMode": "archive",
+            "archiveUrl": "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            "currentVersion": "0.4.0",
+            "targetVersion": "0.5.0",
+            "targetTag": "v0.5.0",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=lambda _: None,
+        archive_downloader=lambda _u, dst: sh.copy2(zip_v050, dst),
+    )
+
+    assert stat_mod.S_IMODE((workspace / "yonru-clip_macos.command").stat().st_mode) == 0o755
+    assert stat_mod.S_IMODE((workspace / "yonru-clip_linux.sh").stat().st_mode) == 0o755
+    assert stat_mod.S_IMODE((workspace / "scripts" / "unsafe_perm.sh").stat().st_mode) == 0o755
+    assert ((workspace / "backend" / "main.py").stat().st_mode & 0o111) == 0
 
 
 
