@@ -1813,6 +1813,13 @@ class TestRenderEngine(unittest.TestCase):
             self.assertEqual(policy.hardware_acceleration, exp_hw, f"{os_name}/{gpu_type}")
             self.assertEqual(policy.concurrency, exp_conc, f"{os_name}/{cores}c/{ram_gb}gb")
             self.assertFalse(policy.hw_accel_explicit)
+            self.assertFalse(policy.x264_preset_explicit)
+            if exp_hw == "disable":
+                self.assertEqual(policy.x264_preset, "veryfast")
+                self.assertIn("--x264-preset=veryfast", policy.to_cli_flags())
+            else:
+                self.assertIsNone(policy.x264_preset)
+                self.assertFalse(any(f.startswith("--x264-preset") for f in policy.to_cli_flags()))
 
         # Overrides: valid, clamped, and invalid fallbacks
         m8 = FakeHardwareMetricsSource(cpu_cores=8, system_os="Darwin", total_ram_gb=16.0, gpu_type="apple_silicon").probe_metrics()
@@ -1820,15 +1827,47 @@ class TestRenderEngine(unittest.TestCase):
         self.assertEqual(p_req.hardware_acceleration, "required")
         self.assertTrue(p_req.hw_accel_explicit)
         self.assertEqual(p_req.concurrency, 8)  # clamped to cpu_cores
+        self.assertIsNone(p_req.x264_preset)
 
-        p_zero = resolve_render_execution_policy(m8, hardware_acceleration_override="invalid", concurrency_override="0")
+        p_zero = resolve_render_execution_policy(
+            m8,
+            hardware_acceleration_override="invalid",
+            concurrency_override="0",
+            x264_preset_override="turbo",
+        )
         self.assertEqual(p_zero.hardware_acceleration, "if-possible")
         self.assertFalse(p_zero.hw_accel_explicit)
         self.assertEqual(p_zero.concurrency, 1)  # clamped to >= 1
+        self.assertIsNone(p_zero.x264_preset)
+        self.assertFalse(p_zero.x264_preset_explicit)
 
         p_bad_conc = resolve_render_execution_policy(m8, hardware_acceleration_override="disable", concurrency_override="not-a-number")
         self.assertEqual(p_bad_conc.hardware_acceleration, "disable")
         self.assertEqual(p_bad_conc.concurrency, 4)
+        self.assertEqual(p_bad_conc.x264_preset, "veryfast")
+
+        # Software fallback transitions if-possible -> disable + veryfast while preserving explicit preset
+        fb_default = resolve_render_execution_policy(m8).with_software_fallback()
+        self.assertEqual(fb_default.hardware_acceleration, "disable")
+        self.assertEqual(fb_default.concurrency, 4)
+        self.assertEqual(fb_default.x264_preset, "veryfast")
+        self.assertFalse(fb_default.x264_preset_explicit)
+
+        p_custom_preset = resolve_render_execution_policy(m8, x264_preset_override="Faster")
+        self.assertEqual(p_custom_preset.x264_preset, "faster")
+        self.assertTrue(p_custom_preset.x264_preset_explicit)
+        # Never forwarded while hardware acceleration is active ("if-possible")
+        self.assertFalse(any(f.startswith("--x264-preset") for f in p_custom_preset.to_cli_flags()))
+        fb_custom = p_custom_preset.with_software_fallback()
+        self.assertEqual(fb_custom.hardware_acceleration, "disable")
+        self.assertEqual(fb_custom.x264_preset, "faster")
+        self.assertTrue(fb_custom.x264_preset_explicit)
+        self.assertIn("--x264-preset=faster", fb_custom.to_cli_flags())
+
+        p_cpu_custom = resolve_render_execution_policy(
+            m8, hardware_acceleration_override="disable", x264_preset_override="Faster"
+        )
+        self.assertIn("--x264-preset=faster", p_cpu_custom.to_cli_flags())
 
         # Lazy probing & single in-memory caching across renders
         class CountingMetricsSource(FakeHardwareMetricsSource):
@@ -1871,6 +1910,18 @@ class TestRenderEngine(unittest.TestCase):
             render_calls = [c for c in remotion_adapter.calls if "render" in c["cmd"]]
             self.assertIn("--hardware-acceleration=if-possible", render_calls[0]["cmd"])
             self.assertIn("--concurrency=6", render_calls[0]["cmd"])
+
+            cfg.set("REMOTION_X264_PRESET", "faster")
+            with patch.object(coordinator, "resolve_remotion_command", return_value=["remotion"]):
+                coordinator.render(comp, "r3_hw.mp4")
+                r3_hw_call = [c for c in remotion_adapter.calls if "render" in c["cmd"]][-1]
+                self.assertFalse(any(a.startswith("--x264-preset") for a in r3_hw_call["cmd"]))
+
+                cfg.set("REMOTION_HARDWARE_ACCELERATION", "disable")
+                coordinator.render(comp, "r4_cpu.mp4")
+            self.assertEqual(counting_source.probe_calls, 1)
+            r4_cpu_call = [c for c in remotion_adapter.calls if "render" in c["cmd"]][-1]
+            self.assertIn("--x264-preset=faster", r4_cpu_call["cmd"])
 
     def test_hardware_acceleration_one_shot_software_fallback(self):
         from core.config_store import InMemoryConfigStore
@@ -1921,7 +1972,9 @@ class TestRenderEngine(unittest.TestCase):
                 stream_calls = [c for c in remotion_adapter.calls if c["method"] == "stream"]
                 self.assertEqual(len(stream_calls), 2)
                 self.assertIn("--hardware-acceleration=if-possible", stream_calls[0]["cmd"])
+                self.assertFalse(any(a.startswith("--x264-preset") for a in stream_calls[0]["cmd"]))
                 self.assertIn("--hardware-acceleration=disable", stream_calls[1]["cmd"])
+                self.assertIn("--x264-preset=veryfast", stream_calls[1]["cmd"])
                 with open(os.path.join(out_dir, "fallback_stream.mp4"), "rb") as mf:
                     self.assertEqual(mf.read(), b"GOOD_CPU_MP4")
 
@@ -1936,7 +1989,9 @@ class TestRenderEngine(unittest.TestCase):
                 run_calls = [c for c in remotion_adapter.calls if c["method"] == "run"]
                 self.assertEqual(len(run_calls), 2)
                 self.assertIn("--hardware-acceleration=if-possible", run_calls[0]["cmd"])
+                self.assertFalse(any(a.startswith("--x264-preset") for a in run_calls[0]["cmd"]))
                 self.assertIn("--hardware-acceleration=disable", run_calls[1]["cmd"])
+                self.assertIn("--x264-preset=veryfast", run_calls[1]["cmd"])
 
                 # 3. Explicit 'required': NEVER falls back to software
                 cfg.set("REMOTION_HARDWARE_ACCELERATION", "required")

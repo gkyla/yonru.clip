@@ -4,6 +4,8 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
+import threading
 from typing import Optional, Dict, Any, List
 
 
@@ -14,6 +16,7 @@ class CPUMetrics:
     arch: str
     cores: int
     system_os: str
+    performance_cores: Optional[int] = None
 
 
 @dataclass
@@ -50,6 +53,7 @@ class PlatformHardwareMetricsSource(HardwareMetricsSource):
         system_os = platform.system()
         cpu_cores = os.cpu_count() or 4
         cpu_brand = platform.processor() or cpu_arch
+        performance_cores: Optional[int] = None
 
         if system_os == "Darwin":
             try:
@@ -66,6 +70,20 @@ class PlatformHardwareMetricsSource(HardwareMetricsSource):
             except Exception:
                 if cpu_arch in ["arm64", "aarch64"]:
                     cpu_brand = "Apple Silicon"
+            if cpu_arch in ["arm64", "aarch64"]:
+                try:
+                    p_res = subprocess.run(
+                        ["sysctl", "-n", "hw.perflevel0.physicalcpu"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                    )
+                    if p_res.returncode == 0 and p_res.stdout.strip():
+                        parsed_p = int(p_res.stdout.strip())
+                        if 0 < parsed_p <= cpu_cores:
+                            performance_cores = parsed_p
+                except Exception:
+                    pass
         elif system_os == "Linux":
             try:
                 with open("/proc/cpuinfo", "r") as f:
@@ -162,6 +180,7 @@ class PlatformHardwareMetricsSource(HardwareMetricsSource):
                 arch=cpu_arch,
                 cores=cpu_cores,
                 system_os=system_os,
+                performance_cores=performance_cores,
             ),
             total_ram_gb=total_ram_gb,
             gpu=gpu_info,
@@ -181,6 +200,7 @@ class FakeHardwareMetricsSource(HardwareMetricsSource):
         gpu_type: str = "cpu",
         gpu_name: str = "Mock Integrated Graphics",
         gpu_vram_gb: Optional[float] = None,
+        performance_cores: Optional[int] = None,
     ):
         self.metrics = HostHardwareMetrics(
             cpu=CPUMetrics(
@@ -188,6 +208,7 @@ class FakeHardwareMetricsSource(HardwareMetricsSource):
                 arch=cpu_arch,
                 cores=cpu_cores,
                 system_os=system_os,
+                performance_cores=performance_cores,
             ),
             total_ram_gb=total_ram_gb,
             gpu=GPUMetrics(
@@ -201,8 +222,27 @@ class FakeHardwareMetricsSource(HardwareMetricsSource):
         return self.metrics
 
 
+def _fallback_host_metrics() -> HostHardwareMetrics:
+    """Build safe CPU-only fallback telemetry if live host probing fails."""
+    system_os = (
+        "Darwin"
+        if sys.platform == "darwin"
+        else ("Windows" if sys.platform == "win32" else "Linux")
+    )
+    return HostHardwareMetrics(
+        cpu=CPUMetrics(
+            brand="unknown",
+            arch="unknown",
+            cores=os.cpu_count() or 4,
+            system_os=system_os,
+        ),
+        total_ram_gb=8.0,
+        gpu=GPUMetrics(type="cpu", name="Fallback CPU", vram_gb=None),
+    )
+
+
 class HardwareProfiler:
-    """Evaluates host hardware metrics to recommend optimal Whisper models and compute duration estimates."""
+    """Evaluates and caches host hardware metrics for model, codec, and render policies."""
 
     BASELINES: Dict[str, float] = {
         "tiny": 4.0,
@@ -215,11 +255,28 @@ class HardwareProfiler:
     MODEL_KEYS: List[str] = ["tiny", "base", "small", "medium", "large-v3"]
 
     def __init__(self, metrics_source: Optional[HardwareMetricsSource] = None):
-        self.metrics_source = metrics_source or PlatformHardwareMetricsSource()
+        self._metrics_source = metrics_source or PlatformHardwareMetricsSource()
+        self._metrics_lock = threading.Lock()
+        self._cached_metrics: Optional[HostHardwareMetrics] = None
 
-    def detect(self) -> Dict[str, Any]:
+    def get_metrics(self, *, refresh: bool = False) -> HostHardwareMetrics:
+        """Return cached host hardware metrics, probing lazily once or re-probing when refresh=True."""
+        with self._metrics_lock:
+            if not refresh and self._cached_metrics is not None:
+                return self._cached_metrics
+
+            try:
+                metrics = self._metrics_source.probe_metrics()
+            except Exception as exc:
+                print(f"[hardware-profiler] Warning: Failed to probe hardware metrics: {exc}")
+                metrics = _fallback_host_metrics()
+
+            self._cached_metrics = metrics
+            return metrics
+
+    def detect(self, *, refresh: bool = False) -> Dict[str, Any]:
         """Detect local CPU, physical RAM, and GPU capability to recommend an optimal Whisper model."""
-        metrics = self.metrics_source.probe_metrics()
+        metrics = self.get_metrics(refresh=refresh)
 
         cpu_brand = metrics.cpu.brand
         cpu_arch = metrics.cpu.arch

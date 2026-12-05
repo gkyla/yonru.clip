@@ -52,3 +52,10 @@ Accepted — Fixes active breach of [ADR 0032](./0032-supervised-self-update-and
 ### Negative / Trade-offs
 - Adds a tiny background-thread + async queue bridge in `POST /api/render-stream` with 50ms disconnect polling (`anyio.CancelScope(shield=True)` in cleanup) so cancellation does not depend on Remotion stdout activity.
 - Hosts that explicitly misconfigure `REMOTION_HARDWARE_ACCELERATION=required` without a compatible hardware encoder fail fast instead of falling back to software `libx264`.
+
+## Amendment (2026-12-05)
+
+Deepens shared hardware telemetry caching, binary/environment discovery, and software render presets:
+- Encapsulate probe caching and thread-safe fallback inside `HardwareProfiler.get_metrics(refresh=False)` and `HardwareProfiler.detect(refresh=False)` (`backend/core/hardware_profiler.py`), eliminating duplicated `.metrics_source` caches in **Media Transcoder Engine**, `RenderPipelineCoordinator`, and `FasterWhisperSpeechTranscriber` while keeping Settings Re-scan (`SystemRepository.detect_hardware_profile(refresh=True)`) live.
+- Consolidate FFmpeg/Node/Remotion PATH and binary discovery into one config-keyed `ToolRuntimeResolver` (`backend/core/tool_runtime_resolver.py`) shared via `backend/main.py` across `SubprocessMediaAdapter`, `RenderPipelineCoordinator`, and `SystemRepository` (replacing 4 separate discovery copies).
+- Deepen `RenderExecutionPolicy` (`backend/core/render_engine.py`) with `x264_preset` (default `"veryfast"` on software `disable` renders and via `with_software_fallback()`, omitted on hardware-accelerated `"if-possible"` / `"required"` runs so Remotion does not forward `-preset` to VideoToolbox/NVENC, with optional `REMOTION_X264_PRESET` override) and `to_cli_flags()`.

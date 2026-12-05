@@ -24,6 +24,10 @@ from core.speech_transcriber import (
     MockWhisperModel,
     MockWhisperModelFactory,
     MockWord,
+    WhisperRuntimeSpec,
+    compute_whisper_cpu_threads,
+    resolve_whisper_runtime,
+    resolve_whisper_vad_filter,
 )
 
 
@@ -210,16 +214,16 @@ def test_production_adapters_probe_and_lazy_load_cleanly(monkeypatch):
             self.unloaded_with.append(to_cpu)
 
     class FakeFasterWhisperModel:
-        def __init__(self, model_size: str, device: str, compute_type: str):
-            recorded["init"] = (model_size, device, compute_type)
+        def __init__(self, model_size: str, device: str, compute_type: str, cpu_threads: int = 0):
+            recorded["init"] = (model_size, device, compute_type, cpu_threads)
             self.model = FakeCTranslateModel()
 
     fake_module = types.SimpleNamespace(WhisperModel=FakeFasterWhisperModel)
     monkeypatch.setitem(sys.modules, "faster_whisper", fake_module)
 
     factory = FasterWhisperModelFactory()
-    loaded = factory.load("small", device="cpu", compute_type="int8")
-    assert recorded["init"] == ("small", "cpu", "int8")
+    loaded = factory.load("small", device="cpu", compute_type="int8", cpu_threads=7)
+    assert recorded["init"] == ("small", "cpu", "int8", 7)
     factory.unload(loaded)
     assert loaded.model.unloaded_with == [False]
 
@@ -679,7 +683,8 @@ def test_config_and_constructor_overrides_govern_device_and_compute_type(monkeyp
     )
     t_cpu.transcribe("1.wav")
     assert cpu_override_factory.load_calls == [("base", "cpu", "int8")]
-    assert counting_source.probe_calls == 0  # explicit CPU skips hardware profiling
+    # CPU run sizes cpu_threads from shared HardwareProfiler once; subsequent callers reuse cache
+    assert counting_source.probe_calls == 1
 
     compute_override_factory = MockWhisperModelFactory()
     t_fp32 = FasterWhisperSpeechTranscriber(
@@ -941,6 +946,183 @@ def test_main_wires_transcriber_and_unloads_on_lifespan_exit(monkeypatch):
         pass
 
     assert unload_calls == ["unloaded"]
+
+
+def test_whisper_cpu_threads_scaling_overrides_and_cache_key_reloading():
+    """Verify CPU thread scaling matrix, CUDA=0, WHISPER_CPU_THREADS clamping, and cache reload semantics."""
+    # Core-count scaling matrix
+    assert compute_whisper_cpu_threads(1) == 1
+    assert compute_whisper_cpu_threads(2) == 2
+    assert compute_whisper_cpu_threads(4) == 4
+    assert compute_whisper_cpu_threads(6) == 5
+    assert compute_whisper_cpu_threads(8) == 7
+    assert compute_whisper_cpu_threads(10) == 8
+    assert compute_whisper_cpu_threads(16) == 8
+
+    # Override clamping and invalid fallback
+    assert compute_whisper_cpu_threads(8, cpu_threads_override="99") == 8
+    assert compute_whisper_cpu_threads(8, cpu_threads_override="0") == 1
+    assert compute_whisper_cpu_threads(8, cpu_threads_override="3") == 3
+    assert compute_whisper_cpu_threads(8, cpu_threads_override="invalid") == 7
+
+    # Hybrid Performance+Efficiency cores favor P-cores while honoring overrides
+    assert compute_whisper_cpu_threads(8, performance_cores=4) == 4
+    assert compute_whisper_cpu_threads(10, performance_cores=4) == 4
+    assert compute_whisper_cpu_threads(12, performance_cores=6) == 6
+    assert compute_whisper_cpu_threads(14, performance_cores=10) == 8
+    assert compute_whisper_cpu_threads(8, performance_cores=8) == 7
+    assert compute_whisper_cpu_threads(8, performance_cores=4, cpu_threads_override="6") == 6
+
+    # CUDA keeps cpu_threads=0, CPU uses scaled core budget
+    probe = MockTranscriptionDeviceProbe(cuda_count=1)
+    cuda_metrics = FakeHardwareMetricsSource(
+        cpu_cores=10, system_os="Linux", gpu_type="cuda", gpu_vram_gb=12.0
+    ).probe_metrics()
+    cpu_metrics = FakeHardwareMetricsSource(
+        cpu_cores=10, system_os="Darwin", cpu_arch="arm64", gpu_type="apple_silicon", gpu_vram_gb=16.0
+    ).probe_metrics()
+
+    cuda_spec = resolve_whisper_runtime(
+        "base",
+        requested_device="auto",
+        requested_compute_type="auto",
+        hardware_metrics=cuda_metrics,
+        cuda_device_count_fn=probe.cuda_device_count,
+        supported_compute_types_fn=probe.supported_compute_types,
+    )
+    assert cuda_spec == WhisperRuntimeSpec(
+        device="cuda", compute_type="float16", cpu_threads=0, vad_filter=True
+    )
+
+    cpu_spec = resolve_whisper_runtime(
+        "base",
+        requested_device="auto",
+        requested_compute_type="auto",
+        hardware_metrics=cpu_metrics,
+        cuda_device_count_fn=probe.cuda_device_count,
+        supported_compute_types_fn=probe.supported_compute_types,
+    )
+    assert cpu_spec == WhisperRuntimeSpec(
+        device="cpu", compute_type="int8", cpu_threads=8, vad_filter=True
+    )
+
+    hybrid_m3_metrics = FakeHardwareMetricsSource(
+        cpu_cores=8,
+        performance_cores=4,
+        system_os="Darwin",
+        cpu_arch="arm64",
+        gpu_type="apple_silicon",
+        gpu_vram_gb=8.0,
+    ).probe_metrics()
+    hybrid_spec = resolve_whisper_runtime(
+        "base",
+        requested_device="auto",
+        requested_compute_type="auto",
+        hardware_metrics=hybrid_m3_metrics,
+        cuda_device_count_fn=probe.cuda_device_count,
+        supported_compute_types_fn=probe.supported_compute_types,
+    )
+    assert hybrid_spec == WhisperRuntimeSpec(
+        device="cpu", compute_type="int8", cpu_threads=4, vad_filter=True
+    )
+
+    # Transcriber passes cpu_threads into model factory and reloads when WHISPER_CPU_THREADS changes
+    cfg = InMemoryConfigStore({"WHISPER_DEVICE": "cpu"})
+    profiler = HardwareProfiler(FakeHardwareMetricsSource(cpu_cores=10, system_os="Linux", gpu_type="cpu"))
+    factory = MockWhisperModelFactory()
+    transcriber = FasterWhisperSpeechTranscriber(
+        hardware_profiler=profiler,
+        config_store=cfg,
+        device_probe=MockTranscriptionDeviceProbe(cuda_count=0),
+        model_factory=factory,
+    )
+
+    transcriber.transcribe("a.wav", model_size="base")
+    assert factory.load_specs == [("base", "cpu", "int8", 8)]
+
+    # Changing VAD toggle alone reuses cached weights without reloading AND takes effect immediately
+    assert factory.created_models[0].transcribe_calls[-1][1]["vad_filter"] is True
+    cfg.set("WHISPER_VAD_FILTER", "false")
+    transcriber.transcribe("b.wav", model_size="base")
+    assert factory.load_specs == [("base", "cpu", "int8", 8)]
+    assert factory.created_models[0].transcribe_calls[-1][1]["vad_filter"] is False
+
+    # Changing cpu_threads triggers a cache miss and reloads with new thread count
+    cfg.set("WHISPER_CPU_THREADS", "4")
+    transcriber.transcribe("c.wav", model_size="base")
+    assert factory.load_specs == [
+        ("base", "cpu", "int8", 8),
+        ("base", "cpu", "int8", 4),
+    ]
+
+
+def test_whisper_silero_vad_defaults_override_and_one_shot_fallback():
+    """Verify Silero VAD defaults preserve Acoustic Word Map edges and fall back once on VAD/ONNX error."""
+    assert resolve_whisper_vad_filter(None) is True
+    assert resolve_whisper_vad_filter("true") is True
+    assert resolve_whisper_vad_filter("false") is False
+    assert resolve_whisper_vad_filter("0") is False
+    assert resolve_whisper_vad_filter("off") is False
+    assert resolve_whisper_vad_filter("unexpected") is True
+
+    # Default transcribe enables Silero VAD with conservative silence & speech_pad_ms
+    profiler = HardwareProfiler(FakeHardwareMetricsSource(cpu_cores=8, system_os="Linux", gpu_type="cpu"))
+    factory = MockWhisperModelFactory()
+    transcriber = FasterWhisperSpeechTranscriber(
+        hardware_profiler=profiler,
+        config_store=InMemoryConfigStore(),
+        device_probe=MockTranscriptionDeviceProbe(cuda_count=0),
+        model_factory=factory,
+    )
+    transcriber.transcribe("speech.wav", model_size="base")
+    call_path, call_kwargs = factory.created_models[0].transcribe_calls[0]
+    assert call_path == "speech.wav"
+    assert call_kwargs["vad_filter"] is True
+    assert call_kwargs["vad_parameters"] == {
+        "min_silence_duration_ms": 500,
+        "speech_pad_ms": 400,
+    }
+
+    # Explicit disable omits vad_parameters and sets vad_filter=False
+    off_factory = MockWhisperModelFactory()
+    off_transcriber = FasterWhisperSpeechTranscriber(
+        hardware_profiler=profiler,
+        config_store=InMemoryConfigStore({"WHISPER_VAD_FILTER": "false"}),
+        device_probe=MockTranscriptionDeviceProbe(cuda_count=0),
+        model_factory=off_factory,
+    )
+    off_transcriber.transcribe("music.wav", model_size="base")
+    _, off_kwargs = off_factory.created_models[0].transcribe_calls[0]
+    assert off_kwargs["vad_filter"] is False
+    assert "vad_parameters" not in off_kwargs
+
+    # Simulate Silero/ONNX failure: retries once on SAME leased model with vad_filter=False (no reload/CUDA fallback)
+    def vad_boom(model: MockWhisperModel, audio_path: str, **kwargs: Any):
+        if kwargs.get("vad_filter", False):
+            raise RuntimeError("onnxruntime failed loading silero_vad_v6.onnx")
+        return iter(
+            [MockSegment(text="recovered", start=0.0, end=0.5, words=[MockWord("recovered", 0.0, 0.5)])]
+        ), {"language": "en"}
+
+    vad_fail_factory = MockWhisperModelFactory(transcribe_fn=vad_boom)
+    vad_fail_transcriber = FasterWhisperSpeechTranscriber(
+        hardware_profiler=HardwareProfiler(
+            FakeHardwareMetricsSource(cpu_cores=8, system_os="Linux", gpu_type="cuda", gpu_vram_gb=12.0)
+        ),
+        config_store=InMemoryConfigStore(),
+        device_probe=MockTranscriptionDeviceProbe(cuda_count=1),
+        model_factory=vad_fail_factory,
+    )
+    res1 = vad_fail_transcriber.transcribe("1.wav", model_size="base")
+    res2 = vad_fail_transcriber.transcribe("2.wav", model_size="base")
+    assert res1[0]["text"] == "recovered"
+    assert res2[0]["text"] == "recovered"
+    assert vad_fail_factory.load_calls == [("base", "cuda", "float16")]
+    assert [c[1]["vad_filter"] for c in vad_fail_factory.created_models[0].transcribe_calls] == [
+        True,
+        False,
+        False,
+    ]
 
 
 

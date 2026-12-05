@@ -73,9 +73,16 @@ prompt_repository = FilePromptRepository(prompts_dir)
 from core.config_store import DotEnvConfigStore
 config_store = DotEnvConfigStore(os.path.join(backend_dir, ".env"))
 
+from core.tool_runtime_resolver import ToolRuntimeResolver
+tool_runtime_resolver = ToolRuntimeResolver(config_store=config_store)
+
 cookie_path = os.path.abspath(os.path.join(backend_dir, "cookies.txt"))
 from core.system_repository import SystemRepository
-system_repository = SystemRepository(config_store=config_store, cookies_path=cookie_path)
+system_repository = SystemRepository(
+    config_store=config_store,
+    cookies_path=cookie_path,
+    tool_runtime_resolver=tool_runtime_resolver,
+)
 
 from core.release_service import ReleaseService
 release_service = ReleaseService(
@@ -108,6 +115,7 @@ from core.media_transcoder import MediaTranscoder
 media_transcoder = MediaTranscoder(
     config_store=config_store,
     hardware_profiler=system_repository.hardware_profiler,
+    tool_runtime_resolver=tool_runtime_resolver,
 )
 
 from core.face_tracker import FaceTracker
@@ -132,6 +140,7 @@ render_engine = RemotionRenderEngine(
     media_transcoder=media_transcoder,
     clip_session_store=clip_session_store,
     hardware_profiler=system_repository.hardware_profiler,
+    tool_runtime_resolver=tool_runtime_resolver,
 )
 
 speech_transcriber = FasterWhisperSpeechTranscriber(

@@ -9,7 +9,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from core.frame_source import InMemoryFrameSource
 from core.face_detector_seam import MockFaceDetector
 from core.scene_detector_seam import MockSceneDetector
-from core.face_tracker import FaceTracker
+from core.face_tracker import (
+    FaceTracker,
+    FaceTrackingPolicy,
+    resolve_face_tracking_policy,
+)
 
 class TestFaceTracker(unittest.TestCase):
     def test_backfill_first_face(self):
@@ -574,6 +578,93 @@ class TestFaceTracker(unittest.TestCase):
 
         split_entries = [p for p in crop_map_2 if p.get("mode") == "split"]
         self.assertEqual(split_entries, [])
+
+    def test_resolve_face_tracking_policy_fps_matrix(self):
+        cases = [
+            (0.0, 30.0, 2, 15.0, 5, 12),
+            (10.0, 10.0, 2, 5.0, 2, 4),
+            (20.0, 20.0, 2, 10.0, 3, 8),
+            (23.976, 23.976, 2, 11.988, 4, 9),
+            (24.0, 24.0, 2, 12.0, 4, 9),
+            (29.97, 29.97, 2, 14.985, 5, 11),
+            (30.0, 30.0, 2, 15.0, 5, 12),
+            (50.0, 50.0, 3, 50.0 / 3.0, 5, 13),
+            (59.94, 59.94, 4, 59.94 / 4.0, 5, 11),
+            (60.0, 60.0, 4, 15.0, 5, 12),
+            (120.0, 120.0, 8, 15.0, 5, 12),
+        ]
+        for raw_fps, exp_fps, exp_stride, exp_hz, exp_enter, exp_revert in cases:
+            policy = resolve_face_tracking_policy(raw_fps)
+            self.assertIsInstance(policy, FaceTrackingPolicy)
+            self.assertEqual(policy.fps, exp_fps)
+            self.assertEqual(policy.face_stride, exp_stride, f"fps={raw_fps}")
+            self.assertAlmostEqual(policy.samples_per_sec, exp_hz, places=4)
+            self.assertEqual(policy.split_enter_hold_samples, exp_enter, f"fps={raw_fps}")
+            self.assertEqual(policy.split_revert_hold_samples, exp_revert, f"fps={raw_fps}")
+
+    def test_60fps_face_tracker_strides_every_4th_frame_and_snaps_every_frame_cut(self):
+        from core.face_detector_seam import FaceDetectorSeam
+        from core.scene_detector_seam import SceneDetectorSeam
+
+        class CountingFaceDetector(FaceDetectorSeam):
+            def __init__(self, coords):
+                self._inner = MockFaceDetector(coords)
+                self.calls = 0
+
+            def locate_faces(self, frame, width, height):
+                self.calls += 1
+                return self._inner.locate_faces(frame, width, height)
+
+            def locate_face(self, frame, width):
+                return self._inner.locate_face(frame, width)
+
+        cut_t = round(31 / 60.0, 3)
+
+        class CountingSceneDetector(SceneDetectorSeam):
+            def __init__(self):
+                self._inner = MockSceneDetector([cut_t])
+                self.eval_calls = 0
+
+            def reset(self):
+                self._inner.reset()
+
+            def evaluate_frame(self, frame, t_sec):
+                self.eval_calls += 1
+                return self._inner.evaluate_frame(frame, t_sec)
+
+        # 60 frames at 60fps -> stride 4 -> 15 face samples (indices 0, 4, ..., 56; cut at index 31)
+        coords = [500.0] * 8 + [[250.0, 750.0]] * 7
+        source = InMemoryFrameSource(total_frames=60, width=1000, height=1000, fps=60.0)
+        detector = CountingFaceDetector(coords)
+        scene_detector = CountingSceneDetector()
+
+        tracker = FaceTracker(
+            frame_source=source, face_detector=detector, scene_detector=scene_detector
+        )
+        crop_map = tracker.analyze_video("60fps_cut.mp4")
+
+        self.assertEqual(scene_detector.eval_calls, 60)
+        self.assertEqual(detector.calls, 15)
+        split_points = [p for p in crop_map if p.get("mode") == "split"]
+        self.assertTrue(len(split_points) > 0)
+        self.assertAlmostEqual(split_points[0]["time"], cut_t, places=3)
+
+    def test_mediapipe_face_detector_resizes_with_inter_linear(self):
+        from unittest.mock import patch
+        import cv2
+        from core.face_detector_seam import MediaPipeFaceDetector
+
+        detector = MediaPipeFaceDetector(max_width=640)
+        large_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        with patch("cv2.resize", wraps=cv2.resize) as spy_resize:
+            try:
+                faces = detector.locate_faces(large_frame, width=1920, height=1080)
+                self.assertEqual(faces, [])
+            finally:
+                detector.close()
+
+        spy_resize.assert_called_once()
+        self.assertEqual(spy_resize.call_args.kwargs.get("interpolation"), cv2.INTER_LINEAR)
 
 if __name__ == '__main__':
     unittest.main()

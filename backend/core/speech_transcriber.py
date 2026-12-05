@@ -203,8 +203,15 @@ class WhisperModelFactory(ABC):
     """Abstract seam for loading and unloading Whisper model instances."""
 
     @abstractmethod
-    def load(self, model_size: str, *, device: str, compute_type: str) -> Any:
-        """Load and return a Whisper model configured for device and compute_type."""
+    def load(
+        self,
+        model_size: str,
+        *,
+        device: str,
+        compute_type: str,
+        cpu_threads: int = 0,
+    ) -> Any:
+        """Load and return a Whisper model configured for device, compute_type, and CPU threads."""
         pass
 
     def unload(self, model: Any) -> None:
@@ -215,10 +222,22 @@ class WhisperModelFactory(ABC):
 class FasterWhisperModelFactory(WhisperModelFactory):
     """Production model factory importing faster_whisper lazily on first load."""
 
-    def load(self, model_size: str, *, device: str, compute_type: str) -> Any:
+    def load(
+        self,
+        model_size: str,
+        *,
+        device: str,
+        compute_type: str,
+        cpu_threads: int = 0,
+    ) -> Any:
         from faster_whisper import WhisperModel
 
-        return WhisperModel(model_size, device=device, compute_type=compute_type)
+        return WhisperModel(
+            model_size,
+            device=device,
+            compute_type=compute_type,
+            cpu_threads=cpu_threads,
+        )
 
     def unload(self, model: Any) -> None:
         inner = getattr(model, "model", None)
@@ -246,13 +265,16 @@ class MockWhisperModel:
         compute_type: str,
         event_log: Optional[List[str]] = None,
         transcribe_fn: Optional[Callable[..., Any]] = None,
+        cpu_threads: int = 0,
     ):
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
+        self.cpu_threads = cpu_threads
         self._event_log = event_log if event_log is not None else []
         self._transcribe_fn = transcribe_fn
         self.unload_calls: List[bool] = []
+        self.transcribe_calls: List[Tuple[str, Dict[str, Any]]] = []
 
     def unload_model(self, to_cpu: bool = False) -> None:
         self.unload_calls.append(to_cpu)
@@ -260,6 +282,7 @@ class MockWhisperModel:
 
     def transcribe(self, audio_path: str, **kwargs: Any):
         self._event_log.append(f"transcribe:{self.model_size}:{self.device}")
+        self.transcribe_calls.append((audio_path, dict(kwargs)))
         if self._transcribe_fn is not None:
             return self._transcribe_fn(self, audio_path, **kwargs)
         segments = [
@@ -282,15 +305,24 @@ class MockWhisperModelFactory(WhisperModelFactory):
         transcribe_fn: Optional[Callable[..., Any]] = None,
     ):
         self.load_calls: List[Tuple[str, str, str]] = []
+        self.load_specs: List[Tuple[str, str, str, int]] = []
         self.event_log: List[str] = []
         self.created_models: List[MockWhisperModel] = []
         self._load_fn = load_fn
         self._transcribe_fn = transcribe_fn
         self._lock = threading.Lock()
 
-    def load(self, model_size: str, *, device: str, compute_type: str) -> Any:
+    def load(
+        self,
+        model_size: str,
+        *,
+        device: str,
+        compute_type: str,
+        cpu_threads: int = 0,
+    ) -> Any:
         with self._lock:
             self.load_calls.append((model_size, device, compute_type))
+            self.load_specs.append((model_size, device, compute_type, cpu_threads))
             self.event_log.append(f"load:{model_size}:{device}:{compute_type}")
         if self._load_fn is not None:
             return self._load_fn(model_size, device, compute_type, self.event_log)
@@ -300,6 +332,7 @@ class MockWhisperModelFactory(WhisperModelFactory):
             compute_type,
             self.event_log,
             transcribe_fn=self._transcribe_fn,
+            cpu_threads=cpu_threads,
         )
         with self._lock:
             self.created_models.append(model)
@@ -318,6 +351,18 @@ _CUDA_HEAVY_MODEL_VRAM_THRESHOLD_GB = 10.0
 _CUDA_COMPUTE_PREFERENCE_DEFAULT = ("float16", "int8_float16", "int8", "float32")
 _CUDA_COMPUTE_PREFERENCE_CONSTRAINED = ("int8_float16", "float16", "int8", "float32")
 _CPU_COMPUTE_PREFERENCE = ("int8", "int8_float32", "float32")
+
+_DEFAULT_VAD_MIN_SILENCE_DURATION_MS = 500
+_DEFAULT_VAD_SPEECH_PAD_MS = 400
+_TRUTHY_FLAGS = frozenset({"1", "true", "yes", "on"})
+_FALSY_FLAGS = frozenset({"0", "false", "no", "off"})
+_VAD_RUNTIME_ERROR_TOKENS = (
+    "silero",
+    "onnx",
+    "onnxruntime",
+    "vad",
+    "speech_timestamps",
+)
 
 _NON_CUDA_IO_ERRORS = (
     FileNotFoundError,
@@ -412,12 +457,29 @@ def _is_cuda_runtime_error(exc: BaseException, *, ignore_text: str = "") -> bool
     )
 
 
+def _is_vad_runtime_error(exc: BaseException, *, ignore_text: str = "") -> bool:
+    if (
+        _is_non_cuda_io_error(exc)
+        or _is_cuda_oom_error(exc, ignore_text=ignore_text)
+        or _is_cuda_runtime_error(exc, ignore_text=ignore_text)
+    ):
+        return False
+    return _exception_chain_matches(
+        exc,
+        (RuntimeError, OSError, ImportError, ModuleNotFoundError, ValueError),
+        _VAD_RUNTIME_ERROR_TOKENS,
+        ignore_text=ignore_text,
+    )
+
+
 @dataclass(frozen=True)
 class WhisperRuntimeSpec:
-    """Resolved execution device and compute precision for a Whisper model."""
+    """Resolved execution device, compute precision, CPU thread budget, and VAD policy."""
 
     device: str
     compute_type: str
+    cpu_threads: int = 0
+    vad_filter: bool = True
 
 
 @dataclass(frozen=True)
@@ -427,6 +489,7 @@ class _ModelCacheKey:
     model_size: str
     device: str
     compute_type: str
+    cpu_threads: int = 0
 
 
 def _is_apple_silicon(hardware_metrics: Optional[HostHardwareMetrics]) -> bool:
@@ -452,6 +515,43 @@ def _pick_supported_compute_type(
     return preference[0]
 
 
+def compute_whisper_cpu_threads(
+    cpu_cores: int,
+    *,
+    performance_cores: Optional[int] = None,
+    cpu_threads_override: Optional[str] = None,
+) -> int:
+    """Compute CPU intra-op threads, favoring Performance cores on hybrid CPUs and leaving headroom."""
+    cores = max(1, int(cpu_cores or 1))
+    if cpu_threads_override is not None and cpu_threads_override.strip():
+        try:
+            parsed = int(cpu_threads_override.strip())
+            return max(1, min(cores, parsed))
+        except ValueError:
+            print(
+                f"[whisper-client] Warning: Invalid WHISPER_CPU_THREADS '{cpu_threads_override}'; "
+                "using core-scaled default."
+            )
+    if performance_cores is not None and 0 < performance_cores < cores:
+        return max(1, min(8, int(performance_cores)))
+    return max(1, min(8, cores - 1 if cores >= 6 else cores))
+
+
+def resolve_whisper_vad_filter(vad_filter_override: Optional[str] = None) -> bool:
+    """Resolve whether Silero VAD filtering should trim silence before decoding."""
+    if vad_filter_override is None or not vad_filter_override.strip():
+        return True
+    normalized = vad_filter_override.strip().lower()
+    if normalized in _TRUTHY_FLAGS:
+        return True
+    if normalized in _FALSY_FLAGS:
+        return False
+    print(
+        f"[whisper-client] Warning: Unknown WHISPER_VAD_FILTER '{vad_filter_override}'; defaulting to True."
+    )
+    return True
+
+
 def resolve_whisper_runtime(
     model_size: str,
     *,
@@ -461,8 +561,10 @@ def resolve_whisper_runtime(
     cuda_device_count_fn: Callable[[], int],
     supported_compute_types_fn: Callable[[str], Set[str]],
     force_cpu: bool = False,
+    requested_cpu_threads: Optional[str] = None,
+    requested_vad_filter: Optional[str] = None,
 ) -> WhisperRuntimeSpec:
-    """Select Whisper inference device and compute precision from host hardware and overrides."""
+    """Select Whisper inference device, compute precision, CPU thread budget, and VAD filter."""
     req_device = (requested_device or "auto").strip().lower() or "auto"
     if req_device not in _VALID_DEVICE_OVERRIDES:
         print(f"[whisper-client] Warning: Unknown WHISPER_DEVICE '{requested_device}'; defaulting to auto.")
@@ -503,7 +605,32 @@ def resolve_whisper_runtime(
     else:
         compute_type = req_compute
 
-    return WhisperRuntimeSpec(device=device, compute_type=compute_type)
+    if device == "cuda":
+        cpu_threads = 0
+    else:
+        cores = (
+            hardware_metrics.cpu.cores
+            if hardware_metrics is not None
+            else (os.cpu_count() or 4)
+        )
+        perf_cores = (
+            hardware_metrics.cpu.performance_cores
+            if hardware_metrics is not None
+            else None
+        )
+        cpu_threads = compute_whisper_cpu_threads(
+            cores,
+            performance_cores=perf_cores,
+            cpu_threads_override=requested_cpu_threads,
+        )
+
+    vad_filter = resolve_whisper_vad_filter(requested_vad_filter)
+    return WhisperRuntimeSpec(
+        device=device,
+        compute_type=compute_type,
+        cpu_threads=cpu_threads,
+        vad_filter=vad_filter,
+    )
 
 
 @dataclass
@@ -545,8 +672,6 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
 
         # Lazy cached hardware/runtime probe state (zero startup work)
         self._probe_lock = threading.Lock()
-        self._hardware_metrics_probed = False
-        self._cached_hardware_metrics: Optional[HostHardwareMetrics] = None
         self._cached_cuda_count: Optional[int] = None
         self._cached_supported_compute_types: Dict[str, Set[str]] = {}
 
@@ -558,6 +683,7 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
         self._unload_epoch: int = 0
         self._cuda_disabled: bool = False
         self._cuda_oom_models: Set[str] = set()
+        self._vad_disabled: bool = False
 
     def _get_config_value(self, key: str) -> Optional[str]:
         raw = self.config_store.get(key) if self.config_store is not None else os.environ.get(key)
@@ -584,15 +710,7 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
     def _get_hardware_metrics(self) -> Optional[HostHardwareMetrics]:
         if self.hardware_profiler is None:
             return None
-        with self._probe_lock:
-            if not self._hardware_metrics_probed:
-                try:
-                    self._cached_hardware_metrics = self.hardware_profiler.metrics_source.probe_metrics()
-                except Exception as exc:
-                    print(f"[whisper-client] Warning: Failed to probe hardware metrics: {exc}")
-                    self._cached_hardware_metrics = None
-                self._hardware_metrics_probed = True
-            return self._cached_hardware_metrics
+        return self.hardware_profiler.get_metrics()
 
     def _get_cuda_device_count(self) -> int:
         with self._probe_lock:
@@ -610,10 +728,9 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
 
     def _resolve_runtime(self, model_size: str, *, force_cpu: bool = False) -> WhisperRuntimeSpec:
         req_device, req_compute = self._resolve_requested_overrides()
-        needs_metrics = not force_cpu and req_device != "cpu" and (
-            req_device == "auto" or req_compute == "auto"
-        )
-        hardware_metrics = self._get_hardware_metrics() if needs_metrics else None
+        req_cpu_threads = self._get_config_value("WHISPER_CPU_THREADS")
+        req_vad_filter = self._get_config_value("WHISPER_VAD_FILTER")
+        hardware_metrics = self._get_hardware_metrics()
         return resolve_whisper_runtime(
             model_size,
             requested_device=req_device,
@@ -622,6 +739,8 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
             cuda_device_count_fn=self._get_cuda_device_count,
             supported_compute_types_fn=self._get_supported_compute_types,
             force_cpu=force_cpu,
+            requested_cpu_threads=req_cpu_threads,
+            requested_vad_filter=req_vad_filter,
         )
 
     def _is_cpu_forced_locked(self, model_size: str) -> bool:
@@ -678,6 +797,7 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
                 model_size=model_size,
                 device=runtime.device,
                 compute_type=runtime.compute_type,
+                cpu_threads=runtime.cpu_threads,
             )
 
             evicted: Optional[_LoadedModelEntry] = None
@@ -687,6 +807,7 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
 
                 cached = self._cache.get(cache_key)
                 if cached is not None:
+                    cached.runtime = runtime
                     self._cache.move_to_end(cache_key)
                     cached.active_leases += 1
                     return cached
@@ -720,12 +841,14 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
             try:
                 print(
                     f"[whisper-client] Loading Whisper model: {model_size} "
-                    f"(device={runtime.device}, compute_type={runtime.compute_type})..."
+                    f"(device={runtime.device}, compute_type={runtime.compute_type}, "
+                    f"cpu_threads={runtime.cpu_threads})..."
                 )
                 loaded_model = self._model_factory.load(
                     model_size,
                     device=runtime.device,
                     compute_type=runtime.compute_type,
+                    cpu_threads=runtime.cpu_threads,
                 )
             except BaseException as exc:
                 retry_cpu = False
@@ -794,6 +917,28 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
         for entry in idle_to_unload:
             self._finalize_drain(entry)
 
+    def _run_model_transcribe(
+        self,
+        model: Any,
+        audio_path: str,
+        *,
+        lang_arg: Optional[str],
+        use_vad: bool,
+    ) -> List[Any]:
+        kwargs: Dict[str, Any] = {
+            "beam_size": 5,
+            "word_timestamps": True,
+            "language": lang_arg,
+            "vad_filter": use_vad,
+        }
+        if use_vad:
+            kwargs["vad_parameters"] = {
+                "min_silence_duration_ms": _DEFAULT_VAD_MIN_SILENCE_DURATION_MS,
+                "speech_pad_ms": _DEFAULT_VAD_SPEECH_PAD_MS,
+            }
+        segments, _info = model.transcribe(audio_path, **kwargs)
+        return list(segments)
+
     def _transcribe(self, audio_path: str, model_size: Optional[str] = None, language: Optional[str] = None) -> List[Any]:
         selected_model = model_size or self.default_model_size
         lang_arg = None if (not language or language.lower() == 'auto') else language
@@ -801,14 +946,29 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
             entry = self._acquire_entry(selected_model)
             invalidate_entry = False
             try:
-                print(f"[whisper-client] Transcribing {audio_path} using model {selected_model} (language={lang_arg or 'auto-detect'})...")
-                segments, _info = entry.model.transcribe(
-                    audio_path,
-                    beam_size=5,
-                    word_timestamps=True,
-                    language=lang_arg,
+                with self._probe_lock:
+                    vad_disabled = self._vad_disabled
+                use_vad = entry.runtime.vad_filter and not vad_disabled
+                print(
+                    f"[whisper-client] Transcribing {audio_path} using model {selected_model} "
+                    f"(language={lang_arg or 'auto-detect'}, vad={use_vad})..."
                 )
-                return list(segments)
+                try:
+                    return self._run_model_transcribe(
+                        entry.model, audio_path, lang_arg=lang_arg, use_vad=use_vad
+                    )
+                except Exception as vad_exc:
+                    if use_vad and _is_vad_runtime_error(vad_exc, ignore_text=audio_path):
+                        with self._probe_lock:
+                            self._vad_disabled = True
+                        print(
+                            f"[whisper-client] Silero VAD error encountered; "
+                            f"retrying without VAD ({vad_exc})."
+                        )
+                        return self._run_model_transcribe(
+                            entry.model, audio_path, lang_arg=lang_arg, use_vad=False
+                        )
+                    raise
             except Exception as exc:
                 if attempt == 0 and entry.runtime.device == "cuda":
                     with self._condition:

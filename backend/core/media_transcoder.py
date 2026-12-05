@@ -3,8 +3,6 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import math
 import os
-import platform
-import shutil
 import sys
 import subprocess
 import threading
@@ -13,11 +11,11 @@ from typing import Optional, Dict, Any, List, Tuple, Callable, Set, Sequence, Un
 from dataclasses import dataclass
 
 from core.hardware_profiler import (
-    CPUMetrics,
-    GPUMetrics,
+    FakeHardwareMetricsSource,
     HardwareProfiler,
     HostHardwareMetrics,
 )
+from core.tool_runtime_resolver import ToolRuntimeResolver
 
 
 @dataclass(frozen=True)
@@ -151,64 +149,25 @@ class MediaProcessAdapter(ABC):
 class SubprocessMediaAdapter(MediaProcessAdapter):
     """Production adapter executing ffmpeg and ffprobe via OS subprocess."""
 
-    def __init__(self, config_store: Optional[Any] = None):
+    def __init__(
+        self,
+        config_store: Optional[Any] = None,
+        tool_runtime_resolver: Optional[ToolRuntimeResolver] = None,
+    ):
         self.config_store = config_store
-        self._env = self._build_env()
+        self.tool_runtime_resolver = tool_runtime_resolver or ToolRuntimeResolver(
+            config_store=config_store
+        )
+
+    @property
+    def _env(self) -> Dict[str, str]:
+        return self._build_env()
 
     def _build_env(self) -> Dict[str, str]:
-        env = os.environ.copy()
-        extra_paths: List[str] = []
-        custom_ffmpeg = (
-            self.config_store.get("FFMPEG_PATH")
-            if self.config_store is not None
-            else os.environ.get("FFMPEG_PATH")
-        )
-        if custom_ffmpeg and str(custom_ffmpeg).strip():
-            expanded = os.path.expanduser(str(custom_ffmpeg).strip())
-            if os.path.isdir(expanded):
-                extra_paths.append(expanded)
-            else:
-                parent = os.path.dirname(expanded)
-                if parent:
-                    extra_paths.append(parent)
-
-        if sys.platform.startswith("win"):
-            extra_paths.extend([
-                "C:\\Program Files\\ffmpeg\\bin",
-                "C:\\ffmpeg\\bin",
-                "C:\\Program Files\\nodejs",
-            ])
-        else:
-            extra_paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
-
-        current_path = env.get("PATH", "")
-        sep = ";" if sys.platform.startswith("win") else ":"
-        for p in extra_paths:
-            if p and os.path.exists(p) and p not in current_path.split(sep):
-                current_path = f"{p}{sep}{current_path}" if current_path else p
-
-        env["PATH"] = current_path
-        return env
+        return self.tool_runtime_resolver.resolve_env()
 
     def resolve_ffmpeg_path(self) -> Optional[str]:
-        custom_ffmpeg = (
-            self.config_store.get("FFMPEG_PATH")
-            if self.config_store is not None
-            else os.environ.get("FFMPEG_PATH")
-        ) or ""
-        custom_ffmpeg = str(custom_ffmpeg).strip()
-        if custom_ffmpeg:
-            expanded = os.path.expanduser(custom_ffmpeg)
-            if os.path.isfile(expanded):
-                return expanded
-            if os.path.isdir(expanded):
-                for name in ("ffmpeg.exe", "ffmpeg"):
-                    candidate = os.path.join(expanded, name)
-                    if os.path.isfile(candidate):
-                        return candidate
-
-        env = self._build_env() if self.config_store is not None else self._env
-        return shutil.which("ffmpeg", path=env.get("PATH", ""))
+        return self.tool_runtime_resolver.resolve_binary("ffmpeg")
 
     def run_ffmpeg(self, args: List[str]) -> bool:
         clean_args = list(args)
@@ -216,7 +175,7 @@ class SubprocessMediaAdapter(MediaProcessAdapter):
             clean_args = clean_args[1:]
         cmd = ["ffmpeg"] + clean_args
         print(f"[ffmpeg] Running: {' '.join(cmd)}")
-        env = self._build_env() if self.config_store is not None else self._env
+        env = self._build_env()
         result = subprocess.run(
             cmd,
             capture_output=True,
@@ -235,7 +194,7 @@ class SubprocessMediaAdapter(MediaProcessAdapter):
             "ffprobe", "-v", "quiet", "-print_format", "json",
             "-show_format", "-show_streams", file_path
         ]
-        env = self._build_env() if self.config_store is not None else self._env
+        env = self._build_env()
         result = subprocess.run(
             cmd,
             capture_output=True,
@@ -378,15 +337,34 @@ class MediaTranscoder:
         adapter: Optional[MediaProcessAdapter] = None,
         config_store: Optional[Any] = None,
         hardware_profiler: Optional[HardwareProfiler] = None,
+        tool_runtime_resolver: Optional[ToolRuntimeResolver] = None,
     ):
         if adapter is not None:
             self.adapter = adapter
         else:
-            self.adapter = SubprocessMediaAdapter(config_store=config_store)
+            self.adapter = SubprocessMediaAdapter(
+                config_store=config_store,
+                tool_runtime_resolver=tool_runtime_resolver,
+            )
         self.config_store = config_store
-        self.hardware_profiler = hardware_profiler
-        self._hardware_metrics_lock = threading.Lock()
-        self._cached_hardware_metrics: Optional[HostHardwareMetrics] = None
+        if hardware_profiler is not None:
+            self.hardware_profiler: HardwareProfiler = hardware_profiler
+        elif isinstance(self.adapter, SubprocessMediaAdapter):
+            self.hardware_profiler = HardwareProfiler()
+        else:
+            # Non-subprocess test adapters default to CPU unless a profiler is injected.
+            self.hardware_profiler = HardwareProfiler(
+                metrics_source=FakeHardwareMetricsSource(
+                    cpu_brand="cpu",
+                    cpu_arch="generic",
+                    cpu_cores=os.cpu_count() or 4,
+                    system_os="Linux",
+                    total_ram_gb=8.0,
+                    gpu_type="cpu",
+                    gpu_name="Software CPU",
+                    gpu_vram_gb=None,
+                )
+            )
         self._probe_lock = threading.RLock()
         self._probe_cache: OrderedDict[Tuple[str, int, int], MediaSpecs] = OrderedDict()
 
@@ -397,51 +375,9 @@ class MediaTranscoder:
         val = str(raw).strip()
         return val or None
 
-    def _get_hardware_metrics(self) -> HostHardwareMetrics:
-        with self._hardware_metrics_lock:
-            if self._cached_hardware_metrics is not None:
-                return self._cached_hardware_metrics
-
-            if self.hardware_profiler is not None:
-                profiler: Optional[HardwareProfiler] = self.hardware_profiler
-            elif isinstance(self.adapter, SubprocessMediaAdapter):
-                profiler = HardwareProfiler()
-            else:
-                # Non-subprocess test adapters default to CPU unless a profiler is injected.
-                profiler = None
-
-            if profiler is not None:
-                try:
-                    metrics = profiler.metrics_source.probe_metrics()
-                except Exception:
-                    metrics = HostHardwareMetrics(
-                        cpu=CPUMetrics(
-                            brand="unknown",
-                            arch=platform.machine().lower() or "unknown",
-                            cores=os.cpu_count() or 4,
-                            system_os="Darwin" if sys.platform == "darwin" else ("Windows" if sys.platform == "win32" else "Linux"),
-                        ),
-                        total_ram_gb=8.0,
-                        gpu=GPUMetrics(type="cpu", name="Fallback CPU", vram_gb=None),
-                    )
-            else:
-                metrics = HostHardwareMetrics(
-                    cpu=CPUMetrics(
-                        brand="cpu",
-                        arch="generic",
-                        cores=os.cpu_count() or 4,
-                        system_os="Linux",
-                    ),
-                    total_ram_gb=8.0,
-                    gpu=GPUMetrics(type="cpu", name="Software CPU", vram_gb=None),
-                )
-
-            self._cached_hardware_metrics = metrics
-            return metrics
-
     def _resolve_video_encoder(self) -> VideoEncoderSpec:
         return resolve_video_encoder(
-            self._get_hardware_metrics(),
+            self.hardware_profiler.get_metrics(),
             hardware_acceleration_override=self._get_config_value("FFMPEG_HARDWARE_ACCELERATION"),
         )
 

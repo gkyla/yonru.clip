@@ -1,9 +1,38 @@
+from dataclasses import dataclass
 import threading
 from abc import ABC, abstractmethod
 from typing import Optional, Any, List
 from core.frame_source import OpenCVFrameSource
 from core.face_detector_seam import FaceDetectorSeam, MediaPipeFaceDetector
 from core.scene_detector_seam import SceneDetectorSeam, OpenCVSceneDetector
+
+
+TARGET_FACE_SAMPLE_HZ = 15.0
+
+
+@dataclass(frozen=True)
+class FaceTrackingPolicy:
+    """FPS-normalized frame sampling and hysteresis policy for Face Tracking & Auto-Reframe."""
+
+    fps: float
+    face_stride: int
+    samples_per_sec: float
+    split_enter_hold_samples: int
+    split_revert_hold_samples: int
+
+
+def resolve_face_tracking_policy(fps: float) -> FaceTrackingPolicy:
+    """Compute face sampling stride (~15 Hz, min 2) and temporally normalized hysteresis thresholds."""
+    normalized_fps = float(fps) if (fps is not None and fps > 0) else 30.0
+    face_stride = max(2, int(round(normalized_fps / TARGET_FACE_SAMPLE_HZ)))
+    samples_per_sec = max(1.0, normalized_fps / face_stride)
+    return FaceTrackingPolicy(
+        fps=normalized_fps,
+        face_stride=face_stride,
+        samples_per_sec=samples_per_sec,
+        split_enter_hold_samples=max(2, int(0.35 * samples_per_sec)),
+        split_revert_hold_samples=max(2, int(0.8 * samples_per_sec)),
+    )
 
 def find_recent_cut(cuts: List[float], t_sec: float, lookback: float = 0.25, last_consumed_cut: Optional[float] = None) -> Optional[float]:
     """Finds the latest visual cut point in [t_sec - lookback, t_sec] that has not already been consumed."""
@@ -59,7 +88,7 @@ class FaceTracker(AbstractFaceTracker):
         """
         Analyzes a video and returns a crop_map of (time, x) keyframes.
         Causal Single-Pass Streaming Strategy:
-          - Evaluates visual cuts on every sequential frame via SceneDetectorSeam BEFORE even-frame face detection.
+          - Evaluates visual cuts on every sequential frame via SceneDetectorSeam BEFORE strided face detection (~15 Hz).
           - Snaps layout transitions to visual cut points (Shot-Anchored Layout Snapping).
           - Persistence: If detection is lost without a cut (e.g. blinks), layout and camera freeze.
         """
@@ -74,9 +103,8 @@ class FaceTracker(AbstractFaceTracker):
 
         width = source.width
         height = source.height
-        fps = source.fps
-        if fps <= 0:
-            fps = 30.0
+        policy = resolve_face_tracking_policy(source.fps)
+        fps = policy.fps
 
         # Thresholds
         DEADZONE = width * 0.025
@@ -93,9 +121,8 @@ class FaceTracker(AbstractFaceTracker):
         #   - Shot-Anchored Snap: Snaps instantly to visual cut point when single face appears after cut
         #   - Partial Dropout / Blink Hold: ~0.8s of sustained single speaker before collapsing layout
         #   - Full Dropout Hold: ~0.8s when 0 faces are detected
-        samples_per_sec = max(1.0, fps / 2.0)
-        SPLIT_ENTER_HOLD_SAMPLES = max(2, int(0.35 * samples_per_sec))
-        SPLIT_REVERT_HOLD_SAMPLES = max(2, int(0.8 * samples_per_sec))
+        SPLIT_ENTER_HOLD_SAMPLES = policy.split_enter_hold_samples
+        SPLIT_REVERT_HOLD_SAMPLES = policy.split_revert_hold_samples
 
         frame_idx = 0
         crop_map = []
@@ -139,7 +166,7 @@ class FaceTracker(AbstractFaceTracker):
                 if cut_t is not None:
                     cut_timestamps.append(cut_t)
 
-                if frame_idx % 2 == 0:
+                if frame_idx % policy.face_stride == 0:
                     # Locate face positions using deep seam
                     detected_faces = detector.locate_faces(frame, width, height)
                     
