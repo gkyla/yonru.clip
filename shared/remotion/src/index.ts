@@ -9,38 +9,11 @@ try {
 
 export { RemotionRoot } from './Root';
 export { YonruClip } from './Composition';
-export {
-  CanvasVideoCompositor,
-  computeViewportFraming,
-  computeLandscapeBlurSpec,
-  drawLandscapeBlurFrame
-} from './CanvasVideoCompositor';
+export { CompositorEngine } from './CompositorEngine';
 export type {
-  CanvasVideoCompositorProps,
-  ViewportFramingParams,
-  ViewportFramingResult,
-  LandscapeBlurSpec,
-  LandscapeBlurSpecParams,
-  DrawLandscapeBlurFrameParams,
-  DrawLandscapeBlurFrameResult
-} from './CanvasVideoCompositor';
-export {
-  TimelineFrameRetention,
-  TimelineFrameRetentionContext,
-  useFrameRetention,
-  coalesceContiguousVideoSegments,
-  getSegmentFrameWindow,
-  isMainVideoFrameCovered,
-  isInitialDecoderFrameAligned,
-  resolveTimelineMediaTime
-} from './TimelineFrameRetention';
-export type {
-  FrameRetentionCallback,
-  TimelineFrameRetentionProps,
-  TimelineVideoSegmentBounds,
-  SegmentFrameWindow,
-  InitialDecoderFrameAlignmentParams
-} from './TimelineFrameRetention';
+  CompositorEngineProps,
+  MainVideoVolume
+} from './CompositorEngine';
 export { AnimatedSubtitles } from './AnimatedSubtitles';
 export type { AnimatedSubtitlesProps } from './AnimatedSubtitles';
 export {
@@ -50,16 +23,26 @@ export {
   SubtitleChunkIndex,
   CensoredAudioIndex,
   createTimelineFramingIndex,
+  computeViewportFraming,
   createCropMapIndex,
   getOrCreateCropMapIndex,
   createTimelineSegmentIndex,
   getOrCreateTimelineSegmentIndex,
+  coalesceContiguousVideoSegments,
+  getSegmentFrameWindow,
+  isMainVideoFrameCovered,
+  resolveTimelineMediaTime,
   createSubtitleChunkIndex,
   createCensoredAudioIndex,
   mergeCensoredSegments,
   indexTimelineTextLayers
 } from './TimelineFramingIndex';
 export type {
+  CompositorViewport,
+  ViewportFramingParams,
+  ViewportFramingResult,
+  TimelineVideoSegmentBounds,
+  SegmentFrameWindow,
   IndexedVideoSegment,
   IndexedSubtitleChunk,
   CropSplitWindow,

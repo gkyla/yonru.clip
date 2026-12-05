@@ -1,18 +1,173 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const FrameContext = React.createContext<number>(0);
+
+vi.mock('remotion', () => {
+  const ReactLib = React;
+  return {
+    registerRoot: vi.fn(),
+    Composition: () => null,
+    staticFile: (p: string) => p,
+    delayRender: () => 1,
+    continueRender: vi.fn(),
+    useCurrentFrame: () => ReactLib.useContext(FrameContext),
+    useVideoConfig: () => ({
+      fps: 30,
+      width: 1080,
+      height: 1920,
+      durationInFrames: 600
+    }),
+    useRemotionEnvironment: () => ({
+      isRendering: false,
+      isStudio: false,
+      isPlayer: true
+    }),
+    AbsoluteFill: ({
+      children,
+      style
+    }: {
+      children?: React.ReactNode;
+      style?: React.CSSProperties;
+    }) =>
+      ReactLib.createElement(
+        'div',
+        { style: { position: 'absolute', inset: 0, ...style } },
+        children
+      ),
+    Sequence: ({
+      from = 0,
+      durationInFrames = Infinity,
+      premountFor = 0,
+      name,
+      children,
+      style
+    }: {
+      from?: number;
+      durationInFrames?: number;
+      premountFor?: number;
+      name?: string;
+      children?: React.ReactNode;
+      style?: React.CSSProperties;
+    }) => {
+      const parentFrame = ReactLib.useContext(FrameContext);
+      const isPremounted =
+        premountFor > 0 &&
+        parentFrame >= from - premountFor &&
+        parentFrame < from;
+      const relFrame = isPremounted ? 0 : parentFrame - from;
+      if (!isPremounted && (relFrame < 0 || relFrame >= durationInFrames)) {
+        return null;
+      }
+      return ReactLib.createElement(
+        FrameContext.Provider,
+        { value: relFrame },
+        ReactLib.createElement(
+          'div',
+          {
+            'data-sequence-name': name ?? '',
+            'data-premounted': isPremounted ? 'true' : 'false',
+            style: {
+              position: 'absolute',
+              inset: 0,
+              ...style,
+              ...(isPremounted ? { opacity: 0, pointerEvents: 'none' } : {})
+            }
+          },
+          children
+        )
+      );
+    },
+    Video: ReactLib.forwardRef(
+      (
+        {
+          src,
+          startFrom,
+          endAt,
+          style
+        }: {
+          src?: string;
+          startFrom?: number;
+          endAt?: number;
+          style?: React.CSSProperties;
+        },
+        ref: React.Ref<HTMLVideoElement>
+      ) =>
+        ReactLib.createElement('video', {
+          ref,
+          src,
+          'data-remotion-video': 'true',
+          'data-start-from': startFrom ?? 0,
+          'data-end-at': endAt ?? '',
+          style
+        })
+    ),
+    OffthreadVideo: () => null
+  };
+});
+
 import {
+  CompositorEngine,
   coalesceContiguousVideoSegments,
+  createTimelineFramingIndex,
+  createTimelineSegmentIndex,
   getSegmentFrameWindow,
-  isMainVideoFrameCovered,
-  isInitialDecoderFrameAligned,
-  TimelineFrameRetention,
-  useFrameRetention
+  isMainVideoFrameCovered
 } from '@yonru/remotion';
+
+function configureMockVideo(
+  video: HTMLVideoElement,
+  {
+    currentTime,
+    paused = true,
+    readyState = 4,
+    seeking = false,
+    duration = 15
+  }: {
+    currentTime: number;
+    paused?: boolean;
+    readyState?: number;
+    seeking?: boolean;
+    duration?: number;
+  }
+) {
+  Object.defineProperty(video, 'readyState', {
+    value: readyState,
+    configurable: true
+  });
+  Object.defineProperty(video, 'videoWidth', {
+    value: 1920,
+    configurable: true
+  });
+  Object.defineProperty(video, 'videoHeight', {
+    value: 1080,
+    configurable: true
+  });
+  Object.defineProperty(video, 'seeking', {
+    value: seeking,
+    configurable: true
+  });
+  Object.defineProperty(video, 'paused', {
+    value: paused,
+    configurable: true
+  });
+  Object.defineProperty(video, 'duration', {
+    value: duration,
+    configurable: true
+  });
+  Object.defineProperty(video, 'currentTime', {
+    value: currentTime,
+    writable: true,
+    configurable: true
+  });
+}
 
 describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
   beforeEach(() => {
-    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
   });
 
   it('coalesces unsorted contiguous split segments while preserving trimmed jump cuts and timeline gaps', () => {
@@ -56,8 +211,6 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
 
   it('computes exact half-open frame partitions without 1-frame rounding gaps or overlaps', () => {
     const fps = 30;
-    // 0.51 * 30 = 15.3 -> round(15.3) = 15, whereas 1.02 * 30 = 30.6 -> round(30.6) = 31.
-    // Independent duration rounding would yield 15 + 15 = 30 (leaving frame 30 uncovered!).
     const fractionalJumpSegments = [
       { id: 'seg-1', start: 0, duration: 0.51, mediaStart: 0 },
       { id: 'seg-2', start: 0.51, duration: 0.51, mediaStart: 3.0 }
@@ -79,8 +232,6 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
       false
     );
 
-    // 0.49 * 30 = 14.7 -> round = 15; 0.98 * 30 = 29.4 -> round = 29.
-    // Cumulative endFrame ensures seg-2 ends at 29 and seg-3 starts at 29 with zero overlap!
     const overlapProneSegments = [
       { id: 's1', start: 0, duration: 0.49, mediaStart: 0 },
       { id: 's2', start: 0.49, duration: 0.49, mediaStart: 2 },
@@ -116,43 +267,117 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
     expect(isMainVideoFrameCovered(-1, adjacentSegments, fps)).toBe(false);
   });
 
-  it('guards against unseeked 0.0s frames on backward segment mount while allowing aligned and clamped frames', () => {
-    expect(
-      isInitialDecoderFrameAligned({
+  it('guards against unseeked 0.0s frames on backward segment mount while allowing aligned and near-end clamped frames via CompositorEngine', () => {
+    const drawImageSpy = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({
+        drawImage: drawImageSpy,
+        fillRect: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn()
+      } as unknown as CanvasRenderingContext2D);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const framingIndex = createTimelineFramingIndex({
+      isLandscape: false,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      cropX: 960
+    });
+    const segments = [
+      { id: 'seg-1', start: 0, duration: 10, mediaStart: 0 },
+      { id: 'seg-2', start: 10, duration: 2, mediaStart: 12 }
+    ];
+    const segmentIndex = createTimelineSegmentIndex(segments, 30);
+
+    try {
+      // Frame 148 (~4.93s) inside seg-1 when multi-segment retention is active: unseeked 0.0s stays hidden
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 148 },
+            React.createElement(CompositorEngine, {
+              videoSrc: 'http://localhost/clip-a.mp4',
+              segmentIndex,
+              framingIndex,
+              volume: 1
+            })
+          )
+        );
+      });
+
+      const seg1Seq = container.querySelector(
+        '[data-sequence-name="VideoSegment-seg-1"]'
+      ) as HTMLElement;
+      const seg1Video = seg1Seq.querySelector('video') as HTMLVideoElement;
+      const seg1Canvas = seg1Seq.querySelector(
+        '[data-testid="compositor-canvas"]'
+      ) as HTMLCanvasElement;
+
+      configureMockVideo(seg1Video, {
         currentTime: 0,
-        expectedMediaTime: 4.95,
-        duration: 10,
+        readyState: 2,
+        duration: 15,
         paused: true
-      })
-    ).toBe(false);
+      });
+      drawImageSpy.mockClear();
+      act(() => {
+        seg1Video.dispatchEvent(new Event('loadeddata'));
+      });
+      expect(seg1Canvas.style.opacity).toBe('0');
+      expect(drawImageSpy).not.toHaveBeenCalled();
 
-    expect(
-      isInitialDecoderFrameAligned({
-        currentTime: 4.94,
-        expectedMediaTime: 4.95,
-        duration: 10,
-        paused: true
-      })
-    ).toBe(true);
+      // Aligned seek at 4.94s reveals the canvas immediately
+      seg1Video.currentTime = 4.94;
+      act(() => {
+        seg1Video.dispatchEvent(new Event('seeked'));
+      });
+      expect(seg1Canvas.style.opacity).toBe('1');
+      expect(drawImageSpy).toHaveBeenCalledTimes(2); // 1 foreground blit + 1 retention snapshot
 
-    expect(
-      isInitialDecoderFrameAligned({
+      // Remount near tail of clipped duration (expected 9.99s, duration 9.85s, actual 9.8s) reveals cleanly
+      act(() => root.render(null));
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 299 },
+            React.createElement(CompositorEngine, {
+              videoSrc: 'http://localhost/clip-tail.mp4',
+              segmentIndex,
+              framingIndex,
+              volume: 1
+            })
+          )
+        );
+      });
+      const tailSeq = container.querySelector(
+        '[data-sequence-name="VideoSegment-seg-1"]'
+      ) as HTMLElement;
+      const tailVideo = tailSeq.querySelector('video') as HTMLVideoElement;
+      const tailCanvas = tailSeq.querySelector(
+        '[data-testid="compositor-canvas"]'
+      ) as HTMLCanvasElement;
+      configureMockVideo(tailVideo, {
         currentTime: 9.8,
-        expectedMediaTime: 9.99,
+        readyState: 4,
         duration: 9.85,
         paused: true
-      })
-    ).toBe(true);
-
-    expect(
-      isInitialDecoderFrameAligned({
-        currentTime: 0,
-        expectedMediaTime: 4.95,
-        duration: 10,
-        paused: true,
-        fallbackUnlocked: true
-      })
-    ).toBe(true);
+      });
+      act(() => {
+        tailVideo.dispatchEvent(new Event('seeked'));
+      });
+      expect(tailCanvas.style.opacity).toBe('1');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      getContextSpy.mockRestore();
+    }
   });
 
   it('retains last composited frame across adjacent segment unmounts, hides on timeline gaps, and resets on videoSrc change', () => {
@@ -170,76 +395,82 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
 
+    const framingIndex = createTimelineFramingIndex({
+      isLandscape: false,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      cropX: 960
+    });
     const segments = [
       { id: 'seg-1', start: 0, duration: 5, mediaStart: 0 },
       { id: 'seg-2', start: 5, duration: 1, mediaStart: 8 },
       { id: 'seg-3', start: 7, duration: 3, mediaStart: 12 }
     ];
+    const segmentIndex = createTimelineSegmentIndex(segments, 30);
 
-    let capturedCallback: ((canvas: HTMLCanvasElement) => void) | null = null;
-
-    const RetentionConsumer: React.FC<{ testId: string }> = ({ testId }) => {
-      capturedCallback = useFrameRetention();
-      return React.createElement('canvas', {
-        'data-testid': testId
-      });
-    };
-
-    const renderScene = (frame: number, src: string, activeSegId: string) => {
+    const renderScene = (frame: number, src: string) => {
       act(() => {
         root.render(
-          React.createElement(TimelineFrameRetention, {
-            videoSrc: src,
-            width: 1080,
-            height: 1920,
-            mainVideoFrame: frame,
-            fps: 30,
-            timelineVideoItems: segments,
-            children: React.createElement(RetentionConsumer, {
-              key: activeSegId,
-              testId: `segment-canvas-${activeSegId}`
+          React.createElement(
+            FrameContext.Provider,
+            { value: frame },
+            React.createElement(CompositorEngine, {
+              videoSrc: src,
+              segmentIndex,
+              framingIndex,
+              volume: 1
             })
-          })
+          )
         );
       });
     };
 
     try {
-      renderScene(149, 'http://localhost/clip-a.mp4', 'seg-1');
+      renderScene(149, 'http://localhost/clip-a.mp4');
       const retentionCanvas = container.querySelector(
         '[data-testid="timeline-retention-canvas"]'
       ) as HTMLCanvasElement;
       expect(retentionCanvas).toBeTruthy();
       expect(retentionCanvas.style.opacity).toBe('0');
-      expect(capturedCallback).toEqual(expect.any(Function));
 
-      const seg1Canvas = container.querySelector(
-        '[data-testid="segment-canvas-seg-1"]'
+      const seg1Seq = container.querySelector(
+        '[data-sequence-name="VideoSegment-seg-1"]'
+      ) as HTMLElement;
+      const seg1Video = seg1Seq.querySelector('video') as HTMLVideoElement;
+      const seg1Canvas = seg1Seq.querySelector(
+        '[data-testid="compositor-canvas"]'
       ) as HTMLCanvasElement;
+      configureMockVideo(seg1Video, {
+        currentTime: 149 / 30,
+        readyState: 4,
+        paused: true
+      });
       act(() => {
-        capturedCallback!(seg1Canvas);
+        seg1Video.dispatchEvent(new Event('seeked'));
       });
       expect(drawImageSpy).toHaveBeenCalledWith(seg1Canvas, 0, 0, 1080, 1920);
       expect(retentionCanvas.style.opacity).toBe('1');
 
-      renderScene(150, 'http://localhost/clip-a.mp4', 'seg-2');
+      // Cut into seg-2 (unmounts seg-1): retains last frame cleanly
+      renderScene(150, 'http://localhost/clip-a.mp4');
       expect(
-        container.querySelector('[data-testid="segment-canvas-seg-1"]')
+        container.querySelector('[data-sequence-name="VideoSegment-seg-1"]')
       ).toBeNull();
       expect(retentionCanvas.style.opacity).toBe('1');
 
-      renderScene(195, 'http://localhost/clip-a.mp4', 'none');
+      // Gap [6s..7s) hides retention canvas
+      renderScene(195, 'http://localhost/clip-a.mp4');
       expect(retentionCanvas.style.opacity).toBe('0');
 
-      renderScene(210, 'http://localhost/clip-a.mp4', 'seg-3');
+      // Resuming seg-3 at frame 210 shows retained frame until seg-3 reveals
+      renderScene(210, 'http://localhost/clip-a.mp4');
       expect(retentionCanvas.style.opacity).toBe('1');
 
-      renderScene(0, 'http://localhost/clip-b.mp4', 'seg-1');
+      // Switching source video clears stale retention frame
+      renderScene(0, 'http://localhost/clip-b.mp4');
       expect(retentionCanvas.style.opacity).toBe('0');
     } finally {
-      act(() => {
-        root.unmount();
-      });
+      act(() => root.unmount());
       container.remove();
       getContextSpy.mockRestore();
     }
@@ -260,14 +491,12 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
 
-    let capturedCallback: ((canvas: HTMLCanvasElement) => void) | null = null;
-
-    const SingleSegConsumer: React.FC = () => {
-      capturedCallback = useFrameRetention();
-      return React.createElement('canvas', {
-        'data-testid': 'single-seg-canvas'
-      });
-    };
+    const framingIndex = createTimelineFramingIndex({
+      isLandscape: false,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      cropX: 960
+    });
 
     const renderWithItems = (
       items: Array<{
@@ -277,17 +506,19 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
         mediaStart: number;
       }>
     ) => {
+      const segIdx = createTimelineSegmentIndex(items, 30);
       act(() => {
         root.render(
-          React.createElement(TimelineFrameRetention, {
-            videoSrc: 'http://localhost/single.mp4',
-            width: 1080,
-            height: 1920,
-            mainVideoFrame: 10,
-            fps: 30,
-            timelineVideoItems: items,
-            children: React.createElement(SingleSegConsumer)
-          })
+          React.createElement(
+            FrameContext.Provider,
+            { value: 10 },
+            React.createElement(CompositorEngine, {
+              videoSrc: 'http://localhost/single.mp4',
+              segmentIndex: segIdx,
+              framingIndex,
+              volume: 1
+            })
+          )
         );
       });
     };
@@ -297,8 +528,14 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
       expect(
         container.querySelector('[data-testid="timeline-retention-canvas"]')
       ).toBeNull();
-      expect(capturedCallback).toBeNull();
-      expect(drawImageSpy).not.toHaveBeenCalled();
+      const emptyVideo = container.querySelector('video') as HTMLVideoElement;
+      configureMockVideo(emptyVideo, { currentTime: 10 / 30, paused: true });
+      drawImageSpy.mockClear();
+      act(() => {
+        emptyVideo.dispatchEvent(new Event('seeked'));
+      });
+      // Only foreground blit, zero retention copy
+      expect(drawImageSpy).toHaveBeenCalledTimes(1);
 
       renderWithItems([
         { id: 'seg-1', start: 0, duration: 5, mediaStart: 0 },
@@ -307,12 +544,8 @@ describe('Timeline Frame Retention & Contiguous Segment Coalescing', () => {
       expect(
         container.querySelector('[data-testid="timeline-retention-canvas"]')
       ).toBeNull();
-      expect(capturedCallback).toBeNull();
-      expect(drawImageSpy).not.toHaveBeenCalled();
     } finally {
-      act(() => {
-        root.unmount();
-      });
+      act(() => root.unmount());
       container.remove();
       getContextSpy.mockRestore();
     }

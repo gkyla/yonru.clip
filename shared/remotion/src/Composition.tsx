@@ -2,22 +2,15 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import {
   AbsoluteFill,
-  OffthreadVideo,
   Audio,
   Img,
   Sequence,
   staticFile,
   useCurrentFrame,
-  useVideoConfig,
-  useRemotionEnvironment
+  useVideoConfig
 } from 'remotion';
 import { AnimatedSubtitles } from './AnimatedSubtitles';
-import {
-  CanvasVideoCompositor,
-  computeLandscapeBlurSpec,
-  drawLandscapeBlurFrame
-} from './CanvasVideoCompositor';
-import { TimelineFrameRetention } from './TimelineFrameRetention';
+import { CompositorEngine } from './CompositorEngine';
 import {
   computeCroppedImageStyles,
   createCensoredAudioIndex,
@@ -36,336 +29,10 @@ import type {
 } from './types';
 import { getFont } from './fonts';
 
-const OVERFLOW_HIDDEN_STYLE: React.CSSProperties = { overflow: 'hidden' };
 const IMAGE_BAND_STYLE: React.CSSProperties = {
   zIndex: 18,
   pointerEvents: 'none',
   overflow: 'hidden'
-};
-const Z_INDEX_1_STYLE: React.CSSProperties = { zIndex: 1 };
-const Z_INDEX_1_OVERFLOW_HIDDEN_STYLE: React.CSSProperties = {
-  zIndex: 1,
-  overflow: 'hidden'
-};
-
-interface HeadlessMediaViewportsProps {
-  videoSrc: string;
-  frameVolume: number | ((f: number) => number);
-  mediaStartFrame?: number;
-  durationFrames?: number;
-  fps: number;
-  segmentIndex?: TimelineSegmentIndex;
-  framingIndex: TimelineFramingIndex;
-  isLandscape: boolean;
-  landscapeBackground?: 'black' | 'blur';
-  landscapeBlurRadius?: number;
-  landscapeDarkness?: number;
-  CONTAINER_W: number;
-  CONTAINER_H: number;
-  PANEL_H: number;
-  videoDisplayW: number;
-  videoDisplayH: number;
-  rawSourceW?: number;
-  sourceHeight?: number;
-}
-
-const HeadlessMediaViewports: React.FC<HeadlessMediaViewportsProps> = ({
-  videoSrc,
-  frameVolume,
-  mediaStartFrame,
-  durationFrames,
-  fps,
-  segmentIndex,
-  framingIndex,
-  isLandscape,
-  landscapeBackground = 'black',
-  landscapeBlurRadius = 25,
-  landscapeDarkness = 35,
-  CONTAINER_W,
-  CONTAINER_H,
-  PANEL_H,
-  videoDisplayW,
-  videoDisplayH,
-  rawSourceW = 1920,
-  sourceHeight = 1080
-}) => {
-  const localFrame = useCurrentFrame();
-  const segmentMediaTime =
-    mediaStartFrame !== undefined
-      ? (mediaStartFrame + Math.max(0, localFrame)) / fps
-      : segmentIndex
-        ? segmentIndex.resolveMediaTime(localFrame)
-        : Math.max(0, localFrame) / fps;
-
-  const segFraming = framingIndex.computeFraming(segmentMediaTime);
-  const segIsSplit = segFraming.isSplitActive;
-
-  const useLandscapeBlur = isLandscape && landscapeBackground === 'blur';
-  const blurSpec = computeLandscapeBlurSpec({
-    containerWidth: CONTAINER_W,
-    containerHeight: CONTAINER_H,
-    sourceWidth: rawSourceW,
-    sourceHeight,
-    blurRadius: landscapeBlurRadius
-  });
-  const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const blurCtxRef = useRef<CanvasRenderingContext2D | null>(null);
-  const blurConfig = {
-    enabled: useLandscapeBlur,
-    containerWidth: CONTAINER_W,
-    containerHeight: CONTAINER_H,
-    blurRadius: landscapeBlurRadius,
-    fallbackSourceWidth: rawSourceW,
-    fallbackSourceHeight: sourceHeight
-  };
-  const blurConfigRef = useRef(blurConfig);
-  blurConfigRef.current = blurConfig;
-
-  const setBlurCanvasRef = useCallback((el: HTMLCanvasElement | null) => {
-    if (blurCanvasRef.current !== el) {
-      blurCanvasRef.current = el;
-      blurCtxRef.current = null;
-    }
-  }, []);
-
-  // Keep referentially stable so Remotion <OffthreadVideo>/<Img> never re-runs its decode effect
-  const handleBlurVideoFrame = useCallback((frame: CanvasImageSource) => {
-    const cfg = blurConfigRef.current;
-    const canvas = blurCanvasRef.current;
-    if (!cfg.enabled || !canvas) {
-      return;
-    }
-    try {
-      const result = drawLandscapeBlurFrame(canvas, frame, {
-        containerWidth: cfg.containerWidth,
-        containerHeight: cfg.containerHeight,
-        blurRadius: cfg.blurRadius,
-        fallbackSourceWidth: cfg.fallbackSourceWidth,
-        fallbackSourceHeight: cfg.fallbackSourceHeight,
-        cachedCtx: blurCtxRef.current
-      });
-      blurCtxRef.current = result.ctx;
-    } catch {
-      // Ignored if frame source cannot be drawn
-    }
-  }, []);
-
-  return (
-    <AbsoluteFill style={OVERFLOW_HIDDEN_STYLE}>
-      {/* Landscape Blurred Video Background (Unified 1/8-scale Canvas) */}
-      {useLandscapeBlur && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: `${CONTAINER_W}px`,
-            height: `${CONTAINER_H}px`,
-            overflow: 'hidden',
-            backgroundColor: '#000000',
-            zIndex: 0
-          }}
-        >
-          <canvas
-            ref={setBlurCanvasRef}
-            data-testid="headless-landscape-blur-canvas"
-            width={blurSpec.blurWidth}
-            height={blurSpec.blurHeight}
-            style={{
-              width: `${CONTAINER_W}px`,
-              height: `${CONTAINER_H}px`,
-              display: 'block'
-            }}
-          />
-          {(landscapeDarkness ?? 35) > 0 && (
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: '100%',
-                height: '100%',
-                backgroundColor: `rgba(0, 0, 0, ${Math.max(0, Math.min(100, landscapeDarkness ?? 35)) / 100})`
-              }}
-            />
-          )}
-        </div>
-      )}
-
-      {/* Top Viewport (Split mode: Top Speaker | Single mode: Full Framing) */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          width: CONTAINER_W,
-          height:
-            !isLandscape && segIsSplit ? `${PANEL_H}px` : `${CONTAINER_H}px`,
-          overflow: 'hidden',
-          zIndex: 1
-        }}
-      >
-        <OffthreadVideo
-          src={videoSrc}
-          volume={frameVolume}
-          onVideoFrame={useLandscapeBlur ? handleBlurVideoFrame : undefined}
-          startFrom={mediaStartFrame}
-          endAt={
-            durationFrames ? (mediaStartFrame ?? 0) + durationFrames : undefined
-          }
-          style={{
-            height: `${videoDisplayH}px`,
-            width: `${videoDisplayW}px`,
-            maxWidth: 'none',
-            transformOrigin: '0 0',
-            transform:
-              !isLandscape && segIsSplit
-                ? `translate3d(${segFraming.curTopTranslateX}px, ${segFraming.curTopTranslateY}px, 0) scale(${segFraming.curScaleTop})`
-                : `translate3d(${segFraming.curTranslateX}px, ${segFraming.curTranslateY}px, 0) scale(1)`,
-            objectFit: 'cover'
-          }}
-        />
-      </div>
-
-      {/* Bottom Viewport (Split mode only - Conditional Mount with volume=0) */}
-      {!isLandscape && segIsSplit && (
-        <div
-          style={{
-            position: 'absolute',
-            top: `${PANEL_H}px`,
-            left: 0,
-            width: CONTAINER_W,
-            height: `${PANEL_H}px`,
-            overflow: 'hidden',
-            zIndex: 2
-          }}
-        >
-          <OffthreadVideo
-            src={videoSrc}
-            volume={0}
-            startFrom={mediaStartFrame}
-            endAt={
-              durationFrames
-                ? (mediaStartFrame ?? 0) + durationFrames
-                : undefined
-            }
-            style={{
-              height: `${videoDisplayH}px`,
-              width: `${videoDisplayW}px`,
-              maxWidth: 'none',
-              transformOrigin: '0 0',
-              transform: `translate3d(${segFraming.curBottomTranslateX}px, ${segFraming.curBottomTranslateY}px, 0) scale(${segFraming.curScaleBottom})`,
-              objectFit: 'cover'
-            }}
-          />
-        </div>
-      )}
-
-      {/* Center Seam Divider (Split mode only) */}
-      {!isLandscape && segIsSplit && (
-        <div
-          style={{
-            position: 'absolute',
-            top: `${PANEL_H - 1}px`,
-            left: 0,
-            width: '100%',
-            height: '2px',
-            backgroundColor: 'rgba(0, 0, 0, 0.85)',
-            boxShadow: '0 0 10px 2px rgba(0, 0, 0, 0.75)',
-            zIndex: 15,
-            pointerEvents: 'none'
-          }}
-        />
-      )}
-    </AbsoluteFill>
-  );
-};
-
-interface PreviewVideoSegmentSlotProps {
-  segmentId: string | number;
-  startFrame: number;
-  endFrame: number;
-  durationFrames: number;
-  mediaStartFrame: number;
-  fps: number;
-  videoSrc: string;
-  frameVolume: number | ((f: number) => number);
-  CONTAINER_W: number;
-  CONTAINER_H: number;
-  PANEL_H: number;
-  isLandscape: boolean;
-  landscapeBackground: 'black' | 'blur';
-  landscapeBlurRadius: number;
-  landscapeDarkness: number;
-  videoDisplayW: number;
-  videoDisplayH: number;
-  rawSourceW: number;
-  sourceHeight?: number;
-  framingIndex: TimelineFramingIndex;
-}
-
-const PreviewVideoSegmentSlot: React.FC<PreviewVideoSegmentSlotProps> = ({
-  segmentId,
-  startFrame,
-  endFrame,
-  durationFrames,
-  mediaStartFrame,
-  fps,
-  videoSrc,
-  frameVolume,
-  CONTAINER_W,
-  CONTAINER_H,
-  PANEL_H,
-  isLandscape,
-  landscapeBackground,
-  landscapeBlurRadius,
-  landscapeDarkness,
-  videoDisplayW,
-  videoDisplayH,
-  rawSourceW,
-  sourceHeight,
-  framingIndex
-}) => {
-  // Compute active status outside <Sequence premountFor>: Remotion freezes
-  // useCurrentFrame() at 0 inside premounted sequences.
-  const mainVideoFrame = useCurrentFrame();
-  const isSegmentActive =
-    mainVideoFrame >= startFrame && mainVideoFrame < endFrame;
-  const premountFrames =
-    startFrame > 0 ? Math.min(Math.round(fps * 1.5), startFrame) : 0;
-
-  return (
-    <Sequence
-      from={startFrame}
-      durationInFrames={durationFrames}
-      premountFor={premountFrames > 0 ? premountFrames : undefined}
-      name={`VideoSegment-${segmentId}`}
-      style={Z_INDEX_1_STYLE}
-    >
-      <AbsoluteFill style={OVERFLOW_HIDDEN_STYLE}>
-        <CanvasVideoCompositor
-          videoSrc={videoSrc}
-          volume={frameVolume}
-          mediaStartFrame={mediaStartFrame}
-          durationFrames={durationFrames}
-          fps={fps}
-          CONTAINER_W={CONTAINER_W}
-          CONTAINER_H={CONTAINER_H}
-          PANEL_H={PANEL_H}
-          isLandscape={isLandscape}
-          landscapeBackground={landscapeBackground}
-          landscapeBlurRadius={landscapeBlurRadius}
-          landscapeDarkness={landscapeDarkness}
-          videoDisplayW={videoDisplayW}
-          videoDisplayH={videoDisplayH}
-          rawSourceW={rawSourceW}
-          sourceHeight={sourceHeight}
-          framingIndex={framingIndex}
-          isActive={isSegmentActive}
-        />
-      </AbsoluteFill>
-    </Sequence>
-  );
 };
 
 interface AdaptiveSubtitleLayerProps {
@@ -772,7 +439,6 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   bleepAudioSrc
 }) => {
   const { fps } = useVideoConfig();
-  const { isRendering } = useRemotionEnvironment();
 
   const isCoverActive = coverEnabled ?? thumbnailEnabled;
   const activeCoverDuration = coverDuration ?? thumbnailDuration;
@@ -807,30 +473,10 @@ export const YonruClip: React.FC<YonruClipProps> = ({
     () => createCensoredAudioIndex(censoredSegments, fps),
     [censoredSegments, fps]
   );
-  const defaultSegmentVolume = useMemo(
+  const mainVideoVolume = useMemo(
     () => censoredAudioIndex.createSegmentVolume(baseVolume, 0),
     [censoredAudioIndex, baseVolume]
   );
-  const segmentVolumes = useMemo(
-    () =>
-      segmentIndex.windows.map(({ window }) =>
-        censoredAudioIndex.createSegmentVolume(baseVolume, window.startFrame)
-      ),
-    [segmentIndex, censoredAudioIndex, baseVolume]
-  );
-
-  // Exact math from VideoPreview.vue to guarantee 1:1 match
-  const isLandscape = videoLayout === 'landscape';
-  const videoAspect =
-    sourceWidth && sourceHeight ? sourceWidth / sourceHeight : 16 / 9;
-  const CONTAINER_W = 1080;
-  const CONTAINER_H = 1920;
-  const PANEL_H = CONTAINER_H / 2;
-
-  // Single / Landscape Display - Constant Video Dimensions
-  const videoDisplayW = isLandscape ? CONTAINER_W : CONTAINER_H * videoAspect;
-  const videoDisplayH = isLandscape ? CONTAINER_W / videoAspect : CONTAINER_H;
-  const rawSourceW = sourceWidth || (isLandscape ? 1080 : 1920);
 
   const framingIndex = useMemo(
     () =>
@@ -845,13 +491,9 @@ export const YonruClip: React.FC<YonruClipProps> = ({
         splitOffsetYTop,
         splitOffsetXBottom,
         splitOffsetYBottom,
-        rawSourceW,
-        isLandscape,
-        videoDisplayW,
-        videoDisplayH,
-        CONTAINER_W,
-        CONTAINER_H,
-        PANEL_H
+        isLandscape: videoLayout === 'landscape',
+        sourceWidth,
+        sourceHeight
       }),
     [
       cropMap,
@@ -864,10 +506,9 @@ export const YonruClip: React.FC<YonruClipProps> = ({
       splitOffsetYTop,
       splitOffsetXBottom,
       splitOffsetYBottom,
-      rawSourceW,
-      isLandscape,
-      videoDisplayW,
-      videoDisplayH
+      videoLayout,
+      sourceWidth,
+      sourceHeight
     ]
   );
 
@@ -938,118 +579,17 @@ export const YonruClip: React.FC<YonruClipProps> = ({
 
       {/* ===== MAIN VIDEO ===== */}
       <Sequence from={thumbnailFrames} name="MainVideo">
-        {videoPath && !isRendering && (
-          <TimelineFrameRetention
+        {videoPath && (
+          <CompositorEngine
             videoSrc={videoSrc}
-            width={CONTAINER_W}
-            height={CONTAINER_H}
-            fps={fps}
-            timelineVideoItems={segmentIndex.coalesced}
             segmentIndex={segmentIndex}
-          >
-            {segmentIndex.coalesced.length > 0 ? (
-              segmentIndex.windows.map(({ segment, window }, idx) => (
-                <PreviewVideoSegmentSlot
-                  key={segment.id ?? `seg-${idx}`}
-                  segmentId={segment.id ?? idx}
-                  startFrame={window.startFrame}
-                  endFrame={window.endFrame}
-                  durationFrames={window.durationFrames}
-                  mediaStartFrame={window.mediaStartFrame}
-                  fps={fps}
-                  videoSrc={videoSrc}
-                  frameVolume={segmentVolumes[idx] ?? defaultSegmentVolume}
-                  CONTAINER_W={CONTAINER_W}
-                  CONTAINER_H={CONTAINER_H}
-                  PANEL_H={PANEL_H}
-                  isLandscape={isLandscape}
-                  landscapeBackground={landscapeBackground}
-                  landscapeBlurRadius={landscapeBlurRadius}
-                  landscapeDarkness={landscapeDarkness}
-                  videoDisplayW={videoDisplayW}
-                  videoDisplayH={videoDisplayH}
-                  rawSourceW={rawSourceW}
-                  sourceHeight={sourceHeight}
-                  framingIndex={framingIndex}
-                />
-              ))
-            ) : (
-              <AbsoluteFill style={Z_INDEX_1_OVERFLOW_HIDDEN_STYLE}>
-                <CanvasVideoCompositor
-                  videoSrc={videoSrc}
-                  volume={defaultSegmentVolume}
-                  fps={fps}
-                  CONTAINER_W={CONTAINER_W}
-                  CONTAINER_H={CONTAINER_H}
-                  PANEL_H={PANEL_H}
-                  isLandscape={isLandscape}
-                  landscapeBackground={landscapeBackground}
-                  landscapeBlurRadius={landscapeBlurRadius}
-                  landscapeDarkness={landscapeDarkness}
-                  videoDisplayW={videoDisplayW}
-                  videoDisplayH={videoDisplayH}
-                  rawSourceW={rawSourceW}
-                  sourceHeight={sourceHeight}
-                  framingIndex={framingIndex}
-                  isActive={true}
-                />
-              </AbsoluteFill>
-            )}
-          </TimelineFrameRetention>
+            framingIndex={framingIndex}
+            volume={mainVideoVolume}
+            landscapeBackground={landscapeBackground}
+            landscapeBlurRadius={landscapeBlurRadius}
+            landscapeDarkness={landscapeDarkness}
+          />
         )}
-
-        {videoPath &&
-          isRendering &&
-          (segmentIndex.coalesced.length > 0 ? (
-            segmentIndex.windows.map(({ segment, window }, idx) => (
-              <Sequence
-                key={segment.id ?? `seg-${idx}`}
-                from={window.startFrame}
-                durationInFrames={window.durationFrames}
-                name={`VideoSegment-${segment.id ?? idx}`}
-              >
-                <HeadlessMediaViewports
-                  videoSrc={videoSrc}
-                  frameVolume={segmentVolumes[idx] ?? defaultSegmentVolume}
-                  mediaStartFrame={window.mediaStartFrame}
-                  durationFrames={window.durationFrames}
-                  fps={fps}
-                  segmentIndex={segmentIndex}
-                  framingIndex={framingIndex}
-                  isLandscape={isLandscape}
-                  landscapeBackground={landscapeBackground}
-                  landscapeBlurRadius={landscapeBlurRadius}
-                  landscapeDarkness={landscapeDarkness}
-                  CONTAINER_W={CONTAINER_W}
-                  CONTAINER_H={CONTAINER_H}
-                  PANEL_H={PANEL_H}
-                  videoDisplayW={videoDisplayW}
-                  videoDisplayH={videoDisplayH}
-                  rawSourceW={rawSourceW}
-                  sourceHeight={sourceHeight}
-                />
-              </Sequence>
-            ))
-          ) : (
-            <HeadlessMediaViewports
-              videoSrc={videoSrc}
-              frameVolume={defaultSegmentVolume}
-              fps={fps}
-              segmentIndex={segmentIndex}
-              framingIndex={framingIndex}
-              isLandscape={isLandscape}
-              landscapeBackground={landscapeBackground}
-              landscapeBlurRadius={landscapeBlurRadius}
-              landscapeDarkness={landscapeDarkness}
-              CONTAINER_W={CONTAINER_W}
-              CONTAINER_H={CONTAINER_H}
-              PANEL_H={PANEL_H}
-              videoDisplayW={videoDisplayW}
-              videoDisplayH={videoDisplayH}
-              rawSourceW={rawSourceW}
-              sourceHeight={sourceHeight}
-            />
-          ))}
 
         {/* Timeline Image layers (ordered bottom-to-top, strictly beneath Subtitles & Text) */}
         {timelineImageItems.length > 0 && (

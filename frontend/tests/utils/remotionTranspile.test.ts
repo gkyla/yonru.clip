@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   YonruClip,
-  CanvasVideoCompositor,
+  CompositorEngine,
   AnimatedSubtitles,
   DEFAULT_SUBTITLE_STYLE
 } from '@yonru/remotion';
@@ -11,13 +11,12 @@ describe('Shared Remotion TSX Transpilation', () => {
     expect(YonruClip).toBeDefined();
     expect(typeof YonruClip).toBe('function');
 
-    expect(CanvasVideoCompositor).toBeDefined();
+    expect(CompositorEngine).toBeDefined();
     expect(
-      typeof CanvasVideoCompositor === 'function' ||
-        (typeof CanvasVideoCompositor === 'object' &&
-          CanvasVideoCompositor !== null &&
-          typeof (CanvasVideoCompositor as { type?: unknown }).type ===
-            'function')
+      typeof CompositorEngine === 'function' ||
+        (typeof CompositorEngine === 'object' &&
+          CompositorEngine !== null &&
+          typeof (CompositorEngine as { type?: unknown }).type === 'function')
     ).toBe(true);
 
     expect(AnimatedSubtitles).toBeDefined();

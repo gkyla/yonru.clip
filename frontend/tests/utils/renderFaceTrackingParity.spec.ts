@@ -140,13 +140,36 @@ vi.mock('remotion', () => {
         });
       }
     ),
-    OffthreadVideo: ({ src, startFrom = 0, style }: any) => {
+    OffthreadVideo: ({
+      src,
+      startFrom = 0,
+      onVideoFrame,
+      style
+    }: {
+      src?: string;
+      startFrom?: number;
+      onVideoFrame?: (frame: CanvasImageSource) => void;
+      style?: React.CSSProperties;
+    }) => {
       const relFrame = ReactLib.useContext(FrameContext);
       const mediaTime = ((startFrom || 0) + relFrame) / EnvState.fps;
+      ReactLib.useLayoutEffect(() => {
+        if (!onVideoFrame) return;
+        const mockImg = document.createElement('img');
+        Object.defineProperty(mockImg, 'naturalWidth', {
+          value: 1920,
+          configurable: true
+        });
+        Object.defineProperty(mockImg, 'naturalHeight', {
+          value: 1080,
+          configurable: true
+        });
+        onVideoFrame(mockImg);
+      }, [onVideoFrame, relFrame]);
       return ReactLib.createElement('div', {
         'data-offthread-video': 'true',
+        'data-src': src ?? '',
         'data-media-time': String(mediaTime),
-        'data-transform': style?.transform ?? '',
         style
       });
     },
@@ -156,7 +179,7 @@ vi.mock('remotion', () => {
 });
 
 import { YonruClip } from '../../../shared/remotion/src/Composition';
-import { resolveTimelineMediaTime } from '../../../shared/remotion/src/TimelineFrameRetention';
+import { resolveTimelineMediaTime } from '../../../shared/remotion/src/TimelineFramingIndex';
 import { SubtitleStyleCoordinator } from '../../app/utils/subtitleStyleCoordinator';
 import {
   isSplitFramingAtTimelineTime,
@@ -174,23 +197,17 @@ interface DrawCall {
   dh: number;
 }
 
-function parseTransform(transformStr: string) {
-  const m =
-    /translate3d\(\s*([-\d.]+)px,\s*([-\d.]+)px,\s*0(?:px)?\s*\)\s*scale\(\s*([-\d.]+)\s*\)/.exec(
-      transformStr
-    );
-  if (!m) {
-    throw new Error(`Unexpected transform format: ${transformStr}`);
-  }
-  return {
-    tx: parseFloat(m[1]!),
-    ty: parseFloat(m[2]!),
-    scale: parseFloat(m[3]!)
-  };
+interface FillCall {
+  fillStyle: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 describe('Face Tracking & Multi-Speaker Render Parity', () => {
   const canvasDrawCalls = new WeakMap<HTMLCanvasElement, DrawCall[]>();
+  const canvasFillCalls = new WeakMap<HTMLCanvasElement, FillCall[]>();
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -201,10 +218,15 @@ describe('Face Tracking & Multi-Speaker Render Parity', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
       function (this: HTMLCanvasElement) {
         const canvasEl = this;
-        return {
+        const mockCtx = {
+          fillStyle: '#000000',
           save: vi.fn(),
           restore: vi.fn(),
-          fillRect: vi.fn(),
+          fillRect: vi.fn((x: number, y: number, w: number, h: number) => {
+            const list = canvasFillCalls.get(canvasEl) ?? [];
+            list.push({ fillStyle: mockCtx.fillStyle, x, y, w, h });
+            canvasFillCalls.set(canvasEl, list);
+          }),
           clearRect: vi.fn(),
           drawImage: vi.fn((...args: any[]) => {
             if (args.length === 9) {
@@ -222,7 +244,8 @@ describe('Face Tracking & Multi-Speaker Render Parity', () => {
               canvasDrawCalls.set(canvasEl, list);
             }
           })
-        } as unknown as CanvasRenderingContext2D;
+        };
+        return mockCtx as unknown as CanvasRenderingContext2D;
       }
     );
   });
@@ -291,50 +314,41 @@ describe('Face Tracking & Multi-Speaker Render Parity', () => {
     const offthreads = Array.from(
       renderContainer.querySelectorAll('[data-offthread-video="true"]')
     );
+    expect(offthreads).toHaveLength(1);
+
+    const renderSeqs = Array.from(
+      renderContainer.querySelectorAll('[data-sequence-name^="VideoSegment-"]')
+    );
+    const renderScope = renderSeqs[0] ?? renderContainer;
+    const renderCanvas = renderScope.querySelector(
+      'canvas[data-testid="compositor-canvas"]'
+    ) as HTMLCanvasElement | null;
+    const renderDraws = renderCanvas
+      ? (canvasDrawCalls.get(renderCanvas) ?? [])
+      : [];
+    const renderFills = renderCanvas
+      ? (canvasFillCalls.get(renderCanvas) ?? [])
+      : [];
     const renderSub = Array.from(
       renderContainer.querySelectorAll('[data-abs-fill="true"]')
     ).find(el => (el as HTMLElement).style.zIndex === '20') as
       HTMLElement | undefined;
 
-    const baseScale = (1920 * (1920 / 1080)) / 1920;
     const render =
-      offthreads.length >= 2
-        ? (() => {
-            const topT = parseTransform(
-              offthreads[0]!.getAttribute('data-transform') || ''
-            );
-            const botT = parseTransform(
-              offthreads[1]!.getAttribute('data-transform') || ''
-            );
-            const swTop = 1080 / (baseScale * topT.scale);
-            const swBot = 1080 / (baseScale * botT.scale);
-            return {
-              mode: 'split' as const,
-              sxTop: Math.max(
-                0,
-                Math.min(1920 - swTop, -topT.tx / (baseScale * topT.scale))
-              ),
-              sxBot: Math.max(
-                0,
-                Math.min(1920 - swBot, -botT.tx / (baseScale * botT.scale))
-              ),
-              subJustify: renderSub?.style.justifyContent ?? ''
-            };
-          })()
-        : (() => {
-            const singleT = parseTransform(
-              offthreads[0]!.getAttribute('data-transform') || ''
-            );
-            const sw = 1080 / baseScale;
-            return {
-              mode: 'single' as const,
-              sxSingle: Math.max(
-                0,
-                Math.min(1920 - sw, -singleT.tx / baseScale)
-              ),
-              subJustify: renderSub?.style.justifyContent ?? ''
-            };
-          })();
+      renderDraws.length >= 2
+        ? {
+            mode: 'split' as const,
+            sxTop: renderDraws[renderDraws.length - 2]!.sx,
+            sxBot: renderDraws[renderDraws.length - 1]!.sx,
+            seamFills: renderFills,
+            subJustify: renderSub?.style.justifyContent ?? ''
+          }
+        : {
+            mode: 'single' as const,
+            sxSingle: renderDraws[0]!.sx,
+            seamFills: renderFills,
+            subJustify: renderSub?.style.justifyContent ?? ''
+          };
 
     await act(async () => renderRoot.unmount());
     renderContainer.remove();
@@ -374,13 +388,20 @@ describe('Face Tracking & Multi-Speaker Render Parity', () => {
       ]
     };
 
-    // At timeline t=6s (frame=180), active media is 12s -> MUST be split[0, 705] with center subtitles in BOTH preview & render!
+    // At timeline t=6s (frame=180), active media is 12s -> MUST be split[0, 705] with center subtitles and crisp 2px seam in BOTH preview & render!
     const at6s = await evaluateFrameParity(props, 180);
     expect(at6s.preview.mode).toBe('split');
     expect(at6s.render.mode).toBe('split');
     if (at6s.preview.mode === 'split' && at6s.render.mode === 'split') {
       expect(at6s.render.sxTop).toBeCloseTo(at6s.preview.sxTop, 1);
       expect(at6s.render.sxBot).toBeCloseTo(at6s.preview.sxBot, 1);
+      expect(at6s.render.seamFills).toContainEqual({
+        fillStyle: 'rgba(0, 0, 0, 0.85)',
+        x: 0,
+        y: 959,
+        w: 1080,
+        h: 2
+      });
     }
     expect(at6s.preview.subJustify).toBe('center');
     expect(at6s.render.subJustify).toBe('center');

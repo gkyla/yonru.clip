@@ -9,7 +9,7 @@
     ".": "./src/index.ts",
     "./types": "./src/types.ts",
     "./Composition": "./src/Composition.tsx",
-    "./CanvasVideoCompositor": "./src/CanvasVideoCompositor.tsx",
+    "./CompositorEngine": "./src/CompositorEngine.tsx",
     "./TimelineFramingIndex": "./src/TimelineFramingIndex.ts",
     "./AnimatedSubtitles": "./src/AnimatedSubtitles.tsx",
     "./Root": "./src/Root.tsx",

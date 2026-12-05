@@ -31,6 +31,17 @@ export interface CropSplitWindow {
   end: number;
 }
 
+export interface CompositorViewport {
+  readonly isLandscape: boolean;
+  readonly containerWidth: number;
+  readonly containerHeight: number;
+  readonly panelHeight: number;
+  readonly videoDisplayWidth: number;
+  readonly videoDisplayHeight: number;
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+}
+
 export interface ViewportFramingParams {
   cropMap?: readonly CropMapEntry[];
   cropMapIndex?: CropMapIndex;
@@ -43,13 +54,15 @@ export interface ViewportFramingParams {
   splitOffsetYTop?: number;
   splitOffsetXBottom?: number;
   splitOffsetYBottom?: number;
-  rawSourceW: number;
   isLandscape: boolean;
-  videoDisplayW: number;
-  videoDisplayH: number;
-  CONTAINER_W: number;
-  CONTAINER_H: number;
-  PANEL_H: number;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  rawSourceW?: number;
+  videoDisplayW?: number;
+  videoDisplayH?: number;
+  CONTAINER_W?: number;
+  CONTAINER_H?: number;
+  PANEL_H?: number;
 }
 
 export interface ViewportFramingResult {
@@ -410,6 +423,28 @@ export function getOrCreateTimelineSegmentIndex<
   return created;
 }
 
+export function isMainVideoFrameCovered(
+  mainVideoFrame: number,
+  timelineVideoItems: readonly TimelineVideoSegmentBounds[] | undefined,
+  fps: number
+): boolean {
+  return getOrCreateTimelineSegmentIndex(
+    timelineVideoItems,
+    fps
+  ).isFrameCovered(mainVideoFrame);
+}
+
+export function resolveTimelineMediaTime(
+  mainVideoFrame: number,
+  timelineVideoItems: readonly TimelineVideoSegmentBounds[] | undefined,
+  fps: number
+): number {
+  return getOrCreateTimelineSegmentIndex(
+    timelineVideoItems,
+    fps
+  ).resolveMediaTime(mainVideoFrame);
+}
+
 /**
  * Sorted crop-map index with O(1) playback cursor and O(log N) binary search.
  */
@@ -602,8 +637,51 @@ interface FramingPrecomputedConstants {
   readonly curBottomTranslateY: number;
 }
 
-function buildFramingConstants(
+function isPositiveFinite(value: number | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function resolveCompositorViewport(
   params: ViewportFramingParams
+): CompositorViewport {
+  const containerWidth = params.CONTAINER_W ?? 1080;
+  const containerHeight = params.CONTAINER_H ?? 1920;
+  const panelHeight = params.PANEL_H ?? containerHeight / 2;
+  const validSourceW = isPositiveFinite(params.rawSourceW)
+    ? params.rawSourceW
+    : isPositiveFinite(params.sourceWidth)
+      ? params.sourceWidth
+      : undefined;
+  const validSourceH = isPositiveFinite(params.sourceHeight)
+    ? params.sourceHeight
+    : undefined;
+  const sourceWidth = validSourceW ?? (params.isLandscape ? 1080 : 1920);
+  const sourceHeight =
+    validSourceH ?? (validSourceW ? Math.round((validSourceW * 9) / 16) : 1080);
+  const videoAspect =
+    validSourceW && validSourceH ? validSourceW / validSourceH : 16 / 9;
+  const videoDisplayWidth =
+    params.videoDisplayW ??
+    (params.isLandscape ? containerWidth : containerHeight * videoAspect);
+  const videoDisplayHeight =
+    params.videoDisplayH ??
+    (params.isLandscape ? containerWidth / videoAspect : containerHeight);
+
+  return {
+    isLandscape: params.isLandscape,
+    containerWidth,
+    containerHeight,
+    panelHeight,
+    videoDisplayWidth,
+    videoDisplayHeight,
+    sourceWidth,
+    sourceHeight
+  };
+}
+
+function buildFramingConstants(
+  params: ViewportFramingParams,
+  viewport: CompositorViewport
 ): FramingPrecomputedConstants {
   const {
     cropX,
@@ -614,15 +692,17 @@ function buildFramingConstants(
     splitOffsetXTop = 0,
     splitOffsetYTop = 0,
     splitOffsetXBottom = 0,
-    splitOffsetYBottom = 0,
-    rawSourceW,
-    isLandscape,
-    videoDisplayW,
-    videoDisplayH,
-    CONTAINER_W,
-    CONTAINER_H,
-    PANEL_H
+    splitOffsetYBottom = 0
   } = params;
+  const {
+    isLandscape,
+    containerWidth: CONTAINER_W,
+    containerHeight: CONTAINER_H,
+    panelHeight: PANEL_H,
+    videoDisplayWidth: videoDisplayW,
+    videoDisplayHeight: videoDisplayH,
+    sourceWidth: rawSourceW
+  } = viewport;
 
   const fallbackX = cropX ?? rawSourceW / 2;
   const manualTop =
@@ -816,6 +896,7 @@ function resolveFramingWithIndex(
  */
 export class TimelineFramingIndex {
   readonly hasCropMap: boolean;
+  readonly viewport: CompositorViewport;
 
   private readonly cropIndex: CropMapIndex;
   private readonly constants: FramingPrecomputedConstants;
@@ -824,7 +905,8 @@ export class TimelineFramingIndex {
   constructor(params: ViewportFramingParams) {
     this.cropIndex = params.cropMapIndex ?? createCropMapIndex(params.cropMap);
     this.hasCropMap = this.cropIndex.length > 0;
-    this.constants = buildFramingConstants(params);
+    this.viewport = resolveCompositorViewport(params);
+    this.constants = buildFramingConstants(params, this.viewport);
     this.staticResult = finalizeFramingResult(
       'single',
       this.constants.fallbackX,
@@ -859,7 +941,8 @@ export function computeViewportFraming(
   targetTime: number,
   params: ViewportFramingParams
 ): ViewportFramingResult {
-  const constants = buildFramingConstants(params);
+  const viewport = resolveCompositorViewport(params);
+  const constants = buildFramingConstants(params, viewport);
   const cropIndex =
     params.cropMapIndex ?? getOrCreateCropMapIndex(params.cropMap);
   return resolveFramingWithIndex(targetTime, cropIndex, constants);
