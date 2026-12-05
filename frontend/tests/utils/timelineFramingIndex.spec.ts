@@ -40,7 +40,10 @@ import {
   indexTimelineImageLayers,
   normalizeImageCropRect,
   computeCroppedImageStyles,
-  computeViewportFraming
+  computeViewportFraming,
+  isMainVideoFrameCovered,
+  resolveTimelineMediaTime,
+  type CompositorViewport
 } from '@yonru/remotion/TimelineFramingIndex';
 
 describe('TimelineFramingIndex module', () => {
@@ -126,6 +129,19 @@ describe('TimelineFramingIndex module', () => {
       expect(a).toBeInstanceOf(TimelineSegmentIndex);
       expect(a).toBe(b);
       expect(c).not.toBe(a);
+    });
+
+    it('resolves frame coverage and media time via top-level TimelineFramingIndex helpers', () => {
+      const segs = [
+        { id: 's1', start: 0, duration: 4, mediaStart: 0 },
+        { id: 's2', start: 5, duration: 4, mediaStart: 10 }
+      ];
+      expect(isMainVideoFrameCovered(60, segs, 30)).toBe(true);
+      expect(isMainVideoFrameCovered(135, segs, 30)).toBe(false);
+      expect(isMainVideoFrameCovered(150, segs, 30)).toBe(true);
+      expect(resolveTimelineMediaTime(60, segs, 30)).toBeCloseTo(2.0, 6);
+      expect(resolveTimelineMediaTime(135, segs, 30)).toBeCloseTo(4.0, 6);
+      expect(resolveTimelineMediaTime(180, segs, 30)).toBeCloseTo(11.0, 6);
     });
   });
 
@@ -288,6 +304,84 @@ describe('TimelineFramingIndex module', () => {
       expect(t0.curTranslateX).toBe(0);
       expect(index.isSplitAt(2.5)).toBe(false);
       expect(t2).toBe(t0);
+    });
+
+    it('derives immutable CompositorViewport defaults and aspect math without manual dimension scalars', () => {
+      const vertical16x9 = createTimelineFramingIndex({
+        isLandscape: false,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        cropX: 960
+      });
+      const vViewport: CompositorViewport = vertical16x9.viewport;
+      expect(vViewport.isLandscape).toBe(false);
+      expect(vViewport.containerWidth).toBe(1080);
+      expect(vViewport.containerHeight).toBe(1920);
+      expect(vViewport.panelHeight).toBe(960);
+      expect(vViewport.videoDisplayWidth).toBeCloseTo(1920 * (16 / 9), 4);
+      expect(vViewport.videoDisplayHeight).toBe(1920);
+      expect(vViewport.sourceWidth).toBe(1920);
+      expect(vViewport.sourceHeight).toBe(1080);
+
+      const landscape16x9 = createTimelineFramingIndex({
+        isLandscape: true,
+        sourceWidth: 1920,
+        sourceHeight: 1080
+      });
+      expect(landscape16x9.viewport).toEqual({
+        isLandscape: true,
+        containerWidth: 1080,
+        containerHeight: 1920,
+        panelHeight: 960,
+        videoDisplayWidth: 1080,
+        videoDisplayHeight: 607.5,
+        sourceWidth: 1920,
+        sourceHeight: 1080
+      });
+
+      const portrait9x16 = createTimelineFramingIndex({
+        isLandscape: false,
+        sourceWidth: 1080,
+        sourceHeight: 1920
+      });
+      expect(portrait9x16.viewport).toEqual({
+        isLandscape: false,
+        containerWidth: 1080,
+        containerHeight: 1920,
+        panelHeight: 960,
+        videoDisplayWidth: 1080,
+        videoDisplayHeight: 1920,
+        sourceWidth: 1080,
+        sourceHeight: 1920
+      });
+
+      const missingVertical = createTimelineFramingIndex({
+        isLandscape: false
+      });
+      expect(missingVertical.viewport).toEqual({
+        isLandscape: false,
+        containerWidth: 1080,
+        containerHeight: 1920,
+        panelHeight: 960,
+        videoDisplayWidth: 1920 * (16 / 9),
+        videoDisplayHeight: 1920,
+        sourceWidth: 1920,
+        sourceHeight: 1080
+      });
+
+      const missingLandscape = createTimelineFramingIndex({
+        isLandscape: true
+      });
+      expect(missingLandscape.viewport).toEqual({
+        isLandscape: true,
+        containerWidth: 1080,
+        containerHeight: 1920,
+        panelHeight: 960,
+        videoDisplayWidth: 1080,
+        videoDisplayHeight: 1080 / (16 / 9),
+        sourceWidth: 1080,
+        sourceHeight: 1080
+      });
     });
   });
 

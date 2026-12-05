@@ -193,8 +193,8 @@ The synchronization mechanism within Face Tracking & Auto-Reframe that locks lay
 _Avoid_: Cut backfill, frame snap, layout jump
 
 **Compositor Engine**:
-The hybrid video presentation architecture in Remotion Engine that routes playback rendering through a single-decoder HTML5 `<canvas>` compositor in the editor preview (preventing hardware decoder duplication and backwards scrubbing glitches), while switching to native `<OffthreadVideo>` extraction during headless MP4 rendering for frame-accurate output.
-_Avoid_: Dual player mode, render switch, canvas exporter
+The unified single-decoder canvas presentation architecture that renders both interactive editor preview and headless MP4 export onto identical Canvas 2D surfaces per active **Timeline Video Segment**, guaranteeing exact frame-by-frame visual parity across **Face Tracking & Auto-Reframe**, **Stacked Multi-Speaker Reframe**, and **Landscape Background Treatment**.
+_Avoid_: Dual player mode, render switch, canvas exporter, dual offthread viewports
 
 **Preview Projection**:
 The live, incremental subset of a Clip Session projected onto the editor preview player—comprising active video segments, audio layers, and **Timeline Image Layers**, subtitle words and styling, framing keyframes, censorship boundaries, and cover timing while excluding text overlays rendered directly on the interactive editor canvas.

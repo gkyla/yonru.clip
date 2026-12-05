@@ -8,23 +8,10 @@ import React, {
 } from 'react';
 import { useCurrentFrame } from 'remotion';
 import {
-  coalesceContiguousVideoSegments,
   createTimelineSegmentIndex,
-  getOrCreateTimelineSegmentIndex,
-  getSegmentFrameWindow,
   TimelineSegmentIndex,
-  type SegmentFrameWindow,
   type TimelineVideoSegmentBounds
 } from './TimelineFramingIndex';
-
-export {
-  coalesceContiguousVideoSegments,
-  createTimelineSegmentIndex,
-  getOrCreateTimelineSegmentIndex,
-  getSegmentFrameWindow,
-  TimelineSegmentIndex
-};
-export type { SegmentFrameWindow, TimelineVideoSegmentBounds };
 
 export type FrameRetentionCallback = (sourceCanvas: HTMLCanvasElement) => void;
 
@@ -37,28 +24,6 @@ export const TimelineFrameRetentionContext =
  */
 export function useFrameRetention(): FrameRetentionCallback | null {
   return useContext(TimelineFrameRetentionContext);
-}
-
-export function isMainVideoFrameCovered(
-  mainVideoFrame: number,
-  timelineVideoItems: readonly TimelineVideoSegmentBounds[] | undefined,
-  fps: number
-): boolean {
-  return getOrCreateTimelineSegmentIndex(
-    timelineVideoItems,
-    fps
-  ).isFrameCovered(mainVideoFrame);
-}
-
-export function resolveTimelineMediaTime(
-  mainVideoFrame: number,
-  timelineVideoItems: readonly TimelineVideoSegmentBounds[] | undefined,
-  fps: number
-): number {
-  return getOrCreateTimelineSegmentIndex(
-    timelineVideoItems,
-    fps
-  ).resolveMediaTime(mainVideoFrame);
 }
 
 export interface InitialDecoderFrameAlignmentParams {

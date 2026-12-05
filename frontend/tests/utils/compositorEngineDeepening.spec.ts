@@ -233,11 +233,16 @@ vi.mock('remotion', () => {
 
 import {
   YonruClip,
-  CanvasVideoCompositor,
-  computeLandscapeBlurSpec,
-  drawLandscapeBlurFrame,
+  CompositorEngine,
+  createTimelineFramingIndex,
+  createTimelineSegmentIndex,
   type YonruClipProps
 } from '@yonru/remotion';
+
+interface FillRectCall {
+  fillStyle: string;
+  args: [number, number, number, number];
+}
 
 interface MockCanvas2DContext {
   save: ReturnType<typeof vi.fn>;
@@ -245,6 +250,7 @@ interface MockCanvas2DContext {
   fillRect: ReturnType<typeof vi.fn>;
   clearRect: ReturnType<typeof vi.fn>;
   drawImage: ReturnType<typeof vi.fn>;
+  fillRectCalls: FillRectCall[];
   fillStyle: string;
   filter: string;
   imageSmoothingEnabled: boolean;
@@ -257,16 +263,24 @@ function createCanvasContextTracker() {
     .mockImplementation(function (this: HTMLCanvasElement) {
       let ctx = contextsByCanvas.get(this);
       if (!ctx) {
-        ctx = {
+        const fillRectCalls: FillRectCall[] = [];
+        const mockCtx: MockCanvas2DContext = {
           save: vi.fn(),
           restore: vi.fn(),
-          fillRect: vi.fn(),
+          fillRectCalls,
+          fillRect: vi.fn((x: number, y: number, w: number, h: number) => {
+            fillRectCalls.push({
+              fillStyle: mockCtx.fillStyle,
+              args: [x, y, w, h]
+            });
+          }),
           clearRect: vi.fn(),
           drawImage: vi.fn(),
           fillStyle: '#000000',
           filter: 'none',
           imageSmoothingEnabled: false
         };
+        ctx = mockCtx;
         contextsByCanvas.set(this, ctx);
       }
       return ctx as unknown as CanvasRenderingContext2D;
@@ -523,27 +537,27 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
 
+    const framingIndex = createTimelineFramingIndex({
+      isLandscape: true,
+      sourceWidth: 1920,
+      sourceHeight: 1080
+    });
+    const segmentIndex = createTimelineSegmentIndex([], 30);
+
     const renderCompositor = (frame: number) => {
       act(() => {
         root.render(
           React.createElement(
             FrameContext.Provider,
             { value: frame },
-            React.createElement(CanvasVideoCompositor, {
+            React.createElement(CompositorEngine, {
               videoSrc: 'http://localhost/landscape.mp4',
+              segmentIndex,
+              framingIndex,
               volume: 1,
-              fps: 30,
-              CONTAINER_W: 1080,
-              CONTAINER_H: 1920,
-              PANEL_H: 960,
-              isLandscape: true,
               landscapeBackground: 'blur',
               landscapeBlurRadius: 25,
-              landscapeDarkness: 40,
-              videoDisplayW: 1080,
-              videoDisplayH: 607.5,
-              rawSourceW: 1920,
-              sourceHeight: 1080
+              landscapeDarkness: 40
             })
           )
         );
@@ -765,7 +779,7 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
     }
   });
 
-  it('gates premounted CanvasVideoCompositor after priming 1 frame and refreshes on activation', () => {
+  it('gates premounted CompositorEngine after priming 1 frame and refreshes on activation', () => {
     const { contextsByCanvas, getContextSpy } = createCanvasContextTracker();
     const origRVFC = (HTMLVideoElement.prototype as any)
       .requestVideoFrameCallback;
@@ -884,7 +898,8 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
     }
   });
 
-  it('resolves HeadlessMediaViewports media time internally when timelineVideoItems is empty', () => {
+  it('resolves headless media time internally when timelineVideoItems is empty with 1x OffthreadVideo and crisp 2px split seam', () => {
+    const { contextsByCanvas, getContextSpy } = createCanvasContextTracker();
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -906,6 +921,16 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
       timelineVideoItems: []
     };
 
+    const mockImg = document.createElement('img');
+    Object.defineProperty(mockImg, 'naturalWidth', {
+      value: 1920,
+      configurable: true
+    });
+    Object.defineProperty(mockImg, 'naturalHeight', {
+      value: 1080,
+      configurable: true
+    });
+
     try {
       act(() => {
         root.render(
@@ -920,6 +945,15 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
         container.querySelectorAll('[data-offthread-video="true"]')
       ).toHaveLength(1);
 
+      const mainCanvas = container.querySelector(
+        '[data-testid="compositor-canvas"]'
+      ) as HTMLCanvasElement;
+      const mainCtx = contextsByCanvas.get(mainCanvas)!;
+      act(() => {
+        capturedOnVideoFrames.at(-1)!(mockImg);
+      });
+      expect(mainCtx.drawImage).toHaveBeenCalledTimes(1);
+
       act(() => {
         root.render(
           React.createElement(
@@ -929,77 +963,27 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
           )
         );
       });
+      // Unified headless driver ALWAYS keeps 1x OffthreadVideo across single -> split transitions
       expect(
         container.querySelectorAll('[data-offthread-video="true"]')
-      ).toHaveLength(2);
+      ).toHaveLength(1);
+      mainCtx.drawImage.mockClear();
+      mainCtx.fillRectCalls.length = 0;
+      act(() => {
+        capturedOnVideoFrames.at(-1)!(mockImg);
+      });
+      expect(mainCtx.drawImage).toHaveBeenCalledTimes(2);
+      expect(mainCtx.fillRectCalls).toEqual([
+        { fillStyle: 'rgba(0, 0, 0, 0.85)', args: [0, 959, 1080, 2] }
+      ]);
     } finally {
       act(() => root.unmount());
       container.remove();
-    }
-  });
-
-  it('computes 1/8-scale landscape blur geometry and reuses cached canvas context across source types', () => {
-    const spec = computeLandscapeBlurSpec({
-      containerWidth: 1080,
-      containerHeight: 1920,
-      sourceWidth: 1920,
-      sourceHeight: 1080,
-      blurRadius: 25
-    });
-    expect(spec.blurWidth).toBe(135);
-    expect(spec.blurHeight).toBe(240);
-    expect(spec.scaledBlurRadius).toBe(3);
-    expect(spec.drawHeight).toBeCloseTo(240 * 1.08, 4);
-    expect(spec.drawWidth).toBeCloseTo(240 * 1.08 * (16 / 9), 4);
-
-    const { contextsByCanvas, getContextSpy } = createCanvasContextTracker();
-    const blurCanvas = document.createElement('canvas');
-    const mockImg = document.createElement('img');
-    Object.defineProperty(mockImg, 'naturalWidth', {
-      value: 1920,
-      configurable: true
-    });
-    Object.defineProperty(mockImg, 'naturalHeight', {
-      value: 1080,
-      configurable: true
-    });
-
-    try {
-      const first = drawLandscapeBlurFrame(blurCanvas, mockImg, {
-        containerWidth: 1080,
-        containerHeight: 1920,
-        blurRadius: 25
-      });
-      expect(blurCanvas.width).toBe(135);
-      expect(blurCanvas.height).toBe(240);
-      expect(getContextSpy).toHaveBeenCalledTimes(1);
-      const blurCtx = contextsByCanvas.get(blurCanvas)!;
-      expect(first.ctx).toBe(blurCtx);
-      expect(blurCtx.filter).toBe('blur(3px)');
-      expect(blurCtx.drawImage).toHaveBeenCalledTimes(1);
-      expect(blurCtx.drawImage.mock.calls[0]?.[0]).toBe(mockImg);
-
-      // Zero-dimension image falls back cleanly without re-creating 2D context
-      const zeroImg = document.createElement('img');
-      const second = drawLandscapeBlurFrame(blurCanvas, zeroImg, {
-        containerWidth: 1080,
-        containerHeight: 1920,
-        blurRadius: 25,
-        fallbackSourceWidth: 1280,
-        fallbackSourceHeight: 720,
-        cachedCtx: first.ctx
-      });
-      expect(second.ctx).toBe(blurCtx);
-      expect(getContextSpy).toHaveBeenCalledTimes(1);
-      expect(blurCtx.drawImage).toHaveBeenCalledTimes(2);
-      expect(blurCtx.drawImage.mock.calls[1]?.[3]).toBe(1280);
-      expect(blurCtx.drawImage.mock.calls[1]?.[4]).toBe(720);
-    } finally {
       getContextSpy.mockRestore();
     }
   });
 
-  it('uses a single OffthreadVideo and 1/8-scale blur canvas in HeadlessMediaViewports with stable onVideoFrame callback', () => {
+  it('uses a single OffthreadVideo, unified compositor canvas, and cached 1/8-scale blur surface in headless landscape mode', () => {
     const { contextsByCanvas, getContextSpy } = createCanvasContextTracker();
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1039,24 +1023,24 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
       expect(videos).toHaveLength(1);
       expect(videos[0]?.getAttribute('data-has-on-video-frame')).toBe('true');
 
-      const blurCanvas = container.querySelector(
-        '[data-testid="headless-landscape-blur-canvas"]'
-      ) as HTMLCanvasElement | null;
-      expect(blurCanvas).not.toBeNull();
-      expect(blurCanvas!.width).toBe(135);
-      expect(blurCanvas!.height).toBe(240);
-      expect(blurCanvas!.style.width).toBe('1080px');
-      expect(blurCanvas!.style.height).toBe('1920px');
-
-      const bgWrapper = blurCanvas!.parentElement as HTMLElement;
-      expect(bgWrapper.style.zIndex).toBe('0');
-      const dimLayer = bgWrapper.querySelector('div') as HTMLElement | null;
-      expect(dimLayer?.style.backgroundColor).toContain('0.4');
+      // Unified headless compositor paints everything onto compositor-canvas without a separate DOM blur canvas
+      expect(
+        container.querySelector(
+          '[data-testid="headless-landscape-blur-canvas"]'
+        )
+      ).toBeNull();
+      const mainCanvas = container.querySelector(
+        '[data-testid="compositor-canvas"]'
+      ) as HTMLCanvasElement;
+      expect(mainCanvas).not.toBeNull();
+      expect(mainCanvas.width).toBe(1080);
+      expect(mainCanvas.height).toBe(1920);
+      expect(mainCanvas.style.zIndex).toBe('1');
 
       const cbFrame0 = capturedOnVideoFrames[0];
       expect(typeof cbFrame0).toBe('function');
 
-      // Invoke onVideoFrame across 3 frames -> single cached 2D context, 3 blur draws
+      // Invoke onVideoFrame across 3 frames -> 2 cached 2D contexts (main + 135x240 blur), 3 blur + dimming + sharp foreground draws
       const mockImg = document.createElement('img');
       Object.defineProperty(mockImg, 'naturalWidth', {
         value: 1920,
@@ -1070,10 +1054,19 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
       cbFrame0!(mockImg);
       cbFrame0!(mockImg);
 
-      expect(getContextSpy).toHaveBeenCalledTimes(1);
-      const blurCtx = contextsByCanvas.get(blurCanvas!)!;
+      expect(getContextSpy).toHaveBeenCalledTimes(2);
+      const mainCtx = contextsByCanvas.get(mainCanvas)!;
+      const blurEntry = Array.from(contextsByCanvas.entries()).find(
+        ([el]) => el !== mainCanvas
+      )!;
+      const [blurCanvas, blurCtx] = blurEntry;
+      expect(blurCanvas.width).toBe(135);
+      expect(blurCanvas.height).toBe(240);
       expect(blurCtx.filter).toBe('blur(3px)');
       expect(blurCtx.drawImage).toHaveBeenCalledTimes(3);
+      expect(mainCtx.filter).toBe('none');
+      expect(mainCtx.fillRect).toHaveBeenCalledWith(0, 0, 1080, 1920);
+      expect(mainCtx.drawImage).toHaveBeenCalledTimes(6);
 
       // Next frame preserves exact referential stability for onVideoFrame
       capturedOnVideoFrames.length = 0;
@@ -1089,7 +1082,7 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
       const cbFrame1 = capturedOnVideoFrames[0];
       expect(cbFrame1).toBe(cbFrame0);
 
-      // Black background mode mounts 1 OffthreadVideo, 0 blur canvas, and omits onVideoFrame
+      // Black background mode keeps 1 OffthreadVideo with unified canvas blit and paints #000000 fill without blur surface
       capturedOnVideoFrames.length = 0;
       act(() => {
         root.render(
@@ -1108,14 +1101,19 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
       );
       expect(blackVideos).toHaveLength(1);
       expect(blackVideos[0]?.getAttribute('data-has-on-video-frame')).toBe(
-        'false'
+        'true'
       );
-      expect(
-        container.querySelector(
-          '[data-testid="headless-landscape-blur-canvas"]'
-        )
-      ).toBeNull();
-      expect(capturedOnVideoFrames[0]).toBeUndefined();
+      expect(capturedOnVideoFrames[0]).toBe(cbFrame0);
+
+      mainCtx.drawImage.mockClear();
+      mainCtx.fillRectCalls.length = 0;
+      blurCtx.drawImage.mockClear();
+      capturedOnVideoFrames[0]!(mockImg);
+      expect(blurCtx.drawImage).not.toHaveBeenCalled();
+      expect(mainCtx.fillRectCalls).toEqual([
+        { fillStyle: '#000000', args: [0, 0, 1080, 1920] }
+      ]);
+      expect(mainCtx.drawImage).toHaveBeenCalledTimes(1);
     } finally {
       act(() => root.unmount());
       container.remove();

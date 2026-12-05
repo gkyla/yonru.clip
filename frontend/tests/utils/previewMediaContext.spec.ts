@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const FrameContext = React.createContext<number>(0);
+const EnvState = {
+  isRendering: false
+};
 
 vi.mock('remotion', () => {
   const ReactLib = React;
@@ -20,10 +23,36 @@ vi.mock('remotion', () => {
       durationInFrames: 300
     }),
     useRemotionEnvironment: () => ({
-      isRendering: false,
+      isRendering: EnvState.isRendering,
       isStudio: false,
-      isPlayer: true
+      isPlayer: !EnvState.isRendering
     }),
+    AbsoluteFill: ({
+      children,
+      style
+    }: {
+      children?: React.ReactNode;
+      style?: React.CSSProperties;
+    }) =>
+      ReactLib.createElement(
+        'div',
+        { style: { position: 'absolute', inset: 0, ...style } },
+        children
+      ),
+    Sequence: ({ children }: { children?: React.ReactNode }) =>
+      ReactLib.createElement(ReactLib.Fragment, null, children),
+    OffthreadVideo: ({
+      src,
+      style
+    }: {
+      src?: string;
+      style?: React.CSSProperties;
+    }) =>
+      ReactLib.createElement('div', {
+        'data-offthread-video': 'true',
+        'data-src': src ?? '',
+        style
+      }),
     Video: ReactLib.forwardRef(
       ({ src, startFrom, endAt, style }: any, ref: any) =>
         ReactLib.createElement('video', {
@@ -39,8 +68,10 @@ vi.mock('remotion', () => {
 });
 
 import {
-  CanvasVideoCompositor,
+  CompositorEngine,
   PreviewMediaContext,
+  createTimelineFramingIndex,
+  createTimelineSegmentIndex,
   type PreviewMediaCallbacks
 } from '@yonru/remotion';
 
@@ -82,9 +113,17 @@ function setVideoMetrics(
   });
 }
 
-describe('PreviewMediaContext & CanvasVideoCompositor Single-Decoder Seam', () => {
+describe('PreviewMediaContext & CompositorEngine Single-Decoder Seam', () => {
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    EnvState.isRendering = false;
+  });
+
+  const segmentIndex = createTimelineSegmentIndex([], 30);
+  const framingIndex = createTimelineFramingIndex({
+    isLandscape: false,
+    sourceWidth: 1920,
+    sourceHeight: 1080
   });
 
   it('emits onMediaMetadata on loadedmetadata, deduplicates onMediaReady, and resets cleanly across clip switches', () => {
@@ -105,18 +144,11 @@ describe('PreviewMediaContext & CanvasVideoCompositor Single-Decoder Seam', () =
           React.createElement(
             PreviewMediaContext.Provider,
             { value: callbacks },
-            React.createElement(CanvasVideoCompositor, {
+            React.createElement(CompositorEngine, {
               videoSrc,
-              volume: 1,
-              fps: 30,
-              CONTAINER_W: 1080,
-              CONTAINER_H: 1920,
-              PANEL_H: 960,
-              isLandscape: false,
-              videoDisplayW: 3413,
-              videoDisplayH: 1920,
-              rawSourceW: 1920,
-              sourceHeight: 1080
+              segmentIndex,
+              framingIndex,
+              volume: 1
             })
           )
         );
@@ -188,27 +220,24 @@ describe('PreviewMediaContext & CanvasVideoCompositor Single-Decoder Seam', () =
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
+    EnvState.isRendering = true;
 
     try {
       expect(() => {
         act(() => {
           root.render(
-            React.createElement(CanvasVideoCompositor, {
+            React.createElement(CompositorEngine, {
               videoSrc: 'http://localhost:8765/headless.mp4',
-              volume: 1,
-              fps: 30,
-              CONTAINER_W: 1080,
-              CONTAINER_H: 1920,
-              PANEL_H: 960,
-              isLandscape: false,
-              videoDisplayW: 3413,
-              videoDisplayH: 1920,
-              rawSourceW: 1920,
-              sourceHeight: 1080
+              segmentIndex,
+              framingIndex,
+              volume: 1
             })
           );
         });
       }).not.toThrow();
+      expect(
+        container.querySelectorAll('[data-offthread-video="true"]')
+      ).toHaveLength(1);
     } finally {
       act(() => {
         root.unmount();

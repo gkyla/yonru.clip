@@ -4,7 +4,7 @@ Date: 2026-09-24
 
 ## Status
 
-Accepted (Amends [ADR 0013](./0013-responsive-face-tracking-and-stacked-multi-speaker-reframe.md) and [ADR 0014](./0014-shot-anchored-layout-snapping-via-scene-detection.md))
+Accepted (Amends [ADR 0013](./0013-responsive-face-tracking-and-stacked-multi-speaker-reframe.md) and [ADR 0014](./0014-shot-anchored-layout-snapping-via-scene-detection.md); §2 Superseded by [ADR 0038](./0038-unified-single-decoder-canvas-compositor.md))
 
 ## Context
 
