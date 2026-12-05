@@ -34,10 +34,18 @@ class MediaPipeFaceDetector(FaceDetectorSeam):
         self.max_width = max_width
         self._lock = threading.Lock()
         self._closed = False
+        self._cv2: Any = None
         self.face_detection: Any = self.mp_face_detection.FaceDetection(
             model_selection=1,  # 1 = full-range
             min_detection_confidence=min_detection_confidence
         )
+
+    def _get_cv2(self) -> Any:
+        cv2_mod = getattr(self, "_cv2", None)
+        if cv2_mod is None:
+            import cv2 as cv2_mod
+            self._cv2 = cv2_mod
+        return cv2_mod
 
     def _lock_ctx(self) -> AbstractContextManager[Any]:
         return getattr(self, "_lock", None) or nullcontext()
@@ -51,14 +59,14 @@ class MediaPipeFaceDetector(FaceDetectorSeam):
         if getattr(self, "_closed", False) or self.face_detection is None:
             return []
 
-        import cv2
+        cv2 = self._get_cv2()
 
         max_width = getattr(self, "max_width", 640)
         input_frame = frame
         if max_width and max_width > 0 and frame.shape[1] > max_width:
             scale = max_width / float(frame.shape[1])
             resized_h = max(1, int(round(frame.shape[0] * scale)))
-            input_frame = cv2.resize(frame, (max_width, resized_h), interpolation=cv2.INTER_AREA)
+            input_frame = cv2.resize(frame, (max_width, resized_h), interpolation=cv2.INTER_LINEAR)
 
         # OpenCV reads BGR, MediaPipe expects RGB
         rgb_frame = cv2.cvtColor(input_frame, cv2.COLOR_BGR2RGB)

@@ -15,16 +15,22 @@ import uuid
 from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
 
 from core.hardware_profiler import (
-    CPUMetrics,
-    GPUMetrics,
     HardwareProfiler,
     HostHardwareMetrics,
 )
 from core.image_library_repository import probe_static_image_bytes
+from core.tool_runtime_resolver import (
+    ToolRuntimeResolver,
+    resolve_remotion_command as _resolve_remotion_command,
+)
 
 
 _BUNDLE_LOCK = threading.Lock()
 VALID_HARDWARE_ACCELERATION_MODES = frozenset({"if-possible", "disable", "required"})
+VALID_X264_PRESETS = frozenset(
+    {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"}
+)
+DEFAULT_SOFTWARE_X264_PRESET = "veryfast"
 _HW_ENCODER_ERROR_TOKENS = (
     "videotoolbox",
     "h264_videotoolbox",
@@ -58,10 +64,33 @@ class RemotionRunResult:
 
 @dataclass(frozen=True)
 class RenderExecutionPolicy:
-    """Hardware-guided GPU acceleration and RAM-bounded concurrency policy for Remotion."""
+    """Hardware-guided GPU acceleration, software x264 preset, and RAM-bounded concurrency policy for Remotion."""
     hardware_acceleration: str
     concurrency: int
     hw_accel_explicit: bool = False
+    x264_preset: Optional[str] = None
+    x264_preset_explicit: bool = False
+
+    def with_software_fallback(self) -> "RenderExecutionPolicy":
+        """Transition policy to software libx264 encoding with fast preset while preserving concurrency."""
+        preset = self.x264_preset if self.x264_preset_explicit else DEFAULT_SOFTWARE_X264_PRESET
+        return RenderExecutionPolicy(
+            hardware_acceleration="disable",
+            concurrency=self.concurrency,
+            hw_accel_explicit=False,
+            x264_preset=preset,
+            x264_preset_explicit=self.x264_preset_explicit,
+        )
+
+    def to_cli_flags(self) -> List[str]:
+        """Serialize policy into Remotion CLI flags (emitting --x264-preset only on software runs)."""
+        flags = [
+            f"--hardware-acceleration={self.hardware_acceleration}",
+            f"--concurrency={self.concurrency}",
+        ]
+        if self.hardware_acceleration == "disable" and self.x264_preset:
+            flags.append(f"--x264-preset={self.x264_preset}")
+        return flags
 
 
 def compute_ram_concurrency_cap(total_ram_gb: float) -> int:
@@ -84,8 +113,9 @@ def resolve_render_execution_policy(
     *,
     hardware_acceleration_override: Optional[str] = None,
     concurrency_override: Optional[str] = None,
+    x264_preset_override: Optional[str] = None,
 ) -> RenderExecutionPolicy:
-    """Compute `--hardware-acceleration` and `--concurrency` flags from Hardware Capability Profile."""
+    """Compute `--hardware-acceleration`, `--concurrency`, and software `--x264-preset` flags."""
     cpu_cores = max(1, int(metrics.cpu.cores or 1))
     ram_cap = compute_ram_concurrency_cap(float(metrics.total_ram_gb or 0.0))
     concurrency = max(1, min(cpu_cores, max(1, min(8, cpu_cores // 2)), ram_cap))
@@ -107,10 +137,20 @@ def resolve_render_execution_policy(
         hw_accel = "if-possible" if (is_macos or has_cuda) else "disable"
         hw_accel_explicit = False
 
+    raw_preset = (x264_preset_override or "").strip().lower()
+    if raw_preset in VALID_X264_PRESETS:
+        x264_preset: Optional[str] = raw_preset
+        x264_preset_explicit = True
+    else:
+        x264_preset = DEFAULT_SOFTWARE_X264_PRESET if hw_accel == "disable" else None
+        x264_preset_explicit = False
+
     return RenderExecutionPolicy(
         hardware_acceleration=hw_accel,
         concurrency=concurrency,
         hw_accel_explicit=hw_accel_explicit,
+        x264_preset=x264_preset,
+        x264_preset_explicit=x264_preset_explicit,
     )
 
 
@@ -130,15 +170,6 @@ def _should_retry_with_software_encoding(
     if cancelled or returncode == 0 or hardware_acceleration != "if-possible":
         return False
     return (not completed_frames) or _has_hardware_encoder_error(output_tail)
-
-
-def _resolve_bin_dir(raw_path: str, tool_names: Tuple[str, ...]) -> str:
-    expanded = os.path.expanduser(raw_path.strip())
-    if os.path.isdir(expanded):
-        return expanded
-    if os.path.isfile(expanded) or os.path.basename(expanded).lower() in tool_names:
-        return os.path.dirname(expanded)
-    return expanded
 
 
 class RemotionProcessAdapter(ABC):
@@ -1725,6 +1756,7 @@ class RenderPipelineCoordinator(RenderEngine):
         image_library_dir: Optional[str] = None,
         process_adapter: Optional[RemotionProcessAdapter] = None,
         hardware_profiler: Optional[HardwareProfiler] = None,
+        tool_runtime_resolver: Optional[ToolRuntimeResolver] = None,
     ):
         super().__init__(
             media_transcoder=media_transcoder,
@@ -1751,14 +1783,19 @@ class RenderPipelineCoordinator(RenderEngine):
 
         self.config_store = config_store
         self.process_adapter: RemotionProcessAdapter = process_adapter or SubprocessRemotionAdapter()
-        self.hardware_profiler = hardware_profiler
-        self._cached_hardware_metrics: Optional[HostHardwareMetrics] = None
-        self._hardware_metrics_lock = threading.Lock()
+        self.hardware_profiler: HardwareProfiler = hardware_profiler or HardwareProfiler()
+        self.tool_runtime_resolver = tool_runtime_resolver or ToolRuntimeResolver(
+            config_store=self.config_store
+        )
 
         if self.media_transcoder is None:
             try:
                 from core.media_transcoder import MediaTranscoder
-                self.media_transcoder = MediaTranscoder(config_store=self.config_store)
+                self.media_transcoder = MediaTranscoder(
+                    config_store=self.config_store,
+                    hardware_profiler=self.hardware_profiler,
+                    tool_runtime_resolver=self.tool_runtime_resolver,
+                )
             except Exception:
                 self.media_transcoder = None
 
@@ -1781,55 +1818,9 @@ class RenderPipelineCoordinator(RenderEngine):
         return os.environ.get(key)
 
     def _build_subprocess_env(self) -> Dict[str, str]:
-        env = os.environ.copy()
-        env["FORCE_COLOR"] = "0"
-        env["NO_COLOR"] = "1"
-
-        extra_paths: List[str] = []
-        ffmpeg_val = self._get_config_value("FFMPEG_PATH")
-        if ffmpeg_val is not None and ffmpeg_val.strip():
-            expanded_ffmpeg = os.path.expanduser(ffmpeg_val.strip())
-            env["FFMPEG_PATH"] = expanded_ffmpeg
-            bin_dir = _resolve_bin_dir(expanded_ffmpeg, ("ffmpeg", "ffmpeg.exe"))
-            if bin_dir:
-                extra_paths.append(bin_dir)
-        elif self.config_store is not None:
-            env.pop("FFMPEG_PATH", None)
-
-        node_val = self._get_config_value("NODE_PATH")
-        if node_val is not None and node_val.strip():
-            expanded_node = os.path.expanduser(node_val.strip())
-            env["NODE_PATH"] = expanded_node
-            bin_dir = _resolve_bin_dir(expanded_node, ("node", "node.exe"))
-            if bin_dir:
-                extra_paths.append(bin_dir)
-        elif self.config_store is not None:
-            env.pop("NODE_PATH", None)
-
-        if sys.platform.startswith("win"):
-            default_paths = [
-                "C:\\Program Files\\ffmpeg\\bin",
-                "C:\\ffmpeg\\bin",
-                "C:\\Program Files\\nodejs",
-            ]
-        else:
-            default_paths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-
-        sep = ";" if sys.platform.startswith("win") else ":"
-        existing_parts = [p for p in env.get("PATH", "").split(sep) if p]
-
-        prefix_parts: List[str] = []
-        for p in extra_paths:
-            if p and p not in prefix_parts and p not in existing_parts:
-                prefix_parts.append(p)
-
-        suffix_parts: List[str] = []
-        for p in default_paths:
-            if os.path.exists(p) and p not in prefix_parts and p not in existing_parts and p not in suffix_parts:
-                suffix_parts.append(p)
-
-        env["PATH"] = sep.join(prefix_parts + existing_parts + suffix_parts)
-        return env
+        return self.tool_runtime_resolver.resolve_env(
+            extra_env={"FORCE_COLOR": "0", "NO_COLOR": "1"}
+        )
 
     def _ensure_ffmpeg_available(self) -> None:
         transcoder = self.media_transcoder
@@ -1839,69 +1830,28 @@ class RenderPipelineCoordinator(RenderEngine):
         elif transcoder is not None and hasattr(transcoder, "resolve_ffmpeg_path"):
             if transcoder.resolve_ffmpeg_path():
                 return
-        else:
-            scoped_path = self._build_subprocess_env().get("PATH", "")
-            if shutil.which("ffmpeg", path=scoped_path):
-                return
+        elif self.tool_runtime_resolver.resolve_binary("ffmpeg"):
+            return
 
         raise RuntimeError(
             "Friendly Alert: FFmpeg was not detected on this machine. "
             "Please download/install FFmpeg and configure FFMPEG_PATH in Settings."
         )
 
-    def _get_hardware_metrics(self) -> HostHardwareMetrics:
-        with self._hardware_metrics_lock:
-            if self._cached_hardware_metrics is not None:
-                return self._cached_hardware_metrics
-            profiler = self.hardware_profiler or HardwareProfiler()
-            try:
-                metrics = profiler.metrics_source.probe_metrics()
-            except Exception:
-                metrics = HostHardwareMetrics(
-                    cpu=CPUMetrics(
-                        brand="unknown",
-                        arch="unknown",
-                        cores=os.cpu_count() or 4,
-                        system_os="Darwin" if sys.platform == "darwin" else ("Windows" if sys.platform == "win32" else "Linux"),
-                    ),
-                    total_ram_gb=8.0,
-                    gpu=GPUMetrics(type="cpu", name="Fallback CPU", vram_gb=None),
-                )
-            self._cached_hardware_metrics = metrics
-            return metrics
-
     def _resolve_execution_policy(self) -> RenderExecutionPolicy:
         return resolve_render_execution_policy(
-            self._get_hardware_metrics(),
+            self.hardware_profiler.get_metrics(),
             hardware_acceleration_override=self._get_config_value("REMOTION_HARDWARE_ACCELERATION"),
             concurrency_override=self._get_config_value("REMOTION_CONCURRENCY"),
+            x264_preset_override=self._get_config_value("REMOTION_X264_PRESET"),
         )
 
     @staticmethod
     def resolve_remotion_command(remotion_dir: str, env_path: Optional[str] = None) -> List[str]:
         """
-        Resolve the Remotion CLI command.
-        Prefers direct execution of local node_modules/.bin/remotion (.cmd on Windows)
-        to eliminate npm/npx package resolution overhead and npm 11+ getBinFromManifest failure.
-        Falls back to npx --package=@remotion/cli remotion.
+        Resolve the Remotion CLI command via ToolRuntimeResolver.
         """
-        bin_name = "remotion.cmd" if sys.platform == "win32" else "remotion"
-        local_bin = os.path.abspath(os.path.join(remotion_dir, "node_modules", ".bin", bin_name))
-        if os.path.isfile(local_bin):
-            return [local_bin]
-
-        if env_path is not None:
-            if sys.platform == "win32":
-                npx_bin = shutil.which("npx.cmd", path=env_path) or shutil.which("npx", path=env_path) or "npx.cmd"
-            else:
-                npx_bin = shutil.which("npx", path=env_path) or "npx"
-        else:
-            npx_bin = (
-                (shutil.which("npx.cmd") or shutil.which("npx") or "npx.cmd")
-                if sys.platform == "win32"
-                else (shutil.which("npx") or "npx")
-            )
-        return [npx_bin, "--package=@remotion/cli", "remotion"]
+        return _resolve_remotion_command(remotion_dir, env_path=env_path)
 
     @staticmethod
     def _compute_remotion_bundle_hash(remotion_dir: str) -> str:
@@ -2080,26 +2030,35 @@ class RenderPipelineCoordinator(RenderEngine):
         comp: RenderComposition,
         output_path: str,
         *,
+        policy: Optional[RenderExecutionPolicy] = None,
         hardware_acceleration: Optional[str] = None,
         concurrency: Optional[int] = None,
         env_path: Optional[str] = None,
     ) -> List[str]:
-        remotion_cmd = (
-            self.resolve_remotion_command(ctx.remotion_dir, env_path=env_path)
-            if env_path is not None
-            else self.resolve_remotion_command(ctx.remotion_dir)
+        effective_env_path = (
+            env_path if env_path is not None else self.tool_runtime_resolver.resolve_env().get("PATH")
         )
+        remotion_cmd = self.resolve_remotion_command(ctx.remotion_dir, env_path=effective_env_path)
         # Normalize paths with forward slashes to prevent backslash escape collisions on Windows
         props_path = (ctx.props_path or "").replace("\\", "/")
         norm_output_path = os.path.abspath(output_path).replace("\\", "/")
 
-        if hardware_acceleration is None or concurrency is None:
-            policy = self._resolve_execution_policy()
-            hw_accel = hardware_acceleration or policy.hardware_acceleration
-            resolved_concurrency = concurrency if concurrency is not None else policy.concurrency
+        if policy is not None:
+            active_policy = policy
         else:
-            hw_accel = hardware_acceleration
-            resolved_concurrency = concurrency
+            resolved = self._resolve_execution_policy()
+            active_hw = hardware_acceleration or resolved.hardware_acceleration
+            active_conc = concurrency if concurrency is not None else resolved.concurrency
+            active_policy = RenderExecutionPolicy(
+                hardware_acceleration=active_hw,
+                concurrency=active_conc,
+                hw_accel_explicit=resolved.hw_accel_explicit,
+                x264_preset=(
+                    resolved.x264_preset
+                    or (DEFAULT_SOFTWARE_X264_PRESET if active_hw == "disable" else None)
+                ),
+                x264_preset_explicit=resolved.x264_preset_explicit,
+            )
 
         return remotion_cmd + [
             "render",
@@ -2111,9 +2070,7 @@ class RenderPipelineCoordinator(RenderEngine):
             "--width=1080",
             "--height=1920",
             "--frames", f"0-{ctx.frames-1}",
-            f"--hardware-acceleration={hw_accel}",
-            f"--concurrency={resolved_concurrency}",
-        ]
+        ] + active_policy.to_cli_flags()
 
     def _render_comp(
         self,
@@ -2134,19 +2091,17 @@ class RenderPipelineCoordinator(RenderEngine):
 
         output_existed_before = os.path.lexists(output_path)
         render_succeeded = False
-        policy = self._resolve_execution_policy()
+        active_policy = self._resolve_execution_policy()
 
         with self._stage_render_context(comp, out_filename, bundle_dir) as ctx:
             try:
-                hw_accel = policy.hardware_acceleration
                 for attempt in range(2):
                     env = self._build_subprocess_env()
                     cmd = self._build_remotion_cmd(
                         ctx,
                         comp,
                         output_path,
-                        hardware_acceleration=hw_accel,
-                        concurrency=policy.concurrency,
+                        policy=active_policy,
                         env_path=env.get("PATH"),
                     )
                     print(f"[render-engine] Executing Remotion: {' '.join(cmd)}", flush=True)
@@ -2168,7 +2123,7 @@ class RenderPipelineCoordinator(RenderEngine):
                     stderr_tail = (result.stderr or "").strip()
                     err_detail = f"Stdout:\n{stdout_tail}\nStderr:\n{stderr_tail}" if stdout_tail else stderr_tail
                     if attempt == 0 and _should_retry_with_software_encoding(
-                        hardware_acceleration=hw_accel,
+                        hardware_acceleration=active_policy.hardware_acceleration,
                         returncode=result.returncode,
                         cancelled=False,
                         completed_frames=False,
@@ -2176,12 +2131,12 @@ class RenderPipelineCoordinator(RenderEngine):
                     ):
                         if not output_existed_before:
                             self._remove_partial_output(output_path)
+                        active_policy = active_policy.with_software_fallback()
                         print(
                             f"[render-engine] Hardware-accelerated render failed (code {result.returncode}); "
-                            "retrying once with software encoding (--hardware-acceleration=disable).",
+                            f"retrying once with software encoding ({' '.join(active_policy.to_cli_flags())}).",
                             flush=True,
                         )
-                        hw_accel = "disable"
                         continue
 
                     print(f"[render-engine] Remotion failed with code {result.returncode}:\n{err_detail}", flush=True)
@@ -2225,19 +2180,17 @@ class RenderPipelineCoordinator(RenderEngine):
             output_existed_before = os.path.lexists(output_path)
             render_succeeded = False
             error_message: Optional[str] = None
-            policy = self._resolve_execution_policy()
+            active_policy = self._resolve_execution_policy()
 
             with self._stage_render_context(comp, out_filename, bundle_dir) as ctx:
                 try:
-                    hw_accel = policy.hardware_acceleration
                     for attempt in range(2):
                         env = self._build_subprocess_env()
                         cmd = self._build_remotion_cmd(
                             ctx,
                             comp,
                             output_path,
-                            hardware_acceleration=hw_accel,
-                            concurrency=policy.concurrency,
+                            policy=active_policy,
                             env_path=env.get("PATH"),
                         )
                         print(f"[render-engine-stream] Executing Remotion: {' '.join(cmd)}", flush=True)
@@ -2298,7 +2251,7 @@ class RenderPipelineCoordinator(RenderEngine):
                         tail_output = "\n".join(output_history[-20:])
                         completed_frames = parser.last_frame >= parser.total_frames
                         if attempt == 0 and _should_retry_with_software_encoding(
-                            hardware_acceleration=hw_accel,
+                            hardware_acceleration=active_policy.hardware_acceleration,
                             returncode=run_result.returncode,
                             cancelled=False,
                             completed_frames=completed_frames,
@@ -2306,13 +2259,13 @@ class RenderPipelineCoordinator(RenderEngine):
                         ):
                             if not output_existed_before:
                                 self._remove_partial_output(output_path)
+                            parser = RemotionProgressParser(total_frames)
+                            active_policy = active_policy.with_software_fallback()
                             print(
                                 f"[render-engine-stream] Hardware-accelerated render failed (code {run_result.returncode}); "
-                                "retrying once with software encoding (--hardware-acceleration=disable).",
+                                f"retrying once with software encoding ({' '.join(active_policy.to_cli_flags())}).",
                                 flush=True,
                             )
-                            parser = RemotionProgressParser(total_frames)
-                            hw_accel = "disable"
                             continue
 
                         print(

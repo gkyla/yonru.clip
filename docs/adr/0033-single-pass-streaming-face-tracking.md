@@ -44,3 +44,10 @@ In production on 1080p H.264 clips, this introduced four bottlenecks:
 ### Negative / Trade-offs
 - **Shot-Anchored Layout Snapping** continues to inspect cuts within the `[T - 0.25s, T]` lookback window; future rules requiring look-ahead beyond the current even frame would need explicit buffering.
 - Sharing a `MediaPipeFaceDetector` instance across concurrent `/track-face` and ingestion jobs serializes `face_detection.process()` calls via its lock, preventing simultaneous MediaPipe C++ calls from corrupting state while trading parallel inference for safety.
+
+## Amendment (2026-12-05)
+
+Deepens **Face Tracking & Auto-Reframe** and OpenCV vision seams to normalize high-FPS cost without changing temporal behavior or **Shot-Anchored Layout Snapping** accuracy:
+- Extract `FaceTrackingPolicy` and `resolve_face_tracking_policy(fps)` in `backend/core/face_tracker.py` computing `face_stride = max(2, round(fps / 15.0))` (~15 Hz face sampling across 30/50/60/120fps, preserving exact `2`-frame stride at `<= 30fps`) and scaling `samples_per_sec = max(1.0, fps / face_stride)` so split enter (`0.35s`) and revert (`0.8s`) hysteresis windows remain invariant across frame rates.
+- Keep `SceneDetectorSeam.evaluate_frame()` running on every decoded frame and instantiate a fresh per-stream `OpenCVSceneDetector()` when uninjected to preserve thread isolation and 1-frame exact **Visual Cut Point** timestamps.
+- Switch `MediaPipeFaceDetector` pre-RGB downscaling (`backend/core/face_detector_seam.py`) from `cv2.INTER_AREA` to `cv2.INTER_LINEAR`, and lazily cache the `cv2` module per detector instance in both `MediaPipeFaceDetector` and `OpenCVSceneDetector` without eager boot imports.

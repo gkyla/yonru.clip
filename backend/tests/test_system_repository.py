@@ -469,6 +469,38 @@ def test_system_repository_detect_hardware_profile_custom_profiler_injection():
     assert profile["recommended_model"] == "large-v3"
 
 
+def test_system_repository_detect_hardware_profile_refreshes_cache_on_rescan():
+    """Verify detect_hardware_profile re-probes live telemetry (refresh=True) so Re-scan updates shared cache."""
+    from core.hardware_profiler import HardwareMetricsSource, HardwareProfiler, HostHardwareMetrics, CPUMetrics, GPUMetrics
+
+    class MutableMetricsSource(HardwareMetricsSource):
+        def __init__(self):
+            self.calls = 0
+            self.total_ram_gb = 16.0
+
+        def probe_metrics(self) -> HostHardwareMetrics:
+            self.calls += 1
+            return HostHardwareMetrics(
+                cpu=CPUMetrics(brand="Mutable CPU", arch="arm64", cores=8, system_os="Darwin"),
+                total_ram_gb=self.total_ram_gb,
+                gpu=GPUMetrics(type="apple_silicon", name="Apple Silicon", vram_gb=self.total_ram_gb),
+            )
+
+    source = MutableMetricsSource()
+    profiler = HardwareProfiler(metrics_source=source)
+    repo = SystemRepository(config_store=InMemoryConfigStore(), hardware_profiler=profiler)
+
+    first = repo.detect_hardware_profile()
+    assert first["memory"]["total_gb"] == 16.0
+    assert source.calls == 1
+
+    source.total_ram_gb = 32.0
+    second = repo.detect_hardware_profile()
+    assert second["memory"]["total_gb"] == 32.0
+    assert source.calls == 2
+    assert profiler.get_metrics().total_ram_gb == 32.0
+
+
 def test_reveal_in_file_manager_existing_file_macos(temp_workspace):
     """Verify revealing an existing file on macOS runs 'open -R <file>'."""
     temp_dir, cookies_file = temp_workspace

@@ -149,5 +149,14 @@ class TestSceneDetector(unittest.TestCase):
         self.assertEqual(cuts_one, [])
         self.assertEqual(cuts_two, [])
 
+    def test_opencv_scene_detector_detects_repeated_stream_cuts(self):
+        detector = OpenCVSceneDetector(threshold=0.75, min_refractory_sec=0.5)
+        red = np.full((100, 100, 3), (0, 0, 255), dtype=np.uint8)
+        blue = np.full((100, 100, 3), (255, 0, 0), dtype=np.uint8)
+
+        self.assertIsNone(detector.evaluate_frame(red, 0.0))
+        self.assertIsNone(detector.evaluate_frame(red, 0.2))
+        self.assertEqual(detector.evaluate_frame(blue, 0.6), 0.6)
+
 if __name__ == "__main__":
     unittest.main()

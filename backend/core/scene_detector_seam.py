@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence
 
 if TYPE_CHECKING:
     import numpy as np
@@ -37,14 +37,22 @@ class OpenCVSceneDetector(SceneDetectorSeam):
         self.target_size = target_size
         self._prev_hist: Optional[np.ndarray] = None
         self._last_cut_time: float = -self.min_refractory_sec
+        self._cv2: Any = None
         self.reset()
+
+    def _get_cv2(self) -> Any:
+        cv2_mod = getattr(self, "_cv2", None)
+        if cv2_mod is None:
+            import cv2 as cv2_mod
+            self._cv2 = cv2_mod
+        return cv2_mod
 
     def reset(self) -> None:
         self._prev_hist = None
         self._last_cut_time = -self.min_refractory_sec
 
     def _calc_hist(self, frame: np.ndarray) -> np.ndarray:
-        import cv2
+        cv2 = self._get_cv2()
 
         # Resize to micro thumbnail
         small = cv2.resize(frame, self.target_size, interpolation=cv2.INTER_NEAREST)
@@ -59,7 +67,7 @@ class OpenCVSceneDetector(SceneDetectorSeam):
         cut_time: Optional[float] = None
 
         if self._prev_hist is not None:
-            import cv2
+            cv2 = self._get_cv2()
 
             # Compare histogram correlation (1.0 = identical, < 0.65 = distinct camera cut)
             correlation = cv2.compareHist(self._prev_hist, current_hist, cv2.HISTCMP_CORREL)

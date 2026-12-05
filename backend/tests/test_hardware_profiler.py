@@ -268,3 +268,135 @@ def test_fake_metrics_cpu_standard():
     assert profile["recommended_model"] == "base"
     # speed factor 1.0 -> base (8.0 * 1.0 = 8s)
     assert profile["model_estimates"]["base"]["estimated_seconds"] == 8
+
+
+def test_hardware_profiler_memoizes_probes_thread_safely_and_supports_refresh():
+    """Verify lazy single-probe memoization, thread safety, refresh=True, fallback recovery, and encapsulated metrics source."""
+    import threading
+    from core.hardware_profiler import HardwareMetricsSource
+
+    class SequenceMetricsSource(HardwareMetricsSource):
+        def __init__(self):
+            self.calls = 0
+            self.fail_next = False
+            self.ram_gb = 16.0
+            self.lock = threading.Lock()
+            self.probe_started = threading.Event()
+            self.release_probe = threading.Event()
+            self.block_first = False
+
+        def probe_metrics(self) -> HostHardwareMetrics:
+            with self.lock:
+                self.calls += 1
+                call_num = self.calls
+                should_fail = self.fail_next
+                self.fail_next = False
+                should_block = self.block_first and call_num == 1
+                ram = self.ram_gb
+
+            if should_block:
+                self.probe_started.set()
+                self.release_probe.wait(timeout=2.0)
+
+            if should_fail:
+                raise RuntimeError("sysctl transient failure")
+
+            return HostHardwareMetrics(
+                cpu=CPUMetrics(brand="Sequence CPU", arch="x86_64", cores=8, system_os="Linux"),
+                total_ram_gb=ram,
+                gpu=GPUMetrics(type="cpu", name="Standard CPU", vram_gb=None),
+            )
+
+    source = SequenceMetricsSource()
+    source.block_first = True
+    profiler = HardwareProfiler(metrics_source=source)
+
+    # Zero startup work before first get_metrics() call
+    assert source.calls == 0
+
+    # Concurrent callers share a single OS probe
+    results = []
+    errors = []
+
+    def worker():
+        try:
+            results.append(profiler.get_metrics())
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    assert source.probe_started.wait(timeout=2.0)
+    source.release_probe.set()
+    for t in threads:
+        t.join(timeout=2.0)
+
+    assert errors == []
+    assert source.calls == 1
+    assert len(results) == 6
+    assert all(r is results[0] for r in results)
+
+    # Repeated get_metrics() and detect() reuse cached metrics without re-probing
+    source.ram_gb = 32.0
+    profiler.detect()
+    assert source.calls == 1
+    assert profiler.get_metrics().total_ram_gb == 16.0
+
+    # refresh=True re-probes live source and updates cache
+    refreshed = profiler.detect(refresh=True)
+    assert source.calls == 2
+    assert refreshed["memory"]["total_gb"] == 32.0
+    assert profiler.get_metrics().total_ram_gb == 32.0
+
+    # Probe exception falls back safely without crashing and recovers when refresh=True succeeds
+    failing_source = SequenceMetricsSource()
+    failing_source.fail_next = True
+    fallback_profiler = HardwareProfiler(metrics_source=failing_source)
+    fallback_metrics = fallback_profiler.get_metrics()
+    assert fallback_metrics.gpu.type == "cpu"
+    assert fallback_metrics.cpu.arch == "unknown"
+    assert failing_source.calls == 1
+
+    recovered = fallback_profiler.get_metrics(refresh=True)
+    assert failing_source.calls == 2
+    assert recovered.cpu.brand == "Sequence CPU"
+
+
+def test_platform_hardware_metrics_source_probes_apple_silicon_performance_cores(monkeypatch):
+    """Verify PlatformHardwareMetricsSource probes P-cores on Darwin arm64 and falls back to None elsewhere."""
+    import os
+    import platform
+    import subprocess
+    from types import SimpleNamespace
+
+    def make_fake_run(*, perflevel_rc: int, perflevel_stdout: str):
+        def _fake_run(cmd, **_kwargs):
+            key = cmd[-1] if isinstance(cmd, list) and cmd else ""
+            if key == "machdep.cpu.brand_string":
+                return SimpleNamespace(returncode=0, stdout="Apple M3\n")
+            if key == "hw.perflevel0.physicalcpu":
+                return SimpleNamespace(returncode=perflevel_rc, stdout=perflevel_stdout)
+            if key == "hw.memsize":
+                return SimpleNamespace(returncode=0, stdout=f"{8 * (1024 ** 3)}\n")
+            return SimpleNamespace(returncode=1, stdout="")
+
+        return _fake_run
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(subprocess, "run", make_fake_run(perflevel_rc=0, perflevel_stdout="4\n"))
+
+    darwin_metrics = PlatformHardwareMetricsSource().probe_metrics()
+    assert darwin_metrics.cpu.performance_cores == 4
+
+    monkeypatch.setattr(subprocess, "run", make_fake_run(perflevel_rc=1, perflevel_stdout=""))
+    fallback_metrics = PlatformHardwareMetricsSource().probe_metrics()
+    assert fallback_metrics.cpu.performance_cores is None
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+    linux_metrics = PlatformHardwareMetricsSource().probe_metrics()
+    assert linux_metrics.cpu.performance_cores is None
