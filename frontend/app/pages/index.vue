@@ -148,7 +148,10 @@
 </template>
 
 <script setup lang="ts">
-import { resolveClipHookLocation } from '../utils/hookClipMatcher';
+import {
+  findMatchingClip,
+  resolveClipHookLocation
+} from '../utils/hookClipMatcher';
 import type {
   CachedAnalysisOptions,
   CachedVideo,
@@ -715,53 +718,194 @@ async function loadReadyClip(clip: ReadyClip) {
   }
 }
 
+function resolvePostRefreshHdIssue(): string | null {
+  const status = state.jobStatus.value;
+  if (status === 'error') {
+    return state.jobError.value || 'HD source download failed.';
+  }
+  if (status === 'cancelled' || status === 'idle') {
+    return 'Video session is no longer active. Please reload the video.';
+  }
+  if (
+    !state.hdReady.value &&
+    state.downloadPercent.value < 100 &&
+    state.hdPrefetchError?.value
+  ) {
+    return state.hdPrefetchError.value;
+  }
+  return null;
+}
+
+/**
+ * Waits for background 1080p prefetch to finish while watching for cancellation,
+ * backend prefetch failures, and stagnant poll termination so the overlay cannot stall.
+ */
+async function waitForHdSourceReady(): Promise<void> {
+  if (state.lastPollingStopReason) {
+    state.lastPollingStopReason.value = null;
+  }
+  if (!state.isPolling?.()) {
+    state.startPolling?.('hd_prefetch');
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let unwatch: (() => void) | null = null;
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      unwatch?.();
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    unwatch = watch(
+      [
+        state.hdReady,
+        state.downloadPercent,
+        state.jobStatus,
+        () => state.hdPrefetchError?.value ?? null,
+        () => state.lastPollingStopReason?.value ?? null
+      ],
+      ([ready, percent, status, prefetchErr, stopReason]) => {
+        if (ready || percent >= 100) {
+          finish();
+          return;
+        }
+        if (status === 'error') {
+          finish(
+            new Error(state.jobError.value || 'HD source download failed.')
+          );
+          return;
+        }
+        if (status === 'cancelled' || status === 'idle') {
+          finish(
+            new Error('Video session was cancelled. Please reload the video.')
+          );
+          return;
+        }
+        if (prefetchErr) {
+          finish(new Error(String(prefetchErr)));
+          return;
+        }
+        if (
+          stopReason === 'stagnant_hd_prefetch' ||
+          stopReason === 'consecutive_errors' ||
+          stopReason === 'not_found' ||
+          stopReason === 'hd_prefetch_error'
+        ) {
+          unwatch?.();
+          const stalledMessage =
+            '1080p source download stalled. Please try reloading the video.';
+          void Promise.resolve(state.refreshJobStatus?.())
+            .then(() => {
+              if (state.hdReady.value || state.downloadPercent.value >= 100) {
+                finish();
+              } else {
+                finish(
+                  new Error(
+                    state.hdPrefetchError?.value ||
+                      state.jobError.value ||
+                      stalledMessage
+                  )
+                );
+              }
+            })
+            .catch(() => {
+              finish(
+                new Error(
+                  state.hdPrefetchError?.value ||
+                    state.jobError.value ||
+                    stalledMessage
+                )
+              );
+            });
+        }
+      },
+      { immediate: true }
+    );
+
+    if (settled) {
+      unwatch?.();
+    }
+  });
+}
+
 async function selectHook(hook: Hook) {
   if (isProcessing.value) return;
-  isNavigatingToEditor.value = true;
-  const minWait = new Promise(resolve => setTimeout(resolve, 600));
-  state.activeHook.value = hook;
+
+  const matchingClip = findMatchingClip(
+    hook,
+    readyClips.value,
+    state.folderName.value,
+    state.startSafetyBuffer?.value ?? 2.0
+  );
+  if (matchingClip) {
+    await loadReadyClip(matchingClip);
+    return;
+  }
+
+  if (!state.jobId.value) {
+    state.showToast(
+      'Video session is no longer active. Please reload the video.',
+      'error'
+    );
+    return;
+  }
 
   if (!state.hdReady.value && state.downloadPercent.value < 100) {
     try {
-      await new Promise<void>((resolve, reject) => {
-        const unwatch = watch(
-          [state.hdReady, state.downloadPercent, state.jobStatus],
-          ([ready, percent, status]) => {
-            if (ready || percent === 100) {
-              unwatch();
-              resolve();
-            } else if (status === 'error') {
-              unwatch();
-              reject(
-                new Error(state.jobError.value || 'HD source download failed.')
-              );
-            }
-          },
-          { immediate: true }
-        );
-      });
-    } catch (err: any) {
-      isNavigatingToEditor.value = false;
-      state.showToast(err.message || 'Failed to prepare HD assets.', 'error');
+      await state.refreshJobStatus?.();
+    } catch {
+      // Fall through so polling or terminal status checks below resolve the state
+    }
+
+    const postRefreshIssue = resolvePostRefreshHdIssue();
+    if (postRefreshIssue) {
+      state.showToast(postRefreshIssue, 'error');
       return;
     }
   }
 
-  await state.extractClip(hook);
+  isNavigatingToEditor.value = true;
+  const minWait = new Promise(resolve => setTimeout(resolve, 600));
+  state.activeHook.value = hook;
 
-  const hooksList = state.hooks.value;
-  const hookIndex = hooksList.indexOf(hook);
-
-  await minWait;
-  await navigateTo({
-    path: '/editor',
-    query: {
-      job_id: state.jobId.value,
-      folder: state.folderName.value,
-      hook_index: hookIndex >= 0 ? hookIndex : 0,
-      tab: 'generated'
+  try {
+    if (!state.hdReady.value && state.downloadPercent.value < 100) {
+      await waitForHdSourceReady();
     }
-  });
+
+    await state.extractClip(hook);
+
+    if (state.jobStatus.value === 'error') {
+      throw new Error(state.jobError.value || 'Failed to extract clip.');
+    }
+
+    const hooksList = state.hooks.value;
+    const hookIndex = hooksList.indexOf(hook);
+
+    await minWait;
+    await navigateTo({
+      path: '/editor',
+      query: {
+        job_id: state.jobId.value,
+        folder: state.folderName.value,
+        hook_index: hookIndex >= 0 ? hookIndex : 0,
+        tab: 'generated'
+      }
+    });
+  } catch (err: unknown) {
+    isNavigatingToEditor.value = false;
+    state.showToast(
+      err instanceof Error ? err.message : 'Failed to prepare HD assets.',
+      'error'
+    );
+  }
 }
 
 async function initDashboard() {

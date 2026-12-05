@@ -2086,4 +2086,181 @@ def test_end_to_end_pipeline_single_info_fetch_and_folder_continuity_with_real_r
     assert (tmp_path / "sources" / preview_folder / "youtube-transcript.json").exists()
 
 
+def test_run_source_download_records_hd_prefetch_error_on_exception(mock_dependencies):
+    """Exceptions during background 1080p prefetch record hd_prefetch_error without losing hooks."""
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "dl_err"
+    coordinator.jobs[job_id] = {
+        "status": "hooks_ready",
+        "url": "https://youtube.com/watch?v=err1",
+        "download_percent": 0.0,
+        "video_info": {"folder_name": "f_err", "hd_ready": False},
+        "error": None,
+    }
+    mock_dependencies["asset_repository"].get_or_create_source.side_effect = RuntimeError(
+        "yt-dlp 403 forbidden"
+    )
+
+    coordinator.run_source_download(job_id, "https://youtube.com/watch?v=err1")
+
+    assert coordinator.jobs[job_id]["status"] == "hooks_ready"
+    assert coordinator.jobs[job_id]["hd_prefetch_error"] == "yt-dlp 403 forbidden"
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["hd_prefetch_error"] == "yt-dlp 403 forbidden"
+
+
+def test_run_source_download_records_error_when_hd_ready_remains_false(mock_dependencies, tmp_path):
+    """Prefetch must not mark a job ready when get_or_create_source still returns preview hd_ready=False."""
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "dl_not_hd"
+    coordinator.jobs[job_id] = {
+        "status": "hooks_ready",
+        "url": "https://youtube.com/watch?v=prev1",
+        "download_percent": 0.0,
+        "video_info": {"folder_name": "f_prev", "hd_ready": False},
+        "error": None,
+    }
+    mock_dependencies["asset_repository"].get_or_create_source.return_value = {
+        "file_path": str(tmp_path / "preview.mp4"),
+        "folder_name": "f_prev",
+        "hd_ready": False,
+    }
+
+    coordinator.run_source_download(job_id, "https://youtube.com/watch?v=prev1")
+
+    assert coordinator.jobs[job_id]["status"] == "hooks_ready"
+    assert coordinator.jobs[job_id]["download_percent"] == 0.0
+    assert coordinator.jobs[job_id].get("hd_prefetch_error")
+
+
+def test_get_job_summary_reconciles_stale_hooks_ready_job_when_full_mp4_exists(mock_dependencies):
+    """get_job_summary upgrades stale hooks_ready jobs once AssetRepository reports hd_ready=True."""
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "stale_reconcile"
+    coordinator.jobs[job_id] = {
+        "status": "hooks_ready",
+        "url": "https://youtube.com/watch?v=vid_reconcile",
+        "download_percent": 0.0,
+        "hd_prefetch_error": "old err",
+        "full_video_path": "/sources/vid_reconcile/preview.mp4",
+        "video_info": {
+            "folder_name": "vid_reconcile",
+            "file_path": "/sources/vid_reconcile/preview.mp4",
+            "hd_ready": False,
+        },
+        "hooks": [{"start": 10.0, "end": 30.0, "theme": "Hook"}],
+        "error": None,
+    }
+    mock_dependencies["asset_repository"].get_cached_video_by_folder.return_value = {
+        "video_id": "vid_reconcile",
+        "title": "Reconciled Video",
+        "duration": 120.0,
+        "fps": 30.0,
+        "file_path": "/sources/vid_reconcile/full.mp4",
+        "folder_name": "vid_reconcile",
+        "asset_url": "/assets/sources/vid_reconcile/full.mp4",
+        "hd_ready": True,
+        "has_preview": True,
+    }
+
+    summary = coordinator.get_job_summary(job_id)
+
+    assert summary["status"] == "ready"
+    assert summary["download_percent"] == 100.0
+    assert summary["video"]["hd_ready"] is True
+    assert summary["hd_prefetch_error"] is None
+    assert coordinator.jobs[job_id]["status"] == "ready"
+    assert coordinator.jobs[job_id]["download_percent"] == 100.0
+
+
+def test_run_full_analysis_skips_prefetch_when_source_already_hd_ready(mock_dependencies, tmp_path):
+    """Forced re-analysis of an already-1080p source settles at ready 100% without spawning prefetch."""
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+    coordinator.run_source_download = MagicMock()
+
+    job_id = "job_reanalyze_hd"
+    coordinator.jobs[job_id] = {
+        "status": "queued",
+        "url": "https://youtube.com/watch?v=hd123456789",
+        "video_info": None,
+        "full_video_path": None,
+        "hooks": None,
+        "error": None,
+    }
+
+    video_dir = tmp_path / "video_hd123456789"
+    video_dir.mkdir()
+    full_file = video_dir / "full.mp4"
+    full_file.write_text("dummy full hd")
+
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "hd123456789"
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Hello world", "start": 0.0, "duration": 2.0}
+    ]
+    mock_dependencies["asset_repository"].get_cached_video.return_value = {
+        "video_id": "hd123456789",
+        "file_path": str(full_file),
+        "duration": 120.0,
+        "fps": 30.0,
+        "folder_name": "video_hd123456789",
+        "hd_ready": True,
+    }
+    mock_dependencies["asset_repository"].get_or_create_source.return_value = {
+        "video_id": "hd123456789",
+        "file_path": str(full_file),
+        "duration": 120.0,
+        "fps": 30.0,
+        "folder_name": "video_hd123456789",
+        "hd_ready": True,
+    }
+
+    with patch.object(
+        coordinator.hook_discovery_engine,
+        "discover_from_transcript",
+        return_value=[{"start": 5.0, "end": 25.0, "title": "Mock Hook"}],
+    ):
+        coordinator.run_full_analysis(
+            job_id,
+            "https://youtube.com/watch?v=hd123456789",
+            "id",
+            force_reanalyze=True,
+        )
+
+    assert coordinator.jobs[job_id]["status"] == "ready"
+    assert coordinator.jobs[job_id]["download_percent"] == 100.0
+    coordinator.run_source_download.assert_not_called()
+
+
+
 

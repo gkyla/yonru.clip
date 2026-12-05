@@ -32,6 +32,14 @@ export type PollingPhase =
   | 'thumbnail_backfill'
   | 'extracting_clip';
 
+export type PollingStopReason =
+  | 'stagnant_hd_prefetch'
+  | 'thumbnail_backfill_cap'
+  | 'consecutive_errors'
+  | 'not_found'
+  | 'hd_prefetch_error'
+  | 'extract_ready_cap';
+
 export interface IngestionJobCoordinatorOptions {
   pollIntervalMs?: number;
   maxThumbnailBackfillPolls?: number;
@@ -126,6 +134,8 @@ export interface JobUpdateCallbacks {
   onClipReady?: (bundle: HydratedClipBundle) => void;
   onSelfHeal?: (folderName: string, clipId: string) => Promise<void> | void;
   onError?: (error: string, detail?: PipelineErrorDetail | null) => void;
+  onHdPrefetchError?: (error: string | null) => void;
+  onPollingStopped?: (reason: PollingStopReason) => void;
 }
 
 interface AnalyzeUrlResponse {
@@ -295,6 +305,39 @@ export class IngestionJobCoordinator {
     ]);
   }
 
+  private buildVideoMetadataUpdate(
+    res: Pick<JobApiResponse, 'video' | 'folder_name'>,
+    resolvedFolder?: string | null
+  ): VideoMetadataUpdate | null {
+    if (!res.video) return null;
+    const folder =
+      resolvedFolder ?? res.folder_name ?? res.video.folder_name ?? null;
+    return {
+      title: res.video.title,
+      duration: res.video.duration,
+      fps: res.video.fps,
+      hasHeatmap: res.video.has_heatmap || false,
+      hasPreview: res.video.has_preview,
+      hdReady: res.video.hd_ready,
+      videoUrl: res.video.asset_url
+        ? `${this.apiBase}${res.video.asset_url}`
+        : null,
+      folderName: folder
+    };
+  }
+
+  private resolveIsHdReady(
+    res: Pick<JobApiResponse, 'status' | 'download_percent' | 'video'>
+  ): boolean {
+    if (res.video?.hd_ready !== undefined) {
+      return Boolean(res.video.hd_ready);
+    }
+    if (res.download_percent !== undefined) {
+      return res.download_percent >= 100;
+    }
+    return res.status === 'ready';
+  }
+
   public async analyzeUrl(
     spec: AnalysisSpec,
     callbacks: JobUpdateCallbacks = {}
@@ -303,6 +346,7 @@ export class IngestionJobCoordinator {
     const sessionToken = ++this.jobSessionToken;
     callbacks.onStatusChange?.('queued');
     callbacks.onDownloadProgress?.(0);
+    callbacks.onHdPrefetchError?.(null);
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
@@ -352,6 +396,7 @@ export class IngestionJobCoordinator {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
     callbacks.onStatusChange?.('queued');
+    callbacks.onHdPrefetchError?.(null);
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
@@ -402,6 +447,15 @@ export class IngestionJobCoordinator {
               : null,
             folderName: respFolder
           });
+        } else if (isHdReady || respFolder) {
+          callbacks.onVideoMetadata?.({
+            hdReady: isHdReady,
+            folderName: respFolder
+          });
+        }
+
+        if (isHdReady) {
+          callbacks.onDownloadProgress?.(100);
         }
 
         const discoveredHooks = Array.isArray(res.hooks) ? res.hooks : null;
@@ -548,6 +602,7 @@ export class IngestionJobCoordinator {
     let lastHdProgressSample: number | null = null;
     let stagnantExtractReadyTicks = 0;
     let consecutiveErrors = 0;
+    let lastHdPrefetchError: string | null = null;
 
     const scheduleNextTick = () => {
       if (
@@ -615,19 +670,18 @@ export class IngestionJobCoordinator {
         const respFolder =
           res.folder_name || (res.video ? res.video.folder_name : null);
 
-        if (res.video) {
-          const metaPayload: VideoMetadataUpdate = {
-            title: res.video.title,
-            duration: res.video.duration,
-            fps: res.video.fps,
-            hasHeatmap: res.video.has_heatmap || false,
-            hasPreview: res.video.has_preview,
-            hdReady: res.video.hd_ready,
-            videoUrl: res.video.asset_url
-              ? `${this.apiBase}${res.video.asset_url}`
-              : null,
-            folderName: respFolder
-          };
+        const nextPrefetchError = res.hd_prefetch_error ?? null;
+        if (
+          (res.hd_prefetch_error !== undefined ||
+            lastHdPrefetchError !== null) &&
+          nextPrefetchError !== lastHdPrefetchError
+        ) {
+          lastHdPrefetchError = nextPrefetchError;
+          callbacks.onHdPrefetchError?.(nextPrefetchError);
+        }
+
+        const metaPayload = this.buildVideoMetadataUpdate(res, respFolder);
+        if (metaPayload) {
           const metaSig = this.buildVideoMetaSignature(metaPayload);
           if (metaSig !== lastVideoMetaSig) {
             lastVideoMetaSig = metaSig;
@@ -720,12 +774,7 @@ export class IngestionJobCoordinator {
         }
 
         if (this.pollingPhase !== 'extracting_clip') {
-          const isHdReady =
-            res.video?.hd_ready !== undefined
-              ? Boolean(res.video.hd_ready)
-              : res.download_percent !== undefined
-                ? res.download_percent >= 100
-                : res.status === 'ready';
+          const isHdReady = this.resolveIsHdReady(res);
 
           if (
             res.status === 'hooks_ready' &&
@@ -737,7 +786,8 @@ export class IngestionJobCoordinator {
             lastHdProgressSample = res.download_percent ?? null;
           } else if (
             this.pollingPhase === 'hd_prefetch' &&
-            !(res.status === 'ready' && isHdReady)
+            !(res.status === 'ready' && isHdReady) &&
+            !res.hd_prefetch_error
           ) {
             const progressSample = res.download_percent ?? null;
             if (!hasHdProgressSample) {
@@ -752,11 +802,34 @@ export class IngestionJobCoordinator {
 
             if (stagnantHdTicks >= this.maxStagnantHdPrefetchPolls) {
               this.haltPollTimer();
+              callbacks.onPollingStopped?.('stagnant_hd_prefetch');
               return;
             }
           }
 
+          if (
+            this.pollingPhase === 'hd_prefetch' &&
+            Boolean(res.hd_prefetch_error) &&
+            !isHdReady
+          ) {
+            this.haltPollTimer();
+            callbacks.onPollingStopped?.('hd_prefetch_error');
+            return;
+          }
+
           if (res.status === 'ready' && isHdReady) {
+            if (
+              res.download_percent === undefined &&
+              lastDownloadPercent !== 100
+            ) {
+              lastDownloadPercent = 100;
+              callbacks.onDownloadProgress?.(100);
+            }
+            if (lastHdPrefetchError !== null) {
+              lastHdPrefetchError = null;
+              callbacks.onHdPrefetchError?.(null);
+            }
+
             if (!this.hooksNeedThumbnailBackfill(res.hooks)) {
               this.haltPollTimer();
               return;
@@ -769,6 +842,7 @@ export class IngestionJobCoordinator {
               thumbnailBackfillTicks += 1;
               if (thumbnailBackfillTicks >= this.maxThumbnailBackfillPolls) {
                 this.haltPollTimer();
+                callbacks.onPollingStopped?.('thumbnail_backfill_cap');
                 return;
               }
             }
@@ -778,6 +852,7 @@ export class IngestionJobCoordinator {
           stagnantExtractReadyTicks += 1;
           if (stagnantExtractReadyTicks >= 3) {
             this.haltPollTimer();
+            callbacks.onPollingStopped?.('extract_ready_cap');
             return;
           }
         }
@@ -819,6 +894,7 @@ export class IngestionJobCoordinator {
           callbacks.onError?.(
             'Job session expired. Please re-analyze the video.'
           );
+          callbacks.onPollingStopped?.('not_found');
           return;
         }
 
@@ -831,6 +907,7 @@ export class IngestionJobCoordinator {
           this.haltPollTimer();
           callbacks.onStatusChange?.('error');
           callbacks.onError?.(msg);
+          callbacks.onPollingStopped?.('consecutive_errors');
           return;
         }
       }
@@ -843,6 +920,59 @@ export class IngestionJobCoordinator {
     } else {
       void poll();
     }
+  }
+
+  public async refreshJob(
+    jobId: string,
+    callbacks: JobUpdateCallbacks = {}
+  ): Promise<JobApiResponse | null> {
+    const res = await this.executeFetch<JobApiResponse>(
+      `${this.apiBase}/api/job/${jobId}`
+    );
+    if (!res) {
+      return null;
+    }
+
+    callbacks.onStatusChange?.(res.status);
+
+    const isHdReady = this.resolveIsHdReady(res);
+    if (res.download_percent !== undefined) {
+      callbacks.onDownloadProgress?.(res.download_percent);
+    } else if (res.status === 'ready' && isHdReady) {
+      callbacks.onDownloadProgress?.(100);
+    }
+
+    const metaPayload = this.buildVideoMetadataUpdate(res);
+    if (metaPayload) {
+      if (metaPayload.hdReady === undefined && isHdReady) {
+        metaPayload.hdReady = true;
+      }
+      callbacks.onVideoMetadata?.(metaPayload);
+    } else if (res.status === 'ready' && isHdReady) {
+      callbacks.onVideoMetadata?.({
+        hdReady: true,
+        folderName: res.folder_name ?? null
+      });
+    }
+
+    if (Array.isArray(res.hooks)) {
+      callbacks.onHooksDiscovered?.(res.hooks, res.hooks[0] ?? null);
+    }
+
+    if (res.status === 'error') {
+      const msg = res.error || 'Job encountered an error';
+      if (res.error_detail != null) {
+        callbacks.onError?.(msg, res.error_detail);
+      } else {
+        callbacks.onError?.(msg);
+      }
+    }
+
+    callbacks.onHdPrefetchError?.(
+      isHdReady ? null : (res.hd_prefetch_error ?? null)
+    );
+
+    return res;
   }
 
   public async fetchSavedHooks(folderName: string): Promise<Hook[]> {

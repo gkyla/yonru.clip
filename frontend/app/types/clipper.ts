@@ -420,6 +420,7 @@ export interface JobApiResponse {
   fps?: number;
   error?: string;
   error_detail?: PipelineErrorDetail | null;
+  hd_prefetch_error?: string | null;
   download_percent?: number;
   video?: {
     title?: string;

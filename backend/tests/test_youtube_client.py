@@ -304,3 +304,61 @@ def test_mock_youtube_client_preserves_optional_duration():
         "channel": "Mock Channel",
         "duration": None,
     }
+
+
+def test_download_video_reports_fragment_progress_when_total_bytes_missing(tmp_path):
+    """Fragmented streams without total_bytes fall back to fragment_index/fragment_count and emit finished ticks."""
+    url = "https://www.youtube.com/watch?v=frag1234567"
+    recorded_progress = []
+
+    def download_fn(opts, _urls):
+        hook = opts["progress_hooks"][0]
+        hook({
+            "status": "downloading",
+            "filename": "full.f137.mp4",
+            "downloaded_bytes": 1024,
+            "fragment_index": 5,
+            "fragment_count": 10,
+        })
+        hook({
+            "status": "finished",
+            "filename": "full.f137.mp4",
+        })
+        hook({
+            "status": "downloading",
+            "filename": "full.f140.m4a",
+            "downloaded_bytes": 512,
+            "fragment_index": 5,
+            "fragment_count": 10,
+        })
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=download_fn,
+    )
+
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.download_video(url, str(tmp_path), quality="1080p", progress_callback=recorded_progress.append)
+
+    assert recorded_progress == [45.0, 90.0, 94.5]
+
+
+def test_download_video_configures_mp4_remux_postprocessor(tmp_path):
+    """download_video configures FFmpegVideoRemuxer to remux single-stream non-MP4 fallbacks into MP4."""
+    url = "https://www.youtube.com/watch?v=remux123456"
+    created_opts = []
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=lambda _opts, _urls: None,
+        created_opts=created_opts,
+    )
+
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.download_video(url, str(tmp_path), quality="1080p")
+
+    assert created_opts
+    assert {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"} in created_opts[0].get("postprocessors", [])
+

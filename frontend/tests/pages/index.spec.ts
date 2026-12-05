@@ -1,11 +1,11 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import index from '../../app/pages/index.vue';
 import HookResultsGallery from '../../app/components/home/HookResultsGallery.vue';
 import CachedVideoLibrary from '../../app/components/home/CachedVideoLibrary.vue';
 import { ref } from 'vue';
-import { useState } from '#imports';
+import { useRouter, useState } from '#imports';
 import type {
   Hook,
   CachedVideo,
@@ -112,6 +112,8 @@ const mockState = {
   cachedVideosSortBy: ref('date'),
   downloadPercent: ref(0),
   hdReady: ref(false),
+  hdPrefetchError: ref<string | null>(null),
+  lastPollingStopReason: ref<string | null>(null),
   hasPreview: ref(false),
   cachedVideosSortOrder: ref('desc'),
   cachedVideosHasMore: ref(false),
@@ -148,6 +150,7 @@ const mockState = {
   renderClip: vi.fn().mockResolvedValue({}),
   startPolling: vi.fn(),
   stopPolling: vi.fn(),
+  refreshJobStatus: vi.fn().mockResolvedValue(null),
   isPolling: vi.fn().mockReturnValue(false)
 };
 
@@ -158,6 +161,8 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
 
 describe('Index Page & Sub-Modules', () => {
   beforeEach(() => {
+    mockState.jobId.value = 'job-123';
+    mockState.folderName.value = 'test-folder';
     mockState.jobStatus.value = 'idle';
     mockState.jobError.value = null;
     mockState.jobErrorDetail.value = null;
@@ -169,13 +174,23 @@ describe('Index Page & Sub-Modules', () => {
     mockState.isNavigatingToEditor.value = false;
     mockState.downloadPercent.value = 0;
     mockState.hdReady.value = false;
+    mockState.hdPrefetchError.value = null;
+    mockState.lastPollingStopReason.value = null;
     mockState.cachedVideos.value = [];
     mockState.cachedVideosHasMore.value = false;
     mockState.fetchCached.mockClear();
     mockState.analyzeCached.mockClear();
     mockState.retryLastAnalysis.mockClear();
+    mockState.extractClip.mockReset();
+    mockState.extractClip.mockResolvedValue({});
     mockState.loadReadyClipIntoEditor.mockReset();
     mockState.loadReadyClipIntoEditor.mockResolvedValue({});
+    mockState.refreshJobStatus.mockReset();
+    mockState.refreshJobStatus.mockResolvedValue(null);
+    mockState.showToast.mockClear();
+    mockState.startPolling.mockClear();
+    mockState.isPolling.mockReset();
+    mockState.isPolling.mockReturnValue(false);
     mockState.setLastClip.mockClear();
 
     vi.stubGlobal(
@@ -1154,5 +1169,321 @@ describe('Index Page & Sub-Modules', () => {
       expect(mockState.isNavigatingToEditor.value).toBe(false);
     });
     expect(mockState.hdReady.value).toBe(true);
+  });
+
+  describe('selectHook deadlock & recovery handling', () => {
+    it('opens matching Ready Clip directly in selectHook without waiting on HD download or calling extractClip', async () => {
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          if (String(url).includes('/api/ready-clips')) {
+            return Promise.resolve({
+              clips: [
+                {
+                  folder_name: 'f1',
+                  clip_id: '8_20_Test_Hook',
+                  theme: 'Test Hook'
+                }
+              ]
+            });
+          }
+          return Promise.resolve({});
+        })
+      );
+
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      const router = useRouter();
+      const pushSpy = vi.spyOn(router, 'push').mockResolvedValue(undefined);
+
+      vi.useFakeTimers();
+      try {
+        mockState.folderName.value = 'f1';
+        mockState.jobId.value = 'job-123';
+        mockState.jobStatus.value = 'hooks_ready';
+        mockState.hdReady.value = false;
+        mockState.downloadPercent.value = 0;
+        const hook = { start: 10, end: 20, theme: 'Test Hook' } as Hook;
+        mockState.hooks.value = [hook];
+
+        const vm = wrapper.vm as any;
+        const pending = vm.selectHook(hook);
+        await vi.advanceTimersByTimeAsync(700);
+        await pending;
+
+        expect(mockState.loadReadyClipIntoEditor).toHaveBeenCalledWith(
+          'f1',
+          '8_20_Test_Hook'
+        );
+        expect(mockState.extractClip).not.toHaveBeenCalled();
+        expect(mockState.hdReady.value).toBe(true);
+        expect(pushSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ path: '/editor' })
+        );
+      } finally {
+        pushSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('reconciles live job status in selectHook before showing 0% HD wait overlay when polling stopped earlier', async () => {
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      const router = useRouter();
+      const pushSpy = vi.spyOn(router, 'push').mockResolvedValue(undefined);
+
+      vi.useFakeTimers();
+      try {
+        mockState.folderName.value = 'f1';
+        mockState.jobId.value = 'job-123';
+        mockState.jobStatus.value = 'hooks_ready';
+        mockState.hdReady.value = false;
+        mockState.downloadPercent.value = 0;
+        mockState.isPolling.mockReturnValue(false);
+
+        const hook = { start: 10, end: 20, theme: 'Uncut Hook' } as Hook;
+        mockState.hooks.value = [hook];
+
+        let overlayVisibleDuringRefresh: boolean | null = null;
+        mockState.refreshJobStatus.mockImplementation(async () => {
+          overlayVisibleDuringRefresh = mockState.isNavigatingToEditor.value;
+          mockState.hdReady.value = true;
+          mockState.downloadPercent.value = 100;
+          mockState.jobStatus.value = 'ready';
+          return { status: 'ready', download_percent: 100 };
+        });
+
+        const vm = wrapper.vm as any;
+        const pending = vm.selectHook(hook);
+        await vi.advanceTimersByTimeAsync(700);
+        await pending;
+
+        expect(mockState.refreshJobStatus).toHaveBeenCalledTimes(1);
+        expect(overlayVisibleDuringRefresh).toBe(false);
+        expect(mockState.extractClip).toHaveBeenCalledWith(hook);
+        expect(pushSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ path: '/editor' })
+        );
+      } finally {
+        pushSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('resumes hd_prefetch polling in selectHook when HD is still downloading and resolves once hdReady turns true', async () => {
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      const router = useRouter();
+      const pushSpy = vi.spyOn(router, 'push').mockResolvedValue(undefined);
+
+      vi.useFakeTimers();
+      try {
+        mockState.folderName.value = 'f1';
+        mockState.jobId.value = 'job-123';
+        mockState.jobStatus.value = 'hooks_ready';
+        mockState.hdReady.value = false;
+        mockState.downloadPercent.value = 0;
+        mockState.lastPollingStopReason.value = 'stagnant_hd_prefetch';
+        mockState.isPolling.mockReturnValue(false);
+
+        const hook = { start: 10, end: 20, theme: 'Uncut Hook' } as Hook;
+        mockState.hooks.value = [hook];
+        mockState.refreshJobStatus.mockResolvedValue({
+          status: 'hooks_ready',
+          download_percent: 0,
+          video: { hd_ready: false }
+        });
+
+        const vm = wrapper.vm as any;
+        const pending = vm.selectHook(hook);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(mockState.startPolling).toHaveBeenCalledWith('hd_prefetch');
+        expect(mockState.isNavigatingToEditor.value).toBe(true);
+        expect(mockState.extractClip).not.toHaveBeenCalled();
+
+        mockState.hdReady.value = true;
+        mockState.downloadPercent.value = 100;
+        await vi.advanceTimersByTimeAsync(700);
+        await pending;
+
+        expect(mockState.extractClip).toHaveBeenCalledWith(hook);
+        expect(pushSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ path: '/editor' })
+        );
+      } finally {
+        pushSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('closes overlay and shows error toast in selectHook when backend reports hdPrefetchError', async () => {
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      mockState.folderName.value = 'f1';
+      mockState.jobId.value = 'job-123';
+      mockState.jobStatus.value = 'hooks_ready';
+      mockState.hdReady.value = false;
+      mockState.downloadPercent.value = 0;
+
+      const hook = { start: 10, end: 20, theme: 'Failing Hook' } as Hook;
+      mockState.hooks.value = [hook];
+      mockState.refreshJobStatus.mockImplementation(async () => {
+        mockState.hdPrefetchError.value = 'YouTube Download Error: 403';
+        return {
+          status: 'hooks_ready',
+          download_percent: 0,
+          hd_prefetch_error: 'YouTube Download Error: 403'
+        };
+      });
+
+      const vm = wrapper.vm as any;
+      await vm.selectHook(hook);
+
+      expect(mockState.refreshJobStatus).toHaveBeenCalledTimes(1);
+      expect(mockState.isNavigatingToEditor.value).toBe(false);
+      expect(mockState.extractClip).not.toHaveBeenCalled();
+      expect(mockState.showToast).toHaveBeenCalledWith(
+        'YouTube Download Error: 403',
+        'error'
+      );
+    });
+
+    it('closes overlay cleanly in selectHook if polling stalls or job becomes cancelled while waiting', async () => {
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      mockState.folderName.value = 'f1';
+      mockState.jobId.value = 'job-123';
+      mockState.jobStatus.value = 'hooks_ready';
+      mockState.hdReady.value = false;
+      mockState.downloadPercent.value = 0;
+      mockState.isPolling.mockReturnValue(true);
+
+      const hook = { start: 10, end: 20, theme: 'Stalled Hook' } as Hook;
+      mockState.hooks.value = [hook];
+      mockState.refreshJobStatus.mockResolvedValue({
+        status: 'hooks_ready',
+        download_percent: 0,
+        video: { hd_ready: false }
+      });
+
+      const vm = wrapper.vm as any;
+      const pendingStall = vm.selectHook(hook);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      mockState.lastPollingStopReason.value = 'stagnant_hd_prefetch';
+      await pendingStall;
+
+      expect(mockState.refreshJobStatus).toHaveBeenCalledTimes(2);
+      expect(mockState.isNavigatingToEditor.value).toBe(false);
+      expect(mockState.extractClip).not.toHaveBeenCalled();
+      expect(mockState.showToast).toHaveBeenCalledWith(
+        expect.stringContaining('stalled'),
+        'error'
+      );
+
+      // Cancelled case
+      mockState.showToast.mockClear();
+      mockState.lastPollingStopReason.value = null;
+      mockState.jobStatus.value = 'hooks_ready';
+      const pendingCancel = vm.selectHook(hook);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      mockState.jobStatus.value = 'cancelled';
+      await pendingCancel;
+
+      expect(mockState.isNavigatingToEditor.value).toBe(false);
+      expect(mockState.extractClip).not.toHaveBeenCalled();
+      expect(mockState.showToast).toHaveBeenCalledWith(
+        expect.stringContaining('cancelled'),
+        'error'
+      );
+    });
+
+    it('resets isNavigatingToEditor when extractClip fails with jobStatus error', async () => {
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      mockState.folderName.value = 'f1';
+      mockState.jobId.value = 'job-123';
+      mockState.jobStatus.value = 'ready';
+      mockState.hdReady.value = true;
+      mockState.downloadPercent.value = 100;
+
+      const hook = { start: 10, end: 20, theme: 'Cut Error Hook' } as Hook;
+      mockState.hooks.value = [hook];
+      mockState.extractClip.mockImplementation(async () => {
+        mockState.jobStatus.value = 'error';
+        mockState.jobError.value = 'Cut failed';
+      });
+
+      const vm = wrapper.vm as any;
+      await vm.selectHook(hook);
+
+      expect(mockState.isNavigatingToEditor.value).toBe(false);
+      expect(mockState.showToast).toHaveBeenCalledWith('Cut failed', 'error');
+    });
   });
 });
