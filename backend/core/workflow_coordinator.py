@@ -94,6 +94,56 @@ class ClipWorkflowCoordinator:
         )
         return {"status": "ready", "crop_map": points}
 
+    def _reconcile_hd_source_state(self, job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
+        """Upgrade stale non-HD job snapshots when AssetRepository reports a local 1080p source."""
+        status = job.get("status", "unknown")
+        if status in ("cutting", "transcribing", "error", "cancelled"):
+            return job
+
+        video_info = job.get("video_info")
+        is_stale_hd = (
+            status == "hooks_ready"
+            or (isinstance(video_info, dict) and video_info.get("hd_ready") is False)
+        )
+        if not is_stale_hd:
+            return job
+
+        folder_name: Optional[str] = None
+        if isinstance(video_info, dict):
+            folder_name = video_info.get("folder_name")
+            if not folder_name and video_info.get("file_path"):
+                folder_name = os.path.basename(os.path.dirname(str(video_info["file_path"])))
+
+        refreshed: Any = None
+        if folder_name and hasattr(self.asset_repository, "get_cached_video_by_folder"):
+            try:
+                refreshed = self.asset_repository.get_cached_video_by_folder(folder_name)
+            except Exception:
+                refreshed = None
+
+        if (
+            not (isinstance(refreshed, dict) and refreshed.get("hd_ready") is True)
+            and job.get("url")
+            and hasattr(self.asset_repository, "get_cached_video")
+        ):
+            try:
+                refreshed = self.asset_repository.get_cached_video(job["url"])
+            except Exception:
+                refreshed = None
+
+        if not (isinstance(refreshed, dict) and refreshed.get("hd_ready") is True):
+            return job
+
+        updates: Dict[str, Any] = {
+            "video_info": refreshed,
+            "full_video_path": refreshed.get("file_path") or job.get("full_video_path"),
+            "download_percent": 100.0,
+            "hd_prefetch_error": None,
+        }
+        if status == "hooks_ready":
+            updates["status"] = "ready"
+        return self.jobs.update_job(job_id, **updates) or job
+
     def get_job_summary(self, job_id: str) -> Dict[str, Any]:
         """
         Return a lightweight JobStore poll projection for job status, video metadata, and cut clip summary.
@@ -102,11 +152,14 @@ class ClipWorkflowCoordinator:
         if not job:
             raise KeyError(f"Job {job_id} not found")
 
+        job = self._reconcile_hd_source_state(job_id, job)
+
         response = {
             "job_id": job_id,
             "status": job.get("status", "unknown"),
             "error": job.get("error"),
             "error_detail": job.get("error_detail"),
+            "hd_prefetch_error": job.get("hd_prefetch_error"),
             "download_percent": job.get("download_percent", 0.0),
         }
 
@@ -330,6 +383,7 @@ class ClipWorkflowCoordinator:
                         "hooks": filtered,
                         "fps": cached.get("fps", 30.0),
                         "download_percent": download_percent,
+                        "hd_prefetch_error": None,
                         "error": None
                     })
 
@@ -763,10 +817,12 @@ class ClipWorkflowCoordinator:
                         if cached_video.get("hd_ready"):
                             updates["status"] = "ready"
                             updates["download_percent"] = 100.0
+                            updates["hd_prefetch_error"] = None
                             self.jobs.update_job(job_id, **updates)
                         else:
                             updates["status"] = "hooks_ready"
                             updates["download_percent"] = 0.0
+                            updates["hd_prefetch_error"] = None
                             self.jobs.update_job(job_id, **updates)
                             # Trigger background HD prefetch
                             t = threading.Thread(target=self.run_source_download, args=(job_id, url))
@@ -901,17 +957,27 @@ class ClipWorkflowCoordinator:
                 )
                 return
 
-            self.jobs.update_job(
-                job_id,
-                hooks=filtered or [],
-                status="hooks_ready",
-                download_percent=0.0,
-            )
+            if video_info.get("hd_ready") is True:
+                self.jobs.update_job(
+                    job_id,
+                    hooks=filtered or [],
+                    status="ready",
+                    download_percent=100.0,
+                    hd_prefetch_error=None,
+                )
+            else:
+                self.jobs.update_job(
+                    job_id,
+                    hooks=filtered or [],
+                    status="hooks_ready",
+                    download_percent=0.0,
+                    hd_prefetch_error=None,
+                )
 
-            # Start background prefetch of the high-res 1080p source video
-            t = threading.Thread(target=self.run_source_download, args=(job_id, url))
-            t.daemon = True
-            t.start()
+                # Start background prefetch of the high-res 1080p source video
+                t = threading.Thread(target=self.run_source_download, args=(job_id, url))
+                t.daemon = True
+                t.start()
 
         except HookDiscoveryError as e:
             print(f"[workflow] Hook discovery failed ({e.detail.origin}/{e.detail.code}) for job {job_id}: {e}")
@@ -939,14 +1005,24 @@ class ClipWorkflowCoordinator:
                 quality="1080p",
                 progress_callback=progress_callback
             )
-            
-            # Once complete, update job
+
             job = self.jobs.get_job(job_id)
+            if isinstance(video_info, dict) and video_info.get("hd_ready") is False:
+                if job and job.get("status") not in ["cutting", "transcribing", "error", "cancelled", "ready"]:
+                    self.jobs.update_job(
+                        job_id,
+                        video_info=video_info,
+                        hd_prefetch_error="1080p source video was not created locally.",
+                    )
+                return
+
+            # Once complete, update job
             if job:
                 updates: Dict[str, Any] = {
                     "video_info": video_info,
                     "full_video_path": video_info["file_path"],
                     "download_percent": 100.0,
+                    "hd_prefetch_error": None,
                 }
                 if job.get("status") not in ["cutting", "transcribing", "error", "cancelled"]:
                     updates["status"] = "ready"
@@ -955,6 +1031,12 @@ class ClipWorkflowCoordinator:
                 
         except Exception as e:
             print(f"[prefetch] Background prefetch failed for job {job_id}: {e}")
+            job = self.jobs.get_job(job_id)
+            if job and job.get("status") not in ["cutting", "transcribing", "error", "cancelled", "ready"]:
+                self.jobs.update_job(
+                    job_id,
+                    hd_prefetch_error=str(e) or "Failed to download 1080p source video.",
+                )
 
     def run_local_cut(self, job_id: str, start_time: float, end_time: float, theme: Optional[str] = None, whisper_model: str = "base"):
         """Background: cut segment from cached full video via local ffmpeg"""
@@ -979,6 +1061,8 @@ class ClipWorkflowCoordinator:
                     job_id,
                     video_info=video_info,
                     full_video_path=full_path,
+                    download_percent=100.0,
+                    hd_prefetch_error=None,
                 )
                 
             if not full_path or not os.path.exists(full_path):

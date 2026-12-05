@@ -1230,4 +1230,42 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
 
     job.stopPolling();
   });
+
+  it('refreshJobStatus updates hdReady, downloadPercent, jobStatus, and hdPrefetchError from /api/job/{id}', async () => {
+    const job = useClipperJob();
+    job.jobId.value = 'job-sync-1';
+    job.jobStatus.value = 'hooks_ready';
+    job.hdReady.value = false;
+    job.downloadPercent.value = 0;
+    job.hdPrefetchError.value = 'stale err';
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockResolvedValue({
+        job_id: 'job-sync-1',
+        status: 'ready',
+        download_percent: 100,
+        hd_prefetch_error: null,
+        folder_name: 'folder-sync',
+        video: {
+          title: 'Synced Video',
+          duration: 120,
+          fps: 30,
+          hd_ready: true,
+          has_preview: true,
+          asset_url: '/assets/sources/folder-sync/full.mp4',
+          folder_name: 'folder-sync'
+        }
+      })
+    );
+
+    const res = await job.refreshJobStatus();
+
+    expect(res?.status).toBe('ready');
+    expect(job.jobStatus.value).toBe('ready');
+    expect(job.hdReady.value).toBe(true);
+    expect(job.downloadPercent.value).toBe(100);
+    expect(job.hdPrefetchError.value).toBeNull();
+    job.stopPolling();
+  });
 });

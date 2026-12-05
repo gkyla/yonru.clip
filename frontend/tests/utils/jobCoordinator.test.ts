@@ -800,5 +800,179 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       expect(tick).toBeGreaterThanOrEqual(3);
       expect(savedHooksFetchCount).toBe(1);
     });
+
+    it('emits hdReady true and downloadPercent 100 on instant analyzeCached ready response even when video payload is omitted', async () => {
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/analyze-cached/cached-with-video')) {
+          return Promise.resolve({
+            job_id: 'job-cached-v',
+            status: 'ready',
+            video: {
+              title: 'Full Video',
+              duration: 100,
+              folder_name: 'f_with_v',
+              hd_ready: true
+            },
+            hooks: [
+              { theme: 'H1', start: 0, end: 10, thumbnail_url: '/t.jpg' }
+            ],
+            saved_hooks: [{ theme: 'S1', start: 0, end: 10 }]
+          });
+        }
+        if (url.includes('/api/analyze-cached/cached-no-video')) {
+          return Promise.resolve({
+            job_id: 'job-cached-nv',
+            status: 'ready',
+            folder_name: 'f_no_v',
+            hooks: [
+              { theme: 'H2', start: 0, end: 10, thumbnail_url: '/t.jpg' }
+            ],
+            saved_hooks: [{ theme: 'S2', start: 0, end: 10 }]
+          });
+        }
+        return Promise.resolve({});
+      });
+
+      const metaSpy1 = vi.fn();
+      const progressSpy1 = vi.fn();
+      await coordinator.analyzeCached(
+        { videoId: 'cached-with-video' },
+        { onVideoMetadata: metaSpy1, onDownloadProgress: progressSpy1 }
+      );
+      expect(metaSpy1).toHaveBeenCalledWith(
+        expect.objectContaining({ hdReady: true, folderName: 'f_with_v' })
+      );
+      expect(progressSpy1).toHaveBeenCalledWith(100);
+
+      const metaSpy2 = vi.fn();
+      const progressSpy2 = vi.fn();
+      await coordinator.analyzeCached(
+        { videoId: 'cached-no-video' },
+        { onVideoMetadata: metaSpy2, onDownloadProgress: progressSpy2 }
+      );
+      expect(metaSpy2).toHaveBeenCalledWith(
+        expect.objectContaining({ hdReady: true, folderName: 'f_no_v' })
+      );
+      expect(progressSpy2).toHaveBeenCalledWith(100);
+    });
+
+    it('halts hd_prefetch polling and emits onHdPrefetchError when backend reports hd_prefetch_error', async () => {
+      let pollCount = 0;
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/job/job-prefetch-err')) {
+          pollCount += 1;
+          return Promise.resolve({
+            status: 'hooks_ready',
+            download_percent: 0,
+            hd_prefetch_error: 'yt-dlp 403',
+            folder_name: 'err_folder',
+            video: { hd_ready: false, folder_name: 'err_folder' },
+            hooks: [{ start: 0, end: 10, theme: 'H', thumbnail_url: '/t.jpg' }]
+          });
+        }
+        return Promise.resolve({ saved_hooks: [] });
+      });
+
+      const hdErrSpy = vi.fn();
+      const errorSpy = vi.fn();
+      const stopSpy = vi.fn();
+      coordinator.startPolling(
+        'job-prefetch-err',
+        { phase: 'hd_prefetch' },
+        {
+          onHdPrefetchError: hdErrSpy,
+          onError: errorSpy,
+          onPollingStopped: stopSpy
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(pollCount).toBe(1);
+      expect(hdErrSpy).toHaveBeenCalledWith('yt-dlp 403');
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(stopSpy).toHaveBeenCalledWith('hd_prefetch_error');
+      expect(coordinator.isPolling()).toBe(false);
+    });
+
+    it('invokes onPollingStopped with stagnant_hd_prefetch when maxStagnantHdPrefetchPolls is reached', async () => {
+      const boundedCoordinator = new IngestionJobCoordinator(
+        'http://localhost:8000',
+        mockFetcher,
+        { pollIntervalMs: 50, maxStagnantHdPrefetchPolls: 2 }
+      );
+
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/job/job-stalled-cb')) {
+          return Promise.resolve({
+            status: 'hooks_ready',
+            download_percent: 0,
+            folder_name: 'stall_folder',
+            video: { hd_ready: false, folder_name: 'stall_folder' },
+            hooks: [{ start: 0, end: 10, theme: 'H', thumbnail_url: '/t.jpg' }]
+          });
+        }
+        return Promise.resolve({ saved_hooks: [] });
+      });
+
+      const errorSpy = vi.fn();
+      const stopSpy = vi.fn();
+      boundedCoordinator.startPolling(
+        'job-stalled-cb',
+        { phase: 'hd_prefetch' },
+        { onError: errorSpy, onPollingStopped: stopSpy }
+      );
+
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(boundedCoordinator.isPolling()).toBe(false);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(stopSpy).toHaveBeenCalledWith('stagnant_hd_prefetch');
+      boundedCoordinator.stopPolling();
+    });
+
+    it('refreshJob fetches /api/job/{id} once and emits reconciled hdReady, downloadPercent, status, and hdPrefetchError', async () => {
+      mockFetcher.mockResolvedValueOnce({
+        job_id: 'job-refresh-1',
+        status: 'ready',
+        download_percent: 100,
+        hd_prefetch_error: null,
+        folder_name: 'refreshed_folder',
+        video: {
+          title: 'Refreshed Title',
+          duration: 60,
+          fps: 30,
+          hd_ready: true,
+          has_preview: true,
+          asset_url: '/assets/sources/refreshed_folder/full.mp4',
+          folder_name: 'refreshed_folder'
+        },
+        hooks: [{ start: 0, end: 15, theme: 'H', thumbnail_url: '/t.jpg' }]
+      });
+
+      const statusSpy = vi.fn();
+      const progressSpy = vi.fn();
+      const metaSpy = vi.fn();
+      const hdErrSpy = vi.fn();
+
+      const res = await coordinator.refreshJob('job-refresh-1', {
+        onStatusChange: statusSpy,
+        onDownloadProgress: progressSpy,
+        onVideoMetadata: metaSpy,
+        onHdPrefetchError: hdErrSpy
+      });
+
+      expect(res?.status).toBe('ready');
+      expect(statusSpy).toHaveBeenCalledWith('ready');
+      expect(progressSpy).toHaveBeenCalledWith(100);
+      expect(metaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hdReady: true,
+          folderName: 'refreshed_folder'
+        })
+      );
+      expect(hdErrSpy).toHaveBeenCalledWith(null);
+      expect(coordinator.isPolling()).toBe(false);
+    });
   });
 });

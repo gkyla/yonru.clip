@@ -66,7 +66,7 @@ function createClipperState() {
   // Instantiate editor-only sub-composables
   const auditor = useSafetyAuditor();
   const timeline = useTimelineState();
-  const job = useClipperJob({ timeline });
+  const job = useClipperJob({ timeline, autoCleanupOnUnmount: false });
   let editorSessionRef: ReturnType<typeof useClipEditorSession> | null = null;
   const coverState = useClipperCover({
     timeline,
@@ -163,7 +163,9 @@ function createClipperState() {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
-    hdReady
+    hdReady,
+    hdPrefetchError,
+    lastPollingStopReason
   } = job;
 
   // Cover & Thumbnail state delegated from useClipperCover sub-composable
@@ -388,6 +390,7 @@ function createClipperState() {
     clearJobError,
     startPolling,
     stopPolling,
+    refreshJobStatus,
     isPolling,
     isPollingJob,
     getPollingPhase,
@@ -452,6 +455,8 @@ function createClipperState() {
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
     hdReady.value = false;
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
     resetThumbnailState();
   }
 
@@ -516,6 +521,8 @@ function createClipperState() {
     clipSwitchGeneration,
     downloadPercent,
     hdReady,
+    hdPrefetchError,
+    lastPollingStopReason,
     startSafetyBuffer,
     videoTitle,
     videoDuration,
@@ -655,6 +662,7 @@ function createClipperState() {
     cancelRender,
     startPolling,
     stopPolling,
+    refreshJobStatus,
     isPolling,
     isPollingJob,
     getPollingPhase,

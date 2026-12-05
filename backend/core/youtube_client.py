@@ -240,6 +240,7 @@ class YouTubeClient(AbstractYouTubeClient):
         ydl_opts = {
             'format': format_spec,
             'merge_output_format': 'mp4',
+            'postprocessors': [{'key': 'FFmpegVideoRemuxer', 'preferedformat': 'mp4'}],
             'outtmpl': os.path.join(target_dir, f"{filename_prefix}.%(ext)s"),
             'cookiefile': cookiefile,
             'quiet': False,
@@ -250,35 +251,51 @@ class YouTubeClient(AbstractYouTubeClient):
             # yt-dlp downloads video and audio as separate streams for bestvideo+bestaudio
             # formats, firing progress_hooks independently for each. Track stream transitions
             # to report a single smooth 0→99% to the caller (100% is set on completion).
-            stream_state = {'current_file': None, 'stream_index': 0}
+            stream_state: Dict[str, Any] = {'current_file': None, 'stream_index': 0}
 
             def hook(d):
-                if d.get('status') == 'downloading':
-                    filename = d.get('filename', '')
+                status = d.get('status')
+                if status not in ('downloading', 'finished'):
+                    return
+
+                filename = d.get('filename', '')
+
+                # Detect stream transitions (e.g. video → audio)
+                if filename != stream_state['current_file']:
+                    if stream_state['current_file'] is not None:
+                        stream_state['stream_index'] += 1
+                    stream_state['current_file'] = filename
+
+                idx = stream_state['stream_index']
+                if status == 'finished':
+                    overall = 90.0 if idx == 0 else 99.0
+                else:
                     total = d.get('total_bytes') or d.get('total_bytes_estimate')
                     downloaded = d.get('downloaded_bytes', 0)
+                    fragment_index = d.get('fragment_index')
+                    fragment_count = d.get('fragment_count')
 
-                    # Detect stream transitions (e.g. video → audio)
-                    if filename != stream_state['current_file']:
-                        if stream_state['current_file'] is not None:
-                            stream_state['stream_index'] += 1
-                        stream_state['current_file'] = filename
+                    stream_percent: Optional[float] = None
+                    if total and total > 0:
+                        stream_percent = (downloaded / total) * 100.0
+                    elif fragment_index is not None and fragment_count and fragment_count > 0:
+                        stream_percent = (float(fragment_index) / float(fragment_count)) * 100.0
 
-                    if total:
-                        stream_percent = (downloaded / total) * 100
-                        idx = stream_state['stream_index']
+                    if stream_percent is None:
+                        return
 
-                        if idx == 0:
-                            # First stream (video): maps to 0–90%
-                            overall = stream_percent * 0.9
-                        else:
-                            # Subsequent streams (audio): maps to 90–99%
-                            overall = 90.0 + (stream_percent * 0.09)
+                    clamped_percent = max(0.0, min(stream_percent, 100.0))
+                    if idx == 0:
+                        # First stream (video): maps to 0–90%
+                        overall = clamped_percent * 0.9
+                    else:
+                        # Subsequent streams (audio): maps to 90–99%
+                        overall = 90.0 + (clamped_percent * 0.09)
 
-                        try:
-                            progress_callback(min(overall, 99.0))
-                        except Exception as pe:
-                            print(f"[youtube-client] Progress callback error: {pe}")
+                try:
+                    progress_callback(min(overall, 99.0))
+                except Exception as pe:
+                    print(f"[youtube-client] Progress callback error: {pe}")
             ydl_opts['progress_hooks'] = [hook]
 
         cached_ie = self._get_cached_ie_result(url, cookiefile)

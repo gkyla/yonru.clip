@@ -11,11 +11,13 @@ import {
   IngestionJobCoordinator,
   type HydratedClipBundle,
   type JobUpdateCallbacks,
-  type PollingPhase
+  type PollingPhase,
+  type PollingStopReason
 } from '../utils/jobCoordinator';
 import type {
   Hook,
   ImageLibraryItem,
+  JobApiResponse,
   TranscriptSegment,
   ThumbnailTextOverlay,
   SubtitleStyleSettings,
@@ -35,6 +37,7 @@ export interface HydratedClipSessionRef {
 
 export interface ClipperJobDependencies {
   timeline?: ReturnType<typeof useTimelineState>;
+  autoCleanupOnUnmount?: boolean;
 }
 
 export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
@@ -67,6 +70,14 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
   const downloadPercent = useState<number>('downloadPercent', () => 0);
   const hdReady = useState<boolean>('hdReady', () => false);
+  const hdPrefetchError = useState<string | null>(
+    'hdPrefetchError',
+    () => null
+  );
+  const lastPollingStopReason = useState<PollingStopReason | null>(
+    'lastPollingStopReason',
+    () => null
+  );
   const hydratedSession = useState<HydratedClipSessionRef | null>(
     'hydratedSession',
     () => null
@@ -519,6 +530,12 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       clearHydratedSession();
       setJobError(err, detail ?? null);
       isMediaLoading.value = false;
+    },
+    onHdPrefetchError: err => {
+      hdPrefetchError.value = err;
+    },
+    onPollingStopped: reason => {
+      lastPollingStopReason.value = reason;
     }
   });
 
@@ -559,6 +576,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
     hdReady.value = false;
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
     jobStatus.value = 'queued';
     setJobError(null);
     hooks.value = [];
@@ -616,6 +635,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     isCachedAnalysis.value = true;
     downloadPercent.value = 0;
     hdReady.value = false;
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
     jobStatus.value = 'queued';
     setJobError(null);
     hooks.value = [];
@@ -679,11 +700,28 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   function startPolling(phase?: PollingPhase) {
     if (!jobId.value) return;
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
     coordinator.startPolling(
       jobId.value,
       { folderName: folderName.value, clipId: clipId.value, phase },
       createJobCallbacks()
     );
+  }
+
+  async function refreshJobStatus(): Promise<JobApiResponse | null> {
+    if (!jobId.value) return null;
+    try {
+      return await coordinator.refreshJob(jobId.value, createJobCallbacks());
+    } catch (err: unknown) {
+      const httpErr = err as { status?: number } | null | undefined;
+      if (httpErr?.status === 404) {
+        jobStatus.value = 'error';
+        setJobError('Job session expired. Please re-analyze the video.');
+        lastPollingStopReason.value = 'not_found';
+      }
+      return null;
+    }
   }
 
   function stopPolling() {
@@ -726,6 +764,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
     isMediaLoading.value = true;
     jobStatus.value = 'idle';
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
 
     try {
       await coordinator.extractClip(
@@ -818,6 +858,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     }
     setJobError(null);
     hdReady.value = true;
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
 
     const fallbackHook = buildFallbackHookFromClipId(folder, id);
 
@@ -890,8 +932,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     }
   }
 
-  // Cleanup polling on composable unmount
-  if (getCurrentInstance()) {
+  // Cleanup polling on composable unmount unless instantiated inside the global state singleton
+  if (deps.autoCleanupOnUnmount !== false && getCurrentInstance()) {
     onBeforeUnmount(() => {
       stopPolling();
       if (saveUnlockTimeout) {
@@ -922,6 +964,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     retryLastAnalysis,
     startPolling,
     stopPolling,
+    refreshJobStatus,
     extractClip,
     loadReadyClipIntoEditor,
     applyHydratedClipBundle,
@@ -933,6 +976,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
-    hdReady
+    hdReady,
+    hdPrefetchError,
+    lastPollingStopReason
   };
 };

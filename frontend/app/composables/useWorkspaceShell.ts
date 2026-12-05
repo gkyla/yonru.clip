@@ -12,12 +12,13 @@ import { WHISPER_MODELS } from '../utils/whisperModels';
 import { bindShellPersistence } from '../utils/shellPersistence';
 import type {
   Hook,
+  JobApiResponse,
   CachedAnalysisOptions,
   LastAnalysisRequest,
   PipelineErrorDetail
 } from '../types/clipper';
 import type { HydratedClipSessionRef } from './useClipperJob';
-import type { PollingPhase } from '../utils/jobCoordinator';
+import type { PollingPhase, PollingStopReason } from '../utils/jobCoordinator';
 import type {
   OpenReadyClipInput,
   OpenReadyClipOptions,
@@ -46,6 +47,7 @@ export interface ClipperStateBridge {
   extractClip: (hook: Hook) => Promise<void>;
   startPolling: (phase?: PollingPhase) => void;
   stopPolling: () => void;
+  refreshJobStatus?: () => Promise<JobApiResponse | null>;
   isPolling: () => boolean;
   resetWorkspace: () => void;
 }
@@ -117,6 +119,14 @@ function createWorkspaceShell() {
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
   const downloadPercent = useState<number>('downloadPercent', () => 0);
   const hdReady = useState<boolean>('hdReady', () => false);
+  const hdPrefetchError = useState<string | null>(
+    'hdPrefetchError',
+    () => null
+  );
+  const lastPollingStopReason = useState<PollingStopReason | null>(
+    'lastPollingStopReason',
+    () => null
+  );
 
   const videoTitle = useState<string>('videoTitle', () => '');
   const videoDuration = useState<number>('videoDuration', () => 0);
@@ -273,6 +283,8 @@ function createWorkspaceShell() {
 
   function startPolling(phase?: PollingPhase) {
     pollingCancelled = false;
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
     if (loadedClipperState) {
       loadedClipperState.startPolling(phase);
       return;
@@ -286,6 +298,12 @@ function createWorkspaceShell() {
   function stopPolling() {
     pollingCancelled = true;
     loadedClipperState?.stopPolling();
+  }
+
+  async function refreshJobStatus(): Promise<JobApiResponse | null> {
+    if (!jobId.value) return null;
+    const editorState = await loadEditorState();
+    return (await editorState.refreshJobStatus?.()) ?? null;
   }
 
   function isPolling() {
@@ -313,6 +331,8 @@ function createWorkspaceShell() {
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
     hdReady.value = false;
+    hdPrefetchError.value = null;
+    lastPollingStopReason.value = null;
   }
 
   const shellState = {
@@ -399,6 +419,8 @@ function createWorkspaceShell() {
     isCachedAnalysis,
     downloadPercent,
     hdReady,
+    hdPrefetchError,
+    lastPollingStopReason,
     videoTitle,
     videoDuration,
     hasHeatmap,
@@ -430,6 +452,7 @@ function createWorkspaceShell() {
     extractClip,
     startPolling,
     stopPolling,
+    refreshJobStatus,
     isPolling,
     resetWorkspace
   };
