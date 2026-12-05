@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
-import cv2
-from typing import Tuple, Optional
-import numpy as np
+from typing import TYPE_CHECKING, Tuple, Optional
+
+if TYPE_CHECKING:
+    import numpy as np
 
 class FrameSource(ABC):
     @abstractmethod
@@ -38,6 +41,8 @@ class FrameSource(ABC):
 
 class OpenCVFrameSource(FrameSource):
     def __init__(self, video_path: str, start_time: Optional[float] = None):
+        import cv2
+
         self.video_path = video_path
         self.cap = cv2.VideoCapture(video_path)
         # HTML5 <video> and Remotion Player always begin playback timeline at 0.0s.
@@ -92,6 +97,8 @@ class InMemoryFrameSource(FrameSource):
         if self._current_frame >= self._total_frames:
             return False, None
         self._current_frame += 1
+        import numpy as np
+
         # Return a dummy empty frame array of correct shape
         dummy_frame = np.zeros((self._height, self._width, 3), dtype=np.uint8)
         return True, dummy_frame

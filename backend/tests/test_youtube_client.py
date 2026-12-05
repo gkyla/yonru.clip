@@ -115,7 +115,7 @@ def test_get_video_info_fast_passes_noplaylist_returns_duration_and_reuses_cache
     )
 
     client = YouTubeClient()
-    with patch("core.youtube_client.yt_dlp.YoutubeDL", fake_ydl):
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
         info = client.get_video_info_fast(url)
         client.download_video(url, str(tmp_path), quality="360p")
         client.download_video(url, str(tmp_path), quality="1080p")
@@ -163,7 +163,7 @@ def test_download_video_evicts_all_keys_on_corrupt_cache_and_falls_back_to_downl
     )
 
     client = YouTubeClient()
-    with patch("core.youtube_client.yt_dlp.YoutubeDL", fake_ydl):
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
         client.get_video_info_fast(redirect_url)
         client.download_video(redirect_url, str(tmp_path), quality="360p")
         # Subsequent download by canonical ID URL also sees secondary key evicted
@@ -193,7 +193,7 @@ def test_download_video_ignores_expired_cached_ie_result(tmp_path):
     )
 
     client = YouTubeClient(info_cache_ttl_seconds=30.0, clock=lambda: now[0])
-    with patch("core.youtube_client.yt_dlp.YoutubeDL", fake_ydl):
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
         client.get_video_info_fast(url)
         now[0] = 135.0
         client.download_video(url, str(tmp_path), quality="360p")
@@ -223,7 +223,7 @@ def test_youtube_client_info_cache_evicts_lru_and_is_thread_safe(tmp_path):
     )
 
     client = YouTubeClient(info_cache_max_entries=2)
-    with patch("core.youtube_client.yt_dlp.YoutubeDL", fake_ydl):
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
         client.get_video_info_fast(urls[0])
         client.get_video_info_fast(urls[1])
         # Refresh vid1 via download_video so vid2 becomes least-recently-used
@@ -272,7 +272,7 @@ def test_get_video_info_fast_resolves_non_video_type_without_caching(tmp_path):
     )
 
     client = YouTubeClient()
-    with patch("core.youtube_client.yt_dlp.YoutubeDL", fake_ydl):
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
         info = client.get_video_info_fast(url)
         client.download_video(url, str(tmp_path), quality="360p")
 

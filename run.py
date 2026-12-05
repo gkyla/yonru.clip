@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import errno
 import os
+import platform
 import posixpath
 import re
 import sys
@@ -19,6 +20,7 @@ import zipfile
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 from urllib.parse import urlparse
 
 # --- Port Configuration Constants ---
@@ -150,45 +152,112 @@ class PortSweeper(ABC):
 
 
 class OSPortSweeper(PortSweeper):
-    """Production adapter executing OS shell commands to sweep active ports."""
+    """Production adapter probing loopback sockets before sweeping busy OS ports."""
+
+    @staticmethod
+    def _loopback_targets(port: int) -> list[tuple[int, tuple[Any, ...]]]:
+        targets: list[tuple[int, tuple[Any, ...]]] = [(socket.AF_INET, ("127.0.0.1", port))]
+        if getattr(socket, "has_ipv6", False):
+            targets.append((socket.AF_INET6, ("::1", port, 0, 0)))
+        return targets
+
+    @classmethod
+    def _probe_port_windows(cls, port: int) -> bool:
+        ignored_errnos = {errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT}
+        for family, addr in cls._loopback_targets(port):
+            try:
+                with socket.socket(family, socket.SOCK_STREAM) as sock:
+                    exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+                    if exclusive is not None:
+                        try:
+                            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+                        except OSError:
+                            pass
+                    sock.bind(addr)
+            except OSError as exc:
+                if exc.errno in ignored_errnos:
+                    continue
+                return True
+        return False
+
+    @classmethod
+    def _probe_port_posix(cls, port: int, timeout: float = 0.05) -> bool:
+        free_errnos = {
+            errno.ECONNREFUSED,
+            errno.EADDRNOTAVAIL,
+            errno.EAFNOSUPPORT,
+            errno.ENETUNREACH,
+            errno.EHOSTUNREACH,
+        }
+        ignored_create_errnos = {errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT, errno.EADDRNOTAVAIL}
+        for family, addr in cls._loopback_targets(port):
+            try:
+                with socket.socket(family, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(timeout)
+                    result = sock.connect_ex(addr)
+                    if result == 0 or result not in free_errnos:
+                        return True
+            except OSError as exc:
+                if exc.errno in ignored_create_errnos:
+                    continue
+                return True
+        return False
+
+    @staticmethod
+    def _sweep_ports_windows(ports: list[int]) -> None:
+        try:
+            output = subprocess.check_output("netstat -ano", shell=True).decode(errors="ignore")
+        except Exception:
+            return
+
+        port_patterns = [(port, re.compile(rf":{port}(?:\s|$)")) for port in ports]
+        killed_pids: set[int] = set()
+        for line in output.splitlines():
+            if "LISTENING" not in line:
+                continue
+            matched_port = next((port for port, pat in port_patterns if pat.search(line)), None)
+            if matched_port is None:
+                continue
+            parts = line.strip().split()
+            if not parts:
+                continue
+            try:
+                pid = int(parts[-1])
+            except ValueError:
+                continue
+            if pid != os.getpid() and pid > 0 and pid not in killed_pids:
+                killed_pids.add(pid)
+                log_system(f"Terminating zombie process {pid} on port {matched_port}...")
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    @staticmethod
+    def _sweep_port_posix(port: int) -> None:
+        try:
+            pids_str = subprocess.check_output(["lsof", "-t", "-i", f":{port}"]).decode().strip()
+            if not pids_str:
+                return
+            for pid_str in pids_str.split():
+                try:
+                    pid = int(pid_str)
+                    if pid != os.getpid():
+                        log_system(f"Terminating zombie process {pid} on port {port}...")
+                        os.kill(pid, signal.SIGKILL)
+                except ValueError:
+                    pass
+        except subprocess.CalledProcessError:
+            pass
+        except Exception:
+            pass
+
     def clean_ports(self, ports: list[int]) -> None:
+        if IS_WIN:
+            busy_ports = [port for port in ports if self._probe_port_windows(port)]
+            if busy_ports:
+                self._sweep_ports_windows(busy_ports)
+            return
         for port in ports:
-            if IS_WIN:
-                try:
-                    cmd = "netstat -ano"
-                    output = subprocess.check_output(cmd, shell=True).decode(errors="ignore")
-                    for line in output.splitlines():
-                        if f":{port}" in line and "LISTENING" in line:
-                            parts = line.strip().split()
-                            if parts:
-                                pid_str = parts[-1]
-                                try:
-                                    pid = int(pid_str)
-                                    if pid != os.getpid() and pid > 0:
-                                        log_system(f"Terminating zombie process {pid} on port {port}...")
-                                        subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                                except ValueError:
-                                    pass
-                except Exception:
-                    pass
-            else:
-                # Unix (macOS / Linux)
-                try:
-                    pids_str = subprocess.check_output(["lsof", "-t", "-i", f":{port}"]).decode().strip()
-                    if pids_str:
-                        pids = pids_str.split()
-                        for pid_str in pids:
-                            try:
-                                pid = int(pid_str)
-                                if pid != os.getpid():
-                                    log_system(f"Terminating zombie process {pid} on port {port}...")
-                                    os.kill(pid, signal.SIGKILL)
-                            except ValueError:
-                                pass
-                except subprocess.CalledProcessError:
-                    pass
-                except Exception:
-                    pass
+            if self._probe_port_posix(port):
+                self._sweep_port_posix(port)
 
 
 class MockPortSweeper(PortSweeper):
@@ -956,6 +1025,40 @@ class ServiceCoordinator:
 
 # --- Deep Orchestration Engine ---
 
+class BootstrapSentinel:
+    """File-backed SHA-256 hash sentinel shared by idempotent launcher bootstrap steps."""
+
+    def __init__(self, path: str):
+        self.path = path
+
+    def read(self) -> str:
+        if not os.path.exists(self.path):
+            return ""
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except Exception:
+            return ""
+
+    def matches(self, current_hash: str) -> bool:
+        return bool(current_hash) and self.read() == current_hash
+
+    def write(self, current_hash: str, *, create_parent: bool = False, label: str = "") -> bool:
+        if not current_hash:
+            return False
+        try:
+            parent = os.path.dirname(self.path)
+            if create_parent and parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(self.path, "w", encoding="utf-8") as f:
+                f.write(current_hash)
+            return True
+        except Exception as e:
+            if label:
+                log_system(f"Warning: Failed to write {label}: {e}")
+            return False
+
+
 class BootstrappedLauncher:
     """
     A deep module that encapsulates Yonru's entire ecosystem lifecycle.
@@ -1132,7 +1235,7 @@ class BootstrappedLauncher:
                     sys.exit(1)
 
         req_file = os.path.join(backend_dir, "requirements.txt")
-        sentinel_file = os.path.join(venv_dir, ".requirements.hash")
+        sentinel = BootstrapSentinel(os.path.join(venv_dir, ".requirements.hash"))
 
         current_hash = ""
         if os.path.exists(req_file):
@@ -1142,15 +1245,7 @@ class BootstrappedLauncher:
             except Exception:
                 pass
 
-        stored_hash = ""
-        if is_valid_venv and os.path.exists(sentinel_file):
-            try:
-                with open(sentinel_file, "r", encoding="utf-8") as f:
-                    stored_hash = f.read().strip()
-            except Exception:
-                pass
-
-        need_install = (not is_valid_venv) or (not current_hash) or (current_hash != stored_hash)
+        need_install = (not is_valid_venv) or (not sentinel.matches(current_hash))
 
         if need_install:
             if uv_bin:
@@ -1169,12 +1264,8 @@ class BootstrappedLauncher:
                     shell=IS_WIN,
                     check=True
                 )
-            if current_hash and os.path.exists(venv_dir):
-                try:
-                    with open(sentinel_file, "w", encoding="utf-8") as f:
-                        f.write(current_hash)
-                except Exception:
-                    pass
+            if os.path.exists(venv_dir):
+                sentinel.write(current_hash)
         return venv_python
 
     def _bootstrap_fonts(self):
@@ -1366,16 +1457,10 @@ class BootstrappedLauncher:
 
     def _bootstrap_node_project(self, directory, name):
         node_modules = os.path.join(directory, "node_modules")
-        sentinel_file = os.path.join(node_modules, ".deps.hash")
+        sentinel = BootstrapSentinel(os.path.join(node_modules, ".deps.hash"))
         current_hash = self._compute_node_deps_hash(directory)
 
-        stored_hash = ""
-        if os.path.exists(node_modules) and os.path.isfile(sentinel_file):
-            try:
-                with open(sentinel_file, "r", encoding="utf-8") as f:
-                    stored_hash = f.read().strip()
-            except Exception:
-                pass
+        stored_hash = sentinel.read() if os.path.exists(node_modules) else ""
 
         need_install = (not os.path.exists(node_modules)) or (
             bool(current_hash) and current_hash != stored_hash
@@ -1397,16 +1482,77 @@ class BootstrappedLauncher:
             directory, node_modules, installed_with_bun=bool(bun_bin)
         )
 
-        if current_hash and os.path.isdir(node_modules):
+        if os.path.isdir(node_modules):
+            sentinel.write(current_hash, label=f"Node dependency hash sentinel for {name}")
+
+    _REMOTION_BROWSER_BINARIES_WIN = ("chrome-headless-shell.exe",)
+    _REMOTION_BROWSER_BINARIES_POSIX = ("chrome-headless-shell", "headless_shell")
+
+    @classmethod
+    def _has_remotion_browser_binary(cls, remotion_dir: str) -> bool:
+        browser_root = os.path.join(remotion_dir, "node_modules", ".remotion", "chrome-headless-shell")
+        if not os.path.isdir(browser_root):
+            return False
+        expected_names = cls._REMOTION_BROWSER_BINARIES_WIN if IS_WIN else cls._REMOTION_BROWSER_BINARIES_POSIX
+        for root, _, files in os.walk(browser_root):
+            for fname in files:
+                if fname not in expected_names:
+                    continue
+                full_path = os.path.join(root, fname)
+                try:
+                    if os.path.isfile(full_path) and os.path.getsize(full_path) > 0:
+                        return True
+                except OSError:
+                    pass
+        return False
+
+    @classmethod
+    def _read_remotion_renderer_version(cls, remotion_dir: str) -> str:
+        pkg_path = os.path.join(remotion_dir, "node_modules", "@remotion", "renderer", "package.json")
+        if os.path.isfile(pkg_path):
             try:
-                with open(sentinel_file, "w", encoding="utf-8") as f:
-                    f.write(current_hash)
-            except Exception as e:
-                log_system(f"Warning: Failed to write Node dependency hash sentinel for {name}: {e}")
+                with open(pkg_path, "r", encoding="utf-8") as f:
+                    parsed = json.load(f)
+                version = parsed.get("version") if isinstance(parsed, dict) else None
+                if isinstance(version, str) and version.strip():
+                    return version.strip()
+            except Exception:
+                pass
+        return cls._compute_node_deps_hash(remotion_dir)
+
+    @classmethod
+    def _compute_remotion_browser_hash(cls, remotion_dir: str) -> str:
+        renderer_key = cls._read_remotion_renderer_version(remotion_dir)
+        version_file = os.path.join(
+            remotion_dir, "node_modules", ".remotion", "chrome-headless-shell", "VERSION"
+        )
+        installed_version = ""
+        if os.path.isfile(version_file):
+            try:
+                with open(version_file, "r", encoding="utf-8") as f:
+                    installed_version = f.read().strip()
+            except Exception:
+                pass
+
+        hasher = hashlib.sha256()
+        hasher.update(b"remotion-browser-v1\0")
+        hasher.update(f"{sys.platform}:{platform.machine()}\0".encode("utf-8"))
+        hasher.update(renderer_key.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(installed_version.encode("utf-8"))
+        return hasher.hexdigest()
 
     def _setup_remotion_browser(self):
-        log_system("Verifying Remotion browser configuration (Chrome Headless Shell)...")
         remotion_dir = os.path.abspath("shared/remotion")
+        sentinel = BootstrapSentinel(
+            os.path.join(remotion_dir, "node_modules", ".remotion", ".browser.hash")
+        )
+        current_hash = self._compute_remotion_browser_hash(remotion_dir)
+        if self._has_remotion_browser_binary(remotion_dir) and sentinel.matches(current_hash):
+            log_system("Remotion browser cache is up to date.")
+            return
+
+        log_system("Verifying Remotion browser configuration (Chrome Headless Shell)...")
         bin_name = "remotion.cmd" if IS_WIN else "remotion"
         local_bin = os.path.join(remotion_dir, "node_modules", ".bin", bin_name)
 
@@ -1418,11 +1564,13 @@ class BootstrappedLauncher:
 
         try:
             subprocess.run(
-                cmd, 
-                cwd=remotion_dir, 
-                shell=IS_WIN, 
-                check=True
+                cmd,
+                cwd=remotion_dir,
+                shell=IS_WIN,
+                check=True,
             )
+            post_hash = self._compute_remotion_browser_hash(remotion_dir)
+            sentinel.write(post_hash, create_parent=True, label="Remotion browser hash sentinel")
             log_system("Remotion browser check complete.")
         except Exception as e:
             log_system(f"\033[33m[WARNING] Remotion browser verification failed: {e}. Proceeding...\033[0m")
@@ -1490,22 +1638,14 @@ class BootstrappedLauncher:
         frontend_dir = os.path.abspath("frontend")
         output_dir = os.path.join(frontend_dir, ".output", "public")
         index_file = os.path.join(output_dir, "index.html")
-        sentinel_file = os.path.join(frontend_dir, ".output", ".build.hash")
+        sentinel = BootstrapSentinel(os.path.join(frontend_dir, ".output", ".build.hash"))
 
         current_hash = self._compute_frontend_hash(frontend_dir)
-        stored_hash = ""
-        if os.path.exists(sentinel_file):
-            try:
-                with open(sentinel_file, "r", encoding="utf-8") as f:
-                    stored_hash = f.read().strip()
-            except Exception:
-                pass
 
         build_needed = (
             self.force_build
             or (not os.path.exists(index_file))
-            or (not stored_hash)
-            or (stored_hash != current_hash)
+            or (not sentinel.matches(current_hash))
         )
 
         if build_needed:
@@ -1515,12 +1655,7 @@ class BootstrappedLauncher:
             log_system("Executing 'npm run generate' under Node.js LTS...")
             subprocess.run(cmd, cwd=frontend_dir, shell=IS_WIN, check=True)
 
-            try:
-                os.makedirs(os.path.dirname(sentinel_file), exist_ok=True)
-                with open(sentinel_file, "w", encoding="utf-8") as f:
-                    f.write(current_hash)
-            except Exception as e:
-                log_system(f"Warning: Failed to write frontend build hash sentinel: {e}")
+            sentinel.write(current_hash, create_parent=True, label="frontend build hash sentinel")
 
             log_system("\033[32mFrontend production bundle generated successfully.\033[0m")
         else:

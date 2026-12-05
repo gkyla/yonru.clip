@@ -7,7 +7,12 @@ import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Tuple
-import yt_dlp
+
+
+def _create_youtube_dl(opts: Any) -> Any:
+    import yt_dlp
+
+    return yt_dlp.YoutubeDL(opts)
 
 class AbstractYouTubeClient(ABC):
     @abstractmethod
@@ -128,7 +133,7 @@ class YouTubeClient(AbstractYouTubeClient):
             'cookiefile': cookiefile,
         }
         opts: Any = ydl_opts
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _create_youtube_dl(opts) as ydl:
             ydl_any: Any = ydl
             try:
                 raw_info: Any = ydl_any.extract_info(url, download=False, process=False)
@@ -278,7 +283,7 @@ class YouTubeClient(AbstractYouTubeClient):
 
         cached_ie = self._get_cached_ie_result(url, cookiefile)
         opts: Any = ydl_opts
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _create_youtube_dl(opts) as ydl:
             ydl_any: Any = ydl
             if cached_ie is not None:
                 try:

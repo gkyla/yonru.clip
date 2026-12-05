@@ -1,16 +1,21 @@
+from __future__ import annotations
+
 import time
 import json
 import re
-from typing import Optional, List, Dict, Any
+from typing import TYPE_CHECKING, Optional, List, Dict, Any
 from abc import ABC, abstractmethod
-from google import genai
-from google.genai import types
 from core.gemini_errors import (
     is_5xx_or_overload_error,
     is_auth_error,
     is_network_error,
     is_quota_error,
 )
+
+if TYPE_CHECKING:
+    from google.genai import types
+
+    HOOK_DISCOVERY_RESPONSE_SCHEMA: types.Schema
 
 PLACEHOLDER_EXACT_MATCHES = {
     "your_gemini_api_key_here",
@@ -112,6 +117,8 @@ class GenAIClient(ABC):
 
 def build_hook_discovery_response_schema() -> types.Schema:
     """Return the structured JSON array schema used for hook discovery outputs."""
+    from google.genai import types
+
     return types.Schema(
         type=types.Type.ARRAY,
         items=types.Schema(
@@ -129,7 +136,27 @@ def build_hook_discovery_response_schema() -> types.Schema:
     )
 
 
-HOOK_DISCOVERY_RESPONSE_SCHEMA = build_hook_discovery_response_schema()
+_HOOK_DISCOVERY_RESPONSE_SCHEMA_CACHE: Optional[types.Schema] = None
+
+
+def get_hook_discovery_response_schema() -> types.Schema:
+    """Return a lazily-built, cached structured JSON schema for hook discovery."""
+    global _HOOK_DISCOVERY_RESPONSE_SCHEMA_CACHE
+    if _HOOK_DISCOVERY_RESPONSE_SCHEMA_CACHE is None:
+        _HOOK_DISCOVERY_RESPONSE_SCHEMA_CACHE = build_hook_discovery_response_schema()
+    return _HOOK_DISCOVERY_RESPONSE_SCHEMA_CACHE
+
+
+def __getattr__(name: str) -> Any:
+    if name == "HOOK_DISCOVERY_RESPONSE_SCHEMA":
+        return get_hook_discovery_response_schema()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _create_genai_client(api_key: str) -> Any:
+    from google import genai
+
+    return genai.Client(api_key=api_key)
 
 
 class GeminiGenAIClient(GenAIClient):
@@ -214,14 +241,18 @@ class GeminiGenAIClient(GenAIClient):
         if response_schema is not None:
             config_kwargs["response_schema"] = response_schema
 
+        from google.genai import types
+
+        config = types.GenerateContentConfig(**config_kwargs)
+
         last_exception = None
         for key in active_keys:
             try:
-                client = genai.Client(api_key=key)
+                client = _create_genai_client(api_key=key)
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(**config_kwargs),
+                    config=config,
                 )
                 
                 # Success! Clear degradation if it was marked

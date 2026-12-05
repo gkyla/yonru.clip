@@ -1,8 +1,6 @@
 import threading
-import cv2
 from abc import ABC, abstractmethod
 from typing import Optional, Any, List
-import numpy as np
 from core.frame_source import OpenCVFrameSource
 from core.face_detector_seam import FaceDetectorSeam, MediaPipeFaceDetector
 from core.scene_detector_seam import SceneDetectorSeam, OpenCVSceneDetector

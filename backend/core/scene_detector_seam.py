@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
-from typing import List, Optional, Sequence
-import cv2
-import numpy as np
+from typing import TYPE_CHECKING, List, Optional, Sequence
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 class SceneDetectorSeam(ABC):
@@ -41,6 +44,8 @@ class OpenCVSceneDetector(SceneDetectorSeam):
         self._last_cut_time = -self.min_refractory_sec
 
     def _calc_hist(self, frame: np.ndarray) -> np.ndarray:
+        import cv2
+
         # Resize to micro thumbnail
         small = cv2.resize(frame, self.target_size, interpolation=cv2.INTER_NEAREST)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
@@ -54,6 +59,8 @@ class OpenCVSceneDetector(SceneDetectorSeam):
         cut_time: Optional[float] = None
 
         if self._prev_hist is not None:
+            import cv2
+
             # Compare histogram correlation (1.0 = identical, < 0.65 = distinct camera cut)
             correlation = cv2.compareHist(self._prev_hist, current_hist, cv2.HISTCMP_CORREL)
             if correlation < self.threshold:
