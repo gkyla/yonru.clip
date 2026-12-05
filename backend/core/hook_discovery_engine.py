@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from core.genai_client import (
     GenAIClient,
     GeminiGenAIClient,
-    HOOK_DISCOVERY_RESPONSE_SCHEMA,
     extract_valid_gemini_keys,
+    get_hook_discovery_response_schema,
 )
 from core.gemini_errors import (
     HookDiscoveryError,
@@ -604,7 +604,7 @@ class HookDiscoveryEngine:
                     client,
                     prompt,
                     active_model,
-                    response_schema=HOOK_DISCOVERY_RESPONSE_SCHEMA,
+                    response_schema=get_hook_discovery_response_schema(),
                     temperature=0.2,
                 )
                 parsed = json.loads(raw_json)

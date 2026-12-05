@@ -1989,6 +1989,294 @@ def test_execute_self_update_archive_preserves_posix_executable_bits(mocker, tmp
     assert ((workspace / "backend" / "main.py").stat().st_mode & 0o111) == 0
 
 
+def _pick_free_ephemeral_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_os_port_sweeper_skips_shell_when_all_ports_free_posix(mocker, monkeypatch):
+    monkeypatch.setattr(run, "IS_WIN", False)
+    mocker.patch("run.log_system")
+    mock_check_output = mocker.patch("run.subprocess.check_output")
+    mock_kill = mocker.patch("run.os.kill")
+
+    free_port = _pick_free_ephemeral_port()
+
+    run.OSPortSweeper().clean_ports([free_port])
+
+    mock_check_output.assert_not_called()
+    mock_kill.assert_not_called()
+
+
+def test_os_port_sweeper_sweeps_only_busy_ports_posix(mocker, monkeypatch):
+    import signal
+    import socket
+
+    monkeypatch.setattr(run, "IS_WIN", False)
+    mocker.patch("run.log_system")
+    mock_check_output = mocker.patch("run.subprocess.check_output", return_value=b"99999\n")
+    mock_kill = mocker.patch("run.os.kill")
+
+    free_port = _pick_free_ephemeral_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        busy_port = int(listener.getsockname()[1])
+
+        run.OSPortSweeper().clean_ports([free_port, busy_port])
+
+    mock_check_output.assert_called_once_with(["lsof", "-t", "-i", f":{busy_port}"])
+    mock_kill.assert_called_once_with(99999, signal.SIGKILL)
+
+
+def test_os_port_sweeper_windows_skips_netstat_when_free_and_batches_when_busy(mocker, monkeypatch):
+    import errno
+
+    monkeypatch.setattr(run, "IS_WIN", True)
+    mocker.patch("run.log_system")
+    netstat_output = "\n".join(
+        [
+            "  TCP    127.0.0.1:87650        0.0.0.0:0              LISTENING       5555",
+            "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       1111",
+            "  TCP    [::1]:3765             [::]:0                 LISTENING       2222",
+        ]
+    ).encode("utf-8")
+    mock_check_output = mocker.patch("run.subprocess.check_output", return_value=netstat_output)
+    mock_sub_run = mocker.patch("run.subprocess.run")
+
+    class _FreeWinSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def setsockopt(self, *_args):
+            pass
+
+        def bind(self, _addr):
+            pass
+
+    class _BusyWinSocket(_FreeWinSocket):
+        def bind(self, addr):
+            if addr[1] in (8765, 3765):
+                raise OSError(errno.EADDRINUSE, "in use")
+
+    mocker.patch("run.socket.socket", return_value=_FreeWinSocket())
+    run.OSPortSweeper().clean_ports([8765, 3765])
+    mock_check_output.assert_not_called()
+    mock_sub_run.assert_not_called()
+
+    mocker.patch("run.socket.socket", side_effect=lambda *_args: _BusyWinSocket())
+    run.OSPortSweeper().clean_ports([8765, 3765])
+    mock_check_output.assert_called_once_with("netstat -ano", shell=True)
+    taskkill_cmds = [call.args[0] for call in mock_sub_run.call_args_list]
+    assert ["taskkill", "/F", "/PID", "1111"] in taskkill_cmds
+    assert ["taskkill", "/F", "/PID", "2222"] in taskkill_cmds
+    assert ["taskkill", "/F", "/PID", "5555"] not in taskkill_cmds
+
+
+def test_os_port_sweeper_probe_cross_platform_edge_cases(mocker, monkeypatch):
+    import errno
+    import socket
+
+    sweeper = run.OSPortSweeper()
+    monkeypatch.setattr(run.socket, "has_ipv6", True, raising=False)
+
+    def make_socket_factory(connect_results=None, bind_errors=None):
+        resolved_connect = connect_results if connect_results is not None else {}
+        resolved_bind = bind_errors if bind_errors is not None else {}
+
+        class _FakeSocket:
+            def __init__(self, family, _kind):
+                self.family = family
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def settimeout(self, _timeout):
+                pass
+
+            def setsockopt(self, *_args):
+                pass
+
+            def connect_ex(self, _addr):
+                return resolved_connect[self.family]
+
+            def bind(self, _addr):
+                err = resolved_bind.get(self.family)
+                if err is not None:
+                    raise err
+
+        return _FakeSocket
+
+    mocker.patch("run.log_system")
+    mock_check_output = mocker.patch("run.subprocess.check_output", return_value=b"")
+
+    # POSIX: IPv4 free (ECONNREFUSED) + IPv6 listener (0) -> busy (triggers lsof sweep)
+    monkeypatch.setattr(run, "IS_WIN", False)
+    mocker.patch(
+        "run.socket.socket",
+        side_effect=make_socket_factory(connect_results={socket.AF_INET: errno.ECONNREFUSED, socket.AF_INET6: 0}),
+    )
+    sweeper.clean_ports([3765])
+    assert mock_check_output.call_count == 1
+
+    # POSIX: IPv4 free + IPv6 EAFNOSUPPORT -> free (skips lsof sweep)
+    mock_check_output.reset_mock()
+    mocker.patch(
+        "run.socket.socket",
+        side_effect=make_socket_factory(
+            connect_results={socket.AF_INET: errno.ECONNREFUSED, socket.AF_INET6: errno.EAFNOSUPPORT}
+        ),
+    )
+    sweeper.clean_ports([3765])
+    mock_check_output.assert_not_called()
+
+    # POSIX: EPERM (blocked / inconclusive) -> fail-safe busy (triggers lsof sweep)
+    mock_check_output.reset_mock()
+    mocker.patch(
+        "run.socket.socket",
+        side_effect=make_socket_factory(connect_results={socket.AF_INET: errno.EPERM, socket.AF_INET6: errno.EPERM}),
+    )
+    sweeper.clean_ports([3765])
+    assert mock_check_output.call_count == 1
+
+    # Windows: IPv4 bind succeeds + IPv6 bind raises EADDRINUSE -> busy (triggers netstat sweep)
+    mock_check_output.reset_mock()
+    monkeypatch.setattr(run, "IS_WIN", True)
+    mocker.patch(
+        "run.socket.socket",
+        side_effect=make_socket_factory(bind_errors={socket.AF_INET6: OSError(errno.EADDRINUSE, "in use")}),
+    )
+    sweeper.clean_ports([3765])
+    assert mock_check_output.call_count == 1
+
+    # Windows: both IPv4 and IPv6 bind cleanly -> free (skips netstat sweep)
+    mock_check_output.reset_mock()
+    mocker.patch("run.socket.socket", side_effect=make_socket_factory())
+    sweeper.clean_ports([3765])
+    mock_check_output.assert_not_called()
+
+
+def _prepare_fake_remotion_workspace(tmp_path, *, renderer_version: str = "4.0.529"):
+    remotion_dir = tmp_path / "shared" / "remotion"
+    renderer_pkg = remotion_dir / "node_modules" / "@remotion" / "renderer" / "package.json"
+    renderer_pkg.parent.mkdir(parents=True, exist_ok=True)
+    renderer_pkg.write_text(f'{{"name": "@remotion/renderer", "version": "{renderer_version}"}}', encoding="utf-8")
+
+    bin_name = "remotion.cmd" if run.IS_WIN else "remotion"
+    local_bin = remotion_dir / "node_modules" / ".bin" / bin_name
+    local_bin.parent.mkdir(parents=True, exist_ok=True)
+    local_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    browser_root = remotion_dir / "node_modules" / ".remotion" / "chrome-headless-shell"
+    return remotion_dir, renderer_pkg, local_bin, browser_root
+
+
+def test_setup_remotion_browser_cold_run_invokes_ensure_and_writes_sentinel(mocker, monkeypatch, tmp_path):
+    remotion_dir, _renderer_pkg, local_bin, browser_root = _prepare_fake_remotion_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+
+    binary_name = "chrome-headless-shell.exe" if run.IS_WIN else "chrome-headless-shell"
+    version_file = browser_root / "VERSION"
+    binary_file = browser_root / "platform" / binary_name
+
+    def fake_ensure(*_args, **_kwargs):
+        binary_file.parent.mkdir(parents=True, exist_ok=True)
+        version_file.write_text("149.0.7790.0\n", encoding="utf-8")
+        binary_file.write_bytes(b"binary")
+
+    mock_sub_run = mocker.patch("run.subprocess.run", side_effect=fake_ensure)
+
+    launcher = run.BootstrappedLauncher(target="all")
+    launcher._setup_remotion_browser()
+
+    sentinel_path = remotion_dir / "node_modules" / ".remotion" / ".browser.hash"
+    assert mock_sub_run.call_count == 1
+    assert mock_sub_run.call_args.args[0] == [str(local_bin), "browser", "ensure"]
+    assert sentinel_path.is_file()
+    expected_hash = launcher._compute_remotion_browser_hash(str(remotion_dir))
+    assert sentinel_path.read_text(encoding="utf-8").strip() == expected_hash
+
+    # Second (warm) call skips subprocess entirely
+    launcher._setup_remotion_browser()
+    assert mock_sub_run.call_count == 1
+
+
+def test_setup_remotion_browser_invalidates_on_renderer_version_bump(mocker, monkeypatch, tmp_path):
+    remotion_dir, renderer_pkg, _local_bin, browser_root = _prepare_fake_remotion_workspace(
+        tmp_path, renderer_version="4.0.529"
+    )
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+
+    binary_name = "chrome-headless-shell.exe" if run.IS_WIN else "chrome-headless-shell"
+    version_file = browser_root / "VERSION"
+    binary_file = browser_root / "platform" / binary_name
+    binary_file.parent.mkdir(parents=True, exist_ok=True)
+    version_file.write_text("149.0.7790.0\n", encoding="utf-8")
+    binary_file.write_bytes(b"binary")
+
+    mock_sub_run = mocker.patch("run.subprocess.run")
+    launcher = run.BootstrappedLauncher(target="all")
+
+    sentinel_path = remotion_dir / "node_modules" / ".remotion" / ".browser.hash"
+    old_hash = launcher._compute_remotion_browser_hash(str(remotion_dir))
+    sentinel_path.write_text(old_hash, encoding="utf-8")
+
+    # Warm hit first to prove cache was valid
+    launcher._setup_remotion_browser()
+    assert mock_sub_run.call_count == 0
+
+    # Bump @remotion/renderer version -> must re-ensure and update hash
+    renderer_pkg.write_text('{"name": "@remotion/renderer", "version": "4.0.530"}', encoding="utf-8")
+    launcher._setup_remotion_browser()
+    assert mock_sub_run.call_count == 1
+    new_hash = launcher._compute_remotion_browser_hash(str(remotion_dir))
+    assert new_hash != old_hash
+    assert sentinel_path.read_text(encoding="utf-8").strip() == new_hash
+
+
+def test_setup_remotion_browser_invalidates_when_binary_missing(mocker, monkeypatch, tmp_path):
+    remotion_dir, _renderer_pkg, _local_bin, browser_root = _prepare_fake_remotion_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+
+    browser_root.mkdir(parents=True, exist_ok=True)
+    (browser_root / "VERSION").write_text("149.0.7790.0\n", encoding="utf-8")
+
+    launcher = run.BootstrappedLauncher(target="all")
+    sentinel_path = remotion_dir / "node_modules" / ".remotion" / ".browser.hash"
+    sentinel_path.write_text(launcher._compute_remotion_browser_hash(str(remotion_dir)), encoding="utf-8")
+
+    mock_sub_run = mocker.patch("run.subprocess.run")
+    launcher._setup_remotion_browser()
+    assert mock_sub_run.call_count == 1
+
+
+def test_setup_remotion_browser_does_not_write_sentinel_on_failure(mocker, monkeypatch, tmp_path):
+    import subprocess as sub_mod
+
+    remotion_dir, _renderer_pkg, _local_bin, _browser_root = _prepare_fake_remotion_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+    mocker.patch("run.subprocess.run", side_effect=sub_mod.CalledProcessError(1, "remotion"))
+
+    launcher = run.BootstrappedLauncher(target="all")
+    launcher._setup_remotion_browser()
+
+    sentinel_path = remotion_dir / "node_modules" / ".remotion" / ".browser.hash"
+    assert not sentinel_path.exists()
+
+
 
 
 

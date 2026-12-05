@@ -27,9 +27,16 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        if hasattr(render_engine, "terminate_all"):
-            render_engine.terminate_all()
-        speech_transcriber.unload_all()
+        cleanup_steps = (
+            ("render_engine", lambda: render_engine.terminate_all() if hasattr(render_engine, "terminate_all") else None),
+            ("speech_transcriber", lambda: speech_transcriber.unload_all()),
+            ("face_tracker", lambda: face_tracker.close() if hasattr(face_tracker, "close") else None),
+        )
+        for name, step in cleanup_steps:
+            try:
+                step()
+            except Exception as exc:
+                print(f"[lifespan] Warning: failed to clean up {name}: {exc}")
 
 
 app = FastAPI(title="Yonru API", version="0.5.0", lifespan=lifespan)

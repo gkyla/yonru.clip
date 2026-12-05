@@ -6,11 +6,12 @@ import sys
 # Path resolution
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+import core.genai_client as genai_client
 from core.genai_client import (
-    HOOK_DISCOVERY_RESPONSE_SCHEMA,
     GeminiGenAIClient,
     MockGenAIClient,
     build_hook_discovery_response_schema,
+    get_hook_discovery_response_schema,
 )
 
 class TestGenAIClient(unittest.TestCase):
@@ -22,7 +23,7 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(client.last_prompt, "Test Prompt")
         self.assertEqual(client.last_model_name, "test-model")
 
-    @patch('core.genai_client.genai.Client')
+    @patch('core.genai_client._create_genai_client')
     def test_gemini_client_delegation(self, mock_sdk_client):
         mock_instance = MagicMock()
         mock_sdk_client.return_value = mock_instance
@@ -37,7 +38,7 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(res, '{"status": "ok"}')
         self.assertTrue(mock_instance.models.generate_content.called)
 
-    @patch('core.genai_client.genai.Client')
+    @patch('core.genai_client._create_genai_client')
     def test_gemini_client_fallback_success(self, mock_sdk_client):
         # Reset degradation cache before test
         GeminiGenAIClient._degradation_cache.clear()
@@ -74,7 +75,7 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(res_second, '{"status": "fallback_ok"}')
         mock_client_1.models.generate_content.assert_not_called()
 
-    @patch('core.genai_client.genai.Client')
+    @patch('core.genai_client._create_genai_client')
     def test_gemini_client_permanent_degradation(self, mock_sdk_client):
         # Reset degradation cache before test
         GeminiGenAIClient._degradation_cache.clear()
@@ -123,7 +124,7 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(client.key_titles["key1"], "Key #1")
         self.assertEqual(client.key_titles["key2"], "Key #2")
 
-    @patch('core.genai_client.genai.Client')
+    @patch('core.genai_client._create_genai_client')
     def test_gemini_client_503_does_not_degrade_or_rotate_keys(self, mock_sdk_client):
         GeminiGenAIClient._degradation_cache.clear()
 
@@ -155,7 +156,7 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(mock_client_1.models.generate_content.call_count, 2)
         mock_client_2.models.generate_content.assert_not_called()
 
-    @patch('core.genai_client.genai.Client')
+    @patch('core.genai_client._create_genai_client')
     def test_gemini_client_network_error_does_not_degrade_or_rotate_keys(self, mock_sdk_client):
         GeminiGenAIClient._degradation_cache.clear()
 
@@ -186,7 +187,7 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(mock_client_1.models.generate_content.call_count, 2)
         mock_client_2.models.generate_content.assert_not_called()
 
-    @patch('core.genai_client.genai.Client')
+    @patch('core.genai_client._create_genai_client')
     def test_gemini_client_forwards_optional_temperature_and_response_schema(self, mock_sdk_client):
         mock_instance = MagicMock()
         mock_sdk_client.return_value = mock_instance
@@ -203,27 +204,28 @@ class TestGenAIClient(unittest.TestCase):
         self.assertIsNone(default_cfg.temperature)
         self.assertIsNone(default_cfg.response_schema)
 
-        # 2. Explicit structured call forwards temperature=0.2 and HOOK_DISCOVERY_RESPONSE_SCHEMA
+        # 2. Explicit structured call forwards temperature=0.2 and get_hook_discovery_response_schema()
+        schema = get_hook_discovery_response_schema()
         client.generate_json(
             "Structured Prompt",
             "gemini-3.5-flash-lite",
-            response_schema=HOOK_DISCOVERY_RESPONSE_SCHEMA,
+            response_schema=schema,
             temperature=0.2,
         )
         structured_cfg = mock_instance.models.generate_content.call_args.kwargs["config"]
         self.assertAlmostEqual(structured_cfg.temperature, 0.2)
-        self.assertEqual(structured_cfg.response_schema, HOOK_DISCOVERY_RESPONSE_SCHEMA)
+        self.assertEqual(structured_cfg.response_schema, schema)
 
         # 3. Gemini 4 models omit legacy temperature while keeping response_schema
         client.generate_json(
             "Hydrogen Prompt",
             "gemini-4-hydrogen",
-            response_schema=HOOK_DISCOVERY_RESPONSE_SCHEMA,
+            response_schema=schema,
             temperature=0.2,
         )
         hydrogen_cfg = mock_instance.models.generate_content.call_args.kwargs["config"]
         self.assertIsNone(hydrogen_cfg.temperature)
-        self.assertEqual(hydrogen_cfg.response_schema, HOOK_DISCOVERY_RESPONSE_SCHEMA)
+        self.assertEqual(hydrogen_cfg.response_schema, schema)
 
     def test_hook_discovery_response_schema_property_ordering(self):
         schema = build_hook_discovery_response_schema()
@@ -236,6 +238,7 @@ class TestGenAIClient(unittest.TestCase):
             schema.items.required,
             ["theme", "start_id", "end_id", "virality_score", "virality_reason"],
         )
+        self.assertIs(get_hook_discovery_response_schema(), genai_client.HOOK_DISCOVERY_RESPONSE_SCHEMA)
 
 if __name__ == '__main__':
     unittest.main()

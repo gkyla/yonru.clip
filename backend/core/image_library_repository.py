@@ -9,9 +9,6 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-import cv2
-import numpy as np
-
 from core.clip_session_store import ClipSessionStore
 
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -69,6 +66,9 @@ def probe_static_image_bytes(content_bytes: bytes, ext: str) -> Tuple[int, int, 
             if step <= 8:
                 break
             offset += step
+
+    import cv2
+    import numpy as np
 
     buf = np.frombuffer(content_bytes, dtype=np.uint8)
     decoded = cv2.imdecode(buf, cv2.IMREAD_COLOR)

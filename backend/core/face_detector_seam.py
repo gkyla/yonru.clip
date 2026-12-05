@@ -1,10 +1,12 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 import threading
-import cv2
-import mediapipe as mp
-from typing import Optional, List, Any, Sequence
-import numpy as np
+from typing import TYPE_CHECKING, Optional, List, Any, Sequence
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 class FaceDetectorSeam(ABC):
@@ -25,6 +27,8 @@ class FaceDetectorSeam(ABC):
 
 class MediaPipeFaceDetector(FaceDetectorSeam):
     def __init__(self, min_detection_confidence: float = 0.3, max_width: int = 640):
+        import mediapipe as mp
+
         solutions: Any = getattr(mp, "solutions")
         self.mp_face_detection = solutions.face_detection
         self.max_width = max_width
@@ -46,6 +50,8 @@ class MediaPipeFaceDetector(FaceDetectorSeam):
     def locate_faces(self, frame: np.ndarray, width: int, height: int) -> List[float]:
         if getattr(self, "_closed", False) or self.face_detection is None:
             return []
+
+        import cv2
 
         max_width = getattr(self, "max_width", 640)
         input_frame = frame

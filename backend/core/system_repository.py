@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import sys
 import shutil
@@ -250,10 +251,11 @@ class SystemRepository:
         # 3. Python virtual environment dependencies
         venv_ok = True
         try:
-            import fastapi
-            import uvicorn
-            import google.genai
-        except ImportError:
+            for dep_name in ("fastapi", "uvicorn", "google.genai"):
+                if importlib.util.find_spec(dep_name) is None:
+                    venv_ok = False
+                    break
+        except (ImportError, ValueError):
             venv_ok = False
 
         # 4. Check GEMINI_API_KEY, GEMINI_MODEL, and WHISPER_MODEL
