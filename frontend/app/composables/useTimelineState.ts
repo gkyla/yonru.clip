@@ -1,5 +1,5 @@
 // useTimelineState.ts - Extracted timeline tracks and duration sequencing logic
-import { nextTick } from 'vue';
+import { markRaw, nextTick } from 'vue';
 import {
   addTimelineTrack,
   calculateTimelineDuration,
@@ -224,8 +224,12 @@ export const useTimelineState = () => {
   ) {
     if (historyData && typeof historyData === 'object') {
       isHydratingHistory.value = true;
-      timelineUndoStack.value = historyData.undo_stack || [];
-      timelineRedoStack.value = historyData.redo_stack || [];
+      timelineUndoStack.value = (historyData.undo_stack || []).map(s =>
+        markRaw(s)
+      );
+      timelineRedoStack.value = (historyData.redo_stack || []).map(s =>
+        markRaw(s)
+      );
       hasUnsavedHistory.value = false;
       nextTick(() => {
         isHydratingHistory.value = false;

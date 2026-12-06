@@ -1,5 +1,6 @@
 // Composable for managing the clip editor session, transcript editing & sanitization,
 // multi-track timeline autosave, style snapshot persistence, and render spec assembly.
+import { markRaw } from 'vue';
 import type {
   Hook,
   TranscriptSegment,
@@ -33,8 +34,8 @@ import { useClipperCover } from './useClipperCover';
 import { useClipperExport } from './useClipperExport';
 
 /**
- * Sanitizes transcript segments by ensuring numeric start/duration
- * and stripping non-serializable circular references (such as flatWords, parent pointers, etc.)
+ * Sanitizes transcript segments by coercing numeric start/duration fields
+ * and returning clean canonical copies free of stray non-serializable properties.
  */
 export function sanitizeTranscript(
   transcript: TranscriptSegment[]
@@ -185,6 +186,11 @@ export const useClipEditorSession = (
     'fullTranscript',
     () => []
   );
+  const transcriptRevision = useState<number>('transcriptRevision', () => 0);
+
+  function bumpTranscriptRevision() {
+    transcriptRevision.value += 1;
+  }
   const videoUrl = useState<string | null>('videoUrl', () => null);
   const hooks = useState<Hook[]>('hooks', () => []);
   const activeHook = useState<Hook | null>('activeHook', () => null);
@@ -195,7 +201,7 @@ export const useClipEditorSession = (
     useState<string>('cropMode', () => 'face_tracking');
   const cropMap =
     subtitleStyle?.cropMap ??
-    useState<Array<CropMapPoint>>('cropMap', () => []);
+    useState<Array<CropMapPoint>>('cropMap', () => markRaw([]));
   const subtitlesEnabled =
     subtitleStyle?.subtitlesEnabled ??
     useState<boolean>('subtitlesEnabled', () => true);
@@ -818,13 +824,15 @@ export const useClipEditorSession = (
     hooks.value = [];
     activeHook.value = null;
     fullTranscript.value = [];
-    cropMap.value = [];
+    cropMap.value = markRaw([]);
   }
 
   return {
     folderName,
     clipId,
     fullTranscript,
+    transcriptRevision,
+    bumpTranscriptRevision,
     hooks,
     activeHook,
     videoFps,

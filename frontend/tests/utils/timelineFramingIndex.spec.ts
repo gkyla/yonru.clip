@@ -121,14 +121,105 @@ describe('TimelineFramingIndex module', () => {
       expect(idx.resolveMediaTime(45)).toBeCloseTo(2.5, 6);
     });
 
-    it('caches indexes per segment array reference and fps via getOrCreateTimelineSegmentIndex', () => {
-      const segs = [{ id: 's1', start: 0, duration: 5, mediaStart: 0 }];
+    it('caches indexes per segment array reference and fps via getOrCreateTimelineSegmentIndex and invalidates on in-place bounds edits', () => {
+      const segs = [
+        { id: 's1', start: 0, duration: 5, mediaStart: 2 },
+        { id: 's2', start: 6, duration: 4, mediaStart: 10 }
+      ];
       const a = getOrCreateTimelineSegmentIndex(segs, 30);
       const b = getOrCreateTimelineSegmentIndex(segs, 30);
       const c = getOrCreateTimelineSegmentIndex(segs, 60);
       expect(a).toBeInstanceOf(TimelineSegmentIndex);
       expect(a).toBe(b);
       expect(c).not.toBe(a);
+      expect(a.resolveActiveMediaTimeSec(2.0)).toBeCloseTo(4.0, 6);
+
+      // Mutating start, duration, or mediaStart in-place (Candidate #1 drag/trim)
+      // on the same array reference must invalidate the cache.
+      segs[0]!.mediaStart = 8;
+      const updatedMediaStart = getOrCreateTimelineSegmentIndex(segs, 30);
+      expect(updatedMediaStart).not.toBe(a);
+      expect(updatedMediaStart.resolveActiveMediaTimeSec(2.0)).toBeCloseTo(
+        10.0,
+        6
+      );
+
+      segs[0]!.start = 1;
+      segs[0]!.duration = 3;
+      const updatedBounds = getOrCreateTimelineSegmentIndex(segs, 30);
+      expect(updatedBounds).not.toBe(updatedMediaStart);
+      expect(updatedBounds.resolveActiveMediaTimeSec(0.5)).toBeNull();
+      expect(updatedBounds.resolveActiveMediaTimeSec(2.5)).toBeCloseTo(9.5, 6);
+    });
+
+    it('resolves continuous-second playback/active media times and reverse maps across sequential and random seeks', () => {
+      const empty = createTimelineSegmentIndex([], 30);
+      expect(empty.resolveActiveMediaTimeSec(-0.5)).toBeNull();
+      expect(empty.resolveActiveMediaTimeSec(2.25)).toBeCloseTo(2.25, 6);
+      expect(empty.resolvePlaybackMediaTimeSec(-0.5)).toBe(0);
+      expect(empty.resolvePlaybackMediaTimeSec(2.25)).toBeCloseTo(2.25, 6);
+      expect(empty.mapMediaTimeToTimelineSec(2.25)).toBeNull();
+
+      // Unsorted non-overlapping segments + omitted mediaStart test
+      const segs = [
+        { id: 'v2', start: 8, duration: 5, mediaStart: 7 },
+        { id: 'v1', start: 2, duration: 4 } // mediaStart omitted
+      ];
+      const idx = createTimelineSegmentIndex(segs, 30);
+
+      // Active lookup: negative or gaps -> null; omitted mediaStart defaults to 0
+      expect(idx.resolveActiveMediaTimeSec(-0.1)).toBeNull();
+      expect(idx.resolveActiveMediaTimeSec(1.5)).toBeNull();
+      expect(idx.resolveActiveMediaTimeSec(3.5)).toBeCloseTo(1.5, 6); // 0 + (3.5 - 2)
+      expect(idx.resolveActiveMediaTimeSec(6.0)).toBeNull(); // half-open end [2, 6)
+      expect(idx.resolveActiveMediaTimeSec(9.5)).toBeCloseTo(8.5, 6);
+      expect(idx.resolveActiveMediaTimeSec(13.0)).toBeNull();
+
+      // Sequential backward seek via cursor
+      expect(idx.resolveActiveMediaTimeSec(4.5)).toBeCloseTo(2.5, 6);
+      expect(idx.resolveActiveMediaTimeSec(1.0)).toBeNull();
+
+      // Playback lookup: inclusive bounds, touching seam prefers earlier segment, omitted mediaStart defaults to seg.start
+      const touching = createTimelineSegmentIndex(
+        [
+          { id: 'a', start: 0, duration: 10, mediaStart: 15 },
+          { id: 'b', start: 10, duration: 25, mediaStart: 50 }
+        ],
+        30
+      );
+      expect(touching.resolvePlaybackMediaTimeSec(10.0)).toBeCloseTo(25.0, 6);
+      expect(touching.resolvePlaybackMediaTimeSec(10.5)).toBeCloseTo(50.5, 6);
+      // Past end holds last segment extrapolation
+      expect(touching.resolvePlaybackMediaTimeSec(40.0)).toBeCloseTo(80.0, 6);
+
+      // Defaulted mediaStart = seg.start on playback lookup
+      expect(idx.resolvePlaybackMediaTimeSec(3.5)).toBeCloseTo(3.5, 6);
+
+      // Overlapping segments fall back cleanly to earliest match
+      const overlapping = createTimelineSegmentIndex(
+        [
+          { id: 'o1', start: 0, duration: 6, mediaStart: 10 },
+          { id: 'o2', start: 4, duration: 5, mediaStart: 30 }
+        ],
+        30
+      );
+      expect(overlapping.resolveActiveMediaTimeSec(5.0)).toBeCloseTo(15.0, 6);
+
+      // Reverse mapping from mediaTime -> rel timeline seconds (handles out-of-order media segments, cursor, binary search, and NaN)
+      expect(idx.mapMediaTimeToTimelineSec(8.5)).toBeCloseTo(9.5, 6);
+      expect(idx.mapMediaTimeToTimelineSec(1.5)).toBeCloseTo(3.5, 6);
+      expect(idx.mapMediaTimeToTimelineSec(99.0)).toBeNull();
+      expect(idx.mapMediaTimeToTimelineSec(Number.NaN)).toBeNull();
+
+      // Adjacent split segments touching in media time preserve earliest timeline segment match
+      const touchingMedia = createTimelineSegmentIndex(
+        [
+          { id: 'm1', start: 0, duration: 5, mediaStart: 0 },
+          { id: 'm2', start: 5, duration: 5, mediaStart: 5 }
+        ],
+        30
+      );
+      expect(touchingMedia.mapMediaTimeToTimelineSec(5.0)).toBeCloseTo(5.0, 6);
     });
 
     it('resolves frame coverage and media time via top-level TimelineFramingIndex helpers', () => {
@@ -264,6 +355,47 @@ describe('TimelineFramingIndex module', () => {
       expect(staticIndex.computeFraming(12.3)).toBe(
         staticIndex.computeFraming(0)
       );
+    });
+
+    it('reuses the shared getOrCreateCropMapIndex cache instead of rebuilding a fresh CropMapIndex per framing edit', () => {
+      const unsortedCropMap = [
+        { time: 4, x: 1100, mode: 'single' as const },
+        { time: 0, x: 500, mode: 'single' as const },
+        {
+          time: 2,
+          x: 900,
+          mode: 'split' as const,
+          top_x: 350,
+          bottom_x: 1350
+        }
+      ];
+
+      const sortSpy = vi.spyOn(Array.prototype, 'sort');
+      try {
+        // Prime shared cache once
+        getOrCreateCropMapIndex(unsortedCropMap);
+        expect(sortSpy).toHaveBeenCalledTimes(1);
+
+        // Slider adjustments creating fresh TimelineFramingIndex instances must hit the shared cache (0 extra sorts)
+        sortSpy.mockClear();
+        const framingA = createTimelineFramingIndex({
+          cropMap: unsortedCropMap,
+          splitZoomTop: 1.2,
+          isLandscape: false
+        });
+        const framingB = createTimelineFramingIndex({
+          cropMap: unsortedCropMap,
+          splitZoomTop: 1.6,
+          isLandscape: false
+        });
+
+        expect(sortSpy).not.toHaveBeenCalled();
+        expect(framingA.isSplitAt(2.5)).toBe(true);
+        expect(framingA.computeFraming(2.5).curScaleTop).toBeCloseTo(0.6, 6);
+        expect(framingB.computeFraming(2.5).curScaleTop).toBeCloseTo(0.8, 6);
+      } finally {
+        sortSpy.mockRestore();
+      }
     });
 
     it('short-circuits landscape clips with non-empty split cropMaps to the cached static single result', () => {

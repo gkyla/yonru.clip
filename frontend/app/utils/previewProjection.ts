@@ -90,6 +90,7 @@ export type PreviewSessionSource = Pick<
       | 'flaggedSegments'
       | 'contentAudit'
       | 'timelineTrackRevisions'
+      | 'transcriptRevision'
     >
   >;
 
@@ -475,15 +476,22 @@ export function createPreviewProjection(
   });
   const timelineImage = imageTrackSlice.slice;
 
+  const hasTranscriptRevision = Boolean(session.transcriptRevision);
+
   const transcript: Slice = {
-    // Segment text is edited in place (EditorFloatingPanel v-model), so this
-    // one slice keeps a deep watch.
-    sources: [
-      () => session.fullTranscript.value,
-      () => session.subtitleMode.value,
-      () => session.subtitleSyncOffset.value
-    ],
-    deep: true,
+    sources: hasTranscriptRevision
+      ? [
+          () => session.fullTranscript.value,
+          () => session.transcriptRevision!.value,
+          () => session.subtitleMode.value,
+          () => session.subtitleSyncOffset.value
+        ]
+      : [
+          () => session.fullTranscript.value,
+          () => session.subtitleMode.value,
+          () => session.subtitleSyncOffset.value
+        ],
+    deep: !hasTranscriptRevision,
     invalidation: 'none',
     build() {
       const { wordsData, allWordTimings } =

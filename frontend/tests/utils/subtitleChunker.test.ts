@@ -2,153 +2,111 @@ import { describe, it, expect } from 'vitest';
 import {
   SubtitleLayoutEngine,
   createSubtitleLayoutEngine,
-  groupTranscript,
-  updateSegmentText,
-  updateSegmentStart,
-  updateSegmentDuration,
-  redistributeTranscript,
-  type ChunkerSegment,
-  type ChunkerFlatWord
+  parseSubtitleWords
 } from '../../app/utils/subtitleChunker';
 import type { TranscriptSegment } from '../../app/types/clipper';
 
 describe('Subtitle Chunker & LayoutEngine Unit Tests', () => {
-  describe('Legacy Procedural Functions', () => {
-    it('passes all group and update assertions', () => {
-      // 1. 1-word mode
-      const segments: ChunkerSegment[] = [
+  describe('SubtitleLayoutEngine Class', () => {
+    it('groups chunks, aligns text, updates start/duration, and redistributes text without circular mutations', () => {
+      const segments: TranscriptSegment[] = [
         { text: 'hello', start: 0.0, duration: 1.0 },
         { text: 'world', start: 1.0, duration: 1.0 },
         { text: 'test', start: 2.0, duration: 1.5 }
       ];
 
-      const grouped1 = groupTranscript(segments, 'word');
-      expect(grouped1).toHaveLength(3);
-      expect(grouped1[0]!.text).toBe('hello');
-      expect(grouped1[0]!.words).toHaveLength(1);
+      // 1. 1-word mode
+      const engine1 = createSubtitleLayoutEngine(segments, 'word');
+      expect(engine1.chunks).toHaveLength(3);
+      expect(engine1.chunks[0]!.text).toBe('hello');
+      expect(engine1.chunks[0]!.words).toHaveLength(1);
 
-      // 2. 3-words mode
-      const grouped3 = groupTranscript(segments, '3_words');
-      expect(grouped3).toHaveLength(1);
-      expect(grouped3[0]!.text).toBe('hello world test');
-      expect(grouped3[0]!.start).toBe(0.0);
-      expect(grouped3[0]!.end).toBe(3.5);
-      expect(grouped3[0]!.duration).toBe(3.5);
-      expect(grouped3[0]!.words).toHaveLength(3);
+      // 2. 3-words mode & updateChunkText
+      const engine3 = createSubtitleLayoutEngine(segments, '3_words');
+      expect(engine3.chunks).toHaveLength(1);
+      expect(engine3.chunks[0]!.text).toBe('hello world test');
+      expect(engine3.chunks[0]!.start).toBe(0.0);
+      expect(engine3.chunks[0]!.end).toBe(3.5);
+      expect(engine3.chunks[0]!.duration).toBe(3.5);
+      expect(engine3.chunks[0]!.words).toHaveLength(3);
 
-      // 3. updateSegmentText
-      const testSeg = grouped3[0]!;
-      updateSegmentText(testSeg, 'hi world check');
-      expect(testSeg.text).toBe('hi world check');
+      expect(engine3.updateChunkText(0, 'hi world check')).toBe(true);
+      expect(engine3.chunks[0]!.text).toBe('hi world check');
       expect(segments[0]!.text).toBe('hi');
       expect(segments[1]!.text).toBe('world');
       expect(segments[2]!.text).toBe('check');
 
-      // 4. updateSegmentStart
-      const originalSeg1: ChunkerSegment = {
-        text: 'first second',
-        start: 10.0,
-        duration: 2.0
-      };
-      const flatWord1: ChunkerFlatWord = {
-        text: 'first',
-        start: 10.0,
-        end: 11.0,
-        duration: 1.0,
-        originalSegment: originalSeg1
-      };
-      const flatWord2: ChunkerFlatWord = {
-        text: 'second',
-        start: 11.0,
-        end: 12.0,
-        duration: 1.0,
-        originalSegment: originalSeg1
-      };
-      originalSeg1.flatWords = [flatWord1, flatWord2];
+      // 3. updateChunkStart
+      const startTranscript: TranscriptSegment[] = [
+        {
+          text: 'first second',
+          start: 10.0,
+          duration: 2.0,
+          words: [
+            { text: 'first', start: 10.0, end: 11.0, duration: 1.0 },
+            { text: 'second', start: 11.0, end: 12.0, duration: 1.0 }
+          ]
+        }
+      ];
+      const startEngine = new SubtitleLayoutEngine(startTranscript, '3_words');
+      expect(startEngine.updateChunkStart(0, 9.0)).toBe(true);
+      expect(startEngine.chunks[0]!.start).toBe(9.0);
+      expect(startTranscript[0]!.words![0]!.start).toBe(9.0);
+      expect(startTranscript[0]!.words![0]!.end).toBe(10.0);
+      expect(startTranscript[0]!.words![1]!.start).toBe(10.0);
+      expect(startTranscript[0]!.words![1]!.end).toBe(11.0);
+      expect(startTranscript[0]!.start).toBe(9.0);
+      expect(startTranscript[0]!.duration).toBe(2.0);
 
-      const startSeg: ChunkerSegment = {
-        text: 'first second',
-        start: 10.0,
-        end: 12.0,
-        duration: 2.0,
-        words: [flatWord1, flatWord2]
-      };
+      // 4. updateChunkDuration
+      const durationTranscript: TranscriptSegment[] = [
+        {
+          text: 'a b',
+          start: 0.0,
+          duration: 2.0,
+          words: [
+            { text: 'a', start: 0.0, end: 1.0, duration: 1.0 },
+            { text: 'b', start: 1.0, end: 2.0, duration: 1.0 }
+          ]
+        }
+      ];
+      const durationEngine = new SubtitleLayoutEngine(
+        durationTranscript,
+        '3_words'
+      );
+      expect(durationEngine.updateChunkDuration(0, 4.0)).toBe(true);
+      expect(durationEngine.chunks[0]!.duration).toBe(4.0);
+      expect(durationTranscript[0]!.words![0]!.duration).toBe(2.0);
+      expect(durationTranscript[0]!.words![0]!.start).toBe(0.0);
+      expect(durationTranscript[0]!.words![0]!.end).toBe(2.0);
+      expect(durationTranscript[0]!.words![1]!.duration).toBe(2.0);
+      expect(durationTranscript[0]!.words![1]!.start).toBe(2.0);
+      expect(durationTranscript[0]!.words![1]!.end).toBe(4.0);
+      expect(durationTranscript[0]!.duration).toBe(4.0);
 
-      updateSegmentStart(startSeg, 9.0);
-      expect(startSeg.start).toBe(9.0);
-      expect(flatWord1.start).toBe(9.0);
-      expect(flatWord1.end).toBe(10.0);
-      expect(flatWord2.start).toBe(10.0);
-      expect(flatWord2.end).toBe(11.0);
-      expect(originalSeg1.start).toBe(9.0);
-      expect(originalSeg1.duration).toBe(2.0);
-
-      // 5. updateSegmentDuration
-      const originalSeg2: ChunkerSegment = {
-        text: 'a b',
-        start: 0.0,
-        duration: 2.0
-      };
-      const flatWordA: ChunkerFlatWord = {
-        text: 'a',
-        start: 0.0,
-        end: 1.0,
-        duration: 1.0,
-        originalSegment: originalSeg2
-      };
-      const flatWordB: ChunkerFlatWord = {
-        text: 'b',
-        start: 1.0,
-        end: 2.0,
-        duration: 1.0,
-        originalSegment: originalSeg2
-      };
-      originalSeg2.flatWords = [flatWordA, flatWordB];
-
-      const durationSeg: ChunkerSegment = {
-        text: 'a b',
-        start: 0.0,
-        end: 2.0,
-        duration: 2.0,
-        words: [flatWordA, flatWordB]
-      };
-
-      updateSegmentDuration(durationSeg, 4.0);
-      expect(durationSeg.duration).toBe(4.0);
-      expect(flatWordA.duration).toBe(2.0);
-      expect(flatWordA.start).toBe(0.0);
-      expect(flatWordA.end).toBe(2.0);
-      expect(flatWordB.duration).toBe(2.0);
-      expect(flatWordB.start).toBe(2.0);
-      expect(flatWordB.end).toBe(4.0);
-      expect(originalSeg2.duration).toBe(4.0);
-
-      // 6. redistributeTranscript
-      const masterList: ChunkerSegment[] = [
+      // 5. redistributeBulkText
+      const masterList: TranscriptSegment[] = [
         { text: 'old', start: 0.0, duration: 1.0 },
         { text: 'text', start: 1.0, duration: 1.0 }
       ];
-      redistributeTranscript(masterList, 'brand new content');
+      const bulkEngine = new SubtitleLayoutEngine(masterList, 'word');
+      bulkEngine.redistributeBulkText('brand new content');
       expect(masterList[0]!.text).toBe('brand new');
       expect(masterList[1]!.text).toBe('content');
 
-      // 7. Deleting middle word
-      const originalList: ChunkerSegment[] = [
+      // 6. Deleting middle word
+      const deleteList: TranscriptSegment[] = [
         { text: 'hello', start: 0.0, duration: 1.0 },
         { text: 'brave', start: 1.0, duration: 1.0 },
         { text: 'world', start: 2.0, duration: 1.0 }
       ];
-      const groupedList = groupTranscript(originalList, '3_words');
-      expect(groupedList).toHaveLength(1);
-
-      updateSegmentText(groupedList[0]!, 'hello world');
-      expect(originalList[0]!.text).toBe('hello');
-      expect(originalList[1]!.text).toBe('');
-      expect(originalList[2]!.text).toBe('world');
+      const deleteEngine = createSubtitleLayoutEngine(deleteList, '3_words');
+      expect(deleteEngine.chunks).toHaveLength(1);
+      deleteEngine.updateChunkText(0, 'hello world');
+      expect(deleteList[0]!.text).toBe('hello');
+      expect(deleteList[1]!.text).toBe('');
+      expect(deleteList[2]!.text).toBe('world');
     });
-  });
-
-  describe('SubtitleLayoutEngine Class', () => {
     it('initializes with default word mode and builds chunks', () => {
       const transcript: TranscriptSegment[] = [
         { text: 'one', start: 0.0, duration: 1.0 },
@@ -380,6 +338,162 @@ describe('Subtitle Chunker & LayoutEngine Unit Tests', () => {
       );
       expect(realOverlap.isMonotonic).toBe(false);
       expect(realOverlap.findChunkIndexAt(1.005)).toBe(0);
+    });
+
+    it('keeps masterTranscript deeply unmutated and free of circular flatWords/originalSegment references', () => {
+      const w1 = Object.freeze({ text: 'alpha', start: 0.0, duration: 0.5 });
+      const w2 = Object.freeze({ text: 'beta', start: 0.6, duration: 0.6 });
+      const frozenWords = Object.freeze([
+        w1,
+        w2
+      ]) as unknown as TranscriptSegment['words'];
+      const frozenSeg1 = Object.freeze({
+        text: 'alpha beta',
+        start: 0.0,
+        duration: 1.2,
+        words: frozenWords
+      });
+      const frozenSeg2 = Object.freeze({
+        text: 'gamma',
+        start: 1.5,
+        duration: 0.8
+      });
+      const transcript = Object.freeze([
+        frozenSeg1,
+        frozenSeg2
+      ]) as unknown as TranscriptSegment[];
+
+      const engine = new SubtitleLayoutEngine(transcript, '3_words');
+      expect(engine.chunks).toHaveLength(1);
+      expect(engine.chunks[0]!.text).toBe('alpha beta gamma');
+
+      expect(Object.keys(frozenSeg1)).not.toContain('flatWords');
+      expect(Object.keys(frozenSeg2)).not.toContain('flatWords');
+      for (const word of engine.chunks[0]!.words ?? []) {
+        expect(Object.keys(word)).not.toContain('originalSegment');
+      }
+
+      expect(() => JSON.stringify(transcript)).not.toThrow();
+      expect(() => JSON.stringify(engine.chunks)).not.toThrow();
+    });
+
+    it('uses O(1) cursor and O(log N) binary search for monotonic useMediaTime lookups and handles IEEE-754 float seams', () => {
+      const whisperMedia = Array.from({ length: 500 }, (_, i) => ({
+        text: `mw${i}`,
+        start: Number((i * 0.24).toFixed(4)),
+        mediaStart: Number((i * 0.24).toFixed(4)),
+        duration: 0.24
+      }));
+      const engine = new SubtitleLayoutEngine(whisperMedia, 'word');
+      expect(engine.isMediaMonotonic).toBe(true);
+
+      // Sequential forward scans, IEEE-754 float seam, backward seek, gap -> -1
+      expect(engine.findChunkIndexAt(0.1, { useMediaTime: true })).toBe(0);
+      expect(engine.findChunkIndexAt(0.3, { useMediaTime: true })).toBe(1);
+      expect(engine.findChunkIndexAt(2.4, { useMediaTime: true })).toBe(9);
+      expect(engine.findChunkIndexAt(2.4001, { useMediaTime: true })).toBe(10);
+      expect(
+        engine.findChunkIndexAt(350 * 0.24 + 0.05, { useMediaTime: true })
+      ).toBe(350);
+      expect(engine.findChunkIndexAt(1.0, { useMediaTime: true })).toBe(4);
+      expect(engine.findChunkIndexAt(999, { useMediaTime: true })).toBe(-1);
+
+      // Non-monotonic queries & NaN return clean results
+      expect(engine.findChunkIndexAt(Number.NaN, { useMediaTime: true })).toBe(
+        -1
+      );
+      expect(engine.findChunkIndexAt(Number.NaN)).toBe(-1);
+
+      // Overlap created via updateChunkStart flips isMediaMonotonic off and preserves earliest match
+      engine.updateChunkStart(0, 0.24);
+      expect(engine.isMediaMonotonic).toBe(false);
+      expect(engine.findChunkIndexAt(0.3, { useMediaTime: true })).toBe(0);
+    });
+
+    it('syncs Whisper seg.words when editing text, start, or duration so Remotion extraction reflects all edits', () => {
+      const transcript: TranscriptSegment[] = [
+        {
+          text: 'hello world',
+          start: 1.0,
+          mediaStart: 10.0,
+          duration: 2.0,
+          words: [
+            {
+              text: 'hello',
+              start: 1.0,
+              mediaStart: 10.0,
+              duration: 0.8,
+              end: 1.8
+            },
+            {
+              text: 'world',
+              start: 1.8,
+              mediaStart: 10.8,
+              duration: 1.2,
+              end: 3.0
+            }
+          ]
+        }
+      ];
+
+      const engine = new SubtitleLayoutEngine(transcript, '3_words');
+      expect(engine.updateChunkText(0, 'hey planet')).toBe(true);
+      expect(transcript[0]!.text).toBe('hey planet');
+      expect(transcript[0]!.words![0]!.text).toBe('hey');
+      expect(transcript[0]!.words![1]!.text).toBe('planet');
+
+      expect(engine.updateChunkStart(0, 2.0)).toBe(true);
+      expect(transcript[0]!.start).toBe(2.0);
+      expect(transcript[0]!.mediaStart).toBeCloseTo(11.0, 6);
+      expect(transcript[0]!.words![0]!.start).toBe(2.0);
+      expect(transcript[0]!.words![0]!.mediaStart).toBeCloseTo(11.0, 6);
+      expect(transcript[0]!.words![1]!.start).toBe(2.8);
+
+      expect(engine.updateChunkDuration(0, 4.0)).toBe(true);
+      expect(transcript[0]!.duration).toBeCloseTo(4.0, 6);
+      expect(transcript[0]!.words![0]!.duration).toBeCloseTo(1.6, 6);
+      expect(transcript[0]!.words![1]!.duration).toBeCloseTo(2.4, 6);
+
+      const extracted = SubtitleLayoutEngine.extractRemotionProps(
+        transcript,
+        'word',
+        0
+      );
+      expect(extracted.words.map(w => w.word)).toEqual(['hey', 'planet']);
+      expect(extracted.words[0]!.start).toBeCloseTo(11.0, 6);
+      expect(extracted.words[0]!.end).toBeCloseTo(12.6, 6);
+      expect(extracted.words[1]!.start).toBeCloseTo(12.6, 6);
+      expect(extracted.words[1]!.end).toBeCloseTo(15.0, 6);
+
+      // Moving a non-initial word in word mode must not corrupt originalSeg.mediaStart
+      const multiWordSeg: TranscriptSegment[] = [
+        {
+          text: 'one two',
+          start: 1.0,
+          mediaStart: 10.0,
+          duration: 2.0,
+          words: [
+            {
+              text: 'one',
+              start: 1.0,
+              mediaStart: 10.0,
+              duration: 1.0,
+              end: 2.0
+            },
+            {
+              text: 'two',
+              start: 2.0,
+              mediaStart: 11.0,
+              duration: 1.0,
+              end: 3.0
+            }
+          ]
+        }
+      ];
+      const wordEngine = new SubtitleLayoutEngine(multiWordSeg, 'word');
+      wordEngine.updateChunkStart(1, 2.5);
+      expect(multiWordSeg[0]!.mediaStart).toBeCloseTo(10.0, 6);
+      expect(multiWordSeg[0]!.words![1]!.start).toBeCloseTo(2.5, 6);
     });
   });
 

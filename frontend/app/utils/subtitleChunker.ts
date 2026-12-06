@@ -3,7 +3,7 @@
  * Needleman-Wunsch Word Alignment, Start/Duration Scaling, and Timestamp Lookups.
  */
 
-import type { TranscriptSegment } from '../types/clipper';
+import type { TranscriptSegment, TranscriptWord } from '../types/clipper';
 
 export interface ChunkerFlatWord {
   text: string;
@@ -11,7 +11,6 @@ export interface ChunkerFlatWord {
   mediaStart?: number;
   duration: number;
   end: number;
-  originalSegment?: ChunkerSegment;
 }
 
 export interface ChunkerSegment {
@@ -20,12 +19,16 @@ export interface ChunkerSegment {
   mediaStart?: number;
   duration: number;
   end?: number;
-  flatWords?: ChunkerFlatWord[];
   words?: ChunkerFlatWord[];
   id?: string;
 }
 
 export type SubtitleChunk = ChunkerSegment;
+
+interface FlatWordBinding {
+  segment: TranscriptSegment;
+  sourceWord?: TranscriptWord;
+}
 
 export interface ChunkLookupOptions {
   syncOffsetMs?: number;
@@ -61,7 +64,12 @@ export class SubtitleLayoutEngine {
   private _mode: string = 'word';
   private _flatWords: ChunkerFlatWord[] = [];
   private _chunks: SubtitleChunk[] = [];
+  private _wordBindings = new Map<ChunkerFlatWord, FlatWordBinding>();
+  private _segmentWords = new Map<TranscriptSegment, ChunkerFlatWord[]>();
   private _isMonotonic: boolean = true;
+  private _isMediaMonotonic: boolean = true;
+  private _timelineCursor: number = 0;
+  private _mediaCursor: number = 0;
 
   constructor(
     masterTranscript: TranscriptSegment[] = [],
@@ -96,6 +104,10 @@ export class SubtitleLayoutEngine {
 
   public get isMonotonic(): boolean {
     return this._isMonotonic;
+  }
+
+  public get isMediaMonotonic(): boolean {
+    return this._isMediaMonotonic;
   }
 
   public setTranscript(segments: TranscriptSegment[]): void {
@@ -292,13 +304,33 @@ export class SubtitleLayoutEngine {
 
   // --- Chunk Building & Layout Logic ---
 
-  private _recomputeMonotonic(): void {
+  private _getChunkBounds(
+    chunk: SubtitleChunk,
+    useMediaTime: boolean
+  ): { start: number; end: number } {
+    if (useMediaTime) {
+      const hasMediaStart =
+        typeof chunk.mediaStart === 'number' &&
+        Number.isFinite(chunk.mediaStart);
+      const start = hasMediaStart ? chunk.mediaStart! : chunk.start;
+      const end = hasMediaStart
+        ? start + chunk.duration
+        : (chunk.end ?? chunk.start + chunk.duration);
+      return { start, end };
+    }
+    const start = chunk.start;
+    const end = chunk.end ?? chunk.start + chunk.duration;
+    return { start, end };
+  }
+
+  private _isAxisMonotonic(useMediaTime: boolean): boolean {
     let prevStart = -Infinity;
     let prevEnd = -Infinity;
     for (let i = 0; i < this._chunks.length; i++) {
-      const chunk = this._chunks[i]!;
-      const start = chunk.start;
-      const end = chunk.end ?? start + chunk.duration;
+      const { start, end } = this._getChunkBounds(
+        this._chunks[i]!,
+        useMediaTime
+      );
       if (
         !Number.isFinite(start) ||
         !Number.isFinite(end) ||
@@ -307,29 +339,40 @@ export class SubtitleLayoutEngine {
         end < prevEnd ||
         start < prevEnd - MONOTONIC_FLOAT_EPSILON
       ) {
-        this._isMonotonic = false;
-        return;
+        return false;
       }
       prevStart = start;
       prevEnd = end;
     }
-    this._isMonotonic = true;
+    return true;
+  }
+
+  private _recomputeMonotonic(): void {
+    this._isMonotonic = this._isAxisMonotonic(false);
+    this._isMediaMonotonic = this._isAxisMonotonic(true);
+    this._timelineCursor = 0;
+    this._mediaCursor = 0;
   }
 
   private _rebuildChunks(): void {
+    this._wordBindings.clear();
+    this._segmentWords.clear();
+    this._timelineCursor = 0;
+    this._mediaCursor = 0;
+
     if (!this._masterTranscript || this._masterTranscript.length === 0) {
       this._flatWords = [];
       this._chunks = [];
       this._isMonotonic = true;
+      this._isMediaMonotonic = true;
       return;
     }
 
     const flatWords: ChunkerFlatWord[] = [];
 
     this._masterTranscript.forEach(seg => {
-      const chunkerSeg = seg as ChunkerSegment;
       const segFlatWords: ChunkerFlatWord[] = [];
-      chunkerSeg.flatWords = segFlatWords;
+      this._segmentWords.set(seg, segFlatWords);
 
       if (seg.words && Array.isArray(seg.words) && seg.words.length > 0) {
         seg.words.forEach(w => {
@@ -345,9 +388,9 @@ export class SubtitleLayoutEngine {
               ? { mediaStart: w.mediaStart }
               : {}),
             duration: wDuration,
-            end: w.end !== undefined ? Number(w.end) : wStart + wDuration,
-            originalSegment: chunkerSeg
+            end: w.end !== undefined ? Number(w.end) : wStart + wDuration
           };
+          this._wordBindings.set(wordObj, { segment: seg, sourceWord: w });
           flatWords.push(wordObj);
           segFlatWords.push(wordObj);
         });
@@ -360,9 +403,9 @@ export class SubtitleLayoutEngine {
             ? { mediaStart: seg.mediaStart }
             : {}),
           duration: seg.duration,
-          end: seg.start + seg.duration,
-          originalSegment: chunkerSeg
+          end: seg.start + seg.duration
         };
+        this._wordBindings.set(wordObj, { segment: seg });
         flatWords.push(wordObj);
         segFlatWords.push(wordObj);
       }
@@ -452,6 +495,32 @@ export class SubtitleLayoutEngine {
 
   // --- Playback & Time Lookups ---
 
+  private _chunkContainsTime(
+    idx: number,
+    searchTime: number,
+    useMediaTime: boolean
+  ): boolean {
+    const chunk = this._chunks[idx];
+    if (!chunk) return false;
+    const { start, end } = this._getChunkBounds(chunk, useMediaTime);
+    return searchTime >= start && searchTime < end;
+  }
+
+  private _backtrackFirstMatch(
+    idx: number,
+    searchTime: number,
+    useMediaTime: boolean
+  ): number {
+    let match = idx;
+    while (
+      match > 0 &&
+      this._chunkContainsTime(match - 1, searchTime, useMediaTime)
+    ) {
+      match--;
+    }
+    return match;
+  }
+
   public findChunkIndexAt(
     currentTime: number,
     options: ChunkLookupOptions = {}
@@ -474,51 +543,105 @@ export class SubtitleLayoutEngine {
       ? relativeTime + offsetSec
       : hookStart + relativeTime + offsetSec;
 
-    if (useMediaTime) {
-      return this._chunks.findIndex(chunk => {
-        const hasMediaStart =
-          typeof chunk.mediaStart === 'number' &&
-          Number.isFinite(chunk.mediaStart);
-        const chunkStart = hasMediaStart ? chunk.mediaStart! : chunk.start;
-        const chunkEnd = hasMediaStart
-          ? chunkStart + chunk.duration
-          : (chunk.end ?? chunk.start + chunk.duration);
-        return searchTime >= chunkStart && searchTime < chunkEnd;
-      });
-    }
+    if (!Number.isFinite(searchTime)) return -1;
 
-    if (this._isMonotonic) {
+    const isAxisMonotonic = useMediaTime
+      ? this._isMediaMonotonic
+      : this._isMonotonic;
+
+    if (isAxisMonotonic) {
+      const len = this._chunks.length;
+      const c = useMediaTime ? this._mediaCursor : this._timelineCursor;
+      const setCursor = (pos: number) => {
+        if (useMediaTime) {
+          this._mediaCursor = pos;
+        } else {
+          this._timelineCursor = pos;
+        }
+      };
+
+      if (c >= 0 && c < len) {
+        const { start: cStart, end: cEnd } = this._getChunkBounds(
+          this._chunks[c]!,
+          useMediaTime
+        );
+        if (searchTime >= cStart && searchTime < cEnd) {
+          const match = this._backtrackFirstMatch(c, searchTime, useMediaTime);
+          setCursor(match);
+          return match;
+        }
+        if (searchTime >= cEnd) {
+          if (c + 1 >= len) {
+            return -1;
+          }
+          const { start: nextStart, end: nextEnd } = this._getChunkBounds(
+            this._chunks[c + 1]!,
+            useMediaTime
+          );
+          if (searchTime < nextStart) {
+            return -1;
+          }
+          if (searchTime < nextEnd) {
+            const match = this._backtrackFirstMatch(
+              c + 1,
+              searchTime,
+              useMediaTime
+            );
+            setCursor(match);
+            return match;
+          }
+        } else if (
+          c - 1 >= 0 &&
+          this._chunkContainsTime(c - 1, searchTime, useMediaTime)
+        ) {
+          const match = this._backtrackFirstMatch(
+            c - 1,
+            searchTime,
+            useMediaTime
+          );
+          setCursor(match);
+          return match;
+        }
+      }
+
+      const { start: firstChunkStart } = this._getChunkBounds(
+        this._chunks[0]!,
+        useMediaTime
+      );
+      if (searchTime < firstChunkStart) {
+        setCursor(0);
+        return -1;
+      }
+
       let lo = 0;
-      let hi = this._chunks.length - 1;
+      let hi = len - 1;
       while (lo <= hi) {
         const mid = (lo + hi) >>> 1;
-        const chunk = this._chunks[mid]!;
-        const end = chunk.end ?? chunk.start + chunk.duration;
-        if (searchTime < chunk.start) {
+        const { start, end } = this._getChunkBounds(
+          this._chunks[mid]!,
+          useMediaTime
+        );
+        if (searchTime < start) {
           hi = mid - 1;
         } else if (searchTime >= end) {
           lo = mid + 1;
         } else {
-          let match = mid;
-          while (match > 0) {
-            const prev = this._chunks[match - 1]!;
-            const prevEnd = prev.end ?? prev.start + prev.duration;
-            if (searchTime >= prev.start && searchTime < prevEnd) {
-              match--;
-            } else {
-              break;
-            }
-          }
+          const match = this._backtrackFirstMatch(
+            mid,
+            searchTime,
+            useMediaTime
+          );
+          setCursor(match);
           return match;
         }
       }
+      setCursor(Math.max(0, Math.min(len - 1, hi)));
       return -1;
     }
 
-    return this._chunks.findIndex(chunk => {
-      const end = chunk.end ?? chunk.start + chunk.duration;
-      return searchTime >= chunk.start && searchTime < end;
-    });
+    return this._chunks.findIndex((_, idx) =>
+      this._chunkContainsTime(idx, searchTime, useMediaTime)
+    );
   }
 
   public getChunkAt(
@@ -544,6 +667,10 @@ export class SubtitleLayoutEngine {
     if (!words.length) {
       flatWordsInSeg.forEach(w => {
         w.text = '';
+        const binding = this._wordBindings.get(w);
+        if (binding?.sourceWord) {
+          binding.sourceWord.text = '';
+        }
       });
     } else {
       const m = flatWordsInSeg.length;
@@ -621,21 +748,28 @@ export class SubtitleLayoutEngine {
       }
 
       flatWordsInSeg.forEach((w, idx) => {
-        w.text = assignment[idx] ?? '';
+        const updatedText = assignment[idx] ?? '';
+        w.text = updatedText;
+        const binding = this._wordBindings.get(w);
+        if (binding?.sourceWord) {
+          binding.sourceWord.text = updatedText;
+        }
       });
     }
 
-    // Re-assemble the originalSegment.text for each affected original segment
-    const affectedSegments = new Set<ChunkerSegment>();
+    // Re-assemble text for each affected master segment from private bindings
+    const affectedSegments = new Set<TranscriptSegment>();
     flatWordsInSeg.forEach(w => {
-      if (w.originalSegment) {
-        affectedSegments.add(w.originalSegment);
+      const binding = this._wordBindings.get(w);
+      if (binding) {
+        affectedSegments.add(binding.segment);
       }
     });
 
     affectedSegments.forEach(originalSeg => {
-      if (originalSeg.flatWords && originalSeg.flatWords.length) {
-        originalSeg.text = originalSeg.flatWords
+      const segWords = this._segmentWords.get(originalSeg);
+      if (segWords && segWords.length) {
+        originalSeg.text = segWords
           .map(w => w.text)
           .filter(t => t.length > 0)
           .join(' ');
@@ -647,9 +781,34 @@ export class SubtitleLayoutEngine {
 
   // --- Timing & Duration Updates ---
 
+  private _syncAffectedSegmentBounds(
+    affectedSegments: Set<TranscriptSegment>,
+    movedWords?: readonly ChunkerFlatWord[],
+    mediaDelta: number = 0
+  ): void {
+    affectedSegments.forEach(originalSeg => {
+      const segWords = this._segmentWords.get(originalSeg);
+      if (!segWords || segWords.length === 0) return;
+      const first = segWords[0];
+      const last = segWords[segWords.length - 1];
+      if (!first || !last) return;
+
+      originalSeg.start = first.start;
+      if (
+        mediaDelta !== 0 &&
+        movedWords?.includes(first) &&
+        typeof originalSeg.mediaStart === 'number' &&
+        Number.isFinite(originalSeg.mediaStart)
+      ) {
+        originalSeg.mediaStart += mediaDelta;
+      }
+      originalSeg.duration = last.end - first.start;
+    });
+  }
+
   public updateChunkStart(chunkIndex: number, newStart: number): boolean {
     const chunk = this._chunks[chunkIndex];
-    if (!chunk) return false;
+    if (!chunk || !Number.isFinite(newStart)) return false;
 
     const delta = newStart - chunk.start;
     chunk.start = newStart;
@@ -663,6 +822,7 @@ export class SubtitleLayoutEngine {
       chunk.end = chunk.end + delta;
     }
 
+    const affectedSegments = new Set<TranscriptSegment>();
     if (chunk.words && chunk.words.length) {
       chunk.words.forEach(w => {
         w.start += delta;
@@ -670,32 +830,25 @@ export class SubtitleLayoutEngine {
           w.mediaStart += delta;
         }
         w.end += delta;
-      });
-    }
 
-    const affectedSegments = new Set<ChunkerSegment>();
-    if (chunk.words) {
-      chunk.words.forEach(w => {
-        if (w.originalSegment) affectedSegments.add(w.originalSegment);
-      });
-    }
-
-    affectedSegments.forEach(originalSeg => {
-      if (originalSeg.flatWords && originalSeg.flatWords.length) {
-        const first = originalSeg.flatWords[0];
-        const last = originalSeg.flatWords[originalSeg.flatWords.length - 1];
-        if (first && last) {
-          originalSeg.start = first.start;
-          if (
-            typeof originalSeg.mediaStart === 'number' &&
-            Number.isFinite(originalSeg.mediaStart)
-          ) {
-            originalSeg.mediaStart += delta;
+        const binding = this._wordBindings.get(w);
+        if (binding) {
+          affectedSegments.add(binding.segment);
+          if (binding.sourceWord) {
+            binding.sourceWord.start = w.start;
+            binding.sourceWord.end = w.end;
+            if (
+              typeof w.mediaStart === 'number' &&
+              Number.isFinite(w.mediaStart)
+            ) {
+              binding.sourceWord.mediaStart = w.mediaStart;
+            }
           }
-          originalSeg.duration = last.end - first.start;
         }
-      }
-    });
+      });
+    }
+
+    this._syncAffectedSegmentBounds(affectedSegments, chunk.words, delta);
 
     this._recomputeMonotonic();
     return true;
@@ -703,39 +856,52 @@ export class SubtitleLayoutEngine {
 
   public updateChunkDuration(chunkIndex: number, newDuration: number): boolean {
     const chunk = this._chunks[chunkIndex];
-    if (!chunk || chunk.duration <= 0) return false;
+    if (
+      !chunk ||
+      chunk.duration <= 0 ||
+      !Number.isFinite(newDuration) ||
+      newDuration <= 0
+    ) {
+      return false;
+    }
 
     const ratio = newDuration / chunk.duration;
     chunk.duration = newDuration;
     chunk.end = chunk.start + newDuration;
 
+    const affectedSegments = new Set<TranscriptSegment>();
     if (chunk.words && chunk.words.length) {
       let currentStart = chunk.start;
       chunk.words.forEach(w => {
+        const prevStart = w.start;
         w.duration = w.duration * ratio;
         w.start = currentStart;
+        const wordDelta = currentStart - prevStart;
+        if (typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)) {
+          w.mediaStart += wordDelta;
+        }
         w.end = currentStart + w.duration;
         currentStart = w.end;
-      });
-    }
 
-    const affectedSegments = new Set<ChunkerSegment>();
-    if (chunk.words) {
-      chunk.words.forEach(w => {
-        if (w.originalSegment) affectedSegments.add(w.originalSegment);
-      });
-    }
-
-    affectedSegments.forEach(originalSeg => {
-      if (originalSeg.flatWords && originalSeg.flatWords.length) {
-        const first = originalSeg.flatWords[0];
-        const last = originalSeg.flatWords[originalSeg.flatWords.length - 1];
-        if (first && last) {
-          originalSeg.start = first.start;
-          originalSeg.duration = last.end - first.start;
+        const binding = this._wordBindings.get(w);
+        if (binding) {
+          affectedSegments.add(binding.segment);
+          if (binding.sourceWord) {
+            binding.sourceWord.duration = w.duration;
+            binding.sourceWord.start = w.start;
+            if (
+              typeof w.mediaStart === 'number' &&
+              Number.isFinite(w.mediaStart)
+            ) {
+              binding.sourceWord.mediaStart = w.mediaStart;
+            }
+            binding.sourceWord.end = w.end;
+          }
         }
-      }
-    });
+      });
+    }
+
+    this._syncAffectedSegmentBounds(affectedSegments);
 
     this._recomputeMonotonic();
     return true;
@@ -861,7 +1027,7 @@ export class SubtitleLayoutEngine {
         ? { mediaStart: s.mediaStart }
         : {}),
       duration: s.duration,
-      ...(s.words ? { words: JSON.parse(JSON.stringify(s.words)) } : {}),
+      ...(s.words ? { words: s.words.map(w => ({ ...w })) } : {}),
       ...(s.id ? { id: s.id } : {})
     }));
   }
@@ -881,242 +1047,6 @@ export function createSubtitleLayoutEngine(
   mode: string = 'word'
 ): SubtitleLayoutEngine {
   return new SubtitleLayoutEngine(masterTranscript, mode);
-}
-
-// --- Backward-Compatible Procedural Functions ---
-
-export function groupTranscript(
-  segments: ChunkerSegment[],
-  subtitleMode: string
-): ChunkerSegment[] {
-  const engine = new SubtitleLayoutEngine(
-    segments as TranscriptSegment[],
-    subtitleMode
-  );
-  return engine.chunks;
-}
-
-export function updateSegmentText(seg: ChunkerSegment, newText: string): void {
-  seg.text = newText;
-  if (!seg.words || !seg.words.length) return;
-
-  const words = newText.split(/\s+/).filter(w => w.length > 0);
-  const flatWordsInSeg = seg.words;
-
-  if (!words.length) {
-    flatWordsInSeg.forEach(w => {
-      w.text = '';
-    });
-  } else {
-    const m = flatWordsInSeg.length;
-    const n = words.length;
-
-    const dp: number[][] = Array.from({ length: m + 1 }, () =>
-      Array(n + 1).fill(-Infinity)
-    );
-    const parent: (string | null)[][] = Array.from({ length: m + 1 }, () =>
-      Array(n + 1).fill(null)
-    );
-
-    dp[0]![0] = 0;
-
-    for (let i = 1; i <= m; i++) {
-      dp[i]![0] = i * -0.1;
-      parent[i]![0] = 'skip_orig';
-    }
-
-    for (let i = 1; i <= m; i++) {
-      for (let j = 1; j <= n; j++) {
-        const origWord = (flatWordsInSeg[i - 1]!.text || '')
-          .toLowerCase()
-          .replace(/[.,/#!$%^&*;:{}=\-_`~()]/g, '');
-        const newWord = words[j - 1]!.toLowerCase().replace(
-          /[.,/#!$%^&*;:{}=\-_`~()]/g,
-          ''
-        );
-
-        let matchScore = -1.0;
-        if (origWord === newWord) {
-          matchScore = 2.0;
-        } else if (
-          origWord &&
-          (origWord.includes(newWord) || newWord.includes(origWord))
-        ) {
-          matchScore = 0.5;
-        }
-        const scoreMatch = dp[i - 1]![j - 1]! + matchScore;
-        const scoreSkipOrig = dp[i - 1]![j]! - 0.1;
-
-        if (scoreMatch >= scoreSkipOrig) {
-          dp[i]![j] = scoreMatch;
-          parent[i]![j] = 'match';
-        } else {
-          dp[i]![j] = scoreSkipOrig;
-          parent[i]![j] = 'skip_orig';
-        }
-      }
-    }
-
-    const assignment: string[] = Array(m).fill('');
-    let i = m;
-    let j = n;
-
-    while (i > 0) {
-      const action = parent[i]![j];
-      if (action === 'match' && j > 0) {
-        assignment[i - 1] = words[j - 1]!;
-        i--;
-        j--;
-      } else {
-        assignment[i - 1] = '';
-        i--;
-      }
-    }
-
-    if (j > 0) {
-      const remaining = words.slice(0, j);
-      assignment[0] = (
-        remaining.join(' ') +
-        ' ' +
-        (assignment[0] || '')
-      ).trim();
-    }
-
-    flatWordsInSeg.forEach((w, idx) => {
-      w.text = assignment[idx] ?? '';
-    });
-  }
-
-  const affectedSegments = new Set<ChunkerSegment>();
-  flatWordsInSeg.forEach(w => {
-    if (w.originalSegment) {
-      affectedSegments.add(w.originalSegment);
-    }
-  });
-
-  affectedSegments.forEach(originalSeg => {
-    if (originalSeg.flatWords && originalSeg.flatWords.length) {
-      originalSeg.text = originalSeg.flatWords
-        .map(w => w.text)
-        .filter(t => t.length > 0)
-        .join(' ');
-    }
-  });
-}
-
-export function updateSegmentStart(
-  seg: ChunkerSegment,
-  newStart: number
-): void {
-  const delta = newStart - seg.start;
-  seg.start = newStart;
-  if (typeof seg.mediaStart === 'number' && Number.isFinite(seg.mediaStart)) {
-    seg.mediaStart += delta;
-  }
-  if (seg.end !== undefined) {
-    seg.end = seg.end + delta;
-  }
-
-  if (seg.words && seg.words.length) {
-    seg.words.forEach(w => {
-      w.start += delta;
-      if (typeof w.mediaStart === 'number' && Number.isFinite(w.mediaStart)) {
-        w.mediaStart += delta;
-      }
-      w.end += delta;
-    });
-  }
-
-  const affectedSegments = new Set<ChunkerSegment>();
-  if (seg.words) {
-    seg.words.forEach(w => {
-      if (w.originalSegment) affectedSegments.add(w.originalSegment);
-    });
-  }
-
-  affectedSegments.forEach(originalSeg => {
-    if (originalSeg.flatWords && originalSeg.flatWords.length) {
-      const first = originalSeg.flatWords[0];
-      const last = originalSeg.flatWords[originalSeg.flatWords.length - 1];
-      if (first && last) {
-        originalSeg.start = first.start;
-        if (
-          typeof originalSeg.mediaStart === 'number' &&
-          Number.isFinite(originalSeg.mediaStart)
-        ) {
-          originalSeg.mediaStart += delta;
-        }
-        originalSeg.duration = last.end - first.start;
-      }
-    }
-  });
-}
-
-export function updateSegmentDuration(
-  seg: ChunkerSegment,
-  newDuration: number
-): void {
-  if (seg.duration <= 0) return;
-  const ratio = newDuration / seg.duration;
-  seg.duration = newDuration;
-  seg.end = seg.start + newDuration;
-
-  if (seg.words && seg.words.length) {
-    let currentStart = seg.start;
-    seg.words.forEach(w => {
-      w.duration = w.duration * ratio;
-      w.start = currentStart;
-      w.end = currentStart + w.duration;
-      currentStart = w.end;
-    });
-  }
-
-  const affectedSegments = new Set<ChunkerSegment>();
-  if (seg.words) {
-    seg.words.forEach(w => {
-      if (w.originalSegment) affectedSegments.add(w.originalSegment);
-    });
-  }
-
-  affectedSegments.forEach(originalSeg => {
-    if (originalSeg.flatWords && originalSeg.flatWords.length) {
-      const first = originalSeg.flatWords[0];
-      const last = originalSeg.flatWords[originalSeg.flatWords.length - 1];
-      if (first && last) {
-        originalSeg.start = first.start;
-        originalSeg.duration = last.end - first.start;
-      }
-    }
-  });
-}
-
-export function redistributeTranscript(
-  masterTranscript: ChunkerSegment[],
-  newBulkText: string
-): void {
-  const words = newBulkText.split(/\s+/).filter(w => w.length > 0);
-  if (!words.length || !masterTranscript.length) return;
-
-  const totalDuration = masterTranscript.reduce(
-    (acc, s) => acc + s.duration,
-    0
-  );
-  if (totalDuration <= 0) return;
-
-  let wordIdx = 0;
-  masterTranscript.forEach((seg, i) => {
-    if (i === masterTranscript.length - 1) {
-      seg.text = words.slice(wordIdx).join(' ');
-      return;
-    }
-
-    const quota = Math.max(
-      1,
-      Math.round((seg.duration / totalDuration) * words.length)
-    );
-    seg.text = words.slice(wordIdx, wordIdx + quota).join(' ');
-    wordIdx += quota;
-  });
 }
 
 /**

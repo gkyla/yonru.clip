@@ -1,9 +1,14 @@
 // @vitest-environment nuxt
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { isReactive } from 'vue';
 import { useState } from '#app';
 import { useTimelineState } from '../../app/composables/useTimelineState';
 import { useClipperState } from '../../app/composables/useClipperState';
-import type { TimelineTrack, TranscriptSegment } from '../../app/types/clipper';
+import type {
+  HistorySnapshot,
+  TimelineTrack,
+  TranscriptSegment
+} from '../../app/types/clipper';
 
 // Mock $fetch so the async save-before-clear watcher resolves quickly in tests
 vi.stubGlobal('$fetch', vi.fn().mockResolvedValue({ status: 'ok' }));
@@ -642,5 +647,187 @@ describe('TimelineTransactionEngine - Deepened Standalone Engine', () => {
       width: 0.5,
       height: 0.5
     });
+  });
+
+  it('reuses unchanged transcript references on non-transcript undo/redo, preserves word metadata, and isolates live mutations from snapshots', async () => {
+    const { TimelineTransactionEngine, areTranscriptsEqual } =
+      await import('../../app/utils/timelineHistory');
+    const engine = new TimelineTransactionEngine(50);
+
+    const tracks0: TimelineTrack[] = [
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [{ id: 'v1', start: 0, duration: 10, mediaStart: 0 }]
+      },
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 1, duration: 2, content: 'Before' }]
+      }
+    ];
+    const transcript0: TranscriptSegment[] = [
+      {
+        id: 's1',
+        start: 0,
+        mediaStart: 12.5,
+        duration: 2,
+        text: '[bleep] world',
+        rawText: 'bad world',
+        words: [
+          {
+            text: '[bleep]',
+            start: 0,
+            mediaStart: 12.5,
+            duration: 0.8,
+            end: 0.8,
+            rawText: 'bad',
+            isMasked: true
+          },
+          {
+            text: 'world',
+            start: 1,
+            mediaStart: 13.5,
+            duration: 1.0,
+            end: 2.0,
+            rawText: 'world',
+            isMasked: false
+          }
+        ]
+      }
+    ];
+
+    expect(engine.commit(tracks0, transcript0, 't1')).toBe(true);
+    const snap0Transcript = engine.undoStack[0]!.transcript;
+
+    // 1. Metadata fidelity in areTranscriptsEqual & cloned snapshots
+    const withChangedMask: TranscriptSegment[] = [
+      {
+        ...transcript0[0]!,
+        words: [
+          { ...transcript0[0]!.words![0]!, isMasked: false },
+          transcript0[0]!.words![1]!
+        ]
+      }
+    ];
+    expect(areTranscriptsEqual(transcript0, withChangedMask)).toBe(false);
+    expect(engine.undoStack[0]!.transcript[0]!.words![0]).toMatchObject({
+      mediaStart: 12.5,
+      end: 0.8,
+      rawText: 'bad',
+      isMasked: true
+    });
+    expect(engine.undoStack[0]!.transcript[0]!.mediaStart).toBe(12.5);
+    expect(engine.undoStack[0]!.transcript[0]!.rawText).toBe('bad world');
+
+    // 2. Non-transcript Undo/Redo must reuse transcript reference cleanly
+    const tracks1: TimelineTrack[] = [
+      tracks0[0]!,
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 3, duration: 2, content: 'After' }]
+      }
+    ];
+    const undone = engine.undo(tracks1, transcript0, 't1');
+    expect(undone).not.toBeNull();
+    const redoSnap = engine.redoStack[engine.redoStack.length - 1]!;
+    expect(redoSnap.transcript).toBe(snap0Transcript);
+
+    // Mutating restored live track item in-place must NOT corrupt redoStack or undoStack
+    undone!.tracks[0]!.items[0]!.start = 999;
+    expect(redoSnap.tracks[0]!.items[0]!.start).toBe(0);
+
+    const redone = engine.redo(tracks0, transcript0, 't1');
+    expect(redone).not.toBeNull();
+    expect(engine.undoStack[0]!.transcript).toBe(redoSnap.transcript);
+
+    // 3. Transcript-changing Undo/Redo must isolate live restored transcript from archived snapshots
+    expect(engine.commit(tracks1, withChangedMask, 't1')).toBe(true);
+    const transcriptUndo = engine.undo(
+      tracks1,
+      [{ ...withChangedMask[0]!, text: 'live edited' }],
+      't1'
+    );
+    expect(transcriptUndo).not.toBeNull();
+    transcriptUndo!.transcript[0]!.text = 'mutated in-place later';
+    expect(
+      engine.redoStack[engine.redoStack.length - 1]!.transcript[0]!.text
+    ).toBe('live edited');
+    expect(engine.undoStack[0]!.transcript[0]!.text).toBe('[bleep] world');
+  });
+
+  it('stores markRaw snapshots on timelineUndoStack/RedoStack while keeping live restored tracks reactive', () => {
+    const undoStack = useState<HistorySnapshot[]>(
+      'timelineUndoStack',
+      () => []
+    );
+    const redoStack = useState<HistorySnapshot[]>(
+      'timelineRedoStack',
+      () => []
+    );
+    undoStack.value = [];
+    redoStack.value = [];
+
+    const fullTranscript = useState<TranscriptSegment[]>(
+      'fullTranscript',
+      () => []
+    );
+    fullTranscript.value = [{ id: '1', start: 0, duration: 2, text: 'Base' }];
+
+    const {
+      commitToHistory,
+      undo,
+      redo,
+      loadHistoryFromResponse,
+      timelineTracks
+    } = useTimelineState();
+    timelineTracks.value = [
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] },
+      { id: 'text', name: 'Text 1', type: 'text', items: [] }
+    ];
+
+    commitToHistory();
+    timelineTracks.value[2]!.items.push({
+      id: 't-raw',
+      start: 1,
+      duration: 2,
+      content: 'Raw check'
+    });
+    commitToHistory();
+
+    expect(isReactive(undoStack.value[0])).toBe(false);
+    expect(isReactive(undoStack.value[1])).toBe(false);
+
+    fullTranscript.value = [{ id: '1', start: 0, duration: 2, text: 'Edited' }];
+    undo();
+    expect(isReactive(redoStack.value[0])).toBe(false);
+    expect(isReactive(timelineTracks.value[2]!.items)).toBe(true);
+    expect(isReactive(fullTranscript.value)).toBe(true);
+
+    // Mutate restored live track item and transcript in place — redoStack snapshot stays intact
+    timelineTracks.value[0]!.items.push({
+      id: 'v-live',
+      start: 5,
+      duration: 3
+    });
+    fullTranscript.value[0]!.text = 'Live mutated';
+    expect(redoStack.value[0]!.tracks[0]!.items).toHaveLength(0);
+    expect(redoStack.value[0]!.transcript[0]!.text).toBe('Edited');
+
+    redo();
+    expect(isReactive(undoStack.value[1])).toBe(false);
+    expect(isReactive(timelineTracks.value)).toBe(true);
+
+    loadHistoryFromResponse({
+      undo_stack: [{ tracks: [], transcript: [], selectedId: null }],
+      redo_stack: [{ tracks: [], transcript: [], selectedId: null }]
+    });
+    expect(isReactive(undoStack.value[0])).toBe(false);
+    expect(isReactive(redoStack.value[0])).toBe(false);
   });
 });

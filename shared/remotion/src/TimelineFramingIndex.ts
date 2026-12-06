@@ -115,18 +115,23 @@ function hasFinitePositiveDuration(
   );
 }
 
-export function coalesceContiguousVideoSegments<
-  T extends TimelineVideoSegmentBounds
->(items: readonly T[] | undefined, contiguityEpsilon: number = 0.005): T[] {
+function sortValidVideoSegments<T extends TimelineVideoSegmentBounds>(
+  items: readonly T[] | undefined
+): T[] {
   if (!items || items.length === 0) {
     return [];
   }
 
-  const validSorted = items
+  return items
     .filter(hasFinitePositiveDuration)
     .slice()
     .sort((a, b) => a.start - b.start);
+}
 
+export function coalesceContiguousVideoSegments<
+  T extends TimelineVideoSegmentBounds
+>(items: readonly T[] | undefined, contiguityEpsilon: number = 0.005): T[] {
+  const validSorted = sortValidVideoSegments(items);
   const firstValid = validSorted[0];
   if (!firstValid) {
     return [];
@@ -162,6 +167,13 @@ export function coalesceContiguousVideoSegments<
   return coalesced;
 }
 
+function resolveFiniteNumberOr(
+  value: number | undefined,
+  fallback: number
+): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
 /**
  * Pre-indexed timeline video segments supporting O(1) cursor and O(log K) binary search lookups.
  */
@@ -170,18 +182,64 @@ export class TimelineSegmentIndex<
 > {
   readonly fps: number;
   readonly hasRawItems: boolean;
+  readonly sortedSegments: readonly T[];
   readonly coalesced: readonly T[];
   readonly windows: readonly IndexedVideoSegment<T>[];
   readonly needsRetention: boolean;
 
+  private readonly lastRawItem: T | null;
   private readonly firstCoalescedWindow: SegmentFrameWindow | null;
   private readonly hasOverlappingWindows: boolean;
+  private readonly hasOverlappingSecWindows: boolean;
+  private readonly mediaSortedSegments: readonly T[];
+  private readonly hasOverlappingMediaWindows: boolean;
   private cursor = 0;
+  private activeSecCursor = 0;
+  private playbackSecCursor = 0;
+  private mediaSecCursor = 0;
 
-  constructor(items: readonly T[] | undefined, fps: number) {
+  constructor(items: readonly T[] | undefined, fps: number = 30) {
     this.fps = fps > 0 ? fps : 30;
     this.hasRawItems = Boolean(items && items.length > 0);
-    const coalesced = coalesceContiguousVideoSegments(items);
+    this.lastRawItem =
+      items && items.length > 0 ? (items[items.length - 1] ?? null) : null;
+
+    const sortedSegments = sortValidVideoSegments(items);
+    this.sortedSegments = sortedSegments;
+
+    let secOverlapping = false;
+    let prevSecEnd = -Infinity;
+    for (let i = 0; i < sortedSegments.length; i++) {
+      const seg = sortedSegments[i]!;
+      if (seg.start < prevSecEnd) {
+        secOverlapping = true;
+      }
+      prevSecEnd = Math.max(prevSecEnd, seg.start + seg.duration);
+    }
+    this.hasOverlappingSecWindows = secOverlapping;
+
+    const mediaSortedSegments = sortedSegments
+      .slice()
+      .sort(
+        (a, b) =>
+          resolveFiniteNumberOr(a.mediaStart, 0) -
+          resolveFiniteNumberOr(b.mediaStart, 0)
+      );
+    this.mediaSortedSegments = mediaSortedSegments;
+
+    let mediaOverlapping = false;
+    let prevMediaEnd = -Infinity;
+    for (let i = 0; i < mediaSortedSegments.length; i++) {
+      const seg = mediaSortedSegments[i]!;
+      const mediaStart = resolveFiniteNumberOr(seg.mediaStart, 0);
+      if (mediaStart - CROP_TIME_EPSILON * 2 < prevMediaEnd) {
+        mediaOverlapping = true;
+      }
+      prevMediaEnd = Math.max(prevMediaEnd, mediaStart + seg.duration);
+    }
+    this.hasOverlappingMediaWindows = mediaOverlapping;
+
+    const coalesced = coalesceContiguousVideoSegments(sortedSegments);
     this.coalesced = coalesced;
 
     const firstCoalesced = coalesced[0];
@@ -376,23 +434,339 @@ export class TimelineSegmentIndex<
     }
     return (win.mediaStartFrame + win.durationFrames) / this.fps;
   }
+
+  private isSecSegmentHit(
+    idx: number,
+    relTimeSec: number,
+    inclusiveEnd: boolean
+  ): boolean {
+    const seg = this.sortedSegments[idx];
+    if (!seg) return false;
+    const end = seg.start + seg.duration;
+    return inclusiveEnd
+      ? relTimeSec >= seg.start && relTimeSec <= end
+      : relTimeSec >= seg.start && relTimeSec < end;
+  }
+
+  private findNonOverlappingSecIndex(
+    relTimeSec: number,
+    inclusiveEnd: boolean,
+    usePlaybackCursor: boolean
+  ): number {
+    const len = this.sortedSegments.length;
+    const preferEarlier = (idx: number): number =>
+      inclusiveEnd && idx > 0 && this.isSecSegmentHit(idx - 1, relTimeSec, true)
+        ? idx - 1
+        : idx;
+
+    const setCursor = (pos: number) => {
+      if (usePlaybackCursor) {
+        this.playbackSecCursor = pos;
+      } else {
+        this.activeSecCursor = pos;
+      }
+    };
+
+    const c = usePlaybackCursor ? this.playbackSecCursor : this.activeSecCursor;
+    if (c >= 0 && c < len) {
+      if (this.isSecSegmentHit(c, relTimeSec, inclusiveEnd)) {
+        const matched = preferEarlier(c);
+        setCursor(matched);
+        return matched;
+      }
+      const cur = this.sortedSegments[c]!;
+      const curEnd = cur.start + cur.duration;
+      if (inclusiveEnd ? relTimeSec > curEnd : relTimeSec >= curEnd) {
+        const next = this.sortedSegments[c + 1];
+        if (!next || relTimeSec < next.start) {
+          return -1;
+        }
+        if (this.isSecSegmentHit(c + 1, relTimeSec, inclusiveEnd)) {
+          const matched = preferEarlier(c + 1);
+          setCursor(matched);
+          return matched;
+        }
+      } else if (
+        c - 1 >= 0 &&
+        this.isSecSegmentHit(c - 1, relTimeSec, inclusiveEnd)
+      ) {
+        const matched = preferEarlier(c - 1);
+        setCursor(matched);
+        return matched;
+      }
+    }
+
+    const first = this.sortedSegments[0]!;
+    if (relTimeSec < first.start) {
+      setCursor(0);
+      return -1;
+    }
+
+    let lo = 0;
+    let hi = len - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (this.sortedSegments[mid]!.start <= relTimeSec) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    if (this.isSecSegmentHit(lo, relTimeSec, inclusiveEnd)) {
+      const matched = preferEarlier(lo);
+      setCursor(matched);
+      return matched;
+    }
+    setCursor(lo);
+    return -1;
+  }
+
+  /**
+   * Resolves the active source media time (seconds) for continuous timeline seconds,
+   * or null when relTimeSec is negative or in a timeline gap. Omitted mediaStart defaults to 0.
+   */
+  resolveActiveMediaTimeSec(relTimeSec: number): number | null {
+    if (relTimeSec < 0 || !Number.isFinite(relTimeSec)) return null;
+    if (!this.hasRawItems) return relTimeSec;
+
+    const len = this.sortedSegments.length;
+    if (len === 0) return null;
+
+    let active: T | null = null;
+    if (this.hasOverlappingSecWindows) {
+      for (let i = 0; i < len; i++) {
+        if (this.isSecSegmentHit(i, relTimeSec, false)) {
+          active = this.sortedSegments[i]!;
+          break;
+        }
+      }
+    } else {
+      const idx = this.findNonOverlappingSecIndex(relTimeSec, false, false);
+      active = idx >= 0 ? (this.sortedSegments[idx] ?? null) : null;
+    }
+
+    if (!active) return null;
+    const segMediaStart = resolveFiniteNumberOr(active.mediaStart, 0);
+    return segMediaStart + (relTimeSec - active.start);
+  }
+
+  /**
+   * Resolves source media time (seconds) for continuous playback scrubbers,
+   * using inclusive bounds and falling back to the last segment in gaps. Omitted mediaStart defaults to seg.start.
+   */
+  resolvePlaybackMediaTimeSec(relTimeSec: number): number {
+    const t = Math.max(0, relTimeSec);
+    if (!this.hasRawItems) return t;
+
+    const len = this.sortedSegments.length;
+    let active: T | null = null;
+
+    if (len > 0) {
+      if (this.hasOverlappingSecWindows) {
+        for (let i = 0; i < len; i++) {
+          if (this.isSecSegmentHit(i, t, true)) {
+            active = this.sortedSegments[i]!;
+            break;
+          }
+        }
+      } else {
+        const idx = this.findNonOverlappingSecIndex(t, true, true);
+        active = idx >= 0 ? (this.sortedSegments[idx] ?? null) : null;
+      }
+    }
+
+    if (!active) {
+      active = this.lastRawItem ?? this.sortedSegments[len - 1] ?? null;
+    }
+    if (!active) return t;
+
+    const segMediaStart = resolveFiniteNumberOr(
+      active.mediaStart,
+      active.start
+    );
+    return segMediaStart + (t - active.start);
+  }
+
+  private mediaSegmentContains(
+    seg: T | undefined,
+    mediaTime: number,
+    epsilon: number
+  ): boolean {
+    if (!seg) return false;
+    const segMediaStart = resolveFiniteNumberOr(seg.mediaStart, 0);
+    return (
+      mediaTime >= segMediaStart - epsilon &&
+      mediaTime <= segMediaStart + seg.duration + epsilon
+    );
+  }
+
+  /**
+   * Maps a source media timestamp (seconds) back onto relative timeline seconds (before Cover Slide offset),
+   * or null when no video segment contains that media timestamp.
+   */
+  mapMediaTimeToTimelineSec(
+    mediaTime: number,
+    epsilon: number = CROP_TIME_EPSILON
+  ): number | null {
+    if (!Number.isFinite(mediaTime)) return null;
+    const len = this.mediaSortedSegments.length;
+    if (len === 0) return null;
+
+    let matched: T | null = null;
+
+    if (this.hasOverlappingMediaWindows || epsilon > CROP_TIME_EPSILON) {
+      for (let i = 0; i < this.sortedSegments.length; i++) {
+        const seg = this.sortedSegments[i]!;
+        if (this.mediaSegmentContains(seg, mediaTime, epsilon)) {
+          matched = seg;
+          break;
+        }
+      }
+    } else {
+      const c = this.mediaSecCursor;
+      if (c >= 0 && c < len) {
+        const cur = this.mediaSortedSegments[c]!;
+        if (this.mediaSegmentContains(cur, mediaTime, epsilon)) {
+          matched = cur;
+        } else {
+          const curEnd =
+            resolveFiniteNumberOr(cur.mediaStart, 0) + cur.duration;
+          if (mediaTime > curEnd + epsilon) {
+            const next = this.mediaSortedSegments[c + 1];
+            if (next && this.mediaSegmentContains(next, mediaTime, epsilon)) {
+              this.mediaSecCursor = c + 1;
+              matched = next;
+            } else if (
+              !next ||
+              mediaTime < resolveFiniteNumberOr(next.mediaStart, 0) - epsilon
+            ) {
+              return null;
+            }
+          } else if (
+            c - 1 >= 0 &&
+            this.mediaSegmentContains(
+              this.mediaSortedSegments[c - 1],
+              mediaTime,
+              epsilon
+            )
+          ) {
+            this.mediaSecCursor = c - 1;
+            matched = this.mediaSortedSegments[c - 1] ?? null;
+          }
+        }
+      }
+
+      if (!matched) {
+        const first = this.mediaSortedSegments[0]!;
+        const firstStart = resolveFiniteNumberOr(first.mediaStart, 0);
+        if (mediaTime < firstStart - epsilon) {
+          this.mediaSecCursor = 0;
+          return null;
+        }
+
+        let lo = 0;
+        let hi = len - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >>> 1;
+          const midStart = resolveFiniteNumberOr(
+            this.mediaSortedSegments[mid]!.mediaStart,
+            0
+          );
+          if (midStart - epsilon <= mediaTime) {
+            lo = mid;
+          } else {
+            hi = mid - 1;
+          }
+        }
+
+        this.mediaSecCursor = lo;
+        const cand = this.mediaSortedSegments[lo];
+        if (this.mediaSegmentContains(cand, mediaTime, epsilon)) {
+          matched = cand ?? null;
+        }
+      }
+    }
+
+    if (!matched) return null;
+    const segMediaStart = resolveFiniteNumberOr(matched.mediaStart, 0);
+    const localOffset = Math.max(
+      0,
+      Math.min(matched.duration, mediaTime - segMediaStart)
+    );
+    return matched.start + localOffset;
+  }
 }
 
 export function createTimelineSegmentIndex<
   T extends TimelineVideoSegmentBounds
->(items: readonly T[] | undefined, fps: number): TimelineSegmentIndex<T> {
+>(items: readonly T[] | undefined, fps: number = 30): TimelineSegmentIndex<T> {
   return new TimelineSegmentIndex(items, fps);
+}
+
+interface SegmentCacheEntry {
+  length: number;
+  bounds: number[];
+  byFps: Map<number, TimelineSegmentIndex>;
 }
 
 const segmentIndexCache = new WeakMap<
   readonly TimelineVideoSegmentBounds[],
-  { length: number; byFps: Map<number, TimelineSegmentIndex> }
+  SegmentCacheEntry
 >();
 const emptySegmentIndexByFps = new Map<number, TimelineSegmentIndex>();
 
+function encodeBound(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : Number.NaN;
+}
+
+function captureSegmentBounds(
+  items: readonly TimelineVideoSegmentBounds[]
+): number[] {
+  const bounds = new Array<number>(items.length * 3);
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const base = i * 3;
+    bounds[base] = encodeBound(item?.start);
+    bounds[base + 1] = encodeBound(item?.duration);
+    bounds[base + 2] = encodeBound(item?.mediaStart);
+  }
+  return bounds;
+}
+
+function boundMatches(expected: number | undefined, actual: unknown): boolean {
+  if (expected === actual) return true;
+  return (
+    Number.isNaN(expected) &&
+    (typeof actual !== 'number' || !Number.isFinite(actual))
+  );
+}
+
+function segmentBoundsMatch(
+  bounds: readonly number[],
+  items: readonly TimelineVideoSegmentBounds[]
+): boolean {
+  const len = items.length;
+  if (bounds.length !== len * 3) return false;
+  for (let i = 0, base = 0; i < len; i++, base += 3) {
+    const item = items[i];
+    if (
+      !item ||
+      !boundMatches(bounds[base], item.start) ||
+      !boundMatches(bounds[base + 1], item.duration) ||
+      !boundMatches(bounds[base + 2], item.mediaStart)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function getOrCreateTimelineSegmentIndex<
   T extends TimelineVideoSegmentBounds
->(items: readonly T[] | undefined, fps: number): TimelineSegmentIndex<T> {
+>(items: readonly T[] | undefined, fps: number = 30): TimelineSegmentIndex<T> {
   const safeFps = fps > 0 ? fps : 30;
   if (!items || items.length === 0) {
     const cachedEmpty = emptySegmentIndexByFps.get(safeFps);
@@ -408,8 +782,16 @@ export function getOrCreateTimelineSegmentIndex<
   }
 
   let entry = segmentIndexCache.get(items);
-  if (!entry || entry.length !== items.length) {
-    entry = { length: items.length, byFps: new Map() };
+  if (
+    !entry ||
+    entry.length !== items.length ||
+    !segmentBoundsMatch(entry.bounds, items)
+  ) {
+    entry = {
+      length: items.length,
+      bounds: captureSegmentBounds(items),
+      byFps: new Map()
+    };
     segmentIndexCache.set(items, entry);
   }
 
@@ -903,7 +1285,8 @@ export class TimelineFramingIndex {
   private readonly staticResult: ViewportFramingResult;
 
   constructor(params: ViewportFramingParams) {
-    this.cropIndex = params.cropMapIndex ?? createCropMapIndex(params.cropMap);
+    this.cropIndex =
+      params.cropMapIndex ?? getOrCreateCropMapIndex(params.cropMap);
     this.hasCropMap = this.cropIndex.length > 0;
     this.viewport = resolveCompositorViewport(params);
     this.constants = buildFramingConstants(params, this.viewport);

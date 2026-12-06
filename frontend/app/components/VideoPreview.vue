@@ -943,10 +943,7 @@ import {
 } from '../composables/useInteractiveImage';
 import { buildImageRotateCursor } from '../utils/imageLayerHelpers';
 import { transformText } from '../utils/styleHelpers';
-import {
-  calculateVideoTime,
-  getCropEntryAtMediaTime
-} from '../utils/timelineHelpers';
+import { getCropEntryAtMediaTime } from '../utils/timelineHelpers';
 import {
   Stage as VStage,
   Layer as VLayer,
@@ -1434,15 +1431,6 @@ const isInThumbnailWindow = computed(
     isCoverActive.value &&
     state.currentTime.value < thumbOffset.value &&
     !state.isCapturingThumbnail.value
-);
-
-const videoTime = computed(() =>
-  calculateVideoTime(
-    state.currentTime.value,
-    isCoverActive.value,
-    activeCoverDuration.value,
-    state.timelineTracks.value
-  )
 );
 
 // --- SUB-COMPOSABLES INSTANTIATION ---
@@ -2166,7 +2154,10 @@ const progressWidth = computed(() => {
 
 const isSplitActive = computed(() => {
   if (!state.cropMap?.value || state.cropMap.value.length === 0) return false;
-  const active = getCropEntryAtMediaTime(state.cropMap.value, videoTime.value);
+  const active = getCropEntryAtMediaTime(
+    state.cropMap.value,
+    state.videoTime.value
+  );
   return active?.mode === 'split';
 });
 

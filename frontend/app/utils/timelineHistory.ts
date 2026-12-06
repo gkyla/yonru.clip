@@ -5,6 +5,7 @@
  * expensive JSON deep-clones and out-of-sync state drifts.
  */
 
+import { markRaw, toRaw } from 'vue';
 import type {
   TimelineTrack,
   TimelineTrackItem,
@@ -19,90 +20,92 @@ export interface TimelineSnapshot {
 }
 
 function areCropRectsEqual(cropA: unknown, cropB: unknown): boolean {
-  if (cropA === cropB) return true;
+  const rawA =
+    cropA !== null && typeof cropA === 'object' ? toRaw(cropA) : cropA;
+  const rawB =
+    cropB !== null && typeof cropB === 'object' ? toRaw(cropB) : cropB;
+  if (rawA === rawB) return true;
   const isObjA =
-    cropA !== null && typeof cropA === 'object' && !Array.isArray(cropA);
+    rawA !== null && typeof rawA === 'object' && !Array.isArray(rawA);
   const isObjB =
-    cropB !== null && typeof cropB === 'object' && !Array.isArray(cropB);
+    rawB !== null && typeof rawB === 'object' && !Array.isArray(rawB);
   if (!isObjA && !isObjB) return true;
   if (!isObjA || !isObjB) return false;
-  const a = cropA as Record<string, unknown>;
-  const b = cropB as Record<string, unknown>;
-  return (
-    a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
-  );
+  const entriesB = new Map<string, unknown>(Object.entries(rawB));
+  for (const [k, v] of Object.entries(rawA)) {
+    if (k === 'x' || k === 'y' || k === 'width' || k === 'height') {
+      if (v !== entriesB.get(k)) return false;
+    }
+  }
+  for (const k of ['x', 'y', 'width', 'height'] as const) {
+    if (entriesB.has(k) && !Object.prototype.hasOwnProperty.call(rawA, k)) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function areObjectsShallowEqual(
-  a: Record<string, unknown>,
-  b: Record<string, unknown>
+function countComparablePrimitiveKeys(obj: object): number {
+  let count = 0;
+  for (const [, val] of Object.entries(obj)) {
+    if (Array.isArray(val) || (val !== null && typeof val === 'object')) {
+      continue;
+    }
+    count++;
+  }
+  return count;
+}
+
+function areItemsShallowEqual(
+  a: TimelineTrackItem,
+  b: TimelineTrackItem
 ): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
+  const rawA = toRaw(a);
+  const rawB = toRaw(b);
+  if (rawA === rawB) return true;
+  if (!rawA || !rawB) return false;
 
-  // We compare primitive properties plus structured crop metadata (skip circular refs & arrays)
-  let lenA = 0;
-  let lenB = 0;
-
-  for (const k of keysA) {
-    const valA = a[k];
-    if (
-      k === 'flatWords' ||
-      k === 'originalSegment' ||
-      Array.isArray(valA) ||
-      (valA !== null && typeof valA === 'object')
-    )
-      continue;
-    lenA++;
-  }
-  for (const k of keysB) {
-    const valB = b[k];
-    if (
-      k === 'flatWords' ||
-      k === 'originalSegment' ||
-      Array.isArray(valB) ||
-      (valB !== null && typeof valB === 'object')
-    )
-      continue;
-    lenB++;
+  if (
+    countComparablePrimitiveKeys(rawA) !== countComparablePrimitiveKeys(rawB)
+  ) {
+    return false;
   }
 
-  if (lenA !== lenB) return false;
-
-  for (const k of keysA) {
-    const valA = a[k];
-    const valB = b[k];
-    if (
-      k === 'flatWords' ||
-      k === 'originalSegment' ||
-      Array.isArray(valA) ||
-      (valA !== null && typeof valA === 'object')
-    )
+  const entriesB = new Map<string, unknown>(Object.entries(rawB));
+  for (const [k, valA] of Object.entries(rawA)) {
+    if (Array.isArray(valA) || (valA !== null && typeof valA === 'object')) {
       continue;
-    if (valA !== valB) return false;
+    }
+    if (valA !== entriesB.get(k)) return false;
   }
 
-  return areCropRectsEqual(a.crop, b.crop);
+  return areCropRectsEqual(rawA.crop, rawB.crop);
 }
 
 function areWordsEqual(
   wordsA: TranscriptWord[] | undefined,
   wordsB: TranscriptWord[] | undefined
 ): boolean {
-  if (!wordsA && !wordsB) return true;
-  if (!wordsA || !wordsB) return false;
-  if (wordsA.length !== wordsB.length) return false;
+  const rawA = wordsA ? toRaw(wordsA) : wordsA;
+  const rawB = wordsB ? toRaw(wordsB) : wordsB;
+  if (rawA === rawB) return true;
+  if (!rawA && !rawB) return true;
+  if (!rawA || !rawB) return false;
+  if (rawA.length !== rawB.length) return false;
 
-  for (let i = 0; i < wordsA.length; i++) {
-    const wA = wordsA[i];
-    const wB = wordsB[i];
+  for (let i = 0; i < rawA.length; i++) {
+    const wA = rawA[i] ? toRaw(rawA[i]) : rawA[i];
+    const wB = rawB[i] ? toRaw(rawB[i]) : rawB[i];
+    if (wA === wB) continue;
     if (!wA || !wB) return false;
     if (
       wA.text !== wB.text ||
       wA.start !== wB.start ||
-      wA.duration !== wB.duration
+      wA.duration !== wB.duration ||
+      wA.end !== wB.end ||
+      wA.mediaStart !== wB.mediaStart ||
+      wA.rawText !== wB.rawText ||
+      wA.isMasked !== wB.isMasked
     ) {
       return false;
     }
@@ -110,25 +113,37 @@ function areWordsEqual(
   return true;
 }
 
+function areTranscriptSegmentsEqual(
+  segA: TranscriptSegment | undefined,
+  segB: TranscriptSegment | undefined
+): boolean {
+  const rawA = segA ? toRaw(segA) : segA;
+  const rawB = segB ? toRaw(segB) : segB;
+  if (rawA === rawB) return true;
+  if (!rawA || !rawB) return false;
+  return (
+    rawA.id === rawB.id &&
+    rawA.start === rawB.start &&
+    rawA.duration === rawB.duration &&
+    rawA.mediaStart === rawB.mediaStart &&
+    rawA.text === rawB.text &&
+    rawA.rawText === rawB.rawText &&
+    areWordsEqual(rawA.words, rawB.words)
+  );
+}
+
 export function areTranscriptsEqual(
   a: TranscriptSegment[] | undefined,
   b: TranscriptSegment[] | undefined
 ): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  if (a.length !== b.length) return false;
+  const rawA = a ? toRaw(a) : a;
+  const rawB = b ? toRaw(b) : b;
+  if (rawA === rawB) return true;
+  if (!rawA || !rawB) return false;
+  if (rawA.length !== rawB.length) return false;
 
-  for (let i = 0; i < a.length; i++) {
-    const segA = a[i];
-    const segB = b[i];
-    if (segA === segB) continue;
-    if (!segA || !segB) return false;
-    if (
-      segA.start !== segB.start ||
-      segA.duration !== segB.duration ||
-      segA.text !== segB.text ||
-      !areWordsEqual(segA.words, segB.words)
-    ) {
+  for (let i = 0; i < rawA.length; i++) {
+    if (!areTranscriptSegmentsEqual(rawA[i], rawB[i])) {
       return false;
     }
   }
@@ -146,8 +161,8 @@ export class TimelineTransactionEngine {
     initialRedo: TimelineSnapshot[] = []
   ) {
     this.maxStackSize = maxStackSize;
-    this._undoStack = [...initialUndo];
-    this._redoStack = [...initialRedo];
+    this._undoStack = initialUndo.map(s => markRaw(s));
+    this._redoStack = initialRedo.map(s => markRaw(s));
   }
 
   public get undoStack(): TimelineSnapshot[] {
@@ -194,74 +209,91 @@ export class TimelineTransactionEngine {
   }
 
   private cloneTimelineItem(item: TimelineTrackItem): TimelineTrackItem {
-    const cloned = { ...item } as Record<string, unknown>;
+    const rawItem = toRaw(item);
+    const cloned: TimelineTrackItem = { ...rawItem };
     if (
-      item.crop !== null &&
-      item.crop !== undefined &&
-      typeof item.crop === 'object'
+      rawItem.crop !== null &&
+      rawItem.crop !== undefined &&
+      typeof rawItem.crop === 'object'
     ) {
-      cloned.crop = { ...item.crop };
+      cloned.crop = { ...toRaw(rawItem.crop) };
     }
-    // Clean up circular properties that components might attach dynamically
-    delete cloned.flatWords;
-    delete cloned.originalSegment;
-    return cloned as unknown as TimelineTrackItem;
+    return cloned;
   }
 
   private cloneTranscriptSegment(seg: TranscriptSegment): TranscriptSegment {
-    const cloned = { ...seg } as Record<string, unknown>;
-    delete cloned.flatWords;
-    delete cloned.originalSegment;
-    if (seg.words) {
-      cloned.words = seg.words.map((w: TranscriptWord) => ({
-        text: w.text,
-        start: w.start,
-        duration: w.duration,
-        end: w.end
-      }));
+    const raw = toRaw(seg);
+    const cloned: TranscriptSegment = {
+      text: raw.text,
+      start: raw.start,
+      duration: raw.duration
+    };
+    if (raw.id !== undefined) {
+      cloned.id = raw.id;
     }
-    return cloned as unknown as TranscriptSegment;
+    if (typeof raw.mediaStart === 'number' && Number.isFinite(raw.mediaStart)) {
+      cloned.mediaStart = raw.mediaStart;
+    }
+    if (raw.rawText !== undefined) {
+      cloned.rawText = raw.rawText;
+    }
+    if (raw.words) {
+      cloned.words = raw.words.map((w: TranscriptWord) => {
+        const rawWord = toRaw(w);
+        const clonedWord: TranscriptWord = {
+          text: rawWord.text,
+          start: rawWord.start,
+          duration: rawWord.duration
+        };
+        if (
+          typeof rawWord.mediaStart === 'number' &&
+          Number.isFinite(rawWord.mediaStart)
+        ) {
+          clonedWord.mediaStart = rawWord.mediaStart;
+        }
+        if (rawWord.end !== undefined) {
+          clonedWord.end = rawWord.end;
+        }
+        if (rawWord.rawText !== undefined) {
+          clonedWord.rawText = rawWord.rawText;
+        }
+        if (rawWord.isMasked !== undefined) {
+          clonedWord.isMasked = rawWord.isMasked;
+        }
+        return clonedWord;
+      });
+    }
+    return cloned;
   }
 
-  /**
-   * Commits the current state to the undo stack, using structural sharing.
-   * Supports both clean commit(tracks, transcript, selectedId) and legacy commit(undoStack, redoStack, tracks, transcript, selectedId).
-   */
-  public commit(
-    arg1: TimelineSnapshot[] | TimelineTrack[],
-    arg2?: TimelineSnapshot[] | TranscriptSegment[],
-    arg3?: TimelineTrack[] | string | null,
-    arg4?: TranscriptSegment[],
-    arg5?: string | null
-  ): boolean {
-    if (Array.isArray(arg3)) {
-      const uStack = arg1 as TimelineSnapshot[];
-      const rStack = (arg2 as TimelineSnapshot[]) || [];
-      const tr = arg3 as TimelineTrack[];
-      const tc = (arg4 as TranscriptSegment[]) || [];
-      const sid = arg5 || null;
-      return this._executeCommit(uStack, rStack, tr, tc, sid);
-    }
-
-    const tr = arg1 as TimelineTrack[];
-    const tc = (arg2 as TranscriptSegment[]) || [];
-    const sid = (arg3 as string | null) || null;
-    return this._executeCommit(this._undoStack, this._redoStack, tr, tc, sid);
+  private _cloneTracksForLive(tracks: TimelineTrack[]): TimelineTrack[] {
+    return tracks.map(track =>
+      this.cloneTrack(
+        track,
+        track.items.map(item => this.cloneTimelineItem(item))
+      )
+    );
   }
 
-  private _executeCommit(
-    undoStack: TimelineSnapshot[],
-    redoStack: TimelineSnapshot[],
+  private _cloneTranscriptForLive(
+    transcript: TranscriptSegment[]
+  ): TranscriptSegment[] {
+    return transcript.map(seg => this.cloneTranscriptSegment(seg));
+  }
+
+  private _buildSharedSnapshot(
+    referenceSnapshot: TimelineSnapshot | undefined,
     currentTracks: TimelineTrack[],
     currentTranscript: TranscriptSegment[],
     selectedId: string | null
-  ): boolean {
-    const lastSnapshot = undoStack[undoStack.length - 1];
-
-    // 1. Build tracks with structural sharing
+  ): {
+    snapshot: TimelineSnapshot;
+    tracksUnchanged: boolean;
+    transcriptUnchanged: boolean;
+  } {
     const newTracks = currentTracks.map(
       (track: TimelineTrack): TimelineTrack => {
-        const lastTrack = lastSnapshot?.tracks.find(
+        const lastTrack = referenceSnapshot?.tracks.find(
           (t: TimelineTrack) => t.id === track.id
         );
 
@@ -270,20 +302,13 @@ export class TimelineTransactionEngine {
             const lastItem = lastTrack?.items.find(
               (i: TimelineTrackItem) => i.id === item.id
             );
-            if (
-              lastItem &&
-              areObjectsShallowEqual(
-                item as unknown as Record<string, unknown>,
-                lastItem as unknown as Record<string, unknown>
-              )
-            ) {
-              return lastItem; // Reuse reference
+            if (lastItem && areItemsShallowEqual(item, lastItem)) {
+              return lastItem;
             }
-            return this.cloneTimelineItem(item); // Clone updated or new item
+            return this.cloneTimelineItem(item);
           }
         );
 
-        // If items array and track metadata are unchanged, reuse the track reference
         const isTrackMetadataSame =
           lastTrack &&
           track.name === lastTrack.name &&
@@ -306,51 +331,129 @@ export class TimelineTransactionEngine {
       }
     );
 
-    // 2. Build transcript with structural sharing (compared by index or ID)
-    let newTranscript = currentTranscript;
-    if (currentTranscript) {
-      newTranscript = currentTranscript.map(
-        (seg: TranscriptSegment, idx: number): TranscriptSegment => {
-          const lastSeg = lastSnapshot?.transcript[idx];
-          const isMatch =
-            lastSeg &&
-            seg.start === lastSeg.start &&
-            seg.duration === lastSeg.duration &&
-            seg.text === lastSeg.text &&
-            areWordsEqual(seg.words, lastSeg.words);
+    const tracksUnchanged = Boolean(
+      referenceSnapshot &&
+      newTracks.length === referenceSnapshot.tracks.length &&
+      newTracks.every((track, idx) => track === referenceSnapshot.tracks[idx])
+    );
+    const finalTracks = tracksUnchanged ? referenceSnapshot!.tracks : newTracks;
 
-          if (isMatch) {
-            return lastSeg; // Reuse reference
+    const rawCurrentTranscript = currentTranscript
+      ? toRaw(currentTranscript)
+      : [];
+    const rawRefTranscript = referenceSnapshot?.transcript
+      ? toRaw(referenceSnapshot.transcript)
+      : undefined;
+
+    let finalTranscript: TranscriptSegment[];
+    let transcriptUnchanged: boolean;
+
+    if (rawRefTranscript && rawCurrentTranscript === rawRefTranscript) {
+      finalTranscript = referenceSnapshot!.transcript;
+      transcriptUnchanged = true;
+    } else {
+      const mappedTranscript = rawCurrentTranscript.map(
+        (seg: TranscriptSegment, idx: number): TranscriptSegment => {
+          const refSeg = rawRefTranscript?.[idx];
+          if (refSeg && areTranscriptSegmentsEqual(seg, refSeg)) {
+            return refSeg;
           }
-          return this.cloneTranscriptSegment(seg); // Clone updated segment
+          return this.cloneTranscriptSegment(seg);
         }
       );
+
+      transcriptUnchanged = Boolean(
+        rawRefTranscript &&
+        mappedTranscript.length === rawRefTranscript.length &&
+        mappedTranscript.every((seg, idx) => seg === rawRefTranscript[idx])
+      );
+      finalTranscript = transcriptUnchanged
+        ? referenceSnapshot!.transcript
+        : mappedTranscript;
     }
 
-    // 3. Check if there is a real change compared to the last snapshot
-    if (lastSnapshot) {
-      const isTracksUnchanged =
-        newTracks.length === lastSnapshot.tracks.length &&
-        newTracks.every((track, idx) => track === lastSnapshot.tracks[idx]);
-      const isTranscriptUnchanged =
-        !newTranscript ||
-        (lastSnapshot.transcript &&
-          newTranscript.length === lastSnapshot.transcript.length &&
-          newTranscript.every(
-            (seg, idx) => seg === lastSnapshot.transcript[idx]
-          ));
-
-      if (isTracksUnchanged && isTranscriptUnchanged) {
-        return false; // No change, skip commit
-      }
-    }
-
-    // 4. Push new snapshot
-    const snapshot: TimelineSnapshot = {
-      tracks: newTracks,
-      transcript: newTranscript || [],
-      selectedId
+    return {
+      snapshot: markRaw({
+        tracks: finalTracks,
+        transcript: finalTranscript,
+        selectedId
+      }),
+      tracksUnchanged,
+      transcriptUnchanged
     };
+  }
+
+  private _resolveHistoryArgs(
+    arg1: TimelineSnapshot[] | TimelineTrack[],
+    arg2?: TimelineSnapshot[] | TranscriptSegment[],
+    arg3?: TimelineTrack[] | string | null,
+    arg4?: TranscriptSegment[],
+    arg5?: string | null
+  ): {
+    undoStack: TimelineSnapshot[];
+    redoStack: TimelineSnapshot[];
+    tracks: TimelineTrack[];
+    transcript: TranscriptSegment[];
+    selectedId: string | null;
+  } {
+    if (Array.isArray(arg3)) {
+      return {
+        undoStack: arg1 as TimelineSnapshot[],
+        redoStack: (arg2 as TimelineSnapshot[]) || [],
+        tracks: arg3 as TimelineTrack[],
+        transcript: (arg4 as TranscriptSegment[]) || [],
+        selectedId: arg5 || null
+      };
+    }
+    return {
+      undoStack: this._undoStack,
+      redoStack: this._redoStack,
+      tracks: arg1 as TimelineTrack[],
+      transcript: (arg2 as TranscriptSegment[]) || [],
+      selectedId: (arg3 as string | null) || null
+    };
+  }
+
+  /**
+   * Commits the current state to the undo stack, using structural sharing.
+   * Supports both clean commit(tracks, transcript, selectedId) and legacy commit(undoStack, redoStack, tracks, transcript, selectedId).
+   */
+  public commit(
+    arg1: TimelineSnapshot[] | TimelineTrack[],
+    arg2?: TimelineSnapshot[] | TranscriptSegment[],
+    arg3?: TimelineTrack[] | string | null,
+    arg4?: TranscriptSegment[],
+    arg5?: string | null
+  ): boolean {
+    const args = this._resolveHistoryArgs(arg1, arg2, arg3, arg4, arg5);
+    return this._executeCommit(
+      args.undoStack,
+      args.redoStack,
+      args.tracks,
+      args.transcript,
+      args.selectedId
+    );
+  }
+
+  private _executeCommit(
+    undoStack: TimelineSnapshot[],
+    redoStack: TimelineSnapshot[],
+    currentTracks: TimelineTrack[],
+    currentTranscript: TranscriptSegment[],
+    selectedId: string | null
+  ): boolean {
+    const lastSnapshot = undoStack[undoStack.length - 1];
+    const { snapshot, tracksUnchanged, transcriptUnchanged } =
+      this._buildSharedSnapshot(
+        lastSnapshot,
+        currentTracks,
+        currentTranscript,
+        selectedId
+      );
+
+    if (lastSnapshot && tracksUnchanged && transcriptUnchanged) {
+      return false;
+    }
 
     undoStack.push(snapshot);
     if (undoStack.length > this.maxStackSize) {
@@ -373,55 +476,45 @@ export class TimelineTransactionEngine {
     arg4?: TranscriptSegment[],
     arg5?: string | null
   ): TimelineSnapshot | null {
-    if (Array.isArray(arg3)) {
-      const uStack = arg1 as TimelineSnapshot[];
-      const rStack = (arg2 as TimelineSnapshot[]) || [];
-      const tr = arg3 as TimelineTrack[];
-      const tc = (arg4 as TranscriptSegment[]) || [];
-      const sid = arg5 || null;
-      return this._executeUndo(uStack, rStack, tr, tc, sid);
-    }
-
-    const tr = arg1 as TimelineTrack[];
-    const tc = (arg2 as TranscriptSegment[]) || [];
-    const sid = (arg3 as string | null) || null;
-    return this._executeUndo(this._undoStack, this._redoStack, tr, tc, sid);
+    const args = this._resolveHistoryArgs(arg1, arg2, arg3, arg4, arg5);
+    return this._transferSnapshot(
+      args.undoStack,
+      args.redoStack,
+      args.tracks,
+      args.transcript,
+      args.selectedId
+    );
   }
 
-  private _executeUndo(
-    undoStack: TimelineSnapshot[],
-    redoStack: TimelineSnapshot[],
+  private _transferSnapshot(
+    sourceStack: TimelineSnapshot[],
+    targetStack: TimelineSnapshot[],
     currentTracks: TimelineTrack[],
     currentTranscript: TranscriptSegment[],
     selectedId: string | null
   ): TimelineSnapshot | null {
-    if (undoStack.length === 0) return null;
+    const targetSnapshot = sourceStack.pop();
+    if (!targetSnapshot) return null;
 
-    // Clone current state to push onto redo stack
-    const currentTracksCloned = currentTracks.map(
-      (track: TimelineTrack): TimelineTrack =>
-        this.cloneTrack(
-          track,
-          track.items.map((item: TimelineTrackItem) =>
-            this.cloneTimelineItem(item)
-          )
-        )
-    );
+    const { snapshot: currentState, transcriptUnchanged } =
+      this._buildSharedSnapshot(
+        targetSnapshot,
+        currentTracks,
+        currentTranscript,
+        selectedId
+      );
 
-    const currentTranscriptCloned = currentTranscript
-      ? currentTranscript.map((seg: TranscriptSegment) =>
-          this.cloneTranscriptSegment(seg)
-        )
-      : [];
-
-    const currentState: TimelineSnapshot = {
-      tracks: currentTracksCloned,
-      transcript: currentTranscriptCloned,
-      selectedId
+    targetStack.push(currentState);
+    // Keep non-transcript restores zero-clone (useTimelineState skips reassigning
+    // fullTranscript when transcriptChanged is false); clone when transcript changed
+    // so live edits cannot mutate archived snapshots.
+    return {
+      tracks: this._cloneTracksForLive(targetSnapshot.tracks),
+      transcript: transcriptUnchanged
+        ? targetSnapshot.transcript
+        : this._cloneTranscriptForLive(targetSnapshot.transcript),
+      selectedId: targetSnapshot.selectedId
     };
-
-    redoStack.push(currentState);
-    return undoStack.pop() || null;
   }
 
   /**
@@ -435,63 +528,22 @@ export class TimelineTransactionEngine {
     arg4?: TranscriptSegment[],
     arg5?: string | null
   ): TimelineSnapshot | null {
-    if (Array.isArray(arg3)) {
-      const uStack = arg1 as TimelineSnapshot[];
-      const rStack = (arg2 as TimelineSnapshot[]) || [];
-      const tr = arg3 as TimelineTrack[];
-      const tc = (arg4 as TranscriptSegment[]) || [];
-      const sid = arg5 || null;
-      return this._executeRedo(uStack, rStack, tr, tc, sid);
-    }
-
-    const tr = arg1 as TimelineTrack[];
-    const tc = (arg2 as TranscriptSegment[]) || [];
-    const sid = (arg3 as string | null) || null;
-    return this._executeRedo(this._undoStack, this._redoStack, tr, tc, sid);
-  }
-
-  private _executeRedo(
-    undoStack: TimelineSnapshot[],
-    redoStack: TimelineSnapshot[],
-    currentTracks: TimelineTrack[],
-    currentTranscript: TranscriptSegment[],
-    selectedId: string | null
-  ): TimelineSnapshot | null {
-    if (redoStack.length === 0) return null;
-
-    // Clone current state to push onto undo stack
-    const currentTracksCloned = currentTracks.map(
-      (track: TimelineTrack): TimelineTrack =>
-        this.cloneTrack(
-          track,
-          track.items.map((item: TimelineTrackItem) =>
-            this.cloneTimelineItem(item)
-          )
-        )
+    const args = this._resolveHistoryArgs(arg1, arg2, arg3, arg4, arg5);
+    return this._transferSnapshot(
+      args.redoStack,
+      args.undoStack,
+      args.tracks,
+      args.transcript,
+      args.selectedId
     );
-
-    const currentTranscriptCloned = currentTranscript
-      ? currentTranscript.map((seg: TranscriptSegment) =>
-          this.cloneTranscriptSegment(seg)
-        )
-      : [];
-
-    const currentState: TimelineSnapshot = {
-      tracks: currentTracksCloned,
-      transcript: currentTranscriptCloned,
-      selectedId
-    };
-
-    undoStack.push(currentState);
-    return redoStack.pop() || null;
   }
 
   public hydrate(
     undoStack: TimelineSnapshot[],
     redoStack: TimelineSnapshot[]
   ): void {
-    this._undoStack = [...undoStack];
-    this._redoStack = [...redoStack];
+    this._undoStack = undoStack.map(s => markRaw(s));
+    this._redoStack = redoStack.map(s => markRaw(s));
   }
 
   public exportStacks(): {

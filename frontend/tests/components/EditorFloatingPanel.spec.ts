@@ -13,6 +13,11 @@ const mockThumbnailEnabled = ref(false);
 const mockThumbnailDuration = ref(0);
 const mockIsSessionSaving = ref(false);
 const mockTimelineTracks = ref<any[] | undefined>(undefined);
+const mockTranscriptRevision = ref(0);
+const mockBumpTranscriptRevision = vi.fn(() => {
+  mockTranscriptRevision.value += 1;
+});
+const mockScheduleSessionSave = vi.fn();
 const mockSeekTo = vi.fn();
 const mockActiveHook = ref<any>({
   start: 0,
@@ -38,11 +43,13 @@ vi.mock('../../app/composables/useClipperState', () => ({
     timelineTracks: mockTimelineTracks,
     activeHook: mockActiveHook,
     fullTranscript: mockFullTranscript,
+    transcriptRevision: mockTranscriptRevision,
+    bumpTranscriptRevision: mockBumpTranscriptRevision,
     hooks: ref([mockActiveHook.value]),
     savedHooks: ref([]),
     seekTo: mockSeekTo,
     toggleSubtitles: vi.fn(),
-    scheduleSessionSave: vi.fn()
+    scheduleSessionSave: mockScheduleSessionSave
   })
 }));
 
@@ -50,7 +57,15 @@ describe('EditorFloatingPanel Gating & Local State Persistence', () => {
   beforeEach(() => {
     mockCurrentTime.value = 0;
     mockTimelineTracks.value = undefined;
+    mockTranscriptRevision.value = 0;
+    mockBumpTranscriptRevision.mockClear();
+    mockScheduleSessionSave.mockClear();
     mockSeekTo.mockClear();
+    mockFullTranscript.value = [
+      { text: 'hello', start: 0, duration: 1 },
+      { text: 'world', start: 1, duration: 1 },
+      { text: 'clip', start: 2, duration: 1 }
+    ];
   });
 
   it('performs 0 findChunkIndexAt scans while closed or on quote/thumbnail tabs and preserves auto-scroll toggle', async () => {
@@ -162,5 +177,59 @@ describe('EditorFloatingPanel Gating & Local State Persistence', () => {
     expect(playBtn.exists()).toBe(true);
     await playBtn.trigger('click');
     expect(mockSeekTo).toHaveBeenCalledWith(5);
+  });
+
+  it('routes inline text, start, and end edits through SubtitleLayoutEngine and bumps transcriptRevision without circular refs', async () => {
+    mockCurrentTime.value = 0.5;
+
+    const wrapper = mount(EditorFloatingPanel, {
+      props: {
+        isPanelOpen: true,
+        editorTab: 'edit'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          CoverEditor: true,
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    await nextTick();
+    expect(wrapper.find('#seg-0').classes().join(' ')).toContain(
+      'border-accent-500/60'
+    );
+
+    const textarea = wrapper.find('#seg-0 textarea');
+    await textarea.setValue('updated');
+
+    expect(mockFullTranscript.value[0]!.text).toBe('updated');
+    expect(mockBumpTranscriptRevision).toHaveBeenCalledTimes(1);
+    expect(mockScheduleSessionSave).toHaveBeenCalledWith('transcript');
+
+    const startInput = wrapper.find('#seg-0 input[title="Start time (sec)"]');
+    await startInput.setValue('0.2');
+    await nextTick();
+
+    expect(mockFullTranscript.value[0]!.start).toBeCloseTo(0.2, 5);
+    expect(mockBumpTranscriptRevision).toHaveBeenCalledTimes(2);
+    expect(mockScheduleSessionSave).toHaveBeenCalledTimes(2);
+
+    const endInput = wrapper.find('#seg-0 input[title="End time (sec)"]');
+    await endInput.setValue('0.4'); // duration becomes 0.2 -> [0.2..0.4), no longer covers 0.5s
+    await nextTick();
+
+    expect(mockFullTranscript.value[0]!.duration).toBeCloseTo(0.2, 5);
+    expect(mockBumpTranscriptRevision).toHaveBeenCalledTimes(3);
+    expect(wrapper.find('#seg-0').classes().join(' ')).not.toContain(
+      'border-accent-500/60'
+    );
+
+    // Master transcript stays clean of circular flatWords/originalSegment properties
+    expect(Object.keys(mockFullTranscript.value[0]!)).not.toContain(
+      'flatWords'
+    );
+    expect(() => JSON.stringify(mockFullTranscript.value)).not.toThrow();
   });
 });
