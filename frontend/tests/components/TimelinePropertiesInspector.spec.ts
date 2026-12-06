@@ -2,6 +2,11 @@ import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import TimelinePropertiesInspector from '../../app/components/editor/TimelinePropertiesInspector.vue';
 import { ref, reactive } from 'vue';
+import {
+  createInitialTrackRevisions,
+  createTimelineMutationEngine
+} from '../../app/utils/timelineMutationEngine';
+import type { TimelineTrack, TimelineTrackItem } from '../../app/types/clipper';
 
 const mockClipperState = vi.hoisted(() => ({
   value: null as {
@@ -1288,6 +1293,185 @@ describe('TimelinePropertiesInspector Component', () => {
       expect(footer.find('[data-testid="inspector-delete-btn"]').exists()).toBe(
         false
       );
+    });
+
+    it('frames range slider drags as inspector gestures and routes discrete inspector edits through patchTimelineItem', async () => {
+      const textItem: TimelineTrackItem = reactive({
+        id: 'txt-insp-seam',
+        type: 'text',
+        content: 'Initial',
+        start: 0,
+        duration: 4,
+        font: 'Outfit',
+        fontSize: 80,
+        fontWeight: 900,
+        color: '#ffffff',
+        showStroke: false,
+        linkToGlobal: true
+      });
+      const timelineTracks = ref<TimelineTrack[]>([
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: [textItem]
+        },
+        { id: 'image', name: 'Image 1', type: 'image', items: [] },
+        { id: 'video', name: 'Main Video', type: 'video', items: [] },
+        { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+      ]);
+      const selectedTimelineItem = ref<TimelineTrackItem | null>(textItem);
+      const trackRevisions = ref(createInitialTrackRevisions());
+      const persistenceRevision = ref(0);
+      const engine = createTimelineMutationEngine({
+        timelineTracks,
+        selectedTimelineItem,
+        trackRevisions,
+        persistenceRevision,
+        canvasGestureActive: ref(false),
+        isDraggingTimelineItem: ref(false),
+        activeGestures: ref([]),
+        nextGestureId: ref(0)
+      });
+
+      mockClipperState.value = {
+        timelineTracks,
+        selectedTimelineItem,
+        beginTimelineGesture: engine.beginGesture,
+        patchTimelineItem: engine.patchItem,
+        commitTimelineGesture: engine.commitGesture,
+        cancelTimelineGesture: engine.cancelGesture
+      } as unknown as typeof mockClipperState.value;
+
+      try {
+        const wrapper = mount(TimelinePropertiesInspector, {
+          props: {
+            trackId: 'text'
+          },
+          global: globalMountOptions
+        });
+
+        // Switch to Style tab where fontSize range slider lives
+        const tabButtons = wrapper.findAll('div.flex.bg-white\\/5 button');
+        await tabButtons[1]!.trigger('click');
+
+        const sizeSlider = wrapper.find('input[type="range"]');
+        const startRev = trackRevisions.value.text;
+        const startPersistRev = persistenceRevision.value;
+
+        await sizeSlider.trigger('pointerdown');
+        for (const nextVal of ['85', '90', '95', '100', '105']) {
+          (sizeSlider.element as HTMLInputElement).value = nextVal;
+          await sizeSlider.trigger('input');
+        }
+
+        expect(textItem.fontSize).toBe(105);
+        expect(textItem.linkToGlobal).toBe(false);
+        expect(trackRevisions.value.text).toBe(startRev + 5);
+        expect(persistenceRevision.value).toBe(startPersistRev);
+
+        await sizeSlider.trigger('pointerup');
+        expect(persistenceRevision.value).toBe(startPersistRev + 1);
+
+        // Discrete toggle button bumps persistence immediately once
+        const beforeTogglePersist = persistenceRevision.value;
+        const outlineBtn = wrapper
+          .findAll('button')
+          .find(
+            b => b.classes().includes('w-10') && b.classes().includes('h-5')
+          );
+        expect(outlineBtn).toBeDefined();
+        await outlineBtn!.trigger('click');
+        expect(textItem.showStroke).toBe(true);
+        expect(persistenceRevision.value).toBe(beforeTogglePersist + 1);
+      } finally {
+        mockClipperState.value = null;
+      }
+    });
+
+    it('keeps <input type="color"> gestures coalesced across pointerup, mouseup, and focusout until change', async () => {
+      const textItem: TimelineTrackItem = reactive({
+        id: 'txt-color-seam',
+        type: 'text',
+        content: 'Initial',
+        start: 0,
+        duration: 4,
+        font: 'Outfit',
+        fontSize: 80,
+        fontWeight: 900,
+        color: '#ffffff',
+        showStroke: false,
+        linkToGlobal: true
+      });
+      const timelineTracks = ref<TimelineTrack[]>([
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: [textItem]
+        },
+        { id: 'image', name: 'Image 1', type: 'image', items: [] },
+        { id: 'video', name: 'Main Video', type: 'video', items: [] },
+        { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+      ]);
+      const selectedTimelineItem = ref<TimelineTrackItem | null>(textItem);
+      const trackRevisions = ref(createInitialTrackRevisions());
+      const persistenceRevision = ref(0);
+      const engine = createTimelineMutationEngine({
+        timelineTracks,
+        selectedTimelineItem,
+        trackRevisions,
+        persistenceRevision,
+        canvasGestureActive: ref(false),
+        isDraggingTimelineItem: ref(false),
+        activeGestures: ref([]),
+        nextGestureId: ref(0)
+      });
+
+      mockClipperState.value = {
+        timelineTracks,
+        selectedTimelineItem,
+        beginTimelineGesture: engine.beginGesture,
+        patchTimelineItem: engine.patchItem,
+        commitTimelineGesture: engine.commitGesture,
+        cancelTimelineGesture: engine.cancelGesture
+      } as unknown as typeof mockClipperState.value;
+
+      try {
+        const wrapper = mount(TimelinePropertiesInspector, {
+          props: {
+            trackId: 'text'
+          },
+          global: globalMountOptions
+        });
+
+        const tabButtons = wrapper.findAll('div.flex.bg-white\\/5 button');
+        await tabButtons[1]!.trigger('click');
+
+        const colorInput = wrapper.find('input[type="color"]');
+        expect(colorInput.exists()).toBe(true);
+
+        const startPersistRev = persistenceRevision.value;
+        await colorInput.trigger('pointerdown');
+        await colorInput.trigger('mousedown');
+        await colorInput.trigger('pointerup');
+        await colorInput.trigger('mouseup');
+        await colorInput.trigger('focusout');
+
+        for (const hex of ['#ff0000', '#00ff00', '#0000ff']) {
+          (colorInput.element as HTMLInputElement).value = hex;
+          await colorInput.trigger('input');
+        }
+
+        expect(textItem.color).toBe('#0000ff');
+        expect(textItem.linkToGlobal).toBe(false);
+        expect(persistenceRevision.value).toBe(startPersistRev);
+
+        await colorInput.trigger('change');
+        expect(persistenceRevision.value).toBe(startPersistRev + 1);
+      } finally {
+        mockClipperState.value = null;
+      }
     });
   });
 });

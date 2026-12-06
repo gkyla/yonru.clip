@@ -76,6 +76,24 @@ function safeUseState<T>(key: string, init: () => T) {
   }
 }
 
+const EMPTY_GUIDES: ActiveGuides = Object.freeze({});
+
+function sameGuideAxis(
+  left: ActiveGuides['vertical'],
+  right: ActiveGuides['vertical']
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.position === right.position && left.type === right.type;
+}
+
+function sameActiveGuides(left: ActiveGuides, right: ActiveGuides): boolean {
+  return (
+    sameGuideAxis(left.vertical, right.vertical) &&
+    sameGuideAxis(left.horizontal, right.horizontal)
+  );
+}
+
 export const useSnappingGuides = () => {
   const isSnappingEnabled = safeUseState<boolean>(
     'isSnappingEnabled',
@@ -83,11 +101,17 @@ export const useSnappingGuides = () => {
   );
   const activeGuides = safeUseState<ActiveGuides>(
     'activeSnappingGuides',
-    () => ({})
+    () => EMPTY_GUIDES
   );
 
   function clearGuides() {
-    activeGuides.value = {};
+    if (
+      activeGuides.value.vertical === undefined &&
+      activeGuides.value.horizontal === undefined
+    ) {
+      return;
+    }
+    activeGuides.value = EMPTY_GUIDES;
   }
 
   function toggleSnapping() {
@@ -110,7 +134,7 @@ export const useSnappingGuides = () => {
       return {
         snappedX: x,
         snappedY: y,
-        activeGuides: {}
+        activeGuides: EMPTY_GUIDES
       };
     }
 
@@ -171,12 +195,19 @@ export const useSnappingGuides = () => {
       }
     }
 
-    activeGuides.value = guides;
+    const nextGuides =
+      guides.vertical === undefined && guides.horizontal === undefined
+        ? EMPTY_GUIDES
+        : guides;
+
+    if (!sameActiveGuides(activeGuides.value, nextGuides)) {
+      activeGuides.value = nextGuides;
+    }
 
     return {
       snappedX,
       snappedY,
-      activeGuides: guides
+      activeGuides: activeGuides.value
     };
   }
 

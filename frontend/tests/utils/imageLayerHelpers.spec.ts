@@ -12,6 +12,7 @@ import {
   computeFitWidthImageBox,
   computeFillCanvasImageBox,
   reconcileReplacedImageAsset,
+  reconcileTracksWithImageLibrary,
   buildImageRotateCursor
 } from '../../app/utils/imageLayerHelpers';
 import type { ImageLibraryItem, TimelineTrack } from '../../app/types/clipper';
@@ -211,6 +212,61 @@ describe('imageLayerHelpers', () => {
     expect(updatedItem.naturalHeight).toBe(400);
     expect(updatedItem.width).toBe(400);
     expect(updatedItem.height).toBe(200);
+  });
+
+  it('returns the exact original tracks reference when Image Library reconciliation is a no-op', () => {
+    const emptyImageClip: TimelineTrack[] = [
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] }
+    ];
+    const libraryEntry: ImageLibraryItem = {
+      id: 'asset-1',
+      name: 'badge.png',
+      filename: 'badge.png',
+      url: '/assets/image_library/badge.png',
+      src: 'http://localhost:8000/assets/image_library/badge.png?t=200',
+      width: 800,
+      height: 400,
+      size: 4096
+    };
+
+    expect(reconcileReplacedImageAsset(emptyImageClip, libraryEntry)).toBe(
+      emptyImageClip
+    );
+    expect(
+      reconcileTracksWithImageLibrary(emptyImageClip, [libraryEntry])
+    ).toBe(emptyImageClip);
+
+    const syncedTracks: TimelineTrack[] = [
+      {
+        id: 'image',
+        name: 'Image 1',
+        type: 'image',
+        items: [
+          {
+            id: 'i1',
+            assetId: 'asset-1',
+            type: 'image',
+            name: 'badge.png',
+            src: 'http://localhost:8000/assets/image_library/badge.png?t=200',
+            start: 0,
+            duration: 5,
+            width: 400,
+            height: 200,
+            naturalWidth: 800,
+            naturalHeight: 400
+          }
+        ]
+      }
+    ];
+
+    expect(reconcileReplacedImageAsset(syncedTracks, libraryEntry)).toBe(
+      syncedTracks
+    );
+    expect(reconcileTracksWithImageLibrary(syncedTracks, [libraryEntry])).toBe(
+      syncedTracks
+    );
   });
 
   it('builds OS-matched curved rotation cursor data URIs for macOS and Windows/Linux', () => {

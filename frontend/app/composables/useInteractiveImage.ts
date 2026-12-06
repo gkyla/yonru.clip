@@ -1,6 +1,14 @@
-import { computed, nextTick, ref, watch } from 'vue';
+import {
+  computed,
+  getCurrentScope,
+  nextTick,
+  onScopeDispose,
+  ref,
+  watch
+} from 'vue';
 import { useClipperState } from './useClipperState';
 import { useSnappingGuides } from './useSnappingGuides';
+import type { TimelineGestureHandle } from '../utils/timelineMutationEngine';
 import {
   isImageTrack,
   isTimelineItemActiveAtTime
@@ -77,6 +85,35 @@ export const useInteractiveImage = (transformerRef: {
   const state = useClipperState();
   const snapping = useSnappingGuides();
   const isRotatingImage = ref(false);
+  let activeImageGesture: TimelineGestureHandle | null = null;
+  let isKonvaImageGesture = false;
+
+  function patchImageItem(
+    item: TimelineTrackItem,
+    updates: Partial<TimelineTrackItem>
+  ): void {
+    if (typeof state.patchTimelineItem === 'function') {
+      state.patchTimelineItem(item, updates, { trackType: 'image' });
+    } else {
+      Object.assign(item, updates);
+    }
+  }
+
+  function closeStaleImageGesture(): void {
+    if (!activeImageGesture) return;
+    state.commitTimelineGesture?.(activeImageGesture);
+    activeImageGesture = null;
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      isKonvaImageGesture = false;
+      if (activeImageGesture) {
+        state.cancelTimelineGesture?.(activeImageGesture);
+        activeImageGesture = null;
+      }
+    });
+  }
 
   const isCoverEnabled = computed(
     () => state.coverEnabled?.value ?? state.thumbnailEnabled?.value ?? false
@@ -181,8 +218,22 @@ export const useInteractiveImage = (transformerRef: {
       isTimelineImageActiveAndSelected,
       selectedImageGeometryKey
     ],
-    () => {
+    ([nextSelected, nextActive], [prevSelected, prevActive]) => {
+      if (
+        isKonvaImageGesture &&
+        nextSelected?.id === prevSelected?.id &&
+        nextActive === prevActive
+      ) {
+        return;
+      }
       nextTick(() => {
+        if (
+          isKonvaImageGesture &&
+          state.selectedTimelineItem.value?.id === nextSelected?.id &&
+          isTimelineImageActiveAndSelected.value === nextActive
+        ) {
+          return;
+        }
         updateImageTransformer();
       });
     }
@@ -192,6 +243,9 @@ export const useInteractiveImage = (transformerRef: {
     _e: KonvaNodeEventLike,
     item: TimelineTrackItem
   ): void {
+    closeStaleImageGesture();
+    isKonvaImageGesture = true;
+    activeImageGesture = state.beginTimelineGesture?.('canvas') ?? null;
     selectImageItem(item);
     // Commit once at gesture start so Undo restores pre-drag coordinates cleanly
     state.commitToHistory();
@@ -218,8 +272,7 @@ export const useInteractiveImage = (transformerRef: {
     });
     const clamped = clampImagePosition(snappedX, snappedY, width, height);
     node.position({ x: clamped.x + ox, y: clamped.y + oy });
-    item.x = clamped.x;
-    item.y = clamped.y;
+    patchImageItem(item, { x: clamped.x, y: clamped.y });
   }
 
   function onImageDragEnd(
@@ -238,8 +291,12 @@ export const useInteractiveImage = (transformerRef: {
       height
     );
     node.position({ x: clamped.x + ox, y: clamped.y + oy });
-    item.x = clamped.x;
-    item.y = clamped.y;
+    patchImageItem(item, { x: clamped.x, y: clamped.y });
+    isKonvaImageGesture = false;
+    if (activeImageGesture) {
+      state.commitTimelineGesture?.(activeImageGesture);
+      activeImageGesture = null;
+    }
     snapping.clearGuides();
   }
 
@@ -247,6 +304,9 @@ export const useInteractiveImage = (transformerRef: {
     _e: KonvaNodeEventLike,
     item: TimelineTrackItem
   ): void {
+    closeStaleImageGesture();
+    isKonvaImageGesture = true;
+    activeImageGesture = state.beginTimelineGesture?.('canvas') ?? null;
     selectImageItem(item);
     isRotatingImage.value = false;
     state.commitToHistory();
@@ -277,6 +337,7 @@ export const useInteractiveImage = (transformerRef: {
     const nextOx = hadCenterOffset ? nextWidth / 2 : 0;
     const nextOy = hadCenterOffset ? nextHeight / 2 : 0;
 
+    let nextRotation: number | undefined;
     if (typeof node.rotation === 'function') {
       let rawRot = node.rotation();
       if (evt?.shiftKey) {
@@ -287,7 +348,7 @@ export const useInteractiveImage = (transformerRef: {
         isRotatingImage.value = true;
       }
       node.rotation(nextRot);
-      item.rotation = nextRot;
+      nextRotation = nextRot;
     }
 
     const clamped = clampImagePosition(
@@ -307,10 +368,13 @@ export const useInteractiveImage = (transformerRef: {
     }
     node.position({ x: clamped.x + nextOx, y: clamped.y + nextOy });
 
-    item.x = clamped.x;
-    item.y = clamped.y;
-    item.width = nextWidth;
-    item.height = nextHeight;
+    patchImageItem(item, {
+      x: clamped.x,
+      y: clamped.y,
+      width: nextWidth,
+      height: nextHeight,
+      ...(nextRotation !== undefined ? { rotation: nextRotation } : {})
+    });
   }
 
   function onImageTransform(
@@ -326,6 +390,11 @@ export const useInteractiveImage = (transformerRef: {
   ): void {
     syncScaledImageNode(e.target, item, false, e.evt);
     isRotatingImage.value = false;
+    isKonvaImageGesture = false;
+    if (activeImageGesture) {
+      state.commitTimelineGesture?.(activeImageGesture);
+      activeImageGesture = null;
+    }
     e.target.getLayer?.()?.batchDraw();
   }
 

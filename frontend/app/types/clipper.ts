@@ -101,6 +101,15 @@ export interface ThumbnailTextOverlay {
 
 export type TimelineTrackType = 'video' | 'audio' | 'text' | 'image';
 
+export type TimelineGestureSource = 'canvas' | 'timeline' | 'inspector';
+
+export interface TimelineTrackRevisions {
+  video: number;
+  image: number;
+  audio: number;
+  text: number;
+}
+
 export interface TimelineTrackItem {
   id: string;
   assetId?: string;
@@ -122,6 +131,7 @@ export interface TimelineTrackItem {
   showBackground?: boolean;
   backgroundColor?: string;
   backgroundOpacity?: number;
+  backgroundPadding?: number;
   letterSpacing?: number;
   wordSpacing?: number;
   lineHeight?: number;

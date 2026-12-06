@@ -17,9 +17,15 @@ import {
   TimelineTransactionEngine,
   areTranscriptsEqual
 } from '../utils/timelineHistory';
+import {
+  createInitialTrackRevisions,
+  createTimelineMutationEngine,
+  type ActiveTimelineGesture
+} from '../utils/timelineMutationEngine';
 import type {
   TimelineTrack,
   TimelineTrackItem,
+  TimelineTrackRevisions,
   TranscriptSegment,
   HistorySnapshot
 } from '../types/clipper';
@@ -56,6 +62,37 @@ export const useTimelineState = () => {
     'isDraggingTimelineItem',
     () => false
   );
+  const canvasGestureActive = useState<boolean>(
+    'canvasGestureActive',
+    () => false
+  );
+  const timelineTrackRevisions = useState<TimelineTrackRevisions>(
+    'timelineTrackRevisions',
+    createInitialTrackRevisions
+  );
+  const timelinePersistenceRevision = useState<number>(
+    'timelinePersistenceRevision',
+    () => 0
+  );
+  const activeTimelineGestures = useState<ActiveTimelineGesture[]>(
+    'timelineActiveGestures',
+    () => []
+  );
+  const nextTimelineGestureId = useState<number>(
+    'timelineNextGestureId',
+    () => 0
+  );
+
+  const mutationEngine = createTimelineMutationEngine({
+    timelineTracks,
+    selectedTimelineItem,
+    trackRevisions: timelineTrackRevisions,
+    persistenceRevision: timelinePersistenceRevision,
+    canvasGestureActive,
+    isDraggingTimelineItem,
+    activeGestures: activeTimelineGestures,
+    nextGestureId: nextTimelineGestureId
+  });
 
   // External states synced globally via useState
   const coverEnabled = useState<boolean>('coverEnabled', () => false);
@@ -125,7 +162,9 @@ export const useTimelineState = () => {
         fullTranscript.value,
         previousState.transcript
       );
-      timelineTracks.value = previousState.tracks;
+      mutationEngine.replaceTracks(previousState.tracks, {
+        syncSelection: false
+      });
       if (transcriptChanged) {
         fullTranscript.value = previousState.transcript;
       }
@@ -158,7 +197,9 @@ export const useTimelineState = () => {
         fullTranscript.value,
         nextState.transcript
       );
-      timelineTracks.value = nextState.tracks;
+      mutationEngine.replaceTracks(nextState.tracks, {
+        syncSelection: false
+      });
       if (transcriptChanged) {
         fullTranscript.value = nextState.transcript;
       }
@@ -269,7 +310,7 @@ export const useTimelineState = () => {
   }
 
   function resetTimeline() {
-    timelineTracks.value = createDefaultTimelineTracks();
+    mutationEngine.hydrateTracks(createDefaultTimelineTracks());
     selectedTimelineItem.value = null;
     activeTrackIds.value = {
       text: 'text',
@@ -300,7 +341,7 @@ export const useTimelineState = () => {
   function addTrack(type: 'text' | 'image' | 'audio'): TimelineTrack {
     commitToHistory();
     const { tracks, newTrack } = addTimelineTrack(timelineTracks.value, type);
-    timelineTracks.value = tracks;
+    mutationEngine.replaceTracks(tracks, { affectedTypes: [type] });
     activeTrackIds.value = {
       ...activeTrackIds.value,
       [type]: newTrack.id
@@ -322,7 +363,11 @@ export const useTimelineState = () => {
     ) {
       selectedTimelineItem.value = null;
     }
-    timelineTracks.value = tracks;
+    const removedType = resolveTrackType(removedTrack);
+    mutationEngine.replaceTracks(tracks, {
+      affectedTypes: removedType ? [removedType] : undefined,
+      syncSelection: false
+    });
     if (
       removedTrack &&
       (removedTrack.type === 'text' ||
@@ -357,9 +402,12 @@ export const useTimelineState = () => {
     )
       return false;
     commitToHistory();
-    timelineTracks.value = timelineTracks.value.map(t =>
+    const nextTracks = timelineTracks.value.map(t =>
       t.id === trackId ? { ...t, [flag]: !t[flag] } : t
     );
+    mutationEngine.replaceTracks(nextTracks, {
+      affectedTypes: [resolved]
+    });
     return true;
   }
 
@@ -387,7 +435,11 @@ export const useTimelineState = () => {
       newDuration
     );
     if (!result.success || !result.movedItem) return false;
-    timelineTracks.value = result.tracks;
+    const movedType = resolveTrackType(result.movedItem.type ?? targetTrackId);
+    mutationEngine.replaceTracks(result.tracks, {
+      affectedTypes: movedType ? [movedType] : undefined,
+      syncSelection: false
+    });
     if (selectedTimelineItem.value?.id === itemId) {
       selectedTimelineItem.value = result.movedItem;
     }
@@ -489,7 +541,10 @@ export const useTimelineState = () => {
     );
 
     if (routed.targetTrackId) {
-      timelineTracks.value = routed.tracks;
+      mutationEngine.replaceTracks(routed.tracks, {
+        affectedTypes: [trackType],
+        syncSelection: false
+      });
       const inserted = routed.tracks
         .find(t => t.id === routed.targetTrackId)
         ?.items.find(i => i.id === newItem.id);
@@ -498,7 +553,9 @@ export const useTimelineState = () => {
   }
 
   function deleteTimelineItem(trackId: string, itemId: string) {
-    timelineTracks.value = timelineTracks.value.map(track =>
+    const targetTrack = timelineTracks.value.find(t => t.id === trackId);
+    const targetType = resolveTrackType(targetTrack ?? trackId);
+    const nextTracks = timelineTracks.value.map(track =>
       track.id === trackId
         ? {
             ...track,
@@ -506,6 +563,10 @@ export const useTimelineState = () => {
           }
         : track
     );
+    mutationEngine.replaceTracks(nextTracks, {
+      affectedTypes: targetType ? [targetType] : undefined,
+      syncSelection: false
+    });
     if (selectedTimelineItem.value?.id === itemId) {
       selectedTimelineItem.value = null;
     }
@@ -516,19 +577,22 @@ export const useTimelineState = () => {
     itemId: string,
     updates: Partial<TimelineTrackItem>
   ) {
-    const track = timelineTracks.value.find(t => t.id === trackId);
-    if (track) {
-      const item = track.items.find((i: TimelineTrackItem) => i.id === itemId);
-      if (item) {
-        Object.assign(item, updates);
-      }
-    }
+    mutationEngine.patchItem({ trackId, itemId }, updates);
   }
 
   function syncGlobalStylesToItem(item: TimelineTrackItem) {
     const snap = getGlobalStyleSnapshot();
-    Object.assign(item, snap);
-    item.linkToGlobal = true;
+    mutationEngine.patchItem(
+      item,
+      { ...snap, linkToGlobal: true },
+      { trackType: 'text' }
+    );
+  }
+
+  function syncGlobalStylesToTextTracks(): boolean {
+    return mutationEngine.syncGlobalStylesToTextTracks(
+      getGlobalStyleSnapshot()
+    );
   }
 
   function saveTimelineTextStyleAsDefault(item: TimelineTrackItem) {
@@ -579,6 +643,9 @@ export const useTimelineState = () => {
     isSavingLocked,
     isTimelineShifting,
     isDraggingTimelineItem,
+    canvasGestureActive,
+    timelineTrackRevisions,
+    timelinePersistenceRevision,
     timelineDuration,
     videoTime,
     setActiveTrack,
@@ -593,7 +660,14 @@ export const useTimelineState = () => {
     deleteTimelineItem,
     updateTimelineItem,
     syncGlobalStylesToItem,
+    syncGlobalStylesToTextTracks,
     saveTimelineTextStyleAsDefault,
+    beginTimelineGesture: mutationEngine.beginGesture,
+    patchTimelineItem: mutationEngine.patchItem,
+    commitTimelineGesture: mutationEngine.commitGesture,
+    cancelTimelineGesture: mutationEngine.cancelGesture,
+    replaceTimelineTracks: mutationEngine.replaceTracks,
+    hydrateTimelineTracks: mutationEngine.hydrateTracks,
     // History controls
     canUndo,
     canRedo,

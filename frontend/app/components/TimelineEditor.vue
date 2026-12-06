@@ -629,6 +629,7 @@ import {
   onUnmounted,
   watch
 } from 'vue';
+import type { TimelineGestureHandle } from '../utils/timelineMutationEngine';
 import {
   calculateSnapTime,
   calculateDragBounds,
@@ -1673,11 +1674,20 @@ function handleApplyImageCrop(crop: ImageCropRect | null) {
   if (ctx.mode === 'edit' && ctx.trackItem) {
     state.commitToHistory();
     const next = applyCropInPlace(ctx.trackItem, crop);
-    ctx.trackItem.x = next.x;
-    ctx.trackItem.y = next.y;
-    ctx.trackItem.width = next.width;
-    ctx.trackItem.height = next.height;
-    ctx.trackItem.crop = next.crop;
+    const cropUpdates = {
+      x: next.x,
+      y: next.y,
+      width: next.width,
+      height: next.height,
+      crop: next.crop
+    };
+    if (typeof state.patchTimelineItem === 'function') {
+      state.patchTimelineItem(ctx.trackItem, cropUpdates, {
+        trackType: 'image'
+      });
+    } else {
+      Object.assign(ctx.trackItem, cropUpdates);
+    }
     closeCropModal();
   }
 }
@@ -1722,6 +1732,7 @@ let pendingStart = 0;
 let pendingDuration = 0;
 let resizeMode: 'start' | 'end' | null = null;
 let dragTrackId = '';
+let activeTimelineGesture: TimelineGestureHandle | null = null;
 
 function resolveCandidateTrackIndex(clientY: number): number {
   const tracks = state.timelineTracks.value || [];
@@ -1799,7 +1810,13 @@ function initDragSession(
   mode: 'start' | 'end' | null
 ) {
   state.selectedTimelineItem.value = item;
-  if (state.isDraggingTimelineItem) {
+  if (typeof state.beginTimelineGesture === 'function') {
+    if (activeTimelineGesture) {
+      state.cancelTimelineGesture?.(activeTimelineGesture);
+      activeTimelineGesture = null;
+    }
+    activeTimelineGesture = state.beginTimelineGesture('timeline');
+  } else if (state.isDraggingTimelineItem) {
     state.isDraggingTimelineItem.value = true;
   }
   draggingItem = item;
@@ -1918,10 +1935,6 @@ function stopDrag() {
     draggingEl.style.transform = '';
   }
 
-  if (state.isDraggingTimelineItem) {
-    state.isDraggingTimelineItem.value = false;
-  }
-
   if (draggingItem) {
     const hasTimeChanged =
       Math.abs(pendingStart - initialItemStart) > 0.0001 ||
@@ -1929,6 +1942,7 @@ function stopDrag() {
     const isCrossTrack = Boolean(
       targetTrackId && targetTrackId !== dragTrackId
     );
+    let didCommitChange = false;
 
     if (isCrossTrack && targetTrackId) {
       if (isTargetValid && state.moveTimelineItemToTrack) {
@@ -1940,7 +1954,9 @@ function stopDrag() {
           pendingStart,
           pendingDuration
         );
-        if (!moved) {
+        if (moved) {
+          didCommitChange = true;
+        } else {
           restoreDraggedElementStyles();
         }
       } else {
@@ -1961,16 +1977,46 @@ function stopDrag() {
         );
       if (isTargetValid && !overlapsSameTrack) {
         state.commitToHistory?.();
-        draggingItem.start = pendingStart;
-        draggingItem.duration = pendingDuration;
+        if (typeof state.patchTimelineItem === 'function') {
+          state.patchTimelineItem(
+            { trackId: dragTrackId, itemId: draggingItem.id },
+            { start: pendingStart, duration: pendingDuration }
+          );
+        } else {
+          if (state.isDraggingTimelineItem) {
+            state.isDraggingTimelineItem.value = false;
+          }
+          draggingItem.start = pendingStart;
+          draggingItem.duration = pendingDuration;
+        }
+        didCommitChange = true;
       } else {
         restoreDraggedElementStyles();
       }
     }
 
+    if (activeTimelineGesture) {
+      if (
+        didCommitChange &&
+        typeof state.commitTimelineGesture === 'function'
+      ) {
+        state.commitTimelineGesture(activeTimelineGesture);
+      } else if (typeof state.cancelTimelineGesture === 'function') {
+        state.cancelTimelineGesture(activeTimelineGesture);
+      }
+      activeTimelineGesture = null;
+    } else if (state.isDraggingTimelineItem) {
+      state.isDraggingTimelineItem.value = false;
+    }
+
     draggingItem = null;
     draggingEl = null;
     draggingDurationEl = null;
+  } else if (activeTimelineGesture) {
+    state.cancelTimelineGesture?.(activeTimelineGesture);
+    activeTimelineGesture = null;
+  } else if (state.isDraggingTimelineItem) {
+    state.isDraggingTimelineItem.value = false;
   }
 }
 
@@ -1992,7 +2038,11 @@ function deleteSelected() {
     activeCoverDuration.value
   );
 
-  state.timelineTracks.value = result.updatedTracks;
+  if (typeof state.replaceTimelineTracks === 'function') {
+    state.replaceTimelineTracks(result.updatedTracks);
+  } else {
+    state.timelineTracks.value = result.updatedTracks;
+  }
   state.currentTime.value = result.updatedCurrentTime;
   if (isVideoTrack(track || trackId) && state.fullTranscript) {
     state.fullTranscript.value = result.updatedTranscript;
@@ -2012,7 +2062,15 @@ function splitSelected() {
   const splitResult = splitTimelineItem(item, cut);
   if (splitResult) {
     state.commitToHistory();
-    item.duration = splitResult.firstItem.duration;
+    if (typeof state.patchTimelineItem === 'function') {
+      state.patchTimelineItem(
+        { trackId: track?.id, itemId: item.id },
+        { duration: splitResult.firstItem.duration },
+        { persist: !track }
+      );
+    } else {
+      item.duration = splitResult.firstItem.duration;
+    }
     if (track) {
       state.addTimelineItem(track.id, splitResult.secondItem, {
         forceTrack: true
@@ -2118,6 +2176,10 @@ onUnmounted(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('mousemove', onDrag);
     window.removeEventListener('mouseup', stopDrag);
+  }
+  if (activeTimelineGesture) {
+    state.cancelTimelineGesture?.(activeTimelineGesture);
+    activeTimelineGesture = null;
   }
   stopRaf();
   stopEdgeScroll();

@@ -1,8 +1,7 @@
 import type {
   ImageLibraryItem,
   ImageLibraryUploadResult,
-  TimelineTrack,
-  TimelineTrackItem
+  TimelineTrack
 } from '../types/clipper';
 import { resolveApiBase } from '../utils/apiBase';
 import {
@@ -10,6 +9,7 @@ import {
   reconcileTracksWithImageLibrary
 } from '../utils/imageLayerHelpers';
 import { useAppNotifier } from './useAppNotifier';
+import { useTimelineState } from './useTimelineState';
 
 function extractErrorMessage(
   err: unknown,
@@ -75,22 +75,12 @@ export const useImageLibrary = (notifier = useAppNotifier()) => {
   function applyReconciledTracks(
     updater: (tracks: TimelineTrack[]) => TimelineTrack[]
   ): void {
-    const tracksState = useState<TimelineTrack[]>('timelineTracks');
-    if (!Array.isArray(tracksState.value)) return;
-    const nextTracks = updater(tracksState.value);
-    if (nextTracks === tracksState.value) return;
-    tracksState.value = nextTracks;
-    const selectedState = useState<TimelineTrackItem | null>(
-      'selectedTimelineItem'
-    );
-    if (selectedState.value) {
-      const refreshed = nextTracks
-        .flatMap(t => t.items)
-        .find(i => i.id === selectedState.value?.id);
-      if (refreshed) {
-        selectedState.value = refreshed;
-      }
-    }
+    const timeline = useTimelineState();
+    const currentTracks = timeline.timelineTracks.value;
+    if (!Array.isArray(currentTracks)) return;
+    const nextTracks = updater(currentTracks);
+    if (nextTracks === currentTracks) return;
+    timeline.replaceTimelineTracks(nextTracks, { affectedTypes: ['image'] });
   }
 
   async function fetchImageLibrary(): Promise<void> {

@@ -298,6 +298,9 @@ const TimelineImageLayerCard: React.FC<TimelineImageLayerCardProps> =
       ? Number(item.rotation)
       : 0;
     const cropStyles = computeCroppedImageStyles(item.crop);
+    const translate = `translate3d(${leftX}px, ${topY}px, 0)`;
+    const transform =
+      rotation !== 0 ? `${translate} rotate(${rotation}deg)` : translate;
 
     return (
       <AbsoluteFill
@@ -309,13 +312,13 @@ const TimelineImageLayerCard: React.FC<TimelineImageLayerCardProps> =
         <div
           style={{
             position: 'absolute',
-            left: `${leftX}px`,
-            top: `${topY}px`,
+            left: 0,
+            top: 0,
             width: `${boxW}px`,
             height: `${boxH}px`,
             overflow: 'hidden',
             opacity,
-            transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
+            transform,
             transformOrigin: 'center center',
             pointerEvents: 'none'
           }}
@@ -339,6 +342,27 @@ const TimelineImageLayerCard: React.FC<TimelineImageLayerCardProps> =
   });
 TimelineImageLayerCard.displayName = 'TimelineImageLayerCard';
 
+interface TimelineImageLayerSlotProps {
+  layerKey: string;
+  startFrame: number;
+  durationFrames: number;
+  zIndex: number;
+  item: TimelineImageOverlayItem;
+}
+
+const TimelineImageLayerSlot: React.FC<TimelineImageLayerSlotProps> =
+  React.memo(({ layerKey, startFrame, durationFrames, zIndex, item }) => (
+    <Sequence
+      from={startFrame}
+      durationInFrames={durationFrames}
+      layout="none"
+      name={`ImageLayer-${layerKey}`}
+    >
+      <TimelineImageLayerCard item={item} zIndex={zIndex} />
+    </Sequence>
+  ));
+TimelineImageLayerSlot.displayName = 'TimelineImageLayerSlot';
+
 interface TimelineImageLayersProps {
   timelineImageItems: readonly TimelineImageOverlayItem[];
   fps: number;
@@ -358,15 +382,14 @@ const TimelineImageLayers: React.FC<TimelineImageLayersProps> = React.memo(
     return (
       <>
         {layers.map(layer => (
-          <Sequence
+          <TimelineImageLayerSlot
             key={layer.key}
-            from={layer.startFrame}
-            durationInFrames={layer.durationFrames}
-            layout="none"
-            name={`ImageLayer-${layer.key}`}
-          >
-            <TimelineImageLayerCard item={layer.item} zIndex={layer.zIndex} />
-          </Sequence>
+            layerKey={layer.key}
+            startFrame={layer.startFrame}
+            durationFrames={layer.durationFrames}
+            zIndex={layer.zIndex}
+            item={layer.item}
+          />
         ))}
       </>
     );

@@ -6,6 +6,11 @@ import {
   type WorkspaceReactivityContext
 } from '../../app/utils/workspacePersistence';
 import { ClipSessionSaveScheduler } from '../../app/utils/clipSessionSaveScheduler';
+import {
+  createInitialTrackRevisions,
+  createTimelineMutationEngine
+} from '../../app/utils/timelineMutationEngine';
+import type { TimelineTrack } from '../../app/types/clipper';
 
 describe('WorkspacePersistenceCoordinator Unit Tests', () => {
   beforeEach(() => {
@@ -335,17 +340,31 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
     vi.useRealTimers();
   });
 
-  it('debounces rapid timelineTracks edits instead of firing 0ms PUT storms', async () => {
+  it('debounces rapid timelinePersistenceRevision edits and holds saves until gesture commit without deep-watching timelineTracks', async () => {
     vi.useFakeTimers();
     const saveTimelineSpy = vi.fn();
-    const timelineTracks = ref([
+    const timelineTracks = ref<TimelineTrack[]>([
       {
         id: 'text',
         name: 'Text 1',
-        type: 'text' as const,
+        type: 'text',
         items: [{ id: 't1', start: 0, duration: 2, fontSize: 40 }]
       }
     ]);
+    const trackRevisions = ref(createInitialTrackRevisions());
+    const persistenceRevision = ref(0);
+    const canvasGestureActive = ref(false);
+    const isDraggingTimelineItem = ref(false);
+    const engine = createTimelineMutationEngine({
+      timelineTracks,
+      selectedTimelineItem: ref(null),
+      trackRevisions,
+      persistenceRevision,
+      canvasGestureActive,
+      isDraggingTimelineItem,
+      activeGestures: ref([]),
+      nextGestureId: ref(0)
+    });
 
     const unbind = WorkspacePersistenceCoordinator.bindReactivity({
       editorSession: {
@@ -355,13 +374,19 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
       },
       timeline: {
         isSavingLocked: ref(false),
-        isDraggingTimelineItem: ref(false),
+        isDraggingTimelineItem,
+        canvasGestureActive,
+        timelinePersistenceRevision: persistenceRevision,
         timelineTracks
       }
     });
 
     for (let i = 1; i <= 15; i++) {
-      timelineTracks.value[0]!.items[0]!.fontSize = 40 + i;
+      engine.patchItem(
+        timelineTracks.value[0]!.items[0]!,
+        { fontSize: 40 + i },
+        { trackType: 'text' }
+      );
       await vi.advanceTimersByTimeAsync(20);
     }
 
@@ -372,20 +397,42 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
     await vi.advanceTimersByTimeAsync(400);
     expect(saveTimelineSpy).toHaveBeenCalledTimes(1);
 
+    // 60Hz canvas gesture ticks emit 0 saves even past the debounce window
+    const gesture = engine.beginGesture('canvas');
+    for (let i = 1; i <= 60; i++) {
+      engine.patchItem(
+        timelineTracks.value[0]!.items[0]!,
+        { x: 100 + i },
+        { trackType: 'text' }
+      );
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saveTimelineSpy).toHaveBeenCalledTimes(1);
+
+    // Committing gesture flushes once after 400ms
+    engine.commitGesture(gesture);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(saveTimelineSpy).toHaveBeenCalledTimes(2);
+
+    // Bypassing the seam with direct in-place mutation causes 0 saves ({ deep: true } is gone)
+    timelineTracks.value[0]!.items[0]!.fontSize = 99;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(saveTimelineSpy).toHaveBeenCalledTimes(2);
+
     unbind();
   });
 
-  it('coalesces global style cascade + timeline sync into a single combined PUT behind ClipSessionSaveScheduler', async () => {
+  it('coalesces global style cascade + timeline sync into a single combined PUT behind ClipSessionSaveScheduler and skips timeline when unlinked', async () => {
     vi.useFakeTimers();
     const patchSession = vi.fn().mockResolvedValue({ status: 'ok' });
     const folderName = ref<string | null>('fCascade');
     const clipId = ref<string | null>('cCascade');
     const font = ref('Montserrat');
-    const timelineTracks = ref([
+    const timelineTracks = ref<TimelineTrack[]>([
       {
         id: 'text',
         name: 'Text 1',
-        type: 'text' as const,
+        type: 'text',
         items: [
           {
             id: 't1',
@@ -397,6 +444,18 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
         ]
       }
     ]);
+    const trackRevisions = ref(createInitialTrackRevisions());
+    const persistenceRevision = ref(0);
+    const engine = createTimelineMutationEngine({
+      timelineTracks,
+      selectedTimelineItem: ref(null),
+      trackRevisions,
+      persistenceRevision,
+      canvasGestureActive: ref(false),
+      isDraggingTimelineItem: ref(false),
+      activeGestures: ref([]),
+      nextGestureId: ref(0)
+    });
 
     const saveScheduler = new ClipSessionSaveScheduler({
       client: { patchSession },
@@ -422,10 +481,10 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
       },
       timeline: {
         isSavingLocked: ref(false),
+        timelinePersistenceRevision: persistenceRevision,
         timelineTracks,
-        syncGlobalStylesToItem: item => {
-          item.font = font.value;
-        }
+        syncGlobalStylesToTextTracks: () =>
+          engine.syncGlobalStylesToTextTracks({ font: font.value })
       },
       subtitleStyle: {
         font
@@ -454,6 +513,22 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
           ]
         }
       ]
+    });
+
+    // Unlink item -> subsequent global font change only writes style_settings, not timeline
+    engine.patchItem(
+      timelineTracks.value[0]!.items[0]!,
+      { linkToGlobal: false },
+      { trackType: 'text' }
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    patchSession.mockClear();
+
+    font.value = 'Outfit';
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(patchSession).toHaveBeenCalledTimes(1);
+    expect(patchSession).toHaveBeenCalledWith('fCascade', 'cCascade', {
+      style_settings: { font: 'Outfit' }
     });
 
     saveScheduler.dispose();

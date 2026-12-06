@@ -4,30 +4,137 @@ import {
   watch,
   nextTick,
   onMounted,
-  getCurrentInstance
+  onScopeDispose,
+  getCurrentInstance,
+  getCurrentScope
 } from 'vue';
 import { useClipperState } from './useClipperState';
 import { useSnappingGuides } from './useSnappingGuides';
 import { getEditingStyle } from '../utils/styleHelpers';
+import type {
+  KonvaComponentRef,
+  KonvaTransformerNodeLike
+} from './useInteractiveImage';
 import {
   isTextTrack,
   isTimelineItemActiveAtTime
 } from '../utils/timelineHelpers';
+import type {
+  PatchTimelineItemOptions,
+  TimelineGestureHandle
+} from '../utils/timelineMutationEngine';
 import type {
   ThumbnailTextOverlay,
   TimelineTrack,
   TimelineTrackItem
 } from '../types/clipper';
 
-export const useInteractiveText = (transformerRef: { value: any }) => {
+interface KonvaLayerLike {
+  batchDraw?: () => void;
+}
+
+interface KonvaLabelLike {
+  getText?: () => { _setTextData?: () => void } | null | undefined;
+  _sync?: () => void;
+  offsetX?: (val?: number) => number;
+  offsetY?: (val?: number) => number;
+  getLayer?: () => KonvaLayerLike | null | undefined;
+}
+
+interface KonvaStageLike {
+  find?: (selector: string) => KonvaLabelLike[];
+}
+
+interface StageRefLike {
+  value: { getNode?: () => unknown } | null;
+}
+
+export interface InteractiveTextStageRefs {
+  mainStageRef?: StageRefLike;
+  coverStageRef?: StageRefLike;
+}
+
+function syncKonvaLabelMetrics(labelNode: unknown): void {
+  if (!labelNode || typeof labelNode !== 'object') return;
+  const label = labelNode as KonvaLabelLike;
+  label.getText?.()?._setTextData?.();
+  label._sync?.();
+  label.offsetX?.(0);
+  label.offsetY?.(0);
+}
+
+function refreshStageTextLabels(stageRef?: StageRefLike): void {
+  const rawStage = stageRef?.value?.getNode?.();
+  if (!rawStage || typeof rawStage !== 'object' || !('find' in rawStage)) {
+    return;
+  }
+  const stage = rawStage as KonvaStageLike;
+  if (typeof stage.find !== 'function') return;
+  const labels = stage.find('Label');
+  if (!Array.isArray(labels) || labels.length === 0) return;
+
+  const layersToDraw = new Set<KonvaLayerLike>();
+  for (const label of labels) {
+    syncKonvaLabelMetrics(label);
+    const layer = label.getLayer?.();
+    if (layer) layersToDraw.add(layer);
+  }
+  layersToDraw.forEach(layer => layer.batchDraw?.());
+}
+
+export const useInteractiveText = (
+  transformerRef: {
+    readonly value: KonvaComponentRef<KonvaTransformerNodeLike> | null;
+  },
+  stageRefs?: InteractiveTextStageRefs
+) => {
   const state = useClipperState();
   const snapping = useSnappingGuides();
+
+  let activeTextGesture: TimelineGestureHandle | null = null;
+  let activeInlineEditGesture: TimelineGestureHandle | null = null;
+  let isKonvaTextGesture = false;
+
+  function patchTextItem(
+    item: TimelineTrackItem,
+    updates: Partial<TimelineTrackItem>,
+    options?: Omit<PatchTimelineItemOptions, 'trackType'>
+  ): void {
+    if (typeof state.patchTimelineItem === 'function') {
+      state.patchTimelineItem(item, updates, {
+        trackType: 'text',
+        ...options
+      });
+    } else {
+      Object.assign(item, updates);
+    }
+  }
+
+  function closeStaleTextGesture(): void {
+    if (!activeTextGesture) return;
+    state.commitTimelineGesture?.(activeTextGesture);
+    activeTextGesture = null;
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      isKonvaTextGesture = false;
+      if (activeTextGesture) {
+        state.cancelTimelineGesture?.(activeTextGesture);
+        activeTextGesture = null;
+      }
+      if (activeInlineEditGesture) {
+        state.cancelTimelineGesture?.(activeInlineEditGesture);
+        activeInlineEditGesture = null;
+      }
+    });
+  }
 
   // Font loading sync
   const fontsLoaded = ref(0);
   const loadedFonts = new Set<string>();
 
-  const allUsedFonts = computed(() => {
+  const allUsedFonts = computed<string[]>(previous => {
     const fonts = new Set<string>();
     state.thumbnailTextOverlays.value.forEach((o: ThumbnailTextOverlay) => {
       fonts.add(`${o.fontWeight || 900}-${o.fontFamily || 'Montserrat'}`);
@@ -39,7 +146,15 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
           fonts.add(`${item.fontWeight || 900}-${item.font || 'Outfit'}`);
         });
       });
-    return Array.from(fonts);
+    const next = Array.from(fonts);
+    if (
+      previous &&
+      previous.length === next.length &&
+      previous.every((fontKey, idx) => fontKey === next[idx])
+    ) {
+      return previous;
+    }
+    return next;
   });
 
   watch(
@@ -62,7 +177,7 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
         }
       });
     },
-    { immediate: true, deep: true }
+    { immediate: true }
   );
 
   if (getCurrentInstance()) {
@@ -121,6 +236,16 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
     )
   );
 
+  function onTextDragStart(_e: unknown, item?: TimelineTrackItem | null) {
+    closeStaleTextGesture();
+    if (item) {
+      selectItem(item);
+    }
+    state.commitToHistory?.();
+    isKonvaTextGesture = true;
+    activeTextGesture = state.beginTimelineGesture?.('canvas') ?? null;
+  }
+
   function onTextDragMove(e: any, _item: any) {
     const node = e.target;
     const isAltPressed = !!(
@@ -140,8 +265,17 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
   }
 
   function onTextDragEnd(e: any, item: any) {
-    item.x = Math.round(e.target.x());
-    item.y = Math.round(e.target.y());
+    if (item) {
+      patchTextItem(item, {
+        x: Math.round(e.target.x()),
+        y: Math.round(e.target.y())
+      });
+    }
+    isKonvaTextGesture = false;
+    if (activeTextGesture) {
+      state.commitTimelineGesture?.(activeTextGesture);
+      activeTextGesture = null;
+    }
     snapping.clearGuides();
   }
 
@@ -163,7 +297,7 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
     );
   });
 
-  const selectedLabelRenderKey = computed(() => {
+  const selectedTextLayoutKey = computed(() => {
     const item = state.selectedTimelineItem.value;
     if (
       !item ||
@@ -172,7 +306,7 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
     ) {
       return '';
     }
-    return `${fontsLoaded.value}-${item.id}-${item.content}-${item.fontSize}-${item.font}-${item.fontWeight}-${item.showStroke}-${item.showBackground}-${item.textTransform}-${item.color}`;
+    return `${item.id}-${item.content}-${item.fontSize}-${item.font}-${item.fontWeight}-${item.textTransform}-${item.lineHeight ?? 1.1}-${item.letterSpacing ?? 0}-${item.showStroke ? (item.strokeWidth ?? 5) : 0}-${item.showBackground ? (item.backgroundPadding ?? 15) : 0}`;
   });
 
   function updateTransformer() {
@@ -185,39 +319,90 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
     if (item && item.type === 'text' && isTimelineTextActiveAndSelected.value) {
       const selectedNode = stage.findOne('.' + item.id);
       if (selectedNode) {
+        syncKonvaLabelMetrics(selectedNode);
         transformerNode.nodes([selectedNode]);
-        transformerNode.getLayer().batchDraw();
+        transformerNode.forceUpdate?.();
+        transformerNode.getLayer()?.batchDraw();
         return;
       }
     }
     transformerNode.nodes([]);
-    transformerNode.getLayer().batchDraw();
+    transformerNode.getLayer()?.batchDraw();
   }
+
+  watch(fontsLoaded, () => {
+    nextTick(() => {
+      refreshStageTextLabels(stageRefs?.mainStageRef);
+      refreshStageTextLabels(stageRefs?.coverStageRef);
+      if (!isKonvaTextGesture && isTimelineTextActiveAndSelected.value) {
+        updateTransformer();
+      }
+    });
+  });
 
   watch(
     [
       () => state.selectedTimelineItem.value,
       isTimelineTextActiveAndSelected,
-      selectedLabelRenderKey
+      selectedTextLayoutKey
     ],
-    () => {
+    ([nextSelected, nextActive], [prevSelected, prevActive]) => {
+      if (
+        isKonvaTextGesture &&
+        nextSelected?.id === prevSelected?.id &&
+        nextActive === prevActive
+      ) {
+        return;
+      }
       nextTick(() => {
+        if (
+          isKonvaTextGesture &&
+          state.selectedTimelineItem.value?.id === nextSelected?.id &&
+          isTimelineTextActiveAndSelected.value === nextActive
+        ) {
+          return;
+        }
         updateTransformer();
       });
     }
   );
+
+  function onTextTransformStart(_e: unknown, item?: TimelineTrackItem | null) {
+    closeStaleTextGesture();
+    if (item) {
+      selectItem(item);
+    }
+    state.commitToHistory?.();
+    isKonvaTextGesture = true;
+    activeTextGesture = state.beginTimelineGesture?.('canvas') ?? null;
+  }
 
   function handleTransform(e: any, item: any) {
     const node = e.target;
     const scaleX = node.scaleX();
     const currentFontSize = item.fontSize || 80;
     const newSize = Math.max(12, Math.round(currentFontSize * scaleX));
-    item.fontSize = newSize;
+    patchTextItem(item, { fontSize: newSize });
     node.scaleX(1);
     node.scaleY(1);
-    node.offsetX(0);
-    node.offsetY(0);
-    node.getLayer().batchDraw();
+    syncKonvaLabelMetrics(node);
+    node.getLayer()?.batchDraw?.();
+  }
+
+  function onTextTransformEnd(
+    e?: { target?: KonvaLabelLike | null } | null,
+    _item?: TimelineTrackItem | null
+  ) {
+    syncKonvaLabelMetrics(e?.target);
+    e?.target?.getLayer?.()?.batchDraw?.();
+    isKonvaTextGesture = false;
+    if (activeTextGesture) {
+      state.commitTimelineGesture?.(activeTextGesture);
+      activeTextGesture = null;
+    }
+    nextTick(() => {
+      updateTransformer();
+    });
   }
 
   function onLabelRender(e: any) {
@@ -249,6 +434,11 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
 
   // Inline Text Editing Logic
   function startEditing(item: any) {
+    if (activeInlineEditGesture) {
+      state.commitTimelineGesture?.(activeInlineEditGesture);
+      activeInlineEditGesture = null;
+    }
+    activeInlineEditGesture = state.beginTimelineGesture?.('canvas') ?? null;
     editingItemId.value = item.id;
     originalContent.value = item.content || '';
     nextTick(() => {
@@ -271,11 +461,22 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
       if (shouldSave) {
         const el = editingInputRef.value;
         if (el) {
-          item.content = el.innerText.trim() || 'NEW TEXT';
+          patchTextItem(item, { content: el.innerText.trim() || 'NEW TEXT' });
+        }
+        if (activeInlineEditGesture) {
+          state.commitTimelineGesture?.(activeInlineEditGesture);
         }
       } else {
-        item.content = originalContent.value;
+        patchTextItem(
+          item,
+          { content: originalContent.value },
+          { persist: false }
+        );
+        if (activeInlineEditGesture) {
+          state.cancelTimelineGesture?.(activeInlineEditGesture);
+        }
       }
+      activeInlineEditGesture = null;
       editingItemId.value = null;
     }
   }
@@ -291,7 +492,7 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
   }
 
   function onEditingInput(e: any, item: any) {
-    item.content = e.target.innerText;
+    patchTextItem(item, { content: e.target.innerText });
   }
 
   return {
@@ -304,11 +505,14 @@ export const useInteractiveText = (transformerRef: { value: any }) => {
     originalContent,
     editingInputRef,
     setEditingInputRef,
+    onTextDragStart,
     onTextDragMove,
     onTextDragEnd,
     snapping,
     updateTransformer,
+    onTextTransformStart,
     handleTransform,
+    onTextTransformEnd,
     onLabelRender,
     handleStageClick,
     handleMouseEnterLabel,

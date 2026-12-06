@@ -26,7 +26,8 @@ import type {
   CachedVideo,
   CachedAnalysisOptions,
   LastAnalysisRequest,
-  PipelineErrorDetail
+  PipelineErrorDetail,
+  TimelineTrackItem
 } from '../types/clipper';
 
 export interface HydratedClipSessionRef {
@@ -322,7 +323,12 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       timeline.resetTimeline();
       return;
     }
-    timeline.timelineTracks.value = createDefaultTimelineTracks();
+    const defaults = createDefaultTimelineTracks();
+    if (typeof timeline.hydrateTimelineTracks === 'function') {
+      timeline.hydrateTimelineTracks(defaults);
+    } else {
+      timeline.timelineTracks.value = defaults;
+    }
     if (timeline.selectedTimelineItem) {
       timeline.selectedTimelineItem.value = null;
     }
@@ -390,28 +396,57 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       cropMap.value = bundle.cropMap;
     }
 
+    const createDefaultMainVideoItem = (
+      duration: number
+    ): TimelineTrackItem => ({
+      id: 'main-video',
+      name: 'Main Video',
+      start: 0,
+      mediaStart: 0,
+      duration
+    });
+
     if (Array.isArray(bundle.timelineTracks)) {
       const cachedLibrary = useState<ImageLibraryItem[]>(
         'imageLibrary',
         () => []
       );
-      timeline.timelineTracks.value = reconcileTracksWithImageLibrary(
+      const nextTracks = reconcileTracksWithImageLibrary(
         normalizeTimelineTracks(bundle.timelineTracks),
         cachedLibrary.value
       );
-    }
-
-    const videoTrack = findVideoTrack(timeline.timelineTracks.value);
-    if (videoTrack && videoTrack.items.length === 0) {
-      videoTrack.items = [
-        {
-          id: 'main-video',
-          name: 'Main Video',
-          start: 0,
-          mediaStart: 0,
-          duration: bundle.videoDuration || videoDuration.value
+      const videoTrack = findVideoTrack(nextTracks);
+      if (videoTrack && videoTrack.items.length === 0) {
+        videoTrack.items = [
+          createDefaultMainVideoItem(
+            bundle.videoDuration || videoDuration.value
+          )
+        ];
+      }
+      if (typeof timeline.hydrateTimelineTracks === 'function') {
+        timeline.hydrateTimelineTracks(nextTracks);
+      } else {
+        timeline.timelineTracks.value = nextTracks;
+      }
+    } else {
+      const currentTracks = timeline.timelineTracks.value;
+      const videoTrack = findVideoTrack(currentTracks);
+      if (videoTrack && videoTrack.items.length === 0) {
+        const defaultVideoItems = [
+          createDefaultMainVideoItem(
+            bundle.videoDuration || videoDuration.value
+          )
+        ];
+        if (typeof timeline.hydrateTimelineTracks === 'function') {
+          timeline.hydrateTimelineTracks(
+            currentTracks.map(t =>
+              t === videoTrack ? { ...t, items: defaultVideoItems } : t
+            )
+          );
+        } else {
+          videoTrack.items = defaultVideoItems;
         }
-      ];
+      }
     }
     syncTimelineUiSelectionAfterHydration();
 

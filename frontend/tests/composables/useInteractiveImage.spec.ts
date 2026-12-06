@@ -401,4 +401,99 @@ describe('useInteractiveImage composable', () => {
     imageState.onImageTransformEnd({ target: mockNode }, imgItem);
     expect(imageState.isRotatingImage.value).toBe(false);
   });
+
+  it('frames canvas drag and transform gestures through the mutation seam without mid-gesture persistence bumps or redundant transformer re-attach', async () => {
+    const state = useClipperState();
+    const imgItem: TimelineTrackItem = {
+      id: 'img-gesture',
+      type: 'image',
+      start: 0,
+      duration: 5,
+      x: 200,
+      y: 400,
+      width: 400,
+      height: 400,
+      naturalWidth: 400,
+      naturalHeight: 400
+    };
+    state.hydrateTimelineTracks([
+      { id: 'text', name: 'Text 1', type: 'text', items: [] },
+      { id: 'image', name: 'Image 1', type: 'image', items: [imgItem] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ]);
+
+    const foundNode = { id: 'konva-img-gesture' };
+    const nodesMock = vi.fn();
+    const forceUpdateMock = vi.fn();
+    const batchDrawMock = vi.fn();
+    const findOneMock = vi.fn(() => foundNode);
+    const transformerRef = ref({
+      getNode: () => ({
+        getStage: () => ({ findOne: findOneMock }),
+        nodes: nodesMock,
+        forceUpdate: forceUpdateMock,
+        getLayer: () => ({ batchDraw: batchDrawMock })
+      })
+    });
+
+    const imageState = useInteractiveImage(transformerRef);
+    imageState.selectImageItem(imgItem);
+    await nextTick();
+    await nextTick();
+
+    nodesMock.mockClear();
+    forceUpdateMock.mockClear();
+
+    const startPersistRev = state.timelinePersistenceRevision.value;
+    const startImageRev = state.timelineTrackRevisions.value.image;
+    const node = createKonvaNodeMock({
+      x: 200,
+      y: 400,
+      width: 400,
+      height: 400,
+      scaleX: 1.1,
+      scaleY: 1.1
+    });
+
+    imageState.onImageDragStart({ target: node }, imgItem);
+    expect(state.canvasGestureActive.value).toBe(true);
+    expect(state.isDraggingTimelineItem.value).toBe(false);
+
+    for (let i = 1; i <= 10; i++) {
+      node.position({ x: 200 + i * 25, y: 400 + i * 25 });
+      imageState.onImageDragMove(
+        { target: node, evt: { altKey: true } },
+        imgItem
+      );
+      await nextTick();
+    }
+
+    expect(state.timelineTrackRevisions.value.image).toBe(startImageRev + 10);
+    expect(state.timelinePersistenceRevision.value).toBe(startPersistRev);
+    expect(forceUpdateMock).not.toHaveBeenCalled();
+
+    imageState.onImageDragEnd({ target: node }, imgItem);
+    expect(state.canvasGestureActive.value).toBe(false);
+    expect(state.timelinePersistenceRevision.value).toBe(startPersistRev + 1);
+
+    const midPersistRev = state.timelinePersistenceRevision.value;
+    const midImageRev = state.timelineTrackRevisions.value.image;
+    imageState.onImageTransformStart({ target: node }, imgItem);
+    expect(state.canvasGestureActive.value).toBe(true);
+    for (let i = 1; i <= 5; i++) {
+      node.scaleX(1.05);
+      imageState.onImageTransform({ target: node }, imgItem);
+      await nextTick();
+    }
+    expect(state.timelineTrackRevisions.value.image).toBeGreaterThan(
+      midImageRev
+    );
+    expect(state.timelinePersistenceRevision.value).toBe(midPersistRev);
+    expect(forceUpdateMock).not.toHaveBeenCalled();
+
+    imageState.onImageTransformEnd({ target: node }, imgItem);
+    expect(state.canvasGestureActive.value).toBe(false);
+    expect(state.timelinePersistenceRevision.value).toBe(midPersistRev + 1);
+  });
 });

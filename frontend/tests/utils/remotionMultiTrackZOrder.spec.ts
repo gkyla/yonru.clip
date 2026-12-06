@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const FrameContext = React.createContext<number>(30);
+const sequenceRenderCounts = new Map<string, number>();
 
 vi.mock('../../../shared/remotion/src/fonts', () => ({
   getFont: (name: string) => name || 'Outfit'
@@ -64,6 +65,12 @@ vi.mock('remotion', () => {
       children?: React.ReactNode;
       style?: React.CSSProperties;
     }) => {
+      if (name) {
+        sequenceRenderCounts.set(
+          name,
+          (sequenceRenderCounts.get(name) ?? 0) + 1
+        );
+      }
       const parentFrame = ReactLib.useContext(FrameContext);
       const relFrame = parentFrame - from;
       if (relFrame < 0 || relFrame >= durationInFrames) {
@@ -328,8 +335,10 @@ describe('Remotion Multi-Track Z-Order & Audio Mixing', () => {
 
     const bottomViewport = bottomImg.parentElement!;
     expect(bottomViewport.style.overflow).toBe('hidden');
-    expect(bottomViewport.style.left).toBe('120px');
-    expect(bottomViewport.style.top).toBe('240px');
+    expect(bottomViewport.style.left).toBe('0px');
+    expect(bottomViewport.style.top).toBe('0px');
+    expect(bottomViewport.style.transform).toBe('translate3d(120px, 240px, 0)');
+    expect(bottomViewport.style.transformOrigin).toBe('center center');
     expect(bottomViewport.style.width).toBe('400px');
     expect(bottomViewport.style.height).toBe('200px');
     expect(bottomViewport.style.opacity).toBe('0.75');
@@ -360,6 +369,117 @@ describe('Remotion Multi-Track Z-Order & Audio Mixing', () => {
     expect(Number(subtitleFill!.getAttribute('data-z-index'))).toBeLessThan(
       Number(textFill!.getAttribute('data-z-index'))
     );
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('skips re-rendering unchanged sibling image slots via React.memo and combines GPU translate3d with rotation', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const staticBottom = {
+      id: 'img-bottom',
+      src: 'http://localhost:8000/assets/image_library/bottom.png',
+      start: 0,
+      duration: 5,
+      x: 120,
+      y: 240,
+      width: 400,
+      height: 200,
+      opacity: 1
+    };
+    const movingTop = {
+      id: 'img-top',
+      src: 'http://localhost:8000/assets/image_library/top.png',
+      start: 0,
+      duration: 5,
+      x: 200,
+      y: 300,
+      width: 300,
+      height: 300,
+      rotation: 0,
+      opacity: 1
+    };
+
+    const baseProps: YonruClipProps = {
+      videoPath: 'http://localhost:8000/video.mp4',
+      words: [],
+      wordTimings: [],
+      cropX: 960,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      position: 'bottom',
+      videoLayout: 'vertical',
+      subtitleOffset: 100,
+      autoAdaptiveSubtitles: true,
+      hideSubtitles: false,
+      volume: 1,
+      coverEnabled: false,
+      coverDuration: 0,
+      timelineVideoItems: [{ id: 'v1', start: 0, duration: 10, mediaStart: 0 }],
+      timelineImageItems: [staticBottom, movingTop],
+      subtitleStyle: SubtitleStyleCoordinator.extractRenderPayload(
+        {}
+      ) as unknown as YonruClipProps['subtitleStyle']
+    };
+
+    sequenceRenderCounts.clear();
+    await act(async () => {
+      root.render(
+        React.createElement(
+          FrameContext.Provider,
+          { value: 30 },
+          React.createElement(YonruClip, baseProps)
+        )
+      );
+    });
+
+    expect(sequenceRenderCounts.get('ImageLayer-img-bottom')).toBe(1);
+    expect(sequenceRenderCounts.get('ImageLayer-img-top')).toBe(1);
+
+    const imgsBefore = Array.from(
+      container.querySelectorAll<HTMLImageElement>(
+        'img[data-remotion-img="true"]'
+      )
+    );
+    const bottomViewportBefore = imgsBefore[0]!.parentElement!;
+
+    // Move and rotate only img-top while reusing the exact staticBottom === ref
+    sequenceRenderCounts.clear();
+    await act(async () => {
+      root.render(
+        React.createElement(
+          FrameContext.Provider,
+          { value: 30 },
+          React.createElement(YonruClip, {
+            ...baseProps,
+            timelineImageItems: [
+              staticBottom,
+              { ...movingTop, x: 450, y: 600, rotation: 45 }
+            ]
+          })
+        )
+      );
+    });
+
+    expect(sequenceRenderCounts.get('ImageLayer-img-bottom') ?? 0).toBe(0);
+    expect(sequenceRenderCounts.get('ImageLayer-img-top')).toBe(1);
+
+    const imgsAfter = Array.from(
+      container.querySelectorAll<HTMLImageElement>(
+        'img[data-remotion-img="true"]'
+      )
+    );
+    expect(imgsAfter[0]!.parentElement).toBe(bottomViewportBefore);
+    const topViewportAfter = imgsAfter[1]!.parentElement!;
+    expect(topViewportAfter.style.left).toBe('0px');
+    expect(topViewportAfter.style.top).toBe('0px');
+    expect(topViewportAfter.style.transform).toBe(
+      'translate3d(450px, 600px, 0) rotate(45deg)'
+    );
+    expect(topViewportAfter.style.transformOrigin).toBe('center center');
 
     await act(async () => root.unmount());
     container.remove();

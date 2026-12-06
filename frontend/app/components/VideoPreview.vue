@@ -388,6 +388,7 @@
           :style="isRotatingImage ? { cursor: ROTATE_CURSOR } : undefined"
         >
           <v-stage
+            ref="mainStageRef"
             :config="{ width: 1080, height: 1920 }"
             @click="handleStageClick"
             @tap="handleStageClick"
@@ -425,7 +426,7 @@
               />
               <v-label
                 v-for="item in activeTextItems"
-                :key="`${fontsLoaded}-${item.id}-${item.content}-${item.fontSize}-${item.font}-${item.fontWeight}-${item.showStroke}-${item.showBackground}-${item.textTransform}-${item.color}`"
+                :key="item.id"
                 :config="{
                   x: item.x ?? 540,
                   y: item.y ?? 960,
@@ -434,9 +435,12 @@
                   offset: { x: 0, y: 0 },
                   visible: editingItemId !== item.id
                 }"
-                @dragend="onTextDragEnd($event, item)"
+                @dragstart="onTextDragStart($event, item)"
                 @dragmove="onTextDragMove($event, item)"
+                @dragend="onTextDragEnd($event, item)"
+                @transformstart="onTextTransformStart($event, item)"
                 @transform="handleTransform($event, item)"
+                @transformend="onTextTransformEnd($event, item)"
                 @click="selectItem(item)"
                 @tap="selectItem(item)"
                 @dblclick="startEditing(item)"
@@ -600,7 +604,10 @@
           <!-- Thumbnail Text Overlays (Konva for dragging) -->
           <ClientOnly>
             <div class="absolute inset-0 z-[55]">
-              <v-stage :config="{ width: 1080, height: 1920 }">
+              <v-stage
+                ref="coverStageRef"
+                :config="{ width: 1080, height: 1920 }"
+              >
                 <v-layer>
                   <!-- Background click/drag area for panning the background image -->
                   <v-rect
@@ -615,7 +622,7 @@
                   />
                   <v-label
                     v-for="overlay in state.thumbnailTextOverlays.value"
-                    :key="`${fontsLoaded}-${overlay.id}-${overlay.text}-${overlay.fontSize}-${overlay.fontFamily}-${overlay.fontWeight}-${overlay.showStroke}-${overlay.showBackground}-${overlay.backgroundPadding}-${overlay.textTransform}-${overlay.color}`"
+                    :key="overlay.id"
                     :config="{
                       x: overlay.x ?? 540,
                       y: overlay.y ?? 960,
@@ -958,6 +965,8 @@ const state = useClipperState();
 const { activeSafeZone, safeZoneOpacity, safeZoneColor } = state;
 
 const renderedVideo = ref<HTMLVideoElement | null>(null);
+const mainStageRef = ref<{ getNode?: () => unknown } | null>(null);
+const coverStageRef = ref<{ getNode?: () => unknown } | null>(null);
 const transformerRef = ref<any>(null);
 const imageTransformerRef =
   ref<KonvaComponentRef<KonvaTransformerNodeLike> | null>(null);
@@ -1437,9 +1446,11 @@ const videoTime = computed(() =>
 );
 
 // --- SUB-COMPOSABLES INSTANTIATION ---
-const textState = useInteractiveText(transformerRef);
+const textState = useInteractiveText(transformerRef, {
+  mainStageRef,
+  coverStageRef
+});
 const {
-  fontsLoaded,
   activeTextItems,
   hasVisibleTimelineTextItems,
   isTimelineTextActiveAndSelected,
@@ -1454,10 +1465,13 @@ const {
   handleMouseEnterLabel,
   handleMouseLeaveLabel,
   handleStageClick,
+  onTextDragStart,
   onTextDragMove,
   onTextDragEnd,
   snapping,
+  onTextTransformStart,
   handleTransform,
+  onTextTransformEnd,
   selectItem,
   startEditing
 } = textState;
