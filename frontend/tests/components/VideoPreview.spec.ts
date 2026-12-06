@@ -1,5 +1,5 @@
 // @vitest-environment nuxt
-import { nextTick } from 'vue';
+import { nextTick, onUnmounted } from 'vue';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import VideoPreview from '../../app/components/VideoPreview.vue';
@@ -1901,5 +1901,126 @@ describe('VideoPreview Component', () => {
       expect(enteringPreview.classes()).toContain('duration-300');
       expect(enteringBadge.classes()).toContain('duration-300');
     });
+  });
+
+  it('keeps Konva <v-label> nodes mounted without teardown across font, color, content, and size updates', async () => {
+    const state = useClipperState();
+    state.videoUrl.value = 'http://localhost:8000/sample.mp4';
+    state.coverEnabled.value = false;
+    state.thumbnailEditMode.value = false;
+    state.thumbnailUrl.value = null;
+    state.currentTime.value = 1;
+
+    const textItem = {
+      id: 'lbl-stable-1',
+      type: 'text' as const,
+      content: 'Initial Caption',
+      start: 0,
+      duration: 5,
+      x: 540,
+      y: 960,
+      font: 'Outfit',
+      fontSize: 80,
+      fontWeight: 900,
+      color: '#ffffff',
+      showStroke: true,
+      showBackground: false,
+      textTransform: 'uppercase'
+    };
+    state.hydrateTimelineTracks([
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        hidden: false,
+        items: [textItem]
+      },
+      { id: 'image', name: 'Image 1', type: 'image', items: [] },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+    ]);
+
+    let labelMountCount = 0;
+    let labelUnmountCount = 0;
+
+    const wrapper = mount(VideoPreview, {
+      global: {
+        stubs: {
+          Icon: true,
+          ClientOnly: { template: '<div><slot /></div>' },
+          RemotionPlayer: true,
+          Stage: {
+            template: '<div data-testid="konva-stage"><slot /></div>'
+          },
+          Layer: { template: '<div><slot /></div>' },
+          Label: {
+            setup() {
+              labelMountCount += 1;
+              onUnmounted(() => {
+                labelUnmountCount += 1;
+              });
+              return {};
+            },
+            template: '<div data-testid="konva-label-node"><slot /></div>'
+          },
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
+        }
+      }
+    });
+
+    await nextTick();
+    expect(labelMountCount).toBe(1);
+    expect(labelUnmountCount).toBe(0);
+
+    // Mutate style, content, color, and size -> must NOT remount the Konva Label
+    state.patchTimelineItem(
+      textItem,
+      {
+        fontSize: 120,
+        color: '#ef4444',
+        content: 'Updated Caption',
+        showStroke: false,
+        showBackground: true,
+        textTransform: 'lowercase',
+        font: 'Inter'
+      },
+      { trackType: 'text' }
+    );
+    await nextTick();
+    await nextTick();
+    expect(labelMountCount).toBe(1);
+    expect(labelUnmountCount).toBe(0);
+
+    // Switch to Cover Slide edit mode -> unmounts Timeline label once, then Cover overlay <v-label> stays stable across edits
+    state.thumbnailUrl.value = 'http://localhost:8000/cover.jpg';
+    const coverOverlay = {
+      id: 'cov-stable-1',
+      text: 'COVER',
+      fontFamily: 'Montserrat',
+      fontSize: 100,
+      fontWeight: 900,
+      color: '#ffffff',
+      x: 540,
+      y: 960
+    };
+    state.thumbnailTextOverlays.value = [coverOverlay];
+    labelMountCount = 0;
+    labelUnmountCount = 0;
+    state.thumbnailEditMode.value = true;
+    await nextTick();
+    expect(labelMountCount).toBe(1);
+    expect(labelUnmountCount).toBe(1);
+
+    state.thumbnailTextOverlays.value[0]!.fontSize = 130;
+    state.thumbnailTextOverlays.value[0]!.color = '#22d3ee';
+    state.thumbnailTextOverlays.value[0]!.text = 'UPDATED COVER';
+    await nextTick();
+    expect(labelMountCount).toBe(1);
+    expect(labelUnmountCount).toBe(1);
+
+    wrapper.unmount();
   });
 });

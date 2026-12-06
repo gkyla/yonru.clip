@@ -10,6 +10,7 @@ import type { TimelineImageOverlayItem, YonruClipProps } from '@yonru/remotion';
 import { mergeCensoredSegments } from '@yonru/remotion/TimelineFramingIndex';
 import type { useClipperState } from '../composables/useClipperState';
 import { resolveApiBase } from './apiBase';
+import { areImageCropRectsEqual } from './imageLayerHelpers';
 import { SubtitleLayoutEngine } from './subtitleChunker';
 import { SubtitleStyleCoordinator } from './subtitleStyleCoordinator';
 import {
@@ -83,7 +84,13 @@ export type PreviewSessionSource = Pick<
   | 'customBleepFile'
 > &
   Partial<
-    Pick<ClipperState, 'videoDuration' | 'flaggedSegments' | 'contentAudit'>
+    Pick<
+      ClipperState,
+      | 'videoDuration'
+      | 'flaggedSegments'
+      | 'contentAudit'
+      | 'timelineTrackRevisions'
+    >
   >;
 
 export interface PreviewProjectionOptions {
@@ -138,25 +145,126 @@ function fieldEquals(a: unknown, b: unknown): boolean {
   return false;
 }
 
-function sameItems<T extends object>(
-  a: ReadonlyArray<T> | null,
-  b: ReadonlyArray<T>
+function shallowRecordEqualsObject(
+  left: Record<string, unknown>,
+  right: object
 ): boolean {
-  if (!a || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const left = a[i];
-    const right = b[i];
-    if (!left || !right) return false;
-    const rightEntries = Object.entries(right);
-    if (Object.keys(left).length !== rightEntries.length) return false;
-    const leftMap = new Map<string, unknown>(Object.entries(left));
-    for (const [key, rightVal] of rightEntries) {
-      if (!leftMap.has(key) || !fieldEquals(leftMap.get(key), rightVal)) {
-        return false;
-      }
+  if (Object.is(left, right)) return true;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (
+      !Object.prototype.hasOwnProperty.call(right, key) ||
+      !fieldEquals(left[key], Reflect.get(right, key))
+    ) {
+      return false;
     }
   }
   return true;
+}
+
+function clonePlainRecord(item: object): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(item)) {
+    copy[key] = Reflect.get(item, key);
+  }
+  return copy;
+}
+
+function projectRecordItems(
+  rawItems: ReadonlyArray<TimelineTrackItem>,
+  prevItems: Record<string, unknown>[] | null
+): Record<string, unknown>[] {
+  const items: Record<string, unknown>[] = [];
+  let allSameRefs = prevItems !== null && rawItems.length === prevItems.length;
+
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw = rawItems[i];
+    if (!raw) continue;
+    let matchedPrev: Record<string, unknown> | undefined;
+    if (prevItems) {
+      const atIdx = prevItems[i];
+      if (atIdx && shallowRecordEqualsObject(atIdx, raw)) {
+        matchedPrev = atIdx;
+      } else {
+        const candidate = prevItems.find(p => p.id === raw.id);
+        if (candidate && shallowRecordEqualsObject(candidate, raw)) {
+          matchedPrev = candidate;
+        }
+      }
+    }
+    const nextItem = matchedPrev ?? clonePlainRecord(raw);
+    if (!matchedPrev || !prevItems || prevItems[i] !== nextItem) {
+      allSameRefs = false;
+    }
+    items.push(nextItem);
+  }
+
+  if (prevItems && allSameRefs && items.length === prevItems.length) {
+    return prevItems;
+  }
+  return items;
+}
+
+function buildProjectedImageItem(
+  item: TimelineTrackItem,
+  prev: TimelineImageOverlayItem | undefined
+): TimelineImageOverlayItem {
+  const src = typeof item.src === 'string' ? item.src : undefined;
+  const crop = item.crop;
+  const cropMatches = prev ? areImageCropRectsEqual(prev.crop, crop) : false;
+
+  if (
+    prev &&
+    cropMatches &&
+    Object.is(prev.id, item.id) &&
+    Object.is(prev.assetId, item.assetId) &&
+    Object.is(prev.name, item.name) &&
+    Object.is(prev.src, src) &&
+    Object.is(prev.start, item.start) &&
+    Object.is(prev.duration, item.duration) &&
+    Object.is(prev.x, item.x) &&
+    Object.is(prev.y, item.y) &&
+    Object.is(prev.width, item.width) &&
+    Object.is(prev.height, item.height) &&
+    Object.is(prev.rotation, item.rotation) &&
+    Object.is(prev.naturalWidth, item.naturalWidth) &&
+    Object.is(prev.naturalHeight, item.naturalHeight) &&
+    Object.is(prev.opacity, item.opacity)
+  ) {
+    return prev;
+  }
+
+  return {
+    id: item.id,
+    assetId: item.assetId,
+    name: item.name,
+    src,
+    start: item.start,
+    duration: item.duration,
+    x: item.x,
+    y: item.y,
+    width: item.width,
+    height: item.height,
+    rotation: item.rotation,
+    naturalWidth: item.naturalWidth,
+    naturalHeight: item.naturalHeight,
+    opacity: item.opacity,
+    crop:
+      cropMatches && prev ? prev.crop : crop ? { ...toRaw(crop) } : undefined
+  };
+}
+
+function findPrevImageItem(
+  prevItems: TimelineImageOverlayItem[] | null,
+  id: string,
+  expectedIndex: number
+): TimelineImageOverlayItem | undefined {
+  if (!prevItems || prevItems.length === 0) return undefined;
+  const atIdx = prevItems[expectedIndex];
+  if (atIdx && atIdx.id === id) return atIdx;
+  return prevItems.find(p => p.id === id);
 }
 
 function defaultScheduleFrame(cb: () => void): number {
@@ -198,10 +306,6 @@ export function createPreviewProjection(
   let cacheBuster = String(now());
   let lastVideoUrl: string | null = session.videoUrl.value;
   let sourceSize = { width: 1920, height: 1080 };
-
-  let videoItems: Record<string, unknown>[] | null = null;
-  let audioItems: Record<string, unknown>[] | null = null;
-  let imageItems: TimelineImageOverlayItem[] | null = null;
 
   // --- slices ---
   const media: Slice = {
@@ -262,95 +366,114 @@ export function createPreviewProjection(
     }
   };
 
-  const readVideoItems = () =>
-    (findVideoTrack(session.timelineTracks.value)?.items ?? []).map(
-      (item: TimelineTrackItem) => ({ ...item })
+  const hasTrackRevisions = Boolean(session.timelineTrackRevisions);
+
+  function createTrackSlice<T>(config: {
+    project: (prev: T | null) => T;
+    revision: () => number;
+    invalidation: SeekInvalidation;
+    propKey: 'timelineVideoItems' | 'timelineAudioItems' | 'timelineImageItems';
+  }): { slice: Slice; seed: () => void } {
+    let cached: T | null = null;
+    let latest: T | null = null;
+
+    const slice: Slice = {
+      sources: hasTrackRevisions
+        ? [config.revision]
+        : [
+            () => {
+              latest = config.project(cached);
+              return latest;
+            }
+          ],
+      changed() {
+        const next = hasTrackRevisions ? config.project(cached) : latest;
+        if (next === null || next === cached) return false;
+        cached = next;
+        return true;
+      },
+      invalidation: config.invalidation,
+      build() {
+        cached = cached ?? config.project(null);
+        return { [config.propKey]: cached };
+      }
+    };
+
+    return {
+      slice,
+      seed() {
+        cached = config.project(null);
+      }
+    };
+  }
+
+  const projectVideoItems = (prevItems: Record<string, unknown>[] | null) =>
+    projectRecordItems(
+      findVideoTrack(session.timelineTracks.value)?.items ?? [],
+      prevItems
     );
-  const timelineVideo: Slice = {
-    // Items are edited in place (Object.assign), so the getter copies each
-    // item to track every field; Text Track items are never read.
-    sources: [readVideoItems],
-    changed([next]) {
-      const items = next as Record<string, unknown>[];
-      if (sameItems(videoItems, items)) return false;
-      videoItems = items;
-      return true;
-    },
+
+  const videoTrackSlice = createTrackSlice({
+    project: projectVideoItems,
+    revision: () => session.timelineTrackRevisions!.value.video,
     invalidation: 'timing',
-    build() {
-      videoItems = videoItems ?? readVideoItems();
-      return { timelineVideoItems: videoItems };
-    }
-  };
+    propKey: 'timelineVideoItems'
+  });
+  const timelineVideo = videoTrackSlice.slice;
 
-  const readAudioItems = () =>
-    session.timelineTracks.value
-      .filter(t => isAudioTrack(t) && !t.muted)
-      .flatMap(t => (t.items ?? []).map(item => ({ ...item })));
-  const timelineAudio: Slice = {
-    sources: [readAudioItems],
-    changed([next]) {
-      const items = next as Record<string, unknown>[];
-      if (sameItems(audioItems, items)) return false;
-      audioItems = items;
-      return true;
-    },
+  const projectAudioItems = (prevItems: Record<string, unknown>[] | null) =>
+    projectRecordItems(
+      session.timelineTracks.value
+        .filter(t => isAudioTrack(t) && !t.muted)
+        .flatMap(t => t.items ?? []),
+      prevItems
+    );
+
+  const audioTrackSlice = createTrackSlice({
+    project: projectAudioItems,
+    revision: () => session.timelineTrackRevisions!.value.audio,
     invalidation: 'none',
-    build() {
-      audioItems = audioItems ?? readAudioItems();
-      return { timelineAudioItems: audioItems };
-    }
-  };
+    propKey: 'timelineAudioItems'
+  });
+  const timelineAudio = audioTrackSlice.slice;
 
-  let latestImageItems: TimelineImageOverlayItem[] = [];
-  const readImageItems = (): TimelineImageOverlayItem[] => {
+  const projectImageItems = (
+    prevItems: TimelineImageOverlayItem[] | null
+  ): TimelineImageOverlayItem[] => {
     const visibleImageTracks = session.timelineTracks.value.filter(
       t => isImageTrack(t) && !t.hidden
     );
     const items: TimelineImageOverlayItem[] = [];
+    let allSameRefs = prevItems !== null;
+
     // Reverse so bottom Image Track paints beneath upper Image Tracks (ADR-0031 / ADR-0036)
     for (let i = visibleImageTracks.length - 1; i >= 0; i--) {
       const track = visibleImageTracks[i];
       if (!track?.items) continue;
       for (const item of track.items) {
-        items.push({
-          id: item.id,
-          assetId: item.assetId,
-          name: item.name,
-          src: typeof item.src === 'string' ? item.src : undefined,
-          start: item.start,
-          duration: item.duration,
-          x: item.x,
-          y: item.y,
-          width: item.width,
-          height: item.height,
-          rotation: item.rotation,
-          naturalWidth: item.naturalWidth,
-          naturalHeight: item.naturalHeight,
-          opacity: item.opacity,
-          crop: item.crop ? { ...item.crop } : undefined
-        });
+        const idx = items.length;
+        const prev = findPrevImageItem(prevItems, item.id, idx);
+        const projected = buildProjectedImageItem(item, prev);
+        if (!prevItems || prevItems[idx] !== projected) {
+          allSameRefs = false;
+        }
+        items.push(projected);
       }
     }
-    latestImageItems = items;
+
+    if (prevItems && allSameRefs && items.length === prevItems.length) {
+      return prevItems;
+    }
     return items;
   };
-  const timelineImage: Slice = {
-    sources: [readImageItems],
-    changed() {
-      const items = latestImageItems;
-      if (sameItems(imageItems, items)) {
-        return false;
-      }
-      imageItems = items;
-      return true;
-    },
+
+  const imageTrackSlice = createTrackSlice({
+    project: projectImageItems,
+    revision: () => session.timelineTrackRevisions!.value.image,
     invalidation: 'none',
-    build() {
-      imageItems = imageItems ?? readImageItems();
-      return { timelineImageItems: imageItems };
-    }
-  };
+    propKey: 'timelineImageItems'
+  });
+  const timelineImage = imageTrackSlice.slice;
 
   const transcript: Slice = {
     // Segment text is edited in place (EditorFloatingPanel v-model), so this
@@ -492,6 +615,9 @@ export function createPreviewProjection(
       readFlaggedSegments().length === 0
     ) {
       return '';
+    }
+    if (hasTrackRevisions) {
+      return `${session.timelineTrackRevisions!.value.video}|${readCensorshipBaseOffset()}`;
     }
     const items = findVideoTrack(session.timelineTracks.value)?.items ?? [];
     return `${readCensorshipBaseOffset()}|${items
@@ -660,6 +786,12 @@ export function createPreviewProjection(
     }
   }
 
+  // Seed the slice caches before wiring watchers so initial dependency collection
+  // sees populated caches without duplicating projection work.
+  videoTrackSlice.seed();
+  imageTrackSlice.seed();
+  audioTrackSlice.seed();
+
   // --- wiring ---
   const scope = effectScope();
   let stopBridge: (() => void) | null = null;
@@ -707,10 +839,7 @@ export function createPreviewProjection(
     stopBridge = bridge.onMessage(onBridgeEvent);
   });
 
-  // Seed the slice caches and push the first full projection.
-  videoItems = readVideoItems();
-  imageItems = readImageItems();
-  audioItems = readAudioItems();
+  // Push the first full projection.
   for (const slice of slices) dirty.add(slice);
   raiseInvalidation('clip');
   flushNow();

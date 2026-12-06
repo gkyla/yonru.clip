@@ -391,4 +391,141 @@ describe('useInteractiveText & addTimelineItem Cover Slide Synchronization', () 
 
     wrapper.unmount();
   });
+
+  it('frames text drag/transform/inline-edit gestures through the seam, stabilizes allUsedFonts, and syncs Konva metrics on fontsLoaded', async () => {
+    const state = useClipperState();
+    state.coverEnabled.value = false;
+    state.coverDuration.value = 0;
+    state.currentTime.value = 1.0;
+
+    const textItem = {
+      id: 'txt-gesture',
+      type: 'text' as const,
+      content: 'Original',
+      start: 0,
+      duration: 5,
+      x: 100,
+      y: 200,
+      font: 'Outfit',
+      fontSize: 80,
+      fontWeight: 900
+    };
+    state.hydrateTimelineTracks([
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        hidden: false,
+        items: [textItem]
+      },
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        items: [{ id: 'v1', type: 'video', start: 0, duration: 10 }]
+      }
+    ]);
+
+    const setTextDataSpy = vi.fn();
+    const labelSyncSpy = vi.fn();
+    const stageBatchDrawSpy = vi.fn();
+    const labelNode = {
+      getText: () => ({ _setTextData: setTextDataSpy }),
+      _sync: labelSyncSpy,
+      offsetX: vi.fn(),
+      offsetY: vi.fn(),
+      getLayer: () => ({ batchDraw: stageBatchDrawSpy })
+    };
+    const mainStageRef = ref({
+      getNode: () => ({
+        find: (selector: string) => (selector === 'Label' ? [labelNode] : [])
+      })
+    });
+    const transformerNodesSpy = vi.fn();
+    const transformerRef = ref({
+      getNode: () => ({
+        getStage: () => ({
+          findOne: () => labelNode
+        }),
+        nodes: transformerNodesSpy,
+        forceUpdate: vi.fn(),
+        getLayer: () => ({ batchDraw: vi.fn() })
+      })
+    });
+
+    const textState = useInteractiveText(transformerRef, { mainStageRef });
+    const fontsRefBefore = textState.allUsedFonts.value;
+    state.patchTimelineItem(textItem, { x: 150 }, { trackType: 'text' });
+    await nextTick();
+    expect(textState.allUsedFonts.value).toBe(fontsRefBefore);
+
+    // Async font load refreshes Konva label metrics without node teardown
+    textState.fontsLoaded.value += 1;
+    await nextTick();
+    await nextTick();
+    expect(setTextDataSpy).toHaveBeenCalledTimes(1);
+    expect(labelSyncSpy).toHaveBeenCalledTimes(1);
+    expect(stageBatchDrawSpy).toHaveBeenCalledTimes(1);
+
+    // Drag gesture suppresses persistence until drag end
+    let pos = { x: 150, y: 200 };
+    const dragTarget = {
+      x: () => pos.x,
+      y: () => pos.y,
+      width: () => 200,
+      height: () => 60,
+      position: (p: { x: number; y: number }) => {
+        pos = p;
+      }
+    };
+    const startPersistRev = state.timelinePersistenceRevision.value;
+    textState.onTextDragStart({ target: dragTarget }, textItem);
+    expect(state.canvasGestureActive.value).toBe(true);
+    pos = { x: 250, y: 310 };
+    textState.onTextDragMove(
+      { target: dragTarget, evt: { altKey: true } },
+      textItem
+    );
+    expect(state.timelinePersistenceRevision.value).toBe(startPersistRev);
+    textState.onTextDragEnd({ target: dragTarget }, textItem);
+    expect(state.canvasGestureActive.value).toBe(false);
+    expect(state.timelinePersistenceRevision.value).toBe(startPersistRev + 1);
+
+    // Transform gesture holds persistence until transform end and skips mid-gesture transformer re-attach
+    transformerNodesSpy.mockClear();
+    const midPersistRev = state.timelinePersistenceRevision.value;
+    let scale = 1;
+    const transformTarget = {
+      scaleX: (v?: number) => (v !== undefined ? (scale = v) : scale),
+      scaleY: () => 1,
+      offsetX: vi.fn(),
+      offsetY: vi.fn(),
+      getText: () => ({ _setTextData: vi.fn() }),
+      _sync: vi.fn(),
+      getLayer: () => ({ batchDraw: vi.fn() })
+    };
+    textState.onTextTransformStart({ target: transformTarget }, textItem);
+    for (let i = 0; i < 5; i++) {
+      scale = 1.05;
+      textState.handleTransform({ target: transformTarget }, textItem);
+      await nextTick();
+    }
+    expect(state.timelinePersistenceRevision.value).toBe(midPersistRev);
+    expect(transformerNodesSpy).not.toHaveBeenCalled();
+
+    textState.onTextTransformEnd({ target: transformTarget }, textItem);
+    await nextTick();
+    expect(state.timelinePersistenceRevision.value).toBe(midPersistRev + 1);
+    expect(transformerNodesSpy).toHaveBeenCalledWith([labelNode]);
+
+    // Cancelling inline edit with Escape restores original content with 0 persistence bumps
+    const beforeInlineRev = state.timelinePersistenceRevision.value;
+    textState.startEditing(textItem);
+    textState.onEditingInput({ target: { innerText: 'Temp Edit' } }, textItem);
+    expect(textItem.content).toBe('Temp Edit');
+    expect(state.timelinePersistenceRevision.value).toBe(beforeInlineRev);
+    textState.stopEditing(textItem, false);
+    expect(textItem.content).toBe('Original');
+    expect(state.timelinePersistenceRevision.value).toBe(beforeInlineRev);
+  });
 });

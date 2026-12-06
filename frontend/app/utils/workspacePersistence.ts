@@ -71,6 +71,8 @@ export interface DomainAuditorReactivityContext {
 export interface DomainTimelineReactivityContext {
   defaultTimelineTextStyle?: Ref<Record<string, any> | null>;
   timelineTracks?: Ref<TimelineTrack[]>;
+  timelinePersistenceRevision?: Ref<number>;
+  canvasGestureActive?: Ref<boolean>;
   timelineUndoStack?: Ref<any[]>;
   timelineRedoStack?: Ref<any[]>;
   isHydratingHistory?: Ref<boolean>;
@@ -81,6 +83,7 @@ export interface DomainTimelineReactivityContext {
   saveTimelineTracks?: () => void;
   saveHistoryToBackend?: () => void;
   syncGlobalStylesToItem?: (item: TimelineTrackItem) => void;
+  syncGlobalStylesToTextTracks?: () => boolean;
 }
 
 export interface DomainThumbnailReactivityContext {
@@ -459,25 +462,22 @@ export class WorkspacePersistenceCoordinator {
       })();
 
     scope.run(() => {
-      // Debounced persistence for timeline tracks (400ms via coalescing scheduler)
+      // Debounced persistence for timeline tracks via scalar revision counter
       if (
-        timeline?.timelineTracks &&
+        timeline?.timelinePersistenceRevision &&
         activeScheduler &&
         (editorSession.saveScheduler || saveTimelineFn)
       ) {
-        watch(
-          timeline.timelineTracks,
-          () => {
-            if (
-              timeline.isSavingLocked?.value ||
-              timeline.isDraggingTimelineItem?.value
-            ) {
-              return;
-            }
-            activeScheduler.markDirty('timeline');
-          },
-          { deep: true }
-        );
+        watch(timeline.timelinePersistenceRevision, () => {
+          if (
+            timeline.isSavingLocked?.value ||
+            timeline.isDraggingTimelineItem?.value ||
+            timeline.canvasGestureActive?.value
+          ) {
+            return;
+          }
+          activeScheduler.markDirty('timeline');
+        });
       }
 
       // Debounced persistence for history stacks (1500ms via coalescing scheduler)
@@ -514,7 +514,11 @@ export class WorkspacePersistenceCoordinator {
       }
 
       // Global Subtitle Style Syncing to Timeline Text Items
-      if (timeline?.timelineTracks && timeline.syncGlobalStylesToItem) {
+      if (
+        timeline?.timelineTracks &&
+        (timeline.syncGlobalStylesToTextTracks ||
+          timeline.syncGlobalStylesToItem)
+      ) {
         const styleSyncRefs = [
           subtitleStyle.font,
           subtitleStyle.fontSize,
@@ -526,10 +530,15 @@ export class WorkspacePersistenceCoordinator {
           subtitleStyle.subtitleBackground,
           subtitleStyle.subtitleBackgroundOpacity,
           subtitleStyle.subtitleWordSpacing
-        ].filter(Boolean) as Array<Ref<any>>;
+        ].filter(Boolean) as Array<Ref<unknown>>;
 
         if (styleSyncRefs.length > 0) {
           watch(styleSyncRefs, () => {
+            if (timeline.syncGlobalStylesToTextTracks) {
+              timeline.syncGlobalStylesToTextTracks();
+              return;
+            }
+            let syncedAny = false;
             const textTracks = (timeline.timelineTracks?.value || []).filter(
               (t: TimelineTrack) => isTextTrack(t)
             );
@@ -537,9 +546,18 @@ export class WorkspacePersistenceCoordinator {
               textTrack.items.forEach((item: TimelineTrackItem) => {
                 if (item.linkToGlobal !== false) {
                   timeline.syncGlobalStylesToItem?.(item);
+                  syncedAny = true;
                 }
               });
             });
+            if (
+              syncedAny &&
+              !timeline.isSavingLocked?.value &&
+              !timeline.isDraggingTimelineItem?.value &&
+              !timeline.canvasGestureActive?.value
+            ) {
+              activeScheduler?.markDirty('timeline');
+            }
           });
         }
       }

@@ -230,6 +230,8 @@ describe('useImageLibrary Composable & Asset Replacement Reconciliation', () => 
     );
 
     const lib = useImageLibrary();
+    const startImageRev = timeline.timelineTrackRevisions.value.image;
+    const startPersistRev = timeline.timelinePersistenceRevision.value;
     await lib.fetchImageLibrary();
 
     const updated = timeline.timelineTracks.value[1]?.items[0];
@@ -238,5 +240,48 @@ describe('useImageLibrary Composable & Asset Replacement Reconciliation', () => 
     expect(updated?.width).toBe(540);
     expect(updated?.height).toBe(135);
     expect(updated?.src).toContain('t=2000');
+    expect(timeline.timelineTrackRevisions.value.image).toBe(startImageRev + 1);
+    expect(timeline.timelinePersistenceRevision.value).toBe(
+      startPersistRev + 1
+    );
+  });
+
+  it('causes zero persistence or track revision bumps when fetchImageLibrary finds nothing to reconcile', async () => {
+    const timeline = useTimelineState();
+    const initialTracks = [
+      { id: 'text', name: 'Text 1', type: 'text' as const, items: [] },
+      { id: 'image', name: 'Image 1', type: 'image' as const, items: [] },
+      { id: 'video', name: 'Main Video', type: 'video' as const, items: [] },
+      { id: 'audio', name: 'Audio 1', type: 'audio' as const, items: [] }
+    ];
+    timeline.hydrateTimelineTracks(initialTracks);
+    const tracksBeforeOpen = timeline.timelineTracks.value;
+    const startImageRev = timeline.timelineTrackRevisions.value.image;
+    const startPersistRev = timeline.timelinePersistenceRevision.value;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockResolvedValue({
+        status: 'ok',
+        items: [
+          {
+            id: 'img-unused',
+            name: 'unused.png',
+            filename: 'unused.png',
+            url: '/assets/image_library/unused.png',
+            width: 800,
+            height: 600,
+            updated_at: 1700000500
+          }
+        ]
+      })
+    );
+
+    const lib = useImageLibrary();
+    await lib.fetchImageLibrary();
+
+    expect(timeline.timelineTracks.value).toBe(tracksBeforeOpen);
+    expect(timeline.timelineTrackRevisions.value.image).toBe(startImageRev);
+    expect(timeline.timelinePersistenceRevision.value).toBe(startPersistRev);
   });
 });

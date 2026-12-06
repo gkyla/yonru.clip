@@ -11,6 +11,12 @@
       <div
         v-if="activeItem"
         class="fixed top-[50px] right-6 bottom-[243px] w-[460px] bg-[#111113]/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl z-[60] flex flex-col overflow-hidden select-none"
+        @pointerdown.capture="beginInspectorGestureIfNeeded($event.target)"
+        @mousedown.capture="beginInspectorGestureIfNeeded($event.target)"
+        @pointerup="handleInspectorPointerRelease"
+        @mouseup="handleInspectorPointerRelease"
+        @change="commitInspectorGesture"
+        @focusout="handleInspectorFocusOut"
       >
         <!-- Header -->
         <div
@@ -217,7 +223,7 @@
                   >Content</label
                 >
                 <textarea
-                  v-model="activeItem.content"
+                  v-model="itemContent"
                   rows="4"
                   class="w-full bg-black/40 border border-white/10 rounded-xl p-2.5 text-white text-xs focus:outline-none focus:border-emerald-500/50 resize-none transition-all placeholder:text-slate-600"
                   placeholder="Type text content here..."
@@ -353,7 +359,7 @@
                   >
                   <div class="relative">
                     <select
-                      v-model="activeItem.font"
+                      v-model="itemFont"
                       class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-white text-xs focus:outline-none focus:border-emerald-500/50 appearance-none cursor-pointer pr-8"
                     >
                       <option v-for="f in fontOptions" :key="f" :value="f">
@@ -382,7 +388,7 @@
                       </span>
                     </div>
                     <input
-                      v-model.number="activeItem.fontSize"
+                      v-model.number="itemFontSize"
                       type="range"
                       min="20"
                       max="200"
@@ -403,7 +409,7 @@
                       </span>
                     </div>
                     <input
-                      v-model.number="activeItem.fontWeight"
+                      v-model.number="itemFontWeightNumber"
                       type="range"
                       min="100"
                       max="900"
@@ -428,7 +434,7 @@
                       </span>
                     </div>
                     <input
-                      v-model.number="activeItem.lineHeight"
+                      v-model.number="itemLineHeight"
                       type="range"
                       min="0.8"
                       max="2.5"
@@ -449,7 +455,7 @@
                       </span>
                     </div>
                     <input
-                      v-model.number="activeItem.letterSpacing"
+                      v-model.number="itemLetterSpacing"
                       type="range"
                       min="-10"
                       max="30"
@@ -483,13 +489,13 @@
                         class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
                       >
                         <input
-                          v-model="activeItem.color"
+                          v-model="itemColor"
                           type="color"
                           class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
                         />
                       </div>
                       <input
-                        v-model="activeItem.color"
+                        v-model="itemColor"
                         type="text"
                         class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
@@ -508,7 +514,7 @@
                       </span>
                     </div>
                     <input
-                      v-model.number="activeItem.opacity"
+                      v-model.number="itemOpacity"
                       type="range"
                       min="0"
                       max="1"
@@ -563,13 +569,13 @@
                           class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
                         >
                           <input
-                            v-model="activeItem.strokeColor"
+                            v-model="itemStrokeColor"
                             type="color"
                             class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
                           />
                         </div>
                         <input
-                          v-model="activeItem.strokeColor"
+                          v-model="itemStrokeColor"
                           type="text"
                           class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                         />
@@ -588,7 +594,7 @@
                         </span>
                       </div>
                       <input
-                        v-model.number="activeItem.strokeWidth"
+                        v-model.number="itemStrokeWidth"
                         type="range"
                         min="0"
                         max="30"
@@ -647,13 +653,13 @@
                           class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
                         >
                           <input
-                            v-model="activeItem.shadowColor"
+                            v-model="itemShadowColor"
                             type="color"
                             class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
                           />
                         </div>
                         <input
-                          v-model="activeItem.shadowColor"
+                          v-model="itemShadowColor"
                           type="text"
                           class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                         />
@@ -672,7 +678,7 @@
                         </span>
                       </div>
                       <input
-                        v-model.number="activeItem.shadowBlur"
+                        v-model.number="itemShadowBlur"
                         type="range"
                         min="1"
                         max="50"
@@ -698,7 +704,7 @@
                       </span>
                     </div>
                     <input
-                      v-model.number="activeItem.shadowOpacity"
+                      v-model.number="itemShadowOpacity"
                       type="range"
                       min="0"
                       max="1"
@@ -715,7 +721,7 @@
                         >Offset X</label
                       >
                       <input
-                        v-model.number="activeItem.shadowOffsetX"
+                        v-model.number="itemShadowOffsetX"
                         type="number"
                         class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
@@ -726,7 +732,7 @@
                         >Offset Y</label
                       >
                       <input
-                        v-model.number="activeItem.shadowOffsetY"
+                        v-model.number="itemShadowOffsetY"
                         type="number"
                         class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
@@ -787,13 +793,13 @@
                         class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
                       >
                         <input
-                          v-model="activeItem.backgroundColor"
+                          v-model="itemBackgroundColor"
                           type="color"
                           class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
                         />
                       </div>
                       <input
-                        v-model="activeItem.backgroundColor"
+                        v-model="itemBackgroundColor"
                         type="text"
                         class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
                       />
@@ -816,7 +822,7 @@
                       </span>
                     </div>
                     <input
-                      v-model.number="activeItem.backgroundOpacity"
+                      v-model.number="itemBackgroundOpacity"
                       type="range"
                       min="0"
                       max="1"
@@ -838,7 +844,7 @@
                     </span>
                   </div>
                   <input
-                    v-model.number="activeItem.backgroundPadding"
+                    v-model.number="itemBackgroundPadding"
                     type="range"
                     min="0"
                     max="100"
@@ -864,7 +870,7 @@
                   class="grid grid-cols-3 gap-1 bg-black/40 p-1 rounded-xl border border-white/10"
                 >
                   <button
-                    v-for="align in ['left', 'center', 'right']"
+                    v-for="align in ['left', 'center', 'right'] as const"
                     :key="align"
                     class="py-1.5 text-[9px] font-bold uppercase tracking-wider rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1"
                     :class="
@@ -872,7 +878,7 @@
                         ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-extrabold shadow-sm'
                         : 'text-slate-400 hover:text-white'
                     "
-                    @click="activeItem.align = align"
+                    @click="setTextAlign(align)"
                   >
                     <Icon
                       :name="
@@ -1432,7 +1438,7 @@
                         </div>
                       </div>
                       <textarea
-                        v-model="activeItem.content"
+                        v-model="itemContent"
                         class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-red-500/50 resize-none"
                         rows="2"
                       ></textarea>
@@ -1478,7 +1484,7 @@
                         class="grid grid-cols-3 gap-1 bg-black/40 p-0.5 rounded-lg border border-white/10"
                       >
                         <button
-                          v-for="align in ['left', 'center', 'right']"
+                          v-for="align in ['left', 'center', 'right'] as const"
                           :key="align"
                           class="py-1 text-[9px] font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer"
                           :class="
@@ -1486,7 +1492,7 @@
                               ? 'bg-red-500/20 text-red-400 border border-red-500/30'
                               : 'text-slate-400 hover:text-slate-200'
                           "
-                          @click="activeItem.align = align"
+                          @click="setTextAlign(align)"
                         >
                           {{ align }}
                         </button>
@@ -1600,7 +1606,7 @@
                           >Font Family</label
                         >
                         <select
-                          v-model="activeItem.font"
+                          v-model="itemFont"
                           class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
                         >
                           <option v-for="f in fontOptions" :key="f" :value="f">
@@ -1614,7 +1620,7 @@
                           >Font Size ({{ activeItem.fontSize ?? 80 }})</label
                         >
                         <input
-                          v-model.number="activeItem.fontSize"
+                          v-model.number="itemFontSize"
                           type="range"
                           min="20"
                           max="250"
@@ -1628,7 +1634,7 @@
                             >Weight</label
                           >
                           <select
-                            v-model="activeItem.fontWeight"
+                            v-model="itemFontWeight"
                             class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
                           >
                             <option value="100">100 (Thin)</option>
@@ -1645,7 +1651,7 @@
                             >Case</label
                           >
                           <select
-                            v-model="activeItem.textTransform"
+                            v-model="itemTextTransform"
                             class="w-full bg-black border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none"
                           >
                             <option value="none">Normal</option>
@@ -1663,7 +1669,7 @@
                           }})</label
                         >
                         <input
-                          v-model.number="activeItem.lineHeight"
+                          v-model.number="itemLineHeight"
                           type="range"
                           min="0.8"
                           max="2.5"
@@ -1679,7 +1685,7 @@
                           }}px)</label
                         >
                         <input
-                          v-model.number="activeItem.letterSpacing"
+                          v-model.number="itemLetterSpacing"
                           type="range"
                           min="-10"
                           max="30"
@@ -1695,7 +1701,7 @@
                           }}px)</label
                         >
                         <input
-                          v-model.number="activeItem.wordSpacing"
+                          v-model.number="itemWordSpacing"
                           type="range"
                           min="-10"
                           max="50"
@@ -1751,12 +1757,12 @@
                         >
                         <div class="flex gap-2">
                           <input
-                            v-model="activeItem.color"
+                            v-model="itemColor"
                             type="color"
                             class="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-none"
                           />
                           <input
-                            v-model="activeItem.color"
+                            v-model="itemColor"
                             type="text"
                             class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                           />
@@ -1770,7 +1776,7 @@
                           }}%)</label
                         >
                         <input
-                          v-model.number="activeItem.opacity"
+                          v-model.number="itemOpacity"
                           type="range"
                           min="0"
                           max="1"
@@ -1806,12 +1812,12 @@
                           >
                           <div class="flex gap-2">
                             <input
-                              v-model="activeItem.strokeColor"
+                              v-model="itemStrokeColor"
                               type="color"
                               class="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-none"
                             />
                             <input
-                              v-model="activeItem.strokeColor"
+                              v-model="itemStrokeColor"
                               type="text"
                               class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                             />
@@ -1825,7 +1831,7 @@
                             }}px)</label
                           >
                           <input
-                            v-model.number="activeItem.strokeWidth"
+                            v-model.number="itemStrokeWidth"
                             type="range"
                             min="1"
                             max="25"
@@ -1901,12 +1907,12 @@
                           >
                           <div class="flex gap-2">
                             <input
-                              v-model="activeItem.backgroundColor"
+                              v-model="itemBackgroundColor"
                               type="color"
                               class="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-none"
                             />
                             <input
-                              v-model="activeItem.backgroundColor"
+                              v-model="itemBackgroundColor"
                               type="text"
                               class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                             />
@@ -1922,7 +1928,7 @@
                             }}%)</label
                           >
                           <input
-                            v-model.number="activeItem.backgroundOpacity"
+                            v-model.number="itemBackgroundOpacity"
                             type="range"
                             min="0"
                             max="1"
@@ -1979,12 +1985,12 @@
                         >
                         <div class="flex gap-2">
                           <input
-                            v-model="activeItem.shadowColor"
+                            v-model="itemShadowColor"
                             type="color"
                             class="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-none"
                           />
                           <input
-                            v-model="activeItem.shadowColor"
+                            v-model="itemShadowColor"
                             type="text"
                             class="flex-1 bg-black/40 border border-white/10 rounded-lg px-3 py-1 text-xs text-white font-mono tabular-nums"
                           />
@@ -1998,7 +2004,7 @@
                           }}px)</label
                         >
                         <input
-                          v-model.number="activeItem.shadowBlur"
+                          v-model.number="itemShadowBlur"
                           type="range"
                           min="0"
                           max="50"
@@ -2014,7 +2020,7 @@
                           }}%)</label
                         >
                         <input
-                          v-model.number="activeItem.shadowOpacity"
+                          v-model.number="itemShadowOpacity"
                           type="range"
                           min="0"
                           max="1"
@@ -2029,7 +2035,7 @@
                             >Offset X</label
                           >
                           <input
-                            v-model.number="activeItem.shadowOffsetX"
+                            v-model.number="itemShadowOffsetX"
                             type="number"
                             class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono tabular-nums"
                           />
@@ -2040,7 +2046,7 @@
                             >Offset Y</label
                           >
                           <input
-                            v-model.number="activeItem.shadowOffsetY"
+                            v-model.number="itemShadowOffsetY"
                             type="number"
                             class="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono tabular-nums"
                           />
@@ -2083,7 +2089,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { computeCroppedImageStyles } from '@yonru/remotion/TimelineFramingIndex';
 import * as clipperStateModule from '../../composables/useClipperState';
 import {
@@ -2109,7 +2115,12 @@ import {
   isCropModified,
   normalizeImageRotation
 } from '../../utils/imageLayerHelpers';
-import type { TimelineTrack, TimelineTrackItem } from '../../types/clipper';
+import type { TimelineGestureHandle } from '../../utils/timelineMutationEngine';
+import type {
+  TimelineTrack,
+  TimelineTrackItem,
+  TimelineTrackType
+} from '../../types/clipper';
 
 interface Props {
   modelValue?: any | null;
@@ -2247,6 +2258,208 @@ const imagePreviewContainerStyle = computed(() => {
   return { height: '100%', aspectRatio: String(aspect) };
 });
 
+function resolveActiveTrackType(): TimelineTrackType | undefined {
+  if (isAudioItem.value) return 'audio';
+  if (isImageItem.value) return 'image';
+  if (isVideoItem.value) return 'video';
+  if (isTextTrackItem.value || activeItem.value?.content !== undefined) {
+    return 'text';
+  }
+  return undefined;
+}
+
+function patchActiveItem(
+  updates: Partial<TimelineTrackItem>,
+  options?: { decouple?: boolean }
+) {
+  const item = activeItem.value;
+  if (!item) return;
+  const merged: Partial<TimelineTrackItem> =
+    options?.decouple && item.linkToGlobal !== false
+      ? { ...updates, linkToGlobal: false }
+      : updates;
+  if (typeof state?.patchTimelineItem === 'function') {
+    const trackType = resolveActiveTrackType();
+    state.patchTimelineItem(item, merged, trackType ? { trackType } : {});
+  } else {
+    Object.assign(item, merged);
+  }
+}
+
+let activeInspectorGesture: TimelineGestureHandle | null = null;
+let activeInspectorInputType: 'range' | 'color' | null = null;
+let activeInspectorInputEl: HTMLInputElement | null = null;
+let hasWindowReleaseListeners = false;
+
+function handleWindowRelease() {
+  if (activeInspectorInputType === 'range') {
+    commitInspectorGesture();
+  }
+}
+
+function detachWindowReleaseListeners() {
+  if (typeof window === 'undefined' || !hasWindowReleaseListeners) return;
+  window.removeEventListener('pointerup', handleWindowRelease);
+  window.removeEventListener('mouseup', handleWindowRelease);
+  hasWindowReleaseListeners = false;
+}
+
+function beginInspectorGestureIfNeeded(target: EventTarget | null) {
+  if (
+    !(target instanceof HTMLInputElement) ||
+    (target.type !== 'range' && target.type !== 'color')
+  ) {
+    // Commit any pending native color-picker gesture before another control runs
+    if (activeInspectorGesture) {
+      commitInspectorGesture();
+    }
+    return;
+  }
+
+  if (activeInspectorGesture) {
+    if (activeInspectorInputEl === target) return;
+    commitInspectorGesture();
+  }
+
+  if (typeof state?.beginTimelineGesture === 'function') {
+    activeInspectorGesture = state.beginTimelineGesture('inspector');
+    activeInspectorInputType = target.type;
+    activeInspectorInputEl = target;
+    if (
+      target.type === 'range' &&
+      typeof window !== 'undefined' &&
+      !hasWindowReleaseListeners
+    ) {
+      window.addEventListener('pointerup', handleWindowRelease);
+      window.addEventListener('mouseup', handleWindowRelease);
+      hasWindowReleaseListeners = true;
+    }
+  }
+}
+
+function handleInspectorPointerRelease() {
+  if (activeInspectorInputType === 'range') {
+    commitInspectorGesture();
+  }
+}
+
+function handleInspectorFocusOut(event: FocusEvent) {
+  if (
+    activeInspectorInputType === 'range' &&
+    event.target === activeInspectorInputEl
+  ) {
+    commitInspectorGesture();
+  }
+}
+
+function commitInspectorGesture() {
+  detachWindowReleaseListeners();
+  activeInspectorInputType = null;
+  activeInspectorInputEl = null;
+  if (!activeInspectorGesture) return;
+  state?.commitTimelineGesture?.(activeInspectorGesture);
+  activeInspectorGesture = null;
+}
+
+watch(
+  () => activeItem.value?.id,
+  () => {
+    commitInspectorGesture();
+  }
+);
+
+onBeforeUnmount(() => {
+  commitInspectorGesture();
+});
+
+function itemFieldModel<K extends keyof TimelineTrackItem>(
+  field: K,
+  options?: { decouple?: boolean; numeric?: boolean }
+) {
+  return computed<TimelineTrackItem[K] | undefined>({
+    get: () => activeItem.value?.[field],
+    set: (val: TimelineTrackItem[K] | undefined) => {
+      if (options?.numeric) {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return;
+        patchActiveItem(
+          { [field]: num } as Partial<TimelineTrackItem>,
+          options
+        );
+        return;
+      }
+      patchActiveItem({ [field]: val } as Partial<TimelineTrackItem>, options);
+    }
+  });
+}
+
+const itemContent = itemFieldModel('content');
+const itemFont = itemFieldModel('font', { decouple: true });
+const itemFontSize = itemFieldModel('fontSize', {
+  decouple: true,
+  numeric: true
+});
+const itemFontWeight = itemFieldModel('fontWeight', { decouple: true });
+const itemFontWeightNumber = itemFieldModel('fontWeight', {
+  decouple: true,
+  numeric: true
+});
+const itemTextTransform = itemFieldModel('textTransform', { decouple: true });
+const itemLineHeight = itemFieldModel('lineHeight', {
+  decouple: true,
+  numeric: true
+});
+const itemLetterSpacing = itemFieldModel('letterSpacing', {
+  decouple: true,
+  numeric: true
+});
+const itemWordSpacing = itemFieldModel('wordSpacing', {
+  decouple: true,
+  numeric: true
+});
+const itemColor = itemFieldModel('color', { decouple: true });
+const itemOpacity = itemFieldModel('opacity', {
+  decouple: true,
+  numeric: true
+});
+const itemStrokeColor = itemFieldModel('strokeColor', { decouple: true });
+const itemStrokeWidth = itemFieldModel('strokeWidth', {
+  decouple: true,
+  numeric: true
+});
+const itemShadowColor = itemFieldModel('shadowColor', { decouple: true });
+const itemShadowBlur = itemFieldModel('shadowBlur', {
+  decouple: true,
+  numeric: true
+});
+const itemShadowOpacity = itemFieldModel('shadowOpacity', {
+  decouple: true,
+  numeric: true
+});
+const itemShadowOffsetX = itemFieldModel('shadowOffsetX', {
+  decouple: true,
+  numeric: true
+});
+const itemShadowOffsetY = itemFieldModel('shadowOffsetY', {
+  decouple: true,
+  numeric: true
+});
+const itemBackgroundColor = itemFieldModel('backgroundColor', {
+  decouple: true
+});
+const itemBackgroundOpacity = itemFieldModel('backgroundOpacity', {
+  decouple: true,
+  numeric: true
+});
+const itemBackgroundPadding = itemFieldModel('backgroundPadding', {
+  decouple: true,
+  numeric: true
+});
+
+function setTextAlign(align: 'left' | 'center' | 'right') {
+  patchActiveItem({ align });
+}
+
 function updateImageBoxGeometry(next: {
   x?: number;
   y?: number;
@@ -2263,10 +2476,12 @@ function updateImageBoxGeometry(next: {
     width,
     height
   );
-  item.width = width;
-  item.height = height;
-  item.x = clamped.x;
-  item.y = clamped.y;
+  patchActiveItem({
+    width,
+    height,
+    x: clamped.x,
+    y: clamped.y
+  });
 }
 
 const imagePosX = computed({
@@ -2328,7 +2543,9 @@ const imageOpacity = computed({
     const item = activeItem.value;
     const num = Number(val);
     if (!item || !Number.isFinite(num)) return;
-    item.opacity = Math.max(0, Math.min(1, Math.round(num * 100) / 100));
+    patchActiveItem({
+      opacity: Math.max(0, Math.min(1, Math.round(num * 100) / 100))
+    });
   }
 });
 
@@ -2338,7 +2555,7 @@ const imageRotation = computed({
     const item = activeItem.value;
     const num = Number(val);
     if (!item || !Number.isFinite(num)) return;
-    item.rotation = normalizeImageRotation(num);
+    patchActiveItem({ rotation: normalizeImageRotation(num) });
   }
 });
 
@@ -2346,7 +2563,7 @@ function resetImageLayerRotation() {
   const item = activeItem.value;
   if (!item) return;
   commitHistory();
-  item.rotation = 0;
+  patchActiveItem({ rotation: 0 });
 }
 
 function centerImageLayer() {
@@ -2356,8 +2573,7 @@ function centerImageLayer() {
   const w = Number(item.width) || 540;
   const h = Number(item.height) || 540;
   const pos = computeCenterImageBox(w, h);
-  item.x = pos.x;
-  item.y = pos.y;
+  patchActiveItem({ x: pos.x, y: pos.y });
 }
 
 function fitWidthImageLayer() {
@@ -2369,10 +2585,12 @@ function fitWidthImageLayer() {
     imageNaturalHeight.value,
     item.crop
   );
-  item.x = box.x;
-  item.y = box.y;
-  item.width = box.width;
-  item.height = box.height;
+  patchActiveItem({
+    x: box.x,
+    y: box.y,
+    width: box.width,
+    height: box.height
+  });
 }
 
 function fillCanvasImageLayer() {
@@ -2384,10 +2602,12 @@ function fillCanvasImageLayer() {
     imageNaturalHeight.value,
     item.crop
   );
-  item.x = box.x;
-  item.y = box.y;
-  item.width = box.width;
-  item.height = box.height;
+  patchActiveItem({
+    x: box.x,
+    y: box.y,
+    width: box.width,
+    height: box.height
+  });
 }
 
 function resetImageLayerCrop() {
@@ -2395,11 +2615,13 @@ function resetImageLayerCrop() {
   if (!item) return;
   commitHistory();
   const next = applyCropInPlace(item, null);
-  item.x = next.x;
-  item.y = next.y;
-  item.width = next.width;
-  item.height = next.height;
-  item.crop = next.crop;
+  patchActiveItem({
+    x: next.x,
+    y: next.y,
+    width: next.width,
+    height: next.height,
+    crop: next.crop
+  });
 }
 
 function openImagePreview(): void {
@@ -2443,7 +2665,7 @@ const displayStart = computed({
           coverOffsetSec.value
         );
     if (wouldOverlapSibling(nextStart, curDuration)) return;
-    activeItem.value.start = nextStart;
+    patchActiveItem({ start: nextStart });
   }
 });
 
@@ -2458,7 +2680,7 @@ const displayDuration = computed({
     const nextDuration = Math.round(numericVal * 1000) / 1000;
     const curStart = Number(activeItem.value.start ?? 0) || 0;
     if (wouldOverlapSibling(curStart, nextDuration)) return;
-    activeItem.value.duration = nextDuration;
+    patchActiveItem({ duration: nextDuration });
   }
 });
 
@@ -2540,66 +2762,81 @@ function commitHistory() {
 function decoupleItem() {
   const item = activeItem.value;
   if (item && item.linkToGlobal !== false) {
-    item.linkToGlobal = false;
+    patchActiveItem({ linkToGlobal: false });
   }
 }
 
 function snapTopZone() {
-  decoupleItem();
-  if (activeItem.value) {
-    activeItem.value.y = 328;
-  }
+  patchActiveItem({ y: 328 }, { decouple: true });
 }
 
 function snapBottomZone() {
-  decoupleItem();
-  if (activeItem.value) {
-    activeItem.value.y = 1592;
-  }
+  patchActiveItem({ y: 1592 }, { decouple: true });
 }
 
 function toggleStroke() {
-  decoupleItem();
-  if (activeItem.value) {
-    activeItem.value.showStroke = !activeItem.value.showStroke;
-  }
+  const item = activeItem.value;
+  if (!item) return;
+  patchActiveItem({ showStroke: !item.showStroke }, { decouple: true });
 }
 
 function toggleBackground() {
-  decoupleItem();
-  if (activeItem.value) {
-    activeItem.value.showBackground = !activeItem.value.showBackground;
-  }
+  const item = activeItem.value;
+  if (!item) return;
+  patchActiveItem({ showBackground: !item.showBackground }, { decouple: true });
 }
 
 function toggleShadow() {
-  decoupleItem();
   const item = activeItem.value;
   if (!item) return;
   if ((item.shadowBlur ?? 0) > 0) {
-    item.shadowBlur = 0;
+    patchActiveItem({ shadowBlur: 0 }, { decouple: true });
   } else {
-    item.shadowBlur = 10;
-    if (!item.shadowColor) item.shadowColor = '#000000';
-    if (item.shadowOpacity === undefined) item.shadowOpacity = 0.5;
-    if (item.shadowOffsetX === undefined) item.shadowOffsetX = 5;
-    if (item.shadowOffsetY === undefined) item.shadowOffsetY = 5;
+    patchActiveItem(
+      {
+        shadowBlur: 10,
+        ...(item.shadowColor ? {} : { shadowColor: '#000000' }),
+        ...(item.shadowOpacity === undefined ? { shadowOpacity: 0.5 } : {}),
+        ...(item.shadowOffsetX === undefined ? { shadowOffsetX: 5 } : {}),
+        ...(item.shadowOffsetY === undefined ? { shadowOffsetY: 5 } : {})
+      },
+      { decouple: true }
+    );
   }
+}
+
+function computeTransformedContent(
+  content: string,
+  mode: 'upper' | 'lower' | 'title'
+): string {
+  if (mode === 'upper') return content.toUpperCase();
+  if (mode === 'lower') return content.toLowerCase();
+  return content.toLowerCase().replace(/\b\w/g, (c: string) => c.toUpperCase());
 }
 
 function applyTextTransform(transform: string) {
   const item = activeItem.value;
   if (!item) return;
   commitHistory();
-  decoupleItem();
-  item.textTransform = transform;
-  if (transform === 'uppercase') {
-    transformCase('upper');
-  } else if (transform === 'lowercase') {
-    transformCase('lower');
-  } else if (transform === 'capitalize') {
-    transformCase('title');
-  }
+  const caseMode =
+    transform === 'uppercase'
+      ? 'upper'
+      : transform === 'lowercase'
+        ? 'lower'
+        : transform === 'capitalize'
+          ? 'title'
+          : null;
+  const nextContent =
+    caseMode && typeof item.content === 'string'
+      ? computeTransformedContent(item.content, caseMode)
+      : undefined;
+  patchActiveItem(
+    {
+      textTransform: transform,
+      ...(nextContent !== undefined ? { content: nextContent } : {})
+    },
+    { decouple: true }
+  );
 }
 
 function handleStyleInteraction(e: Event) {
@@ -2616,7 +2853,7 @@ function toggleGlobalLink() {
   const item = activeItem.value;
   if (!item) return;
   if (item.linkToGlobal !== false) {
-    item.linkToGlobal = false;
+    patchActiveItem({ linkToGlobal: false });
   } else {
     relinkToGlobal();
   }
@@ -2633,15 +2870,9 @@ function transformCase(mode: 'upper' | 'lower' | 'title') {
   const item = activeItem.value;
   if (!item || typeof item.content !== 'string') return;
   commitHistory();
-  if (mode === 'upper') {
-    item.content = item.content.toUpperCase();
-  } else if (mode === 'lower') {
-    item.content = item.content.toLowerCase();
-  } else if (mode === 'title') {
-    item.content = item.content
-      .toLowerCase()
-      .replace(/\b\w/g, (c: string) => c.toUpperCase());
-  }
+  patchActiveItem({
+    content: computeTransformedContent(item.content, mode)
+  });
 }
 
 function saveAsDefaultStyle() {

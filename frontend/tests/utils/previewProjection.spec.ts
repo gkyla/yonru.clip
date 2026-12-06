@@ -8,6 +8,11 @@ import {
 } from '../../app/utils/previewProjection';
 import { MockPlayerBridge } from '../../app/utils/playerBridge';
 import type { FlaggedSegment } from '../../app/utils/safetyEngine';
+import {
+  createInitialTrackRevisions,
+  createTimelineMutationEngine
+} from '../../app/utils/timelineMutationEngine';
+import type { TimelineTrackRevisions } from '../../app/types/clipper';
 
 function makeSession() {
   return {
@@ -94,6 +99,7 @@ function makeSession() {
 
 type FakeSession = ReturnType<typeof makeSession> & {
   flaggedSegments?: Ref<FlaggedSegment[]>;
+  timelineTrackRevisions?: Ref<TimelineTrackRevisions>;
 };
 
 describe('Preview Projection', () => {
@@ -874,6 +880,288 @@ describe('Preview Projection', () => {
         id: 'img-top',
         rotation: 45
       });
+    });
+
+    it('gates projection slices by timelineTrackRevisions and preserves === sibling item identity during canvas gestures', async () => {
+      const bottomItem = {
+        id: 'img-bottom',
+        assetId: 'asset-bottom',
+        type: 'image' as const,
+        name: 'bottom.png',
+        src: '/assets/image_library/bottom.png',
+        start: 1,
+        duration: 5,
+        x: 100,
+        y: 200,
+        width: 300,
+        height: 300,
+        naturalWidth: 300,
+        naturalHeight: 300,
+        crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }
+      };
+      const topItem = {
+        id: 'img-top',
+        assetId: 'asset-top',
+        type: 'image' as const,
+        name: 'top.png',
+        src: '/assets/image_library/top.png',
+        start: 2,
+        duration: 4,
+        x: 300,
+        y: 500,
+        width: 400,
+        height: 300,
+        naturalWidth: 800,
+        naturalHeight: 600,
+        crop: { x: 0, y: 0.2, width: 0.8, height: 0.6 }
+      };
+      session.timelineTracks.value = [
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: [
+            { id: 't1', type: 'text', start: 0, duration: 5, content: 'Title' }
+          ]
+        },
+        {
+          id: 'image-2',
+          name: 'Image 2',
+          type: 'image',
+          items: [topItem]
+        },
+        {
+          id: 'image',
+          name: 'Image 1',
+          type: 'image',
+          items: [bottomItem]
+        },
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          items: [
+            { id: 'v1', type: 'video', start: 0, duration: 20, mediaStart: 0 }
+          ]
+        },
+        {
+          id: 'audio',
+          name: 'Audio 1',
+          type: 'audio',
+          items: [
+            {
+              id: 'a1',
+              type: 'audio',
+              start: 0,
+              duration: 4,
+              src: '/assets/audio_library/a.mp3'
+            },
+            {
+              id: 'a2',
+              type: 'audio',
+              start: 5,
+              duration: 4,
+              src: '/assets/audio_library/b.mp3'
+            }
+          ]
+        }
+      ];
+
+      const trackRevisions = ref(createInitialTrackRevisions());
+      const persistenceRevision = ref(0);
+      const canvasGestureActive = ref(false);
+      const engine = createTimelineMutationEngine({
+        timelineTracks: session.timelineTracks,
+        selectedTimelineItem: ref(null),
+        trackRevisions,
+        persistenceRevision,
+        canvasGestureActive,
+        isDraggingTimelineItem: session.isDraggingTimelineItem,
+        activeGestures: ref([]),
+        nextGestureId: ref(0)
+      });
+      session.timelineTrackRevisions = trackRevisions;
+
+      create();
+      const initialImageItems = lastPayload()
+        .timelineImageItems as TimelineImageOverlayItem[];
+      const initialAudioItems = lastPayload().timelineAudioItems as Array<
+        Record<string, unknown>
+      >;
+      expect(initialImageItems).toHaveLength(2);
+      expect(initialAudioItems).toHaveLength(2);
+
+      // 1. Editing text via seam bumps trackRevisions.text -> 0 bridge pushes
+      bridge.calls = [];
+      engine.patchItem(
+        session.timelineTracks.value[0]!.items[0]!,
+        { content: 'Updated Text' },
+        { trackType: 'text' }
+      );
+      await settle();
+      expect(updates()).toHaveLength(0);
+
+      // 2. Canvas gesture move on img-top pushes at rAF despite canvasGestureActive === true
+      //    and preserves exact === object reference of sibling img-bottom and its crop
+      const gesture = engine.beginGesture('canvas');
+      expect(canvasGestureActive.value).toBe(true);
+      expect(session.isDraggingTimelineItem.value).toBe(false);
+
+      engine.patchItem(topItem, { x: 360, y: 540 }, { trackType: 'image' });
+      await settle();
+      expect(updates()).toHaveLength(1);
+      const nextImageItems = lastPayload()
+        .timelineImageItems as TimelineImageOverlayItem[];
+      expect(nextImageItems[0]).toBe(initialImageItems[0]);
+      expect(nextImageItems[1]).not.toBe(initialImageItems[1]);
+      expect(nextImageItems[1]!.crop).toBe(initialImageItems[1]!.crop);
+      expect(nextImageItems[1]).toMatchObject({ x: 360, y: 540 });
+      engine.commitGesture(gesture);
+
+      // 3. Patching one audio item preserves === reference for unchanged sibling audio item
+      bridge.calls = [];
+      engine.patchItem(
+        session.timelineTracks.value[4]!.items[0]!,
+        { start: 1 },
+        { trackType: 'audio' }
+      );
+      await settle();
+      expect(updates()).toHaveLength(1);
+      const nextAudioItems = lastPayload().timelineAudioItems as Array<
+        Record<string, unknown>
+      >;
+      expect(nextAudioItems[0]).not.toBe(initialAudioItems[0]);
+      expect(nextAudioItems[1]).toBe(initialAudioItems[1]);
+    });
+
+    it('preserves === sibling references for >8 image items and skips non-text track scans on text-only replaceTracks', async () => {
+      const imageItems = Array.from({ length: 10 }, (_, idx) => ({
+        id: `img-${idx}`,
+        type: 'image' as const,
+        name: `img-${idx}.png`,
+        src: `/assets/image_library/img-${idx}.png`,
+        start: idx,
+        duration: 3,
+        x: idx * 20,
+        y: 100,
+        width: 200,
+        height: 200,
+        naturalWidth: 400,
+        naturalHeight: 400,
+        crop: { x: 0, y: 0, width: 1, height: 1 }
+      }));
+
+      session.timelineTracks.value = [
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: [
+            { id: 't1', type: 'text', start: 0, duration: 5, content: 'One' }
+          ]
+        },
+        {
+          id: 'image',
+          name: 'Image 1',
+          type: 'image',
+          items: imageItems
+        },
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          items: [
+            { id: 'v1', type: 'video', start: 0, duration: 20, mediaStart: 0 }
+          ]
+        },
+        {
+          id: 'audio',
+          name: 'Audio 1',
+          type: 'audio',
+          items: [
+            {
+              id: 'a1',
+              type: 'audio',
+              start: 0,
+              duration: 5,
+              src: '/assets/audio_library/a.mp3'
+            }
+          ]
+        }
+      ];
+
+      const trackRevisions = ref(createInitialTrackRevisions());
+      const engine = createTimelineMutationEngine({
+        timelineTracks: session.timelineTracks,
+        selectedTimelineItem: ref(null),
+        trackRevisions,
+        persistenceRevision: ref(0),
+        canvasGestureActive: ref(false),
+        isDraggingTimelineItem: session.isDraggingTimelineItem,
+        activeGestures: ref([]),
+        nextGestureId: ref(0)
+      });
+      session.timelineTrackRevisions = trackRevisions;
+
+      create();
+      const baselineImages = lastPayload()
+        .timelineImageItems as TimelineImageOverlayItem[];
+      expect(baselineImages).toHaveLength(10);
+
+      // Mutate 1 of 10 image items -> 9 siblings retain exact === identity
+      bridge.calls = [];
+      engine.patchItem(
+        imageItems[4]!,
+        { x: 512, y: 640 },
+        { trackType: 'image' }
+      );
+      await settle();
+      expect(updates()).toHaveLength(1);
+      const updatedImages = lastPayload()
+        .timelineImageItems as TimelineImageOverlayItem[];
+      for (let i = 0; i < 10; i++) {
+        if (i === 4) {
+          expect(updatedImages[i]).not.toBe(baselineImages[i]);
+          expect(updatedImages[i]).toMatchObject({ x: 512, y: 640 });
+        } else {
+          expect(updatedImages[i]).toBe(baselineImages[i]);
+        }
+      }
+
+      // Replacing tracks with affectedTypes: ['text'] must not trigger image/video/audio scans
+      let tracksFilterCalls = 0;
+      const origFilter = session.timelineTracks.value.filter.bind(
+        session.timelineTracks.value
+      );
+      bridge.calls = [];
+      const textReplacedTracks = session.timelineTracks.value.map(t =>
+        t.id === 'text'
+          ? {
+              ...t,
+              items: [
+                ...t.items,
+                {
+                  id: 't2',
+                  type: 'text' as const,
+                  start: 5,
+                  duration: 2,
+                  content: 'Two'
+                }
+              ]
+            }
+          : t
+      );
+      Object.defineProperty(textReplacedTracks, 'filter', {
+        value: (...args: Parameters<typeof origFilter>) => {
+          tracksFilterCalls += 1;
+          return Array.prototype.filter.apply(textReplacedTracks, args);
+        }
+      });
+
+      engine.replaceTracks(textReplacedTracks, { affectedTypes: ['text'] });
+      await settle();
+      expect(tracksFilterCalls).toBe(0);
+      expect(updates()).toHaveLength(0);
     });
   });
 });

@@ -23,6 +23,36 @@ export function normalizeImageRotation(deg: number): number {
   if (normalized < -180) normalized += 360;
   return normalized === 0 ? 0 : normalized;
 }
+export function isImageCropRect(value: unknown): value is ImageCropRect {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const x: unknown = Reflect.get(value, 'x');
+  const y: unknown = Reflect.get(value, 'y');
+  const width: unknown = Reflect.get(value, 'width');
+  const height: unknown = Reflect.get(value, 'height');
+  return (
+    typeof x === 'number' &&
+    typeof y === 'number' &&
+    typeof width === 'number' &&
+    typeof height === 'number'
+  );
+}
+
+export function areImageCropRectsEqual(
+  left: ImageCropRect | undefined,
+  right: ImageCropRect | undefined
+): boolean {
+  if (Object.is(left, right)) return true;
+  if (!left || !right) return false;
+  return (
+    Object.is(left.x, right.x) &&
+    Object.is(left.y, right.y) &&
+    Object.is(left.width, right.width) &&
+    Object.is(left.height, right.height)
+  );
+}
+
 export const MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024;
 
 export const SUPPORTED_IMAGE_EXTENSIONS = [
@@ -304,60 +334,135 @@ function getAssetPathname(rawUrl: unknown): string {
   return idx >= 0 ? noQuery.slice(idx) : noQuery;
 }
 
+function reconcileImageItemWithAsset(
+  item: TimelineTrackItem,
+  asset: ImageLibraryItem
+): TimelineTrackItem {
+  const curWidth = clampImageWidth(Number(item.width) || 540);
+  const nextHeight = computeProportionalImageHeight(
+    curWidth,
+    asset.width,
+    asset.height,
+    item.crop
+  );
+  if (
+    item.assetId === asset.id &&
+    item.name === asset.name &&
+    item.src === asset.src &&
+    item.width === curWidth &&
+    item.height === nextHeight &&
+    item.naturalWidth === asset.width &&
+    item.naturalHeight === asset.height
+  ) {
+    return item;
+  }
+  return {
+    ...item,
+    assetId: asset.id,
+    name: asset.name,
+    src: asset.src,
+    width: curWidth,
+    height: nextHeight,
+    naturalWidth: asset.width,
+    naturalHeight: asset.height
+  };
+}
+
+function reconcileTracksWithAssetLookup(
+  tracks: TimelineTrack[],
+  findAsset: (item: TimelineTrackItem) => ImageLibraryItem | undefined
+): TimelineTrack[] {
+  if (!Array.isArray(tracks) || tracks.length === 0) {
+    return tracks;
+  }
+
+  let nextTracks: TimelineTrack[] | null = null;
+
+  for (let tIdx = 0; tIdx < tracks.length; tIdx++) {
+    const track = tracks[tIdx];
+    if (!track || !isImageTrack(track) || track.items.length === 0) {
+      if (nextTracks && track) nextTracks.push(track);
+      continue;
+    }
+
+    let nextItems: TimelineTrackItem[] | null = null;
+    for (let iIdx = 0; iIdx < track.items.length; iIdx++) {
+      const item = track.items[iIdx];
+      if (!item) continue;
+      const asset = findAsset(item);
+      const updated = asset ? reconcileImageItemWithAsset(item, asset) : item;
+      if (updated !== item) {
+        const itemsCopy: TimelineTrackItem[] =
+          nextItems ?? track.items.slice(0, iIdx);
+        itemsCopy.push(updated);
+        nextItems = itemsCopy;
+      } else if (nextItems) {
+        nextItems.push(item);
+      }
+    }
+
+    if (nextItems) {
+      if (!nextTracks) {
+        nextTracks = tracks.slice(0, tIdx);
+      }
+      nextTracks.push({ ...track, items: nextItems });
+    } else if (nextTracks) {
+      nextTracks.push(track);
+    }
+  }
+
+  return nextTracks ?? tracks;
+}
+
 export function reconcileReplacedImageAsset(
-  tracks: ReadonlyArray<TimelineTrack>,
+  tracks: TimelineTrack[],
   replacedItem: ImageLibraryItem
 ): TimelineTrack[] {
   const targetPath = getAssetPathname(replacedItem.url || replacedItem.src);
-  return tracks.map(track => {
-    if (!isImageTrack(track)) return track;
-    let trackChanged = false;
-    const updatedItems = track.items.map(item => {
-      const itemPath = getAssetPathname(item.src);
-      const matches =
-        (item.assetId && item.assetId === replacedItem.id) ||
-        (targetPath && itemPath === targetPath);
-      if (!matches) return item;
-
-      trackChanged = true;
-      const curWidth = clampImageWidth(Number(item.width) || 540);
-      const nextHeight = computeProportionalImageHeight(
-        curWidth,
-        replacedItem.width,
-        replacedItem.height,
-        item.crop
-      );
-      return {
-        ...item,
-        assetId: replacedItem.id,
-        name: replacedItem.name,
-        src: replacedItem.src,
-        width: curWidth,
-        height: nextHeight,
-        naturalWidth: replacedItem.width,
-        naturalHeight: replacedItem.height
-      };
-    });
-    return trackChanged ? { ...track, items: updatedItems } : track;
+  return reconcileTracksWithAssetLookup(tracks, item => {
+    if (item.assetId && item.assetId === replacedItem.id) {
+      return replacedItem;
+    }
+    if (targetPath && getAssetPathname(item.src) === targetPath) {
+      return replacedItem;
+    }
+    return undefined;
   });
 }
 
 export function reconcileTracksWithImageLibrary(
-  tracks: ReadonlyArray<TimelineTrack>,
+  tracks: TimelineTrack[],
   libraryItems: ReadonlyArray<ImageLibraryItem>
 ): TimelineTrack[] {
   if (
     !Array.isArray(tracks) ||
+    tracks.length === 0 ||
     !Array.isArray(libraryItems) ||
     libraryItems.length === 0
   ) {
-    return tracks as TimelineTrack[];
+    return tracks;
   }
-  let nextTracks = tracks;
+
+  const byId = new Map<string, ImageLibraryItem>();
+  const byPath = new Map<string, ImageLibraryItem>();
   for (const libItem of libraryItems) {
-    nextTracks = reconcileReplacedImageAsset(nextTracks, libItem);
+    if (libItem.id && !byId.has(libItem.id)) {
+      byId.set(libItem.id, libItem);
+    }
+    const libPath = getAssetPathname(libItem.url || libItem.src);
+    if (libPath && !byPath.has(libPath)) {
+      byPath.set(libPath, libItem);
+    }
   }
-  return nextTracks as TimelineTrack[];
+
+  return reconcileTracksWithAssetLookup(tracks, item => {
+    if (item.assetId) {
+      const byIdMatch = byId.get(item.assetId);
+      if (byIdMatch) return byIdMatch;
+    }
+    const itemPath = getAssetPathname(item.src);
+    return itemPath ? byPath.get(itemPath) : undefined;
+  });
 }
 
 const ROTATE_CURSOR_PATH =

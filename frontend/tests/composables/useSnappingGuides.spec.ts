@@ -1,4 +1,5 @@
 // @vitest-environment nuxt
+import { nextTick, watch } from 'vue';
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   useSnappingGuides,
@@ -195,5 +196,68 @@ describe('useSnappingGuides Composable', () => {
     };
     guides.clearGuides();
     expect(guides.activeGuides.value).toEqual({});
+  });
+
+  it('preserves activeGuides reference identity across unchanged drag ticks and repeated clearGuides calls', async () => {
+    let triggerCount = 0;
+    const stop = watch(
+      guides.activeGuides,
+      () => {
+        triggerCount++;
+      },
+      { flush: 'sync' }
+    );
+
+    // Free space moves: activeGuides starts empty and stays identical across 50 ticks
+    const initialRef = guides.activeGuides.value;
+    for (let i = 0; i < 50; i++) {
+      guides.calculateSnap({
+        x: 200 + i,
+        y: 400 + i,
+        width: 100,
+        height: 60,
+        isCentered: true,
+        platform: 'none'
+      });
+      expect(guides.activeGuides.value).toBe(initialRef);
+    }
+    expect(triggerCount).toBe(0);
+
+    // Entering center X triggers once, then holding within threshold keeps same object ref
+    guides.calculateSnap({
+      x: 542,
+      y: 400,
+      width: 100,
+      height: 60,
+      isCentered: true,
+      platform: 'none'
+    });
+    expect(triggerCount).toBe(1);
+    const snappedRef = guides.activeGuides.value;
+
+    for (let i = 0; i < 10; i++) {
+      guides.calculateSnap({
+        x: 540 + (i % 5),
+        y: 410 + i,
+        width: 100,
+        height: 60,
+        isCentered: true,
+        platform: 'none'
+      });
+      expect(guides.activeGuides.value).toBe(snappedRef);
+    }
+    expect(triggerCount).toBe(1);
+
+    // Clearing fires once, repeated clearGuides is a no-op
+    guides.clearGuides();
+    expect(triggerCount).toBe(2);
+    const clearedRef = guides.activeGuides.value;
+    guides.clearGuides();
+    guides.clearGuides();
+    expect(guides.activeGuides.value).toBe(clearedRef);
+    expect(triggerCount).toBe(2);
+
+    await nextTick();
+    stop();
   });
 });
