@@ -28,6 +28,10 @@ import {
   projectCensoredSegmentsToVideoTimeline,
   resolveTranscriptBaseOffset
 } from '../utils/timelineHelpers';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
 import { useAppNotifier } from './useAppNotifier';
 import { useCachedLibrary } from './useCachedLibrary';
 import { useTimelineState } from './useTimelineState';
@@ -611,6 +615,7 @@ export const useClipEditorSession = (
           hooks: hooks.value
         }
       });
+      getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
       notifier.showToast('Hook names updated', 'success');
     } catch {
       notifier.showToast('Failed to update hook names', 'error');

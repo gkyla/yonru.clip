@@ -1,6 +1,6 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import HomePrompts from '../../app/components/HomePrompts.vue';
 
@@ -24,6 +24,19 @@ const mockPromptsList = ref<any[]>([
 ]);
 const mockSelectedPrompt = ref('prompt.json::0');
 const mockFetchPrompts = vi.fn().mockResolvedValue({});
+const mockCreatePrompt = vi.fn(
+  async (
+    _name: string,
+    _suitableFor: string[],
+    _prompt: string,
+    _numHooks?: number,
+    _autoHooks?: boolean,
+    options?: { onCreated?: (id?: string) => void }
+  ) => {
+    options?.onCreated?.('prompt.json::created');
+    return true;
+  }
+);
 const mockEditPrompt = vi.fn().mockResolvedValue(true);
 const mockDeletePrompt = vi.fn().mockResolvedValue(true);
 const mockShowToast = vi.fn();
@@ -33,6 +46,7 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
     promptsList: mockPromptsList,
     selectedPrompt: mockSelectedPrompt,
     fetchPrompts: mockFetchPrompts,
+    createPrompt: mockCreatePrompt,
     editPrompt: mockEditPrompt,
     deletePrompt: mockDeletePrompt,
     showToast: mockShowToast
@@ -61,6 +75,7 @@ describe('HomePrompts Component', () => {
     ];
     mockSelectedPrompt.value = 'prompt.json::0';
     mockFetchPrompts.mockClear();
+    mockCreatePrompt.mockClear();
     mockEditPrompt.mockClear();
     mockDeletePrompt.mockClear();
     mockShowToast.mockClear();
@@ -553,5 +568,69 @@ describe('HomePrompts Component', () => {
     // The first template should be auto-selected
     expect((wrapper.vm as any).editingId).toBe('prompt.json::0');
     expect((wrapper.vm as any).promptName).toBe('Podcast Hooks');
+  });
+
+  it('creates new prompts via state.createPrompt without direct $fetch calls', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('$fetch', fetchSpy);
+
+    const wrapper = mount(HomePrompts, {
+      global: {
+        stubs: {
+          Icon: true,
+          PromptEditor: {
+            props: ['modelValue'],
+            template:
+              '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
+          }
+        }
+      }
+    });
+    await wrapper.vm.$nextTick();
+
+    const createBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Create New'));
+    expect(createBtn).toBeDefined();
+    await createBtn!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    const nameInput = wrapper.find(
+      'input[placeholder*="Comedy Podcast Hooks"]'
+    );
+    await nameInput.setValue('New Viral Hook');
+    const textarea = wrapper.find('textarea');
+    await textarea.setValue('Focus on dramatic tension.');
+    await wrapper.vm.$nextTick();
+
+    const saveBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Save Prompt');
+    expect(saveBtn).toBeDefined();
+    await saveBtn!.trigger('click');
+    await flushPromises();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockCreatePrompt).toHaveBeenCalledWith(
+      'New Viral Hook',
+      [],
+      'Focus on dramatic tension.',
+      10,
+      true,
+      expect.objectContaining({ onCreated: expect.any(Function) })
+    );
+    expect(wrapper.text()).toContain('Modify Prompt Template');
+    expect(wrapper.text()).not.toContain('New Prompt Configuration');
+    expect(wrapper.find('[data-testid="prompt-unsaved-status"]').exists()).toBe(
+      false
+    );
+    const updateBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Update Prompt');
+    expect(updateBtn).toBeDefined();
+    const revertBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Revert'));
+    expect(revertBtn?.attributes('disabled')).toBeDefined();
   });
 });

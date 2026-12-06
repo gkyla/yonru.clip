@@ -203,7 +203,7 @@
             :ffmpeg-validation="ffmpegValidation"
             :node-validation="nodeValidation"
             :saving-tool="savingTool"
-            @recheck="checkSystemHealth"
+            @recheck="refreshSystemHealth"
             @test-binary-path="testBinaryPath"
             @save-binary-path="saveBinaryPath"
             @reset-binary-path="resetBinaryPath"
@@ -234,6 +234,7 @@ import {
   SHELL_STORAGE_KEYS,
   saveShellSetting
 } from '../utils/shellPersistence';
+import { invalidateSystemHealthCache } from '../composables/useSystemDiagnostics';
 import type {
   GeminiKeyTestResultStatus,
   GeminiKeyValidationStatus,
@@ -634,6 +635,10 @@ const cookiesStatus = ref<{
 }>({ exists: false, size_bytes: 0, last_modified: null });
 
 const checkSystemHealth = () => state.checkSystemHealth();
+const refreshSystemHealth = () => {
+  (state.invalidateSystemHealthCache ?? invalidateSystemHealthCache)();
+  return state.checkSystemHealth({ force: true });
+};
 
 // Hardware Detection & Recommendation State
 const hardwareProfile = computed(() => state.hardwareProfile?.value || null);
@@ -921,7 +926,7 @@ async function updateGeminiModel(newModel: HookDiscoveryModelId) {
     }
     const label = getHookDiscoveryModelOption(normalizedTarget).name;
     state.showToast?.(`Hook Discovery Model switched to ${label}.`, 'success');
-    checkSystemHealth();
+    refreshSystemHealth();
   } catch (e: unknown) {
     selectedGeminiModel.value = previousModel;
     const errObj = e as { data?: { detail?: string }; message?: string };
@@ -978,7 +983,7 @@ async function updateWhisperModel(newModel: WhisperModelId) {
 
     const label = getWhisperModelOption(normalizedTarget).name;
     state.showToast?.(`Transcription model switched to ${label}.`, 'success');
-    checkSystemHealth();
+    refreshSystemHealth();
   } catch (e: unknown) {
     if (seq !== whisperSaveSeq) return;
     lastRejectedLatestSeq = seq;
@@ -1017,7 +1022,7 @@ async function saveApiKeys() {
       }))
     );
     state.showToast('API Keys saved successfully!', 'success');
-    checkSystemHealth();
+    refreshSystemHealth();
   } catch (e: unknown) {
     const errObj = e as { data?: { detail?: string }; message?: string };
     const errMsg =
@@ -1115,7 +1120,7 @@ async function saveBinaryPath(tool: 'ffmpeg' | 'node') {
         : `${toolLabel} reset to system default.`,
       'success'
     );
-    checkSystemHealth();
+    refreshSystemHealth();
   } catch (e: unknown) {
     const errObj = e as { data?: { detail?: string }; message?: string };
     const errMsg =
@@ -1158,7 +1163,7 @@ async function resetBinaryPath(tool: 'ffmpeg' | 'node') {
       savedNodePath.value = '';
     }
     state.showToast(`${toolLabel} reset to system default.`, 'success');
-    checkSystemHealth();
+    refreshSystemHealth();
   } catch (e: unknown) {
     const errObj = e as { data?: { detail?: string }; message?: string };
     const errMsg =
@@ -1196,7 +1201,7 @@ async function uploadCookiesText(text: string) {
     if (res.status === 'ok') {
       state.showToast('cookies.txt uploaded successfully!', 'success');
       fetchCookiesStatus();
-      checkSystemHealth();
+      refreshSystemHealth();
     } else {
       state.showToast('Failed to upload cookies', 'error');
     }
@@ -1217,7 +1222,7 @@ async function deleteCookies() {
     });
     state.showToast('cookies.txt deleted successfully', 'success');
     fetchCookiesStatus();
-    checkSystemHealth();
+    refreshSystemHealth();
   } catch {
     state.showToast('Failed to delete cookies', 'error');
   } finally {

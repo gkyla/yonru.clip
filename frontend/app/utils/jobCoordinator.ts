@@ -12,6 +12,11 @@ import {
   DEFAULT_SUBTITLE_STYLES,
   SubtitleStyleCoordinator
 } from './subtitleStyleCoordinator';
+import {
+  CATALOG_TTLS,
+  buildSavedHooksCacheKey,
+  getWorkspaceCatalogCache
+} from './workspaceCatalogCache';
 import type {
   Hook,
   TranscriptSegment,
@@ -467,6 +472,13 @@ export class IngestionJobCoordinator {
         }
 
         if (Array.isArray(res.saved_hooks) && res.saved_hooks.length > 0) {
+          if (respFolder) {
+            getWorkspaceCatalogCache().prime(
+              buildSavedHooksCacheKey(respFolder),
+              res.saved_hooks,
+              CATALOG_TTLS.savedHooks
+            );
+          }
           callbacks.onSavedHooksDiscovered?.(res.saved_hooks);
         } else if (respFolder) {
           const saved = await this.fetchSavedHooks(respFolder);
@@ -977,10 +989,16 @@ export class IngestionJobCoordinator {
 
   public async fetchSavedHooks(folderName: string): Promise<Hook[]> {
     try {
-      const res = await this.executeFetch<{ saved_hooks: Hook[] }>(
-        `${this.apiBase}/api/cached/${folderName}/saved_hooks`
+      return await getWorkspaceCatalogCache().load<Hook[]>(
+        buildSavedHooksCacheKey(folderName),
+        async () => {
+          const res = await this.executeFetch<{ saved_hooks: Hook[] }>(
+            `${this.apiBase}/api/cached/${folderName}/saved_hooks`
+          );
+          return res.saved_hooks || [];
+        },
+        { ttlMs: CATALOG_TTLS.savedHooks }
       );
-      return res.saved_hooks || [];
     } catch {
       return [];
     }

@@ -1,7 +1,12 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ref } from 'vue';
 import { usePromptRepository } from '../../app/composables/usePromptRepository';
 import type { PromptTemplate } from '../../app/types/clipper';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 
 describe('usePromptRepository Composable', () => {
   beforeEach(() => {
@@ -76,6 +81,68 @@ describe('usePromptRepository Composable', () => {
       const repo = usePromptRepository();
       await expect(repo.fetchPrompts()).resolves.not.toThrow();
 
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('deduplicates concurrent fetchPrompts calls, reuses 60s TTL cache, and bypasses on force', async () => {
+      let resolveFetch!: (val: unknown) => void;
+      const pendingPromise = new Promise(resolve => {
+        resolveFetch = resolve;
+      });
+      const mockFetch = vi.fn().mockReturnValue(pendingPromise);
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const repo = usePromptRepository();
+      const p1 = repo.fetchPrompts();
+      const p2 = repo.fetchPrompts();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        prompts: [
+          { id: 'p1.json', name: 'Cached Prompt', suitableFor: ['tech'] }
+        ]
+      });
+      await Promise.all([p1, p2]);
+
+      expect(repo.promptsList.value).toHaveLength(1);
+
+      // Reuses fresh cache
+      await repo.fetchPrompts();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      // Force bypasses TTL
+      mockFetch.mockResolvedValueOnce({
+        prompts: [
+          { id: 'p1.json', name: 'Cached Prompt', suitableFor: ['tech'] },
+          { id: 'p2.json', name: 'Fresh Prompt', suitableFor: ['news'] }
+        ]
+      });
+      await repo.fetchPrompts({ force: true });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(repo.promptsList.value).toHaveLength(2);
+    });
+
+    it('does not cache fetchPrompts errors and retries on subsequent calls', async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const mockFetch = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Prompts offline'))
+        .mockResolvedValueOnce({
+          prompts: [{ id: 'ok.json', name: 'Recovered', suitableFor: [] }]
+        });
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const repo = usePromptRepository();
+      await repo.fetchPrompts();
+      expect(getWorkspaceCatalogCache().hasFresh(CATALOG_KEYS.prompts)).toBe(
+        false
+      );
+
+      await repo.fetchPrompts();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(repo.promptsList.value).toHaveLength(1);
       consoleErrorSpy.mockRestore();
     });
   });
@@ -170,6 +237,45 @@ describe('usePromptRepository Composable', () => {
       const repo = usePromptRepository();
       expect(repo.addPrompt).toBe(repo.createPrompt);
     });
+
+    it('invalidates cached prompts on createPrompt and invokes onCreated callback with new id', async () => {
+      let getCount = 0;
+      const mockFetch = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/prompts/add')) {
+          return Promise.resolve({ id: 'created-99.json' });
+        }
+        getCount += 1;
+        return Promise.resolve({
+          prompts:
+            getCount === 1
+              ? [{ id: 'old.json', name: 'Old', suitableFor: [] }]
+              : [
+                  { id: 'old.json', name: 'Old', suitableFor: [] },
+                  { id: 'created-99.json', name: 'Created', suitableFor: [] }
+                ]
+        });
+      });
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const repo = usePromptRepository();
+      await repo.fetchPrompts();
+      expect(repo.promptsList.value).toHaveLength(1);
+
+      const onCreated = vi.fn();
+      const ok = await repo.createPrompt(
+        'Created',
+        ['tech'],
+        'body',
+        10,
+        true,
+        { onCreated }
+      );
+
+      expect(ok).toBe(true);
+      expect(onCreated).toHaveBeenCalledWith('created-99.json');
+      expect(getCount).toBe(2);
+      expect(repo.promptsList.value).toHaveLength(2);
+    });
   });
 
   describe('editPrompt', () => {
@@ -202,6 +308,9 @@ describe('usePromptRepository Composable', () => {
         dismissToast: vi.fn()
       };
       const repo = usePromptRepository(mockNotifier);
+      getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
+        { id: 'p1.json', name: 'Stale Name', suitableFor: [] }
+      ]);
 
       const success = await repo.editPrompt(
         'p1.json',
@@ -231,6 +340,7 @@ describe('usePromptRepository Composable', () => {
         'Prompt updated successfully',
         'success'
       );
+      expect(repo.promptsList.value[0]?.name).toBe('Updated Template');
     });
 
     it('handles editPrompt failure gracefully', async () => {
@@ -245,6 +355,9 @@ describe('usePromptRepository Composable', () => {
         dismissToast: vi.fn()
       };
       const repo = usePromptRepository(mockNotifier);
+      getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
+        { id: 'p1.json', name: 'Stale Name', suitableFor: [] }
+      ]);
 
       const success = await repo.editPrompt(
         'invalid.json',
@@ -282,6 +395,9 @@ describe('usePromptRepository Composable', () => {
         dismissToast: vi.fn()
       };
       const repo = usePromptRepository(mockNotifier);
+      getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
+        { id: 'custom.json', name: 'To Delete', suitableFor: [] }
+      ]);
 
       const success = await repo.deletePrompt('custom.json');
 
@@ -296,6 +412,7 @@ describe('usePromptRepository Composable', () => {
         'Prompt template removed',
         'success'
       );
+      expect(repo.promptsList.value).toEqual([]);
     });
 
     it('handles deletePrompt failure gracefully', async () => {
@@ -310,6 +427,9 @@ describe('usePromptRepository Composable', () => {
         dismissToast: vi.fn()
       };
       const repo = usePromptRepository(mockNotifier);
+      getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
+        { id: 'custom.json', name: 'To Delete', suitableFor: [] }
+      ]);
 
       const success = await repo.deletePrompt('custom.json');
 

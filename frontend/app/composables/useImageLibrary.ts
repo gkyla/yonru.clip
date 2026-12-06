@@ -1,3 +1,4 @@
+import { markRaw } from 'vue';
 import type {
   ImageLibraryItem,
   ImageLibraryUploadResult,
@@ -8,6 +9,16 @@ import {
   reconcileReplacedImageAsset,
   reconcileTracksWithImageLibrary
 } from '../utils/imageLayerHelpers';
+import {
+  removeMediaItemById,
+  upsertCreatedMediaItem,
+  upsertReplacedMediaItem
+} from '../utils/mediaLibraryCacheHelpers';
+import {
+  CATALOG_KEYS,
+  CATALOG_TTLS,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
 import { useAppNotifier } from './useAppNotifier';
 import { useTimelineState } from './useTimelineState';
 
@@ -44,6 +55,10 @@ export const useImageLibrary = (notifier = useAppNotifier()) => {
   const isImageLibraryLoading = useState<boolean>(
     'isImageLibraryLoading',
     () => false
+  );
+  const activeImageLibraryLoads = useState<number>(
+    'activeImageLibraryLoads',
+    () => 0
   );
   const imageLibraryError = useState<string | null>(
     'imageLibraryError',
@@ -83,18 +98,38 @@ export const useImageLibrary = (notifier = useAppNotifier()) => {
     timeline.replaceTimelineTracks(nextTracks, { affectedTypes: ['image'] });
   }
 
-  async function fetchImageLibrary(): Promise<void> {
-    isImageLibraryLoading.value = true;
+  async function fetchImageLibrary(options?: {
+    force?: boolean;
+  }): Promise<void> {
+    const cache = getWorkspaceCatalogCache();
+    const force = options?.force === true;
+    const isFreshHit =
+      !force &&
+      cache.hasFresh(CATALOG_KEYS.imageLibrary, CATALOG_TTLS.imageLibrary);
+    if (!isFreshHit) {
+      activeImageLibraryLoads.value += 1;
+      isImageLibraryLoading.value = true;
+    }
     imageLibraryError.value = null;
     try {
-      const res = await $fetch<{
-        status: string;
-        items: Partial<ImageLibraryItem>[];
-      }>(`${API_BASE}/api/image-library`);
-      const nextItems = (res.items || []).map(normalizeItem);
-      imageLibrary.value = nextItems;
+      const result = await cache.loadWithMeta<ImageLibraryItem[]>(
+        CATALOG_KEYS.imageLibrary,
+        async () => {
+          const res = await $fetch<{
+            status: string;
+            items: Partial<ImageLibraryItem>[];
+          }>(`${API_BASE}/api/image-library`);
+          return markRaw((res.items || []).map(normalizeItem));
+        },
+        { ttlMs: CATALOG_TTLS.imageLibrary, force }
+      );
+      if (result.stale) {
+        return;
+      }
+      imageLibraryError.value = null;
+      imageLibrary.value = markRaw(result.value);
       applyReconciledTracks(tracks =>
-        reconcileTracksWithImageLibrary(tracks, nextItems)
+        reconcileTracksWithImageLibrary(tracks, result.value)
       );
     } catch (e: unknown) {
       imageLibraryError.value = extractErrorMessage(
@@ -103,7 +138,15 @@ export const useImageLibrary = (notifier = useAppNotifier()) => {
       );
       console.error('Failed to fetch image library', e);
     } finally {
-      isImageLibraryLoading.value = false;
+      if (!isFreshHit) {
+        activeImageLibraryLoads.value = Math.max(
+          0,
+          activeImageLibraryLoads.value - 1
+        );
+        if (activeImageLibraryLoads.value === 0) {
+          isImageLibraryLoading.value = false;
+        }
+      }
     }
   }
 
@@ -125,21 +168,26 @@ export const useImageLibrary = (notifier = useAppNotifier()) => {
       });
 
       const normalized = normalizeItem(res.item);
+      const cache = getWorkspaceCatalogCache();
 
       if (res.status === 'created') {
-        imageLibrary.value = [
-          normalized,
-          ...imageLibrary.value.filter(i => i.id !== normalized.id)
-        ];
+        const patched = cache.patchIfFresh<ImageLibraryItem[]>(
+          CATALOG_KEYS.imageLibrary,
+          current => markRaw(upsertCreatedMediaItem(current, normalized)),
+          CATALOG_TTLS.imageLibrary
+        );
+        imageLibrary.value =
+          patched ??
+          markRaw(upsertCreatedMediaItem(imageLibrary.value, normalized));
       } else if (res.status === 'replaced') {
-        const idx = imageLibrary.value.findIndex(i => i.id === normalized.id);
-        if (idx >= 0) {
-          const next = [...imageLibrary.value];
-          next[idx] = normalized;
-          imageLibrary.value = next;
-        } else {
-          imageLibrary.value = [normalized, ...imageLibrary.value];
-        }
+        const patched = cache.patchIfFresh<ImageLibraryItem[]>(
+          CATALOG_KEYS.imageLibrary,
+          current => markRaw(upsertReplacedMediaItem(current, normalized)),
+          CATALOG_TTLS.imageLibrary
+        );
+        imageLibrary.value =
+          patched ??
+          markRaw(upsertReplacedMediaItem(imageLibrary.value, normalized));
 
         applyReconciledTracks(tracks =>
           reconcileReplacedImageAsset(tracks, normalized)
@@ -162,7 +210,14 @@ export const useImageLibrary = (notifier = useAppNotifier()) => {
       await $fetch(`${API_BASE}/api/image-library/${encodeURIComponent(id)}`, {
         method: 'DELETE'
       });
-      imageLibrary.value = imageLibrary.value.filter(i => i.id !== id);
+      const cache = getWorkspaceCatalogCache();
+      const patched = cache.patchIfFresh<ImageLibraryItem[]>(
+        CATALOG_KEYS.imageLibrary,
+        current => markRaw(removeMediaItemById(current, id)),
+        CATALOG_TTLS.imageLibrary
+      );
+      imageLibrary.value =
+        patched ?? markRaw(removeMediaItemById(imageLibrary.value, id));
       return true;
     } catch {
       notifier.showToast('Failed to remove image from library.', 'error');

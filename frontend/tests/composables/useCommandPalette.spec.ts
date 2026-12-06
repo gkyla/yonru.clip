@@ -1,6 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ref } from 'vue';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { nextTick, ref } from 'vue';
 import { useCommandPalette } from '~/composables/useCommandPalette';
+import type { CachedVideo, Hook, PromptTemplate } from '~/types/clipper';
+import {
+  CATALOG_KEYS,
+  CATALOG_TTLS,
+  type CachedVideosCachePayload,
+  buildCachedVideosCacheKey,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 
 const pushSpy = vi.fn().mockResolvedValue(true);
 vi.stubGlobal('useRouter', () => ({
@@ -11,11 +19,16 @@ const mockActiveSafeZone = ref<'none' | 'tiktok' | 'reels' | 'shorts'>('none');
 const mockIsOverlayVisible = ref(false);
 const mockShowToast = vi.fn();
 const mockAnalyzeCached = vi.fn().mockResolvedValue(true);
-const mockCachedVideos = ref<any[]>([]);
-const mockSavedHooks = ref<any[]>([]);
-const mockHooks = ref<any[]>([]);
-const mockPromptsList = ref<any[]>([]);
-const mockActiveHook = ref<any>(null);
+const mockCachedVideos = ref<CachedVideo[]>([]);
+const mockCachedVideosSearch = ref('');
+const mockCachedVideosHasMore = ref(false);
+const mockCachedVideosLimit = ref(6);
+const mockCachedVideosSortBy = ref('date');
+const mockCachedVideosSortOrder = ref('desc');
+const mockSavedHooks = ref<Hook[]>([]);
+const mockHooks = ref<Hook[]>([]);
+const mockPromptsList = ref<PromptTemplate[]>([]);
+const mockActiveHook = ref<Hook | null>(null);
 const mockExtractionMode = ref('preset');
 const mockSelectedPresetId = ref('auto');
 const mockSelectedPrompt = ref('prompt.json');
@@ -27,6 +40,11 @@ vi.mock('~/composables/useWorkspaceShell', () => ({
     showToast: mockShowToast,
     analyzeCached: mockAnalyzeCached,
     cachedVideos: mockCachedVideos,
+    cachedVideosSearch: mockCachedVideosSearch,
+    cachedVideosHasMore: mockCachedVideosHasMore,
+    cachedVideosLimit: mockCachedVideosLimit,
+    cachedVideosSortBy: mockCachedVideosSortBy,
+    cachedVideosSortOrder: mockCachedVideosSortOrder,
     savedHooks: mockSavedHooks,
     hooks: mockHooks,
     promptsList: mockPromptsList,
@@ -43,12 +61,25 @@ vi.mock('~/composables/useWorkspaceShell', () => ({
 describe('useCommandPalette Composable', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    vi.stubGlobal('useRouter', () => ({
+      push: pushSpy
+    }));
     mockActiveSafeZone.value = 'none';
     mockIsOverlayVisible.value = false;
     mockCachedVideos.value = [];
+    mockCachedVideosSearch.value = '';
+    mockCachedVideosHasMore.value = false;
+    mockCachedVideosLimit.value = 6;
+    mockCachedVideosSortBy.value = 'date';
+    mockCachedVideosSortOrder.value = 'desc';
     mockSavedHooks.value = [];
     mockHooks.value = [];
     mockPromptsList.value = [];
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('manages open, close, and toggle states properly', () => {
@@ -323,5 +354,196 @@ describe('useCommandPalette Composable', () => {
         i => i.id === 'cached-video-vid-quantum-99'
       )
     ).toBe(true);
+  });
+
+  it('clears zombie items on cachedVideos: invalidation and replaces paletteCachedVideos on unfiltered refresh', async () => {
+    const vid1: CachedVideo = {
+      video_id: 'vid-zombie-1',
+      title: 'Zombie Video',
+      duration: 120,
+      folder_name: 'f-zombie-1'
+    };
+    const vid2: CachedVideo = {
+      video_id: 'vid-live-2',
+      title: 'Live Video',
+      duration: 180,
+      folder_name: 'f-live-2'
+    };
+
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({ videos: [vid1, vid2], total: 2 })
+      .mockResolvedValueOnce({ videos: [vid2], total: 1 });
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const palette = useCommandPalette();
+    await palette.fetchPaletteCachedVideos();
+    expect(palette.paletteCachedVideos.value).toHaveLength(2);
+
+    // Invalidating cachedVideos: immediately wipes paletteCachedVideos
+    getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
+    expect(palette.paletteCachedVideos.value).toEqual([]);
+
+    // Next unfiltered fetch replaces list without resurrecting vid1
+    await palette.fetchPaletteCachedVideos();
+    expect(palette.paletteCachedVideos.value.map(v => v.video_id)).toEqual([
+      'vid-live-2'
+    ]);
+  });
+
+  it('reuses local Home catalog on open() and search only when !search and !hasMore, otherwise fetches with 30s TTL cache', async () => {
+    vi.useFakeTimers();
+    const localVid: CachedVideo = {
+      video_id: 'vid-local-1',
+      title: 'Local Complete Video',
+      duration: 90,
+      folder_name: 'f-local-1'
+    };
+    const remoteVid: CachedVideo = {
+      video_id: 'vid-remote-2',
+      title: 'Remote Extra Video',
+      duration: 210,
+      folder_name: 'f-remote-2'
+    };
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      videos: [localVid, remoteVid],
+      total: 2
+    });
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const palette = useCommandPalette();
+    const cache = getWorkspaceCatalogCache();
+    const homePage1Key = buildCachedVideosCacheKey({
+      page: 1,
+      limit: 6,
+      sortBy: 'date',
+      order: 'desc',
+      search: ''
+    });
+
+    // 1. Complete local catalog (!search && hasMore === false && fresh page-1 cache) -> 0 fetches on open() and search
+    mockCachedVideos.value = [localVid];
+    mockCachedVideosSearch.value = '';
+    mockCachedVideosHasMore.value = false;
+    cache.prime<CachedVideosCachePayload<CachedVideo>>(
+      homePage1Key,
+      { videos: [localVid], total: 1, hasMore: false },
+      CATALOG_TTLS.cachedVideos
+    );
+
+    palette.open();
+    await vi.runAllTimersAsync();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(palette.paletteCachedVideos.value.map(v => v.video_id)).toEqual([
+      'vid-local-1'
+    ]);
+
+    palette.searchQuery.value = 'Local';
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    palette.close();
+
+    // 1b. After invalidation, open() must NOT skip /api/cached even while state.cachedVideos holds items
+    cache.invalidate(CATALOG_KEYS.cachedVideosPrefix);
+    palette.open();
+    await vi.runAllTimersAsync();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    palette.close();
+
+    // 1c. After TTL expiry, open() must NOT skip /api/cached even while state.cachedVideos holds items
+    cache.invalidate(CATALOG_KEYS.cachedVideosPrefix);
+    mockFetch.mockClear();
+    cache.prime<CachedVideosCachePayload<CachedVideo>>(
+      homePage1Key,
+      { videos: [localVid], total: 1, hasMore: false },
+      CATALOG_TTLS.cachedVideos
+    );
+    await vi.advanceTimersByTimeAsync(CATALOG_TTLS.cachedVideos + 1);
+    palette.open();
+    await vi.runAllTimersAsync();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    palette.close();
+
+    cache.invalidate(CATALOG_KEYS.cachedVideosPrefix);
+    mockFetch.mockClear();
+
+    // 2. When search is active on Home, open() must NOT treat cachedVideos as complete catalog
+    mockCachedVideosSearch.value = 'Local';
+    mockCachedVideosHasMore.value = false;
+    palette.open();
+    await vi.runAllTimersAsync();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    palette.close();
+
+    // Clear cache before next sub-case
+    cache.invalidate(CATALOG_KEYS.cachedVideosPrefix);
+    mockFetch.mockClear();
+
+    // 3. When hasMore === true on Home, first open() fetches once and repeated open() within 30s reuses cache
+    mockCachedVideosSearch.value = '';
+    mockCachedVideosHasMore.value = true;
+
+    palette.open();
+    await vi.runAllTimersAsync();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const paletteCacheKey = buildCachedVideosCacheKey({
+      page: 1,
+      limit: 100,
+      sortBy: 'date',
+      order: 'desc',
+      search: ''
+    });
+    expect(cache.hasFresh(paletteCacheKey)).toBe(true);
+    const storedEntry =
+      cache.peek<CachedVideosCachePayload<CachedVideo>>(paletteCacheKey);
+    expect(typeof storedEntry?.hasMore).toBe('boolean');
+    expect(storedEntry?.hasMore).toBe(false);
+
+    palette.close();
+    palette.open();
+    await vi.runAllTimersAsync();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('never caches rejected fetches in palette and retries cleanly', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({
+        videos: [
+          {
+            video_id: 'vid-recovered',
+            title: 'Recovered Video',
+            duration: 60,
+            folder_name: 'f-rec'
+          }
+        ],
+        total: 1
+      });
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const palette = useCommandPalette();
+    await palette.fetchPaletteCachedVideos();
+    expect(palette.paletteCachedVideos.value).toEqual([]);
+    expect(
+      getWorkspaceCatalogCache().hasFresh(
+        buildCachedVideosCacheKey({
+          page: 1,
+          limit: 100,
+          sortBy: 'date',
+          order: 'desc',
+          search: ''
+        })
+      )
+    ).toBe(false);
+
+    await palette.fetchPaletteCachedVideos();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(palette.paletteCachedVideos.value.map(v => v.video_id)).toEqual([
+      'vid-recovered'
+    ]);
   });
 });

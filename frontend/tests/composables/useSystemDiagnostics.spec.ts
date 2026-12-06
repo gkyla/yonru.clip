@@ -1,7 +1,14 @@
 // @vitest-environment nuxt
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useSystemDiagnostics } from '../../app/composables/useSystemDiagnostics';
+import {
+  invalidateSystemHealthCache,
+  useSystemDiagnostics
+} from '../../app/composables/useSystemDiagnostics';
 import type { SystemHealth } from '../../app/utils/systemDiagnostics';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 
 describe('useSystemDiagnostics Composable', () => {
   beforeEach(() => {
@@ -12,6 +19,9 @@ describe('useSystemDiagnostics Composable', () => {
     diagnostics.healthError.value = null;
     diagnostics.whisperModel.value = 'base';
     diagnostics.whisperModelSyncVersion.value = 0;
+    useState<number>('activeHealthChecks', () => 0).value = 0;
+    useState<number | null>('inFlightHealthWhisperVersion', () => null).value =
+      null;
   });
 
   afterEach(() => {
@@ -102,5 +112,224 @@ describe('useSystemDiagnostics Composable', () => {
     await pendingCheck;
 
     expect(diagnostics.whisperModel.value).toBe('large-v3');
+  });
+
+  it('deduplicates concurrent checkSystemHealth calls and reuses 30s TTL cache until forced or invalidated', async () => {
+    const diagnostics = useSystemDiagnostics();
+    let resolveHealth!: (val: SystemHealth) => void;
+    const mockFetch = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise<SystemHealth>(resolve => {
+          resolveHealth = resolve;
+        })
+    );
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const p1 = diagnostics.checkSystemHealth();
+    const p2 = diagnostics.checkSystemHealth();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(diagnostics.checkingHealth.value).toBe(true);
+
+    resolveHealth({
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true }
+    });
+    await Promise.all([p1, p2]);
+    expect(diagnostics.checkingHealth.value).toBe(false);
+
+    // Fresh hit within 30s does not call $fetch
+    await diagnostics.checkSystemHealth();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Forced call triggers a new $fetch
+    mockFetch.mockResolvedValueOnce({
+      ffmpeg: { status: 'OK', path: '/custom/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true }
+    });
+    await diagnostics.checkSystemHealth({ force: true });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(diagnostics.systemHealth.value?.ffmpeg?.path).toBe('/custom/ffmpeg');
+
+    // Explicit invalidation clears cache so next unforced call re-fetches
+    invalidateSystemHealthCache();
+    expect(getWorkspaceCatalogCache().hasFresh(CATALOG_KEYS.systemHealth)).toBe(
+      false
+    );
+    mockFetch.mockResolvedValueOnce({
+      ffmpeg: { status: 'OK', path: '/invalidated/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true }
+    });
+    await diagnostics.checkSystemHealth();
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(diagnostics.systemHealth.value?.ffmpeg?.path).toBe(
+      '/invalidated/ffmpeg'
+    );
+  });
+
+  it('never caches rejected or invalid payloads and retries on subsequent checkSystemHealth calls', async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    const diagnostics = useSystemDiagnostics();
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockRejectedValueOnce(new Error('Service down'))
+      .mockResolvedValueOnce({
+        ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+        node: { status: 'OK', path: '/usr/bin/node' },
+        python_env: { status: 'OK', active: true }
+      });
+    vi.stubGlobal('$fetch', mockFetch);
+
+    // 1. Invalid payload sets error and does not cache
+    await diagnostics.checkSystemHealth();
+    expect(diagnostics.healthError.value).toContain(
+      'Could not check system tools'
+    );
+    expect(getWorkspaceCatalogCache().hasFresh(CATALOG_KEYS.systemHealth)).toBe(
+      false
+    );
+
+    // 2. Network rejection sets error and does not cache
+    await diagnostics.checkSystemHealth();
+    expect(diagnostics.healthError.value).toContain(
+      'Could not check system tools'
+    );
+    expect(getWorkspaceCatalogCache().hasFresh(CATALOG_KEYS.systemHealth)).toBe(
+      false
+    );
+
+    // 3. Recovery succeeds and clears error
+    await diagnostics.checkSystemHealth();
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(diagnostics.healthError.value).toBeNull();
+    expect(diagnostics.systemHealth.value?.ffmpeg?.status).toBe('OK');
+
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('shares activeHealthChecks and checkingHealth across multiple useSystemDiagnostics() calls without leaking cache subscribers', async () => {
+    const cache = getWorkspaceCatalogCache();
+    const subscribeSpy = vi.spyOn(cache, 'subscribe');
+
+    let resolveInitial!: (val: SystemHealth) => void;
+    let resolveForced!: (val: SystemHealth) => void;
+    const mockFetch = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<SystemHealth>(resolve => {
+            resolveInitial = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<SystemHealth>(resolve => {
+            resolveForced = resolve;
+          })
+      );
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const d1 = useSystemDiagnostics();
+    const d2 = useSystemDiagnostics();
+    expect(subscribeSpy).not.toHaveBeenCalled();
+    expect(typeof d1.invalidateSystemHealthCache).toBe('function');
+
+    const p1 = d1.checkSystemHealth();
+    const p2 = d2.checkSystemHealth({ force: true });
+    expect(d1.checkingHealth.value).toBe(true);
+    expect(d2.checkingHealth.value).toBe(true);
+
+    resolveInitial({
+      ffmpeg: { status: 'Missing', path: '' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true }
+    });
+    await p1;
+
+    // Forced request is still pending, so shared checkingHealth stays true
+    expect(d1.checkingHealth.value).toBe(true);
+    expect(d2.checkingHealth.value).toBe(true);
+
+    resolveForced({
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true }
+    });
+    await p2;
+
+    expect(d1.checkingHealth.value).toBe(false);
+    expect(d2.checkingHealth.value).toBe(false);
+    expect(d1.systemHealth.value?.ffmpeg?.status).toBe('OK');
+
+    subscribeSpy.mockRestore();
+  });
+
+  it('does not overwrite systemHealth, geminiModel, or whisperModel when a fenced older fetch resolves before a forced refetch', async () => {
+    const diagnostics = useSystemDiagnostics();
+    diagnostics.geminiModel.value = 'gemini-3.8-flash';
+    diagnostics.whisperModel.value = 'medium';
+
+    let resolveOlder!: (val: SystemHealth) => void;
+    let resolveForced!: (val: SystemHealth) => void;
+    const mockFetch = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<SystemHealth>(resolve => {
+            resolveOlder = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<SystemHealth>(resolve => {
+            resolveForced = resolve;
+          })
+      );
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const pOlder = diagnostics.checkSystemHealth();
+    diagnostics.whisperModelSyncVersion.value += 1;
+    diagnostics.whisperModel.value = 'small';
+    const pForced = diagnostics.checkSystemHealth({ force: true });
+
+    resolveOlder({
+      ffmpeg: { status: 'Missing', path: '' },
+      node: { status: 'Missing', path: '' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: {
+        status: 'Configured',
+        has_key: true,
+        model: 'gemini-3.6-flash'
+      },
+      whisper: { status: 'Configured', model: 'tiny', configured: true }
+    });
+    await pOlder;
+
+    // Fenced older fetch must not overwrite current state or read forced whisper version
+    expect(diagnostics.systemHealth.value).toBeNull();
+    expect(diagnostics.geminiModel.value).toBe('gemini-3.8-flash');
+    expect(diagnostics.whisperModel.value).toBe('small');
+
+    resolveForced({
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: {
+        status: 'Configured',
+        has_key: true,
+        model: 'gemini-4-hydrogen'
+      },
+      whisper: { status: 'Configured', model: 'small', configured: true }
+    });
+    await pForced;
+
+    expect(diagnostics.systemHealth.value?.ffmpeg?.status).toBe('OK');
+    expect(diagnostics.geminiModel.value).toBe('gemini-4-hydrogen');
+    expect(diagnostics.whisperModel.value).toBe('small');
   });
 });

@@ -11,8 +11,14 @@ import type {
   CachedVideo,
   LastAnalysisRequest,
   PipelineErrorDetail,
-  PromptTemplate
+  PromptTemplate,
+  ReadyClip
 } from '../../app/types/clipper';
+import {
+  CATALOG_KEYS,
+  buildSavedHooksCacheKey,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 
 const mockState = {
   youtubeUrl: ref(''),
@@ -117,14 +123,47 @@ const mockState = {
   hasPreview: ref(false),
   cachedVideosSortOrder: ref('desc'),
   cachedVideosHasMore: ref(false),
+  readyClips: ref<ReadyClip[]>([]),
+  isReadyClipsLoading: ref(false),
+  hasReadyClipsLoaded: ref(false),
   formatDuration: (sec: number) => {
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
     return `${m}:${s.toString().padStart(2, '0')}`;
   },
   fetchCached: vi.fn().mockResolvedValue({}),
+  fetchReadyClips: vi.fn(
+    async (options?: { force?: boolean; silent?: boolean }) => {
+      if (!options?.silent && mockState.readyClips.value.length === 0) {
+        mockState.isReadyClipsLoading.value = true;
+      }
+      try {
+        const res = await $fetch<{ clips?: ReadyClip[] }>(
+          `${resolveApiBase()}/api/ready-clips`
+        );
+        mockState.readyClips.value = res?.clips || [];
+        mockState.hasReadyClipsLoaded.value = true;
+        return mockState.readyClips.value;
+      } catch {
+        if (mockState.readyClips.value.length === 0) {
+          mockState.readyClips.value = [];
+        }
+        return mockState.readyClips.value;
+      } finally {
+        mockState.isReadyClipsLoading.value = false;
+      }
+    }
+  ),
   fetchPrompts: vi.fn().mockResolvedValue({}),
   fetchSavedHooks: vi.fn().mockResolvedValue({}),
+  invalidateCachedVideoSource: vi.fn((folder?: string) => {
+    const cache = getWorkspaceCatalogCache();
+    cache.invalidate(CATALOG_KEYS.cachedVideosPrefix);
+    cache.invalidate(CATALOG_KEYS.readyClips);
+    if (folder) {
+      cache.invalidate(buildSavedHooksCacheKey(folder));
+    }
+  }),
   showToast: vi.fn(),
   checkSystemHealth: vi.fn().mockResolvedValue({}),
   systemHealth: ref({}),
@@ -178,7 +217,16 @@ describe('Index Page & Sub-Modules', () => {
     mockState.lastPollingStopReason.value = null;
     mockState.cachedVideos.value = [];
     mockState.cachedVideosHasMore.value = false;
+    mockState.readyClips.value = [];
+    mockState.isReadyClipsLoading.value = false;
+    mockState.hasReadyClipsLoaded.value = false;
     mockState.fetchCached.mockClear();
+    mockState.fetchReadyClips.mockClear();
+    mockState.fetchPrompts.mockClear();
+    mockState.fetchSavedHooks.mockClear();
+    mockState.invalidateCachedVideoSource.mockClear();
+    mockState.checkSystemHealth.mockClear();
+    mockState.analyzeUrl.mockClear();
     mockState.analyzeCached.mockClear();
     mockState.retryLastAnalysis.mockClear();
     mockState.extractClip.mockReset();
@@ -690,6 +738,7 @@ describe('Index Page & Sub-Modules', () => {
     expect(mockState.stopPolling).toHaveBeenCalled();
     expect(mockState.resetWorkspace).toHaveBeenCalled();
     expect(mockState.fetchCached).toHaveBeenCalledWith(true);
+    expect(mockState.fetchReadyClips).toHaveBeenCalledWith();
     expect(mockState.youtubeUrl.value).toBe('');
   });
 
@@ -1484,6 +1533,179 @@ describe('Index Page & Sub-Modules', () => {
 
       expect(mockState.isNavigatingToEditor.value).toBe(false);
       expect(mockState.showToast).toHaveBeenCalledWith('Cut failed', 'error');
+    });
+  });
+
+  describe('catalog cache invalidation and refresh behavior', () => {
+    it('calls fetchReadyClips() without force on mount and keeps force: true on manual refreshes', async () => {
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      expect(mockState.fetchReadyClips).toHaveBeenCalledTimes(1);
+      expect(mockState.fetchReadyClips).toHaveBeenCalledWith();
+      expect(mockState.fetchCached).toHaveBeenCalledWith(true);
+
+      mockState.fetchReadyClips.mockClear();
+      mockState.fetchCached.mockClear();
+
+      const readySection = wrapper.findComponent({
+        name: 'HomeReadyClipsSection'
+      });
+      readySection.vm.$emit('refresh-clips');
+      expect(mockState.fetchReadyClips).toHaveBeenCalledWith({ force: true });
+
+      const cachedLib = wrapper.findComponent({
+        name: 'HomeCachedVideoLibrary'
+      });
+      cachedLib.vm.$emit('refresh-cached');
+      expect(mockState.fetchCached).toHaveBeenCalledWith(true, { force: true });
+    });
+
+    it('invalidates cachedVideos, readyClips, and folder savedHooks and force-refreshes both lists on deleteVideo', async () => {
+      const cache = getWorkspaceCatalogCache();
+      cache.prime('cachedVideos:p=1&l=6&s=date&o=desc&q=', {
+        videos: [],
+        total: 0,
+        hasMore: false
+      });
+      cache.prime(CATALOG_KEYS.readyClips, [
+        { folder_name: 'del-folder', clip_id: 'c1' }
+      ]);
+      cache.prime(buildSavedHooksCacheKey('del-folder'), [
+        { start: 0, end: 10, theme: 'Saved' }
+      ]);
+
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          if (String(url).includes('/api/ready-clips')) {
+            return Promise.resolve({ clips: [] });
+          }
+          return Promise.resolve({ status: 'ok' });
+        })
+      );
+
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      mockState.fetchCached.mockClear();
+      mockState.fetchReadyClips.mockClear();
+      mockState.invalidateCachedVideoSource.mockClear();
+
+      const cachedLib = wrapper.findComponent({
+        name: 'HomeCachedVideoLibrary'
+      });
+      cachedLib.vm.$emit('delete-video', 'del-folder');
+      await flushPromises();
+
+      expect(mockState.invalidateCachedVideoSource).toHaveBeenCalledWith(
+        'del-folder'
+      );
+      expect(cache.hasFresh('cachedVideos:p=1&l=6&s=date&o=desc&q=')).toBe(
+        false
+      );
+      expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
+      expect(cache.hasFresh(buildSavedHooksCacheKey('del-folder'))).toBe(false);
+      expect(mockState.fetchCached).toHaveBeenCalledWith(true, { force: true });
+      expect(mockState.fetchReadyClips).toHaveBeenCalledWith({ force: true });
+    });
+
+    it('invalidates cachedVideos, readyClips, and folder savedHooks and force-refreshes both lists on deleteThenRedownload', async () => {
+      const cache = getWorkspaceCatalogCache();
+      cache.prime('cachedVideos:p=1&l=6&s=date&o=desc&q=', {
+        videos: [],
+        total: 0,
+        hasMore: false
+      });
+      cache.prime(CATALOG_KEYS.readyClips, [
+        { folder_name: 'redl-folder', clip_id: 'c1' }
+      ]);
+      cache.prime(buildSavedHooksCacheKey('redl-folder'), [
+        { start: 0, end: 10, theme: 'Saved' }
+      ]);
+
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          if (String(url).includes('/api/ready-clips')) {
+            return Promise.resolve({ clips: [] });
+          }
+          return Promise.resolve({ status: 'ok' });
+        })
+      );
+
+      try {
+        const wrapper = mount(index, {
+          global: {
+            stubs: {
+              NuxtLayout: { template: '<div><slot /></div>' },
+              NuxtLink: {
+                props: ['to'],
+                template: '<a :href="to"><slot /></a>'
+              },
+              Icon: true,
+              NuxtIcon: true
+            }
+          }
+        });
+        await flushPromises();
+
+        mockState.fetchCached.mockClear();
+        mockState.fetchReadyClips.mockClear();
+        mockState.invalidateCachedVideoSource.mockClear();
+        mockState.analyzeUrl.mockClear();
+
+        const cachedLib = wrapper.findComponent({
+          name: 'HomeCachedVideoLibrary'
+        });
+        cachedLib.vm.$emit('redownload', {
+          folder_name: 'redl-folder',
+          video_id: 'yt-123',
+          title: 'Test Video',
+          duration: 60
+        });
+        await flushPromises();
+
+        expect(mockState.invalidateCachedVideoSource).toHaveBeenCalledWith(
+          'redl-folder'
+        );
+        expect(cache.hasFresh('cachedVideos:p=1&l=6&s=date&o=desc&q=')).toBe(
+          false
+        );
+        expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
+        expect(cache.hasFresh(buildSavedHooksCacheKey('redl-folder'))).toBe(
+          false
+        );
+        expect(mockState.youtubeUrl.value).toBe(
+          'https://youtube.com/watch?v=yt-123'
+        );
+        expect(mockState.analyzeUrl).toHaveBeenCalledTimes(1);
+        expect(mockState.fetchCached).toHaveBeenCalledWith(true, {
+          force: true
+        });
+        expect(mockState.fetchReadyClips).toHaveBeenCalledWith({ force: true });
+      } finally {
+        confirmSpy.mockRestore();
+      }
     });
   });
 });

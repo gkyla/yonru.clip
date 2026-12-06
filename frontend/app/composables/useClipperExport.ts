@@ -2,6 +2,10 @@
 // Encapsulates SSE stream parsing, progress tracking, ETA, cancellation, and render lifecycle
 
 import type { RenderSpec } from '../types/render';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
 import { useAppNotifier } from './useAppNotifier';
 
 export const useClipperExport = () => {
@@ -66,6 +70,7 @@ export const useClipperExport = () => {
       if (renderTotalFrames.value) {
         renderFrame.value = renderTotalFrames.value;
       }
+      getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
     } else if (data.stage === 'error') {
       renderStatus.value = 'error';
       jobError.value = data.message || 'Render failed';

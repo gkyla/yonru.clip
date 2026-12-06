@@ -1,9 +1,14 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { nextTick, watchEffect } from 'vue';
+import { isProxy, isReactive, nextTick, watchEffect } from 'vue';
 import { useCachedLibrary } from '../../app/composables/useCachedLibrary';
 import type { CachedVideo, Hook } from '../../app/types/clipper';
 import { resolveApiBase } from '../../app/utils/apiBase';
+import {
+  CATALOG_KEYS,
+  buildSavedHooksCacheKey,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 
 describe('useCachedLibrary Composable', () => {
   const API_BASE = resolveApiBase();
@@ -26,12 +31,15 @@ describe('useCachedLibrary Composable', () => {
     library.cachedVideosSortBy.value = 'date';
     library.cachedVideosSortOrder.value = 'desc';
     library.cachedVideosHasMore.value = false;
+    library.cachedVideosRequestId.value = 0;
     library.lastAccessedVideoId.value = null;
     library.lastAccessedClip.value = null;
     library.lastAccessedVideoStored.value = null;
     library.savedHooks.value = [];
     library.readyClips.value = [];
     library.isReadyClipsLoading.value = false;
+    library.hasReadyClipsLoaded.value = false;
+    useState<number>('activeReadyClipsLoads', () => 0).value = 0;
     library.invalidateReadyClipsCache();
     const folderState = useState<string | null>('folderName', () => null);
     folderState.value = null;
@@ -257,11 +265,43 @@ describe('useCachedLibrary Composable', () => {
   });
 
   describe('race condition cancellation', () => {
-    it('discards stale responses when newer fetch is initiated', async () => {
+    it('deduplicates concurrent identical-param fetchCached(true) calls into a single request', async () => {
       const library = useCachedLibrary();
 
-      let resolveOlder: any;
-      let resolveNewer: any;
+      let resolveFetch!: (val: unknown) => void;
+      const pendingFetch = new Promise(resolve => {
+        resolveFetch = resolve;
+      });
+      const mockFetch = vi.fn().mockReturnValue(pendingFetch);
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const p1 = library.fetchCached(true);
+      const p2 = library.fetchCached(true);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        videos: [
+          {
+            video_id: 'v_dedup',
+            title: 'Deduped',
+            duration: 15,
+            folder_name: 'fn_dedup'
+          }
+        ],
+        total: 1,
+        has_more: false
+      });
+      await Promise.all([p1, p2]);
+
+      expect(library.cachedVideos.value).toHaveLength(1);
+      expect(library.cachedVideos.value[0]?.video_id).toBe('v_dedup');
+    });
+
+    it('discards stale responses when newer fetch with distinct query or force is initiated', async () => {
+      const library = useCachedLibrary();
+
+      let resolveOlder!: (val: unknown) => void;
+      let resolveNewer!: (val: unknown) => void;
       const olderPromise = new Promise(resolve => {
         resolveOlder = resolve;
       });
@@ -276,7 +316,10 @@ describe('useCachedLibrary Composable', () => {
       });
       vi.stubGlobal('$fetch', mockFetch);
 
+      library.cachedVideosSearch.value = 'older';
       const runOlder = library.fetchCached(true);
+
+      library.cachedVideosSearch.value = 'newer';
       const runNewer = library.fetchCached(true);
 
       // Newer resolves first
@@ -313,6 +356,52 @@ describe('useCachedLibrary Composable', () => {
 
       // Must NOT be overwritten by older request
       expect(library.cachedVideos.value[0]?.video_id).toBe('v_newer');
+
+      // Also verify out-of-order discard when same params are forced
+      let resolveForcedOlder!: (val: unknown) => void;
+      let resolveForcedNewer!: (val: unknown) => void;
+      const forcedOlder = new Promise(resolve => {
+        resolveForcedOlder = resolve;
+      });
+      const forcedNewer = new Promise(resolve => {
+        resolveForcedNewer = resolve;
+      });
+      mockFetch
+        .mockReturnValueOnce(forcedOlder)
+        .mockReturnValueOnce(forcedNewer);
+
+      const pForceOlder = library.fetchCached(true, { force: true });
+      const pForceNewer = library.fetchCached(true, { force: true });
+
+      resolveForcedNewer({
+        videos: [
+          {
+            video_id: 'v_forced_newer',
+            title: 'Forced Newer',
+            duration: 20,
+            folder_name: 'fn_forced_newer'
+          }
+        ],
+        total: 1,
+        has_more: false
+      });
+      await pForceNewer;
+
+      resolveForcedOlder({
+        videos: [
+          {
+            video_id: 'v_forced_older',
+            title: 'Forced Older',
+            duration: 20,
+            folder_name: 'fn_forced_older'
+          }
+        ],
+        total: 1,
+        has_more: false
+      });
+      await pForceOlder;
+
+      expect(library.cachedVideos.value[0]?.video_id).toBe('v_forced_newer');
     });
   });
 
@@ -584,6 +673,61 @@ describe('useCachedLibrary Composable', () => {
         { method: 'DELETE' }
       );
     });
+
+    it('caches savedHooks per folder, never caches errors, and patches cache on save/delete', async () => {
+      const library = useCachedLibrary();
+      const initialHooks: Hook[] = [
+        { start: 0, end: 10, theme: 'Cached Hook' }
+      ];
+      const savedList: Hook[] = [
+        { id: 'h1', start: 0, end: 10, theme: 'Cached Hook' },
+        { id: 'h2', start: 12, end: 22, theme: 'Added Hook' }
+      ];
+      const afterDeleteList: Hook[] = [
+        { id: 'h2', start: 12, end: 22, theme: 'Added Hook' }
+      ];
+
+      const mockFetch = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('temporary error'))
+        .mockResolvedValueOnce({ saved_hooks: initialHooks })
+        .mockResolvedValueOnce({ saved_hooks: savedList })
+        .mockResolvedValueOnce({ saved_hooks: afterDeleteList });
+      vi.stubGlobal('$fetch', mockFetch);
+
+      // Failed fetch must not be cached; retry should hit network
+      await library.fetchSavedHooks('folder_cache');
+      expect(library.savedHooks.value).toEqual([]);
+
+      await library.fetchSavedHooks('folder_cache');
+      expect(library.savedHooks.value).toEqual(initialHooks);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      // Cached hit within 30s TTL makes 0 additional GETs
+      await library.fetchSavedHooks('folder_cache');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      // saveHook patches cache so next fetchSavedHooks returns patched data without GET
+      await library.saveHook(
+        { id: 'h2', start: 12, end: 22, theme: 'Added Hook' },
+        'folder_cache'
+      );
+      expect(
+        getWorkspaceCatalogCache().peek<Hook[]>(
+          buildSavedHooksCacheKey('folder_cache')
+        )
+      ).toEqual(savedList);
+
+      await library.fetchSavedHooks('folder_cache');
+      expect(library.savedHooks.value).toEqual(savedList);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+
+      // deleteSavedHook patches cache too
+      await library.deleteSavedHook('h1', 'folder_cache');
+      await library.fetchSavedHooks('folder_cache');
+      expect(library.savedHooks.value).toEqual(afterDeleteList);
+      expect(mockFetch).toHaveBeenCalledTimes(4);
+    });
   });
 
   describe('ready clips single-flight cache', () => {
@@ -608,8 +752,9 @@ describe('useCachedLibrary Composable', () => {
       expect(r1).toHaveLength(1);
       expect(r2).toHaveLength(1);
       expect(library.isReadyClipsLoading.value).toBe(false);
+      expect(library.hasReadyClipsLoaded.value).toBe(true);
 
-      // Fresh call within 5s window reuses cache without hitting network
+      // Fresh call within 30s window reuses cache without hitting network
       const r3 = await library.fetchReadyClips();
       expect(r3).toHaveLength(1);
       expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -624,6 +769,176 @@ describe('useCachedLibrary Composable', () => {
       const r4 = await library.fetchReadyClips({ force: true });
       expect(r4).toHaveLength(2);
       expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps hasReadyClipsLoaded false when fetchReadyClips fails and recovers on retry', async () => {
+      const library = useCachedLibrary();
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const mockFetch = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('ready clips down'))
+        .mockResolvedValueOnce({
+          clips: [{ folder_name: 'f1', clip_id: 'c1', theme: 'Recovered' }]
+        });
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const failed = await library.fetchReadyClips();
+      expect(failed).toEqual([]);
+      expect(library.isReadyClipsLoading.value).toBe(false);
+      expect(library.hasReadyClipsLoaded.value).toBe(false);
+      expect(getWorkspaceCatalogCache().hasFresh(CATALOG_KEYS.readyClips)).toBe(
+        false
+      );
+
+      const recovered = await library.fetchReadyClips();
+      expect(recovered).toHaveLength(1);
+      expect(library.hasReadyClipsLoaded.value).toBe(true);
+      expect(library.isReadyClipsLoading.value).toBe(false);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('marks fetched cachedVideos, readyClips, and savedHooks arrays with markRaw', async () => {
+      const library = useCachedLibrary();
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation((url: string) => {
+          if (url.includes('/api/ready-clips')) {
+            return Promise.resolve({
+              clips: [{ folder_name: 'f1', clip_id: 'c1', theme: 'Clip' }]
+            });
+          }
+          if (url.includes('/saved_hooks')) {
+            return Promise.resolve({
+              saved_hooks: [{ start: 0, end: 5, theme: 'Saved' }]
+            });
+          }
+          return Promise.resolve({
+            videos: [
+              {
+                video_id: 'v1',
+                title: 'Video 1',
+                duration: 10,
+                folder_name: 'f1'
+              }
+            ],
+            total: 1,
+            has_more: false
+          });
+        })
+      );
+
+      await library.fetchCached(true);
+      await library.fetchReadyClips();
+      await library.fetchSavedHooks('f1');
+
+      expect(isReactive(library.cachedVideos.value)).toBe(false);
+      expect(isProxy(library.cachedVideos.value)).toBe(false);
+      expect(isReactive(library.readyClips.value)).toBe(false);
+      expect(isProxy(library.readyClips.value)).toBe(false);
+      expect(isReactive(library.savedHooks.value)).toBe(false);
+      expect(isProxy(library.savedHooks.value)).toBe(false);
+    });
+
+    it('ignores in-flight fetchReadyClips result when invalidated before resolution without overwriting readyClips or latching hasReadyClipsLoaded', async () => {
+      const library = useCachedLibrary();
+      let resolveFetch!: (value: unknown) => void;
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(
+          () =>
+            new Promise(resolve => {
+              resolveFetch = resolve;
+            })
+        )
+      );
+
+      const pending = library.fetchReadyClips();
+      expect(library.isReadyClipsLoading.value).toBe(true);
+
+      library.invalidateReadyClipsCache();
+
+      resolveFetch({
+        clips: [{ folder_name: 'f1', clip_id: 'stale_clip', theme: 'Stale' }]
+      });
+      await pending;
+
+      expect(library.readyClips.value).toEqual([]);
+      expect(library.hasReadyClipsLoaded.value).toBe(false);
+      expect(library.isReadyClipsLoading.value).toBe(false);
+    });
+
+    it('ignores in-flight fetchSavedHooks result when invalidated before resolution', async () => {
+      const library = useCachedLibrary();
+      let resolveFetch!: (value: unknown) => void;
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(
+          () =>
+            new Promise(resolve => {
+              resolveFetch = resolve;
+            })
+        )
+      );
+
+      const pending = library.fetchSavedHooks('folder_stale');
+      library.invalidateCachedVideoSource('folder_stale');
+
+      resolveFetch({
+        saved_hooks: [{ start: 0, end: 10, theme: 'Stale Hook' }]
+      });
+      await pending;
+
+      expect(library.savedHooks.value).toEqual([]);
+    });
+
+    it('shares activeReadyClipsLoads and isReadyClipsLoading across multiple useCachedLibrary() instances', async () => {
+      const libA = useCachedLibrary();
+      const libB = useCachedLibrary();
+
+      let resolveInitial!: (value: unknown) => void;
+      let resolveForced!: (value: unknown) => void;
+      const mockFetch = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveInitial = resolve;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveForced = resolve;
+            })
+        );
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const pA = libA.fetchReadyClips();
+      const pB = libB.fetchReadyClips({ force: true });
+
+      expect(libA.isReadyClipsLoading.value).toBe(true);
+      expect(libB.isReadyClipsLoading.value).toBe(true);
+
+      resolveInitial({
+        clips: [{ folder_name: 'f1', clip_id: 'old_clip', theme: 'Old' }]
+      });
+      await pA;
+
+      expect(libA.isReadyClipsLoading.value).toBe(true);
+      expect(libB.isReadyClipsLoading.value).toBe(true);
+      expect(libA.readyClips.value).toEqual([]);
+
+      resolveForced({
+        clips: [{ folder_name: 'f1', clip_id: 'new_clip', theme: 'New' }]
+      });
+      await pB;
+
+      expect(libA.isReadyClipsLoading.value).toBe(false);
+      expect(libB.isReadyClipsLoading.value).toBe(false);
+      expect(libA.readyClips.value.map(c => c.clip_id)).toEqual(['new_clip']);
     });
   });
 });

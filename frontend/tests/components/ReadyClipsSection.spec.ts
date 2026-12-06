@@ -5,6 +5,11 @@ import { nextTick } from 'vue';
 import ReadyClipsSection from '../../app/components/home/ReadyClipsSection.vue';
 import ReadyClipCard from '../../app/components/home/ReadyClipCard.vue';
 import type { ReadyClip } from '../../app/types/clipper';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache,
+  type CatalogChangeEvent
+} from '../../app/utils/workspaceCatalogCache';
 
 const mockState = {
   cachedVideos: {
@@ -12,6 +17,9 @@ const mockState = {
   },
   setLastAccessed: vi.fn(),
   showToast: vi.fn(),
+  invalidateReadyClipsCache: vi.fn(() => {
+    getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
+  }),
   lastAccessedClip: {
     value: null as { folder?: string; clip_id: string } | null
   }
@@ -78,6 +86,7 @@ describe('ReadyClipsSection & Ready Clips Library Components', () => {
     mockState.cachedVideos.value = [];
     mockState.setLastAccessed.mockClear();
     mockState.showToast.mockClear();
+    mockState.invalidateReadyClipsCache.mockClear();
     mockState.lastAccessedClip.value = null;
     triggerIntersection = null;
 
@@ -514,17 +523,31 @@ describe('ReadyClipsSection & Ready Clips Library Components', () => {
     );
 
     // Confirm bulk delete calls batch endpoint and dispatches Application Toast with zero duplicate green bar
+    const cache = getWorkspaceCatalogCache();
+    cache.prime(CATALOG_KEYS.readyClips, clips);
+    const cacheEvents: CatalogChangeEvent[] = [];
+    const unsubscribe = cache.subscribe(CATALOG_KEYS.readyClips, event => {
+      cacheEvents.push(event);
+    });
+
     await modal.find('[data-testid="bulk-delete-btn"]').trigger('click');
     await nextTick();
     await deleteModal
       .find('[data-testid="confirm-delete-submit-btn"]')
       .trigger('click');
     await nextTick();
+    unsubscribe();
 
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/ready-clips/delete-batch',
       expect.objectContaining({ method: 'POST' })
     );
+    expect(mockState.invalidateReadyClipsCache).toHaveBeenCalledTimes(1);
+    expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
+    expect(cacheEvents).toContainEqual({
+      type: 'invalidate',
+      key: CATALOG_KEYS.readyClips
+    });
     expect(mockState.showToast).toHaveBeenCalledWith(
       '26 clips successfully deleted.',
       'success'
@@ -596,15 +619,29 @@ describe('ReadyClipsSection & Ready Clips Library Components', () => {
     expect(deleteModal.text()).toContain('Delete clip?');
     expect(deleteModal.text()).toContain('Highlight Clip 01');
 
+    const cache = getWorkspaceCatalogCache();
+    cache.prime(CATALOG_KEYS.readyClips, clips);
+    const cacheEvents: CatalogChangeEvent[] = [];
+    const unsubscribe = cache.subscribe(CATALOG_KEYS.readyClips, event => {
+      cacheEvents.push(event);
+    });
+
     await deleteModal
       .find('[data-testid="confirm-delete-submit-btn"]')
       .trigger('click');
     await nextTick();
+    unsubscribe();
 
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/ready-clips/podcast_ep_42/clip_01',
       expect.objectContaining({ method: 'DELETE' })
     );
+    expect(mockState.invalidateReadyClipsCache).toHaveBeenCalledTimes(1);
+    expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
+    expect(cacheEvents).toContainEqual({
+      type: 'invalidate',
+      key: CATALOG_KEYS.readyClips
+    });
     expect(mockState.showToast).toHaveBeenCalledWith(
       'Clip successfully deleted.',
       'success'
@@ -662,5 +699,39 @@ describe('ReadyClipsSection & Ready Clips Library Components', () => {
 
     expect(deleteModal.text()).not.toContain('Viral Highlight');
     expect(deleteModal.attributes('open')).toBeUndefined();
+  });
+
+  it('does not invalidate readyClips cache when clip deletion fails', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('Delete failed on server'));
+    const cache = getWorkspaceCatalogCache();
+    cache.prime(CATALOG_KEYS.readyClips, [sampleClip]);
+
+    const wrapper = mount(ReadyClipsSection, {
+      props: {
+        readyClips: [sampleClip],
+        isReadyClipsLoading: false
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+
+    await wrapper
+      .find('[data-testid="ready-clip-delete-btn"]')
+      .trigger('click');
+    await nextTick();
+
+    await wrapper
+      .find('[data-testid="confirm-delete-submit-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockState.invalidateReadyClipsCache).not.toHaveBeenCalled();
+    expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(true);
+    expect(wrapper.emitted('refresh-clips')).toBeUndefined();
+    expect(mockState.showToast).toHaveBeenCalledWith(
+      'Delete failed on server',
+      'error'
+    );
   });
 });

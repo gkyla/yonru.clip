@@ -191,13 +191,47 @@ describe('useClipperState Composable', () => {
     expect(state.cachedVideosHasMore.value).toBe(false);
   });
 
+  it('deduplicates concurrent identical-param fetchCached calls via single-flight cache', async () => {
+    const state = useClipperState();
+    state.resetWorkspace();
+    await nextTick();
+
+    let resolveFetch!: (val: unknown) => void;
+    const pendingPromise = new Promise(resolve => {
+      resolveFetch = resolve;
+    });
+    const mockFetch = vi.fn().mockReturnValue(pendingPromise);
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const runA = state.fetchCached(true);
+    const runB = state.fetchCached(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    resolveFetch({
+      videos: [
+        {
+          video_id: 'vidShared',
+          title: 'Shared Video',
+          duration: 10,
+          folder_name: 'Vid_Shared'
+        }
+      ],
+      total: 1,
+      has_more: false
+    });
+    await Promise.all([runA, runB]);
+
+    expect(state.cachedVideos.value).toHaveLength(1);
+    expect(state.cachedVideos.value[0]!.video_id).toBe('vidShared');
+  });
+
   it('discards stale/out-of-order fetchCached responses to prevent race conditions (flickering)', async () => {
     const state = useClipperState();
     state.resetWorkspace();
     await nextTick();
 
-    let resolveA: any;
-    let resolveB: any;
+    let resolveA!: (val: unknown) => void;
+    let resolveB!: (val: unknown) => void;
     const promiseA = new Promise(resolve => {
       resolveA = resolve;
     });
@@ -214,9 +248,11 @@ describe('useClipperState Composable', () => {
     vi.stubGlobal('$fetch', mockFetch);
 
     // Trigger request A (first/stale query)
+    state.cachedVideosSearch.value = 'alpha';
     const runA = state.fetchCached(true);
 
-    // Trigger request B (second/latest query)
+    // Trigger request B (second/latest query with distinct params)
+    state.cachedVideosSearch.value = 'beta';
     const runB = state.fetchCached(true);
 
     // Resolve the latest request B first
@@ -730,6 +766,10 @@ describe('useClipperState Composable', () => {
       expect(state.lastAccessedVideo).toBeDefined();
       expect(state.savedHooks).toBeDefined();
       expect(typeof state.fetchCached).toBe('function');
+      expect(typeof state.invalidateReadyClipsCache).toBe('function');
+      expect(typeof state.invalidateCachedVideosCache).toBe('function');
+      expect(typeof state.invalidateCachedVideoSource).toBe('function');
+      expect(typeof state.invalidateSystemHealthCache).toBe('function');
       expect(typeof state.setLastAccessed).toBe('function');
       expect(typeof state.setLastClip).toBe('function');
       expect(typeof state.fetchSavedHooks).toBe('function');
