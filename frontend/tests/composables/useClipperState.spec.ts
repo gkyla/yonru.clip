@@ -624,6 +624,7 @@ describe('useClipperState Composable', () => {
     state.fullTranscript.value = [
       { start: 0, duration: 3, text: 'Hello stream' }
     ];
+    state.bumpTranscriptRevision();
 
     await state.renderClip(1, 'Exported Clip');
 

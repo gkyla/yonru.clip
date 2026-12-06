@@ -6,6 +6,8 @@ import {
   sanitizeTranscript
 } from '../../app/composables/useClipEditorSession';
 import { useClipperJob } from '../../app/composables/useClipperJob';
+import { useClipperExport } from '../../app/composables/useClipperExport';
+import { useTimelineState } from '../../app/composables/useTimelineState';
 import { useCachedLibrary } from '../../app/composables/useCachedLibrary';
 import { resolveApiBase } from '../../app/utils/apiBase';
 import type {
@@ -238,7 +240,7 @@ describe('useClipEditorSession Composable', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    it('serializes full session payload with timeline, style, history, and cropMap', async () => {
+    it('serializes session payload with timeline, style, and history while omitting crop_map', async () => {
       const mockFetch = vi
         .fn()
         .mockResolvedValue({ status: 'ok', session: {} });
@@ -298,11 +300,11 @@ describe('useClipEditorSession Composable', () => {
             history: {
               undo_stack: [{ action: 'move' }],
               redo_stack: []
-            },
-            crop_map: [{ time: 0, x: 50 }]
+            }
           })
         })
       );
+      expect(mockFetch.mock.calls[0]?.[1]?.body).not.toHaveProperty('crop_map');
       expect(mockNotifier.showToast).toHaveBeenCalledWith(
         'Edits saved successfully!',
         'success'
@@ -557,16 +559,23 @@ describe('useClipEditorSession Composable', () => {
         }
       );
 
-      // Sequential clip switch across folders saves history once to oldFolder/oldClip
+      // Clean hydrated history switch issues 0 PUTs without touching stacks
+      mockFetch.mockClear();
+      session.clipId.value = 'cCleanHydrated';
+      session.folderName.value = 'fCleanHydrated';
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      // Sequential clip switch across folders saves dirty history once to oldFolder/oldClip
       mockFetch.mockClear();
       mockTimeline.timelineUndoStack!.value = [
         { tracks: [], transcript: [], selectedId: 'x' }
       ];
+      session.scheduleSessionSave('history');
       session.clipId.value = 'cNext';
       session.folderName.value = 'fNext';
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(mockFetch).toHaveBeenCalledWith(
-        `${API_BASE}/api/clip-session/fRoute/cRoute`,
+        `${API_BASE}/api/clip-session/fCleanHydrated/cCleanHydrated`,
         expect.objectContaining({
           method: 'PUT',
           body: {
@@ -728,34 +737,174 @@ describe('useClipEditorSession Composable', () => {
       expect(mockExport.exportClip).not.toHaveBeenCalled();
     });
 
-    it('saves session before invoking exportClip during renderClip', async () => {
+    it('flushes only dirty domains before invoking exportClip during renderClip', async () => {
       const mockFetch = vi.fn().mockResolvedValue({ status: 'ok' });
       vi.stubGlobal('$fetch', mockFetch);
-      const mockJob = { jobId: ref('job-render-test'), jobError: ref(null) };
-      const mockExport = {
-        renderStatus: ref('idle'),
-        exportClip: vi.fn().mockResolvedValue(undefined)
-      };
+      const job = useClipperJob();
+      const exportState = useClipperExport();
+      const timeline = useTimelineState();
+      timeline.isSavingLocked.value = false;
+      job.jobId.value = 'job-render-test';
+      job.jobError.value = null;
+      exportState.renderStatus.value = 'idle';
+      const exportClipSpy = vi
+        .fn<typeof exportState.exportClip>()
+        .mockResolvedValue(undefined);
 
       const session = useClipEditorSession({
-        job: mockJob as any,
-        exportState: mockExport as any
+        job,
+        timeline,
+        exportState: { ...exportState, exportClip: exportClipSpy }
       });
       session.folderName.value = 'renderFolder';
       session.clipId.value = 'renderClip';
+      session.cropMap.value = [{ time: 0, x: 500 }];
+      session.fullTranscript.value = [
+        { start: 0, duration: 2, text: 'Dirty line' }
+      ];
+      session.bumpTranscriptRevision();
 
       await session.renderClip(0, 'Export Clip');
 
+      expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(mockFetch).toHaveBeenCalledWith(
         expect.stringContaining('/api/clip-session/renderFolder/renderClip'),
-        expect.objectContaining({ method: 'PUT' })
+        expect.objectContaining({
+          method: 'PUT',
+          body: {
+            transcript: [{ start: 0, duration: 2, text: 'Dirty line' }]
+          }
+        })
       );
-      expect(mockExport.exportClip).toHaveBeenCalledWith(
+      expect(mockFetch.mock.calls[0]?.[1]?.body).not.toHaveProperty('crop_map');
+      expect(exportClipSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           jobId: 'job-render-test',
           outputName: 'Export Clip'
         })
       );
+    });
+
+    it('issues 0 PUTs when clean during renderClip and aborts export if dirty flush fails', async () => {
+      const mockFetch = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Disk write failed'));
+      vi.stubGlobal('$fetch', mockFetch);
+      const job = useClipperJob();
+      const exportState = useClipperExport();
+      const timeline = useTimelineState();
+      timeline.isSavingLocked.value = false;
+      job.jobId.value = 'job-render-clean';
+      job.jobError.value = null;
+      exportState.renderStatus.value = 'idle';
+      const exportClipSpy = vi
+        .fn<typeof exportState.exportClip>()
+        .mockResolvedValue(undefined);
+
+      const session = useClipEditorSession({
+        job,
+        timeline,
+        exportState: { ...exportState, exportClip: exportClipSpy }
+      });
+      session.folderName.value = 'renderCleanFolder';
+      session.clipId.value = 'renderCleanClip';
+
+      await session.renderClip(0, 'Clean Export');
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(exportClipSpy).toHaveBeenCalledTimes(1);
+
+      exportClipSpy.mockClear();
+      session.scheduleSessionSave('transcript');
+      await session.renderClip(0, 'Failing Export');
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(exportClipSpy).not.toHaveBeenCalled();
+      expect(exportState.renderStatus.value).toBe('error');
+      expect(job.jobError.value).toBe('Disk write failed');
+    });
+
+    it('aborts exportClip and sets renderStatus error when an already in-flight debounced autosave fails', async () => {
+      vi.useFakeTimers();
+      let rejectPut!: (err: Error) => void;
+      const mockFetch = vi.fn().mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            rejectPut = reject;
+          })
+      );
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const job = useClipperJob();
+      const exportState = useClipperExport();
+      const timeline = useTimelineState();
+      timeline.isSavingLocked.value = false;
+      job.jobId.value = 'job-render-inflight';
+      job.jobError.value = null;
+      exportState.renderStatus.value = 'idle';
+      const exportClipSpy = vi
+        .fn<typeof exportState.exportClip>()
+        .mockResolvedValue(undefined);
+
+      const session = useClipEditorSession({
+        job,
+        timeline,
+        exportState: { ...exportState, exportClip: exportClipSpy }
+      });
+      session.folderName.value = 'renderInFlightFolder';
+      session.clipId.value = 'renderInFlightClip';
+      session.fullTranscript.value = [
+        { start: 0, duration: 2, text: 'Autosave in-flight line' }
+      ];
+      session.bumpTranscriptRevision();
+
+      await vi.advanceTimersByTimeAsync(800);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      const renderPromise = session.renderClip(0, 'InFlight Fail Export');
+      await nextTick();
+      rejectPut(new Error('In-flight autosave failed'));
+      await renderPromise;
+
+      expect(exportClipSpy).not.toHaveBeenCalled();
+      expect(exportState.renderStatus.value).toBe('error');
+      expect(job.jobError.value).toBe('In-flight autosave failed');
+    });
+
+    it('bumpTranscriptRevision marks transcript dirty when unlocked and ignores when saving is locked', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({ status: 'ok' });
+      vi.stubGlobal('$fetch', mockFetch);
+      const timeline = useTimelineState();
+      timeline.isSavingLocked.value = false;
+
+      const session = useClipEditorSession({ timeline });
+      session.folderName.value = 'fTx';
+      session.clipId.value = 'cTx';
+      session.fullTranscript.value = [{ start: 0, duration: 1, text: 'Line' }];
+
+      try {
+        const startRev = session.transcriptRevision.value;
+        timeline.isSavingLocked.value = true;
+        session.bumpTranscriptRevision();
+        expect(session.transcriptRevision.value).toBe(startRev + 1);
+        expect(session.hasPendingSessionSaves()).toBe(false);
+
+        timeline.isSavingLocked.value = false;
+        session.bumpTranscriptRevision();
+        expect(session.transcriptRevision.value).toBe(startRev + 2);
+        expect(session.hasPendingSessionSaves()).toBe(true);
+
+        await session.flushSessionSaves();
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(mockFetch).toHaveBeenCalledWith(
+          `${API_BASE}/api/clip-session/fTx/cTx`,
+          expect.objectContaining({
+            method: 'PUT',
+            body: { transcript: [{ start: 0, duration: 1, text: 'Line' }] }
+          })
+        );
+      } finally {
+        timeline.isSavingLocked.value = false;
+      }
     });
   });
 
@@ -1012,6 +1161,8 @@ describe('useClipEditorSession Composable', () => {
       const baseJob = useClipperJob();
       const baseLibrary = useCachedLibrary();
       const videoUrl = useState<string | null>('videoUrl', () => null);
+      const folderName = useState<string | null>('folderName', () => null);
+      const clipId = useState<string | null>('clipId', () => null);
       baseJob.jobId.value = 'job-open-2';
       baseJob.jobStatus.value = 'idle';
       baseJob.isMediaLoading.value = false;
@@ -1021,6 +1172,8 @@ describe('useClipEditorSession Composable', () => {
       baseLibrary.cachedVideos.value = [];
       baseLibrary.savedHooks.value = [];
       videoUrl.value = null;
+      folderName.value = null;
+      clipId.value = null;
 
       const loadReadySpy = vi.fn<typeof baseJob.loadReadyClipIntoEditor>();
       const setLastClipSpy = vi.fn<typeof baseLibrary.setLastClip>();
@@ -1053,6 +1206,10 @@ describe('useClipEditorSession Composable', () => {
       expect(baseJob.isNavigatingToEditor.value).toBe(true);
       expect(baseJob.hdReady.value).toBe(true);
 
+      await vi.waitFor(() => {
+        expect(loadReadySpy).toHaveBeenCalledTimes(1);
+      });
+
       rejectLoad(new Error('network error'));
       expect(await pendingOpen).toBe(false);
       expect(baseJob.hdReady.value).toBe(false);
@@ -1077,7 +1234,7 @@ describe('useClipEditorSession Composable', () => {
       expect(baseJob.isNavigatingToEditor.value).toBe(false);
     });
 
-    it('sets job.hdReady synchronously on the already-hydrated fast path without reloading', async () => {
+    it('sets job.hdReady synchronously on the already-hydrated fast path without reloading or showing overlay', async () => {
       const { baseJob, videoUrl, loadReadySpy, pushSpy, session } =
         setupOpenReadySession();
       baseJob.hydratedSession.value = {
@@ -1089,16 +1246,49 @@ describe('useClipEditorSession Composable', () => {
       videoUrl.value =
         'http://localhost:8000/assets/clips/f1/8_25_clip/video.mp4';
       baseJob.hdReady.value = false;
+      baseJob.isNavigatingToEditor.value = false;
 
       const ok = await session.openReadyClipInEditor(
         { folder_name: 'f1', clip_id: '8_25_clip' },
-        { push: pushSpy },
-        { minDelayMs: 0 }
+        { push: pushSpy }
       );
 
       expect(ok).toBe(true);
       expect(loadReadySpy).not.toHaveBeenCalled();
       expect(baseJob.hdReady.value).toBe(true);
+      expect(baseJob.isNavigatingToEditor.value).toBe(false);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('defaults minDelayMs to 0 and flushes dirty outgoing clip before loading new clip', async () => {
+      vi.useFakeTimers();
+      const events: string[] = [];
+      const mockFetch = vi.fn().mockImplementation(async (url: string) => {
+        events.push(`put:${url}`);
+        return { status: 'ok' };
+      });
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const { baseJob, loadReadySpy, pushSpy, session } =
+        setupOpenReadySession();
+      session.folderName.value = 'f1';
+      session.clipId.value = 'clip_a';
+      session.scheduleSessionSave('style_settings');
+
+      loadReadySpy.mockImplementationOnce(async (_f, id) => {
+        events.push(`load:${id}`);
+      });
+
+      const ok = await session.openReadyClipInEditor(
+        { folder_name: 'f1', clip_id: 'clip_b' },
+        { push: pushSpy }
+      );
+
+      expect(ok).toBe(true);
+      expect(events).toEqual([
+        `put:${API_BASE}/api/clip-session/f1/clip_a`,
+        'load:clip_b'
+      ]);
       expect(pushSpy).toHaveBeenCalledTimes(1);
     });
   });

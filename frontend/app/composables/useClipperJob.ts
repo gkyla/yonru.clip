@@ -29,14 +29,11 @@ import type {
   CachedAnalysisOptions,
   LastAnalysisRequest,
   PipelineErrorDetail,
-  TimelineTrackItem
+  TimelineTrackItem,
+  HydratedClipSessionRef
 } from '../types/clipper';
 
-export interface HydratedClipSessionRef {
-  folderName: string;
-  clipId: string;
-  jobId: string | null;
-}
+export type { HydratedClipSessionRef } from '../types/clipper';
 
 export interface ClipperJobDependencies {
   timeline?: ReturnType<typeof useTimelineState>;
@@ -88,7 +85,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   let readyClipLoadSeq = 0;
   let pendingSwitchClipId: string | null = null;
-  let saveUnlockTimeout: ReturnType<typeof setTimeout> | null = null;
 
   function canStartClipSwitch(): boolean {
     return (
@@ -108,10 +104,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   function cancelClipSwitch(invalidateInFlight = false) {
     if (invalidateInFlight) {
       readyClipLoadSeq += 1;
-      if (saveUnlockTimeout) {
-        clearTimeout(saveUnlockTimeout);
-        saveUnlockTimeout = null;
-      }
       timeline.isSavingLocked.value = false;
     }
     isSwitchingClip.value = false;
@@ -338,6 +330,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         audio: 'audio'
       };
     }
+    timeline.resetHistory?.();
   }
 
   function syncTimelineUiSelectionAfterHydration() {
@@ -726,9 +719,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         e instanceof Error ? e.message : 'Failed to analyze cached video'
       );
     } finally {
-      setTimeout(() => {
+      nextTick(() => {
         timeline.isSavingLocked.value = false;
-      }, 500);
+      });
     }
   }
 
@@ -877,10 +870,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   async function loadReadyClipIntoEditor(folder: string, id: string) {
     const seq = ++readyClipLoadSeq;
-    if (saveUnlockTimeout) {
-      clearTimeout(saveUnlockTimeout);
-      saveUnlockTimeout = null;
-    }
 
     const isInEditorClipSwitch = canStartClipSwitch();
 
@@ -945,10 +934,12 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       );
     } finally {
       if (seq === readyClipLoadSeq) {
-        saveUnlockTimeout = setTimeout(() => {
-          timeline.isSavingLocked.value = false;
-          saveUnlockTimeout = null;
-        }, 500);
+        const unlockSeq = seq;
+        nextTick(() => {
+          if (unlockSeq === readyClipLoadSeq) {
+            timeline.isSavingLocked.value = false;
+          }
+        });
       }
     }
   }
@@ -970,10 +961,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   if (deps.autoCleanupOnUnmount !== false && getCurrentInstance()) {
     onBeforeUnmount(() => {
       stopPolling();
-      if (saveUnlockTimeout) {
-        clearTimeout(saveUnlockTimeout);
-        saveUnlockTimeout = null;
-      }
     });
   }
 

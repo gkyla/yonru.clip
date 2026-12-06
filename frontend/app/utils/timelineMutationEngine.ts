@@ -157,6 +157,8 @@ export interface TimelineMutationEngine {
   beginGesture: (source: TimelineGestureSource) => TimelineGestureHandle;
   commitGesture: (handle: TimelineGestureHandle | null | undefined) => boolean;
   cancelGesture: (handle: TimelineGestureHandle | null | undefined) => void;
+  hasDirtyActiveGestures: () => boolean;
+  commitActiveGestures: (options?: { bumpPersistence?: boolean }) => boolean;
   replaceTracks: (
     nextTracks: TimelineTrack[],
     options?: ReplaceTimelineTracksOptions
@@ -329,6 +331,26 @@ export function createTimelineMutationEngine(
     syncGestureFlags();
   }
 
+  function hasDirtyActiveGestures(): boolean {
+    return refs.activeGestures.value.some(g => g.dirty);
+  }
+
+  function commitActiveGestures(options?: {
+    bumpPersistence?: boolean;
+  }): boolean {
+    const gestures = refs.activeGestures.value;
+    if (gestures.length === 0) {
+      return false;
+    }
+    const hadDirty = gestures.some(g => g.dirty);
+    refs.activeGestures.value = [];
+    syncGestureFlags();
+    if (hadDirty && options?.bumpPersistence !== false) {
+      refs.persistenceRevision.value += 1;
+    }
+    return hadDirty;
+  }
+
   function replaceTracks(
     nextTracks: TimelineTrack[],
     options: ReplaceTimelineTracksOptions = {}
@@ -393,6 +415,8 @@ export function createTimelineMutationEngine(
     beginGesture,
     commitGesture,
     cancelGesture,
+    hasDirtyActiveGestures,
+    commitActiveGestures,
     replaceTracks,
     hydrateTracks,
     syncGlobalStylesToTextTracks

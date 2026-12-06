@@ -583,6 +583,7 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
         ]
       }
     ];
+    state.scheduleSessionSave('transcript');
 
     const wrapper = mountEditorWithRealHooksAndOverlay();
     await nextTick();
@@ -717,6 +718,7 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
     };
 
     const state = useClipperState();
+    state.scheduleSessionSave('style_settings');
     const wrapper = mountEditorWithRealHooksAndOverlay();
     await nextTick();
     await nextTick();
@@ -1227,6 +1229,394 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
           image: 'image',
           audio: 'audio'
         };
+      }
+    });
+  });
+
+  describe('Clean clip-switch scheduler integration (Slice 2)', () => {
+    it('issues 0 PUTs on clean A->B switch even with hydrated history and cropMap', async () => {
+      const putCalls: Array<{ url: string; body: unknown }> = [];
+      const baseHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+          putCalls.push({ url, body: opts.body });
+          return Promise.resolve({ status: 'ok' });
+        }
+        return baseHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      await state.flushSessionSaves();
+      state.resetHistory();
+      const undoStack = useState<unknown[]>('timelineUndoStack', () => []);
+      const redoStack = useState<unknown[]>('timelineRedoStack', () => []);
+      undoStack.value = [{ tracks: [], transcript: [], selectedId: 'hist-a' }];
+      redoStack.value = [{ tracks: [], transcript: [], selectedId: 'redo-a' }];
+      state.cropMap.value = [{ time: 0, x: 500 }];
+
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      await flushPromises();
+      await nextTick();
+      putCalls.length = 0;
+
+      const hookBBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook B'));
+      expect(hookBBtn).toBeDefined();
+
+      await hookBBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(state.clipId.value).toBe('28_45_Hook_B');
+      expect(putCalls).toHaveLength(0);
+    });
+
+    it('flushes 1 PUT on dirty A->B switch with only dirty domains and no crop_map', async () => {
+      const putCalls: Array<{ url: string; body: Record<string, unknown> }> =
+        [];
+      const baseHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+          putCalls.push({
+            url,
+            body: (opts.body as Record<string, unknown>) ?? {}
+          });
+          return Promise.resolve({ status: 'ok' });
+        }
+        return baseHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      await state.flushSessionSaves();
+      state.cropMap.value = [{ time: 0, x: 540 }];
+
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      await flushPromises();
+      await nextTick();
+      putCalls.length = 0;
+
+      useState<boolean>('isSavingLocked', () => false).value = false;
+      state.fullTranscript.value = [
+        { start: 0, duration: 2, text: 'Dirty transcript A' }
+      ];
+      state.bumpTranscriptRevision();
+
+      const hookBBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook B'));
+      expect(hookBBtn).toBeDefined();
+
+      await hookBBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(state.clipId.value).toBe('28_45_Hook_B');
+      expect(putCalls).toHaveLength(1);
+      expect(putCalls[0]!.url).toContain('/8_25_Hook_A');
+      expect(putCalls[0]!.body).toEqual({
+        transcript: [{ start: 0, duration: 2, text: 'Dirty transcript A' }]
+      });
+      expect(putCalls[0]!.body).not.toHaveProperty('crop_map');
+    });
+
+    it('flushes active dirty gesture timeline domain without crop_map on mid-gesture A->B switch', async () => {
+      const putCalls: Array<{ url: string; body: Record<string, unknown> }> =
+        [];
+      const baseHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+          putCalls.push({
+            url,
+            body: (opts.body as Record<string, unknown>) ?? {}
+          });
+          return Promise.resolve({ status: 'ok' });
+        }
+        return baseHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      await state.flushSessionSaves();
+      state.cropMap.value = [{ time: 0, x: 600 }];
+      state.timelineTracks.value = [
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: [
+            {
+              id: 'txt-gesture',
+              type: 'text',
+              content: 'Drag me',
+              start: 0,
+              duration: 4,
+              x: 100
+            }
+          ]
+        },
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          items: [{ id: 'main-video', start: 0, duration: 15 }]
+        }
+      ];
+
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      await flushPromises();
+      await nextTick();
+      putCalls.length = 0;
+
+      useState<boolean>('isSavingLocked', () => false).value = false;
+      const gestureHandle = state.beginTimelineGesture('canvas');
+      state.patchTimelineItem(
+        { trackId: 'text', itemId: 'txt-gesture' },
+        { x: 345 }
+      );
+      expect(state.canvasGestureActive.value).toBe(true);
+      expect(state.hasDirtyActiveGestures()).toBe(true);
+
+      const hookBBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook B'));
+      expect(hookBBtn).toBeDefined();
+
+      await hookBBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(state.clipId.value).toBe('28_45_Hook_B');
+      expect(state.canvasGestureActive.value).toBe(false);
+      expect(state.commitTimelineGesture(gestureHandle)).toBe(false);
+      expect(putCalls).toHaveLength(1);
+      expect(putCalls[0]!.url).toContain('/8_25_Hook_A');
+      expect(putCalls[0]!.body).toHaveProperty('timeline');
+      expect(putCalls[0]!.body).not.toHaveProperty('crop_map');
+      const sentTracks = putCalls[0]!.body.timeline as TimelineTrack[];
+      expect(sentTracks[0]?.items[0]?.x).toBe(345);
+    });
+
+    it('atomic A->B switch preserves Clip B hydrated undo/redo stacks after nextTick', async () => {
+      const putUrls: string[] = [];
+      const baseHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+          putUrls.push(url);
+          return Promise.resolve({ status: 'ok' });
+        }
+        if (url.includes('/api/load-ready-clip')) {
+          return Promise.resolve({
+            job_id: 'job-b-hist',
+            status: 'ready',
+            clip: {
+              asset_url: '/assets/clips/test_folder/28_45_Hook_B/video.mp4',
+              duration: 17,
+              theme: 'Hook B'
+            },
+            session: {
+              folder_name: 'test_folder',
+              clip_id: '28_45_Hook_B',
+              transcript: [],
+              style_settings: {},
+              timeline: [],
+              history: {
+                undo_stack: [
+                  { tracks: [], transcript: [], selectedId: 'clip-b-undo-1' }
+                ],
+                redo_stack: [
+                  { tracks: [], transcript: [], selectedId: 'clip-b-redo-1' }
+                ]
+              },
+              cover_config: { enabled: false },
+              crop_map: [],
+              asset_url: '/assets/clips/test_folder/28_45_Hook_B/video.mp4'
+            }
+          });
+        }
+        return baseHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      await state.flushSessionSaves();
+      const undoStack = useState<Array<{ selectedId: string | null }>>(
+        'timelineUndoStack',
+        () => []
+      );
+      const redoStack = useState<Array<{ selectedId: string | null }>>(
+        'timelineRedoStack',
+        () => []
+      );
+      undoStack.value = [
+        { selectedId: 'clip-a-undo-1' },
+        { selectedId: 'clip-a-undo-2' }
+      ];
+      redoStack.value = [];
+
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      await flushPromises();
+      await nextTick();
+      putUrls.length = 0;
+
+      const hookBBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook B'));
+      expect(hookBBtn).toBeDefined();
+
+      await hookBBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+      await new Promise(resolve => setTimeout(resolve, 25));
+
+      expect(state.clipId.value).toBe('28_45_Hook_B');
+      expect(putUrls).toHaveLength(0);
+      expect(undoStack.value).toHaveLength(1);
+      expect(undoStack.value[0]?.selectedId).toBe('clip-b-undo-1');
+      expect(redoStack.value).toHaveLength(1);
+      expect(redoStack.value[0]?.selectedId).toBe('clip-b-redo-1');
+    });
+
+    it('persists immediate <500ms post-switch edits on Clip B after nextTick unlock', async () => {
+      vi.useFakeTimers();
+      const putCalls: Array<{ url: string; body: Record<string, unknown> }> =
+        [];
+      const baseHandler = fetchHandler;
+      fetchHandler = (url, opts) => {
+        if (url.includes('/api/clip-session/') && opts?.method === 'PUT') {
+          putCalls.push({
+            url,
+            body: (opts.body as Record<string, unknown>) ?? {}
+          });
+          return Promise.resolve({ status: 'ok' });
+        }
+        return baseHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      await state.flushSessionSaves();
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      await flushPromises();
+      await nextTick();
+      putCalls.length = 0;
+
+      const hookBBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook B'));
+      expect(hookBBtn).toBeDefined();
+
+      await hookBBtn!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(state.clipId.value).toBe('28_45_Hook_B');
+      expect(useState<boolean>('isSavingLocked').value).toBe(false);
+
+      // Immediate edit at <500ms (t = 0ms post-switch) must NOT be dropped by a 500ms unlock timer
+      state.fullTranscript.value = [
+        { start: 0, duration: 2, text: 'Immediate Clip B Edit' }
+      ];
+      state.bumpTranscriptRevision();
+
+      await vi.advanceTimersByTimeAsync(900);
+      await flushPromises();
+
+      expect(putCalls).toHaveLength(1);
+      expect(putCalls[0]!.url).toContain('/28_45_Hook_B');
+      expect(putCalls[0]!.body).toEqual({
+        transcript: [{ start: 0, duration: 2, text: 'Immediate Clip B Edit' }]
+      });
+    });
+
+    it('awaits Hook A in-flight PUT before loading Hook A on rapid A->B->A ping-pong', async () => {
+      const deferredPutA = createDeferred<Record<string, unknown>>();
+      const loadClipIds: string[] = [];
+      const baseHandler = fetchHandler;
+
+      fetchHandler = (url, opts) => {
+        if (
+          url.includes('/api/clip-session/test_folder/8_25_Hook_A') &&
+          opts?.method === 'PUT'
+        ) {
+          return deferredPutA.promise;
+        }
+        if (url.includes('/api/load-ready-clip')) {
+          const targetId = String(opts?.body?.clip_id || '');
+          loadClipIds.push(targetId);
+          return Promise.resolve({
+            job_id: `job-${targetId}`,
+            status: 'ready',
+            clip: {
+              asset_url: `/assets/clips/test_folder/${targetId}/video.mp4`,
+              duration: 15,
+              theme: targetId === '8_25_Hook_A' ? 'Hook A' : 'Hook B'
+            },
+            session: {
+              folder_name: 'test_folder',
+              clip_id: targetId,
+              transcript: [],
+              style_settings: {},
+              timeline: [],
+              history: { undo_stack: [], redo_stack: [] },
+              cover_config: { enabled: false },
+              crop_map: [],
+              asset_url: `/assets/clips/test_folder/${targetId}/video.mp4`
+            }
+          });
+        }
+        return baseHandler(url, opts);
+      };
+
+      const state = useClipperState();
+      await state.flushSessionSaves();
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      await flushPromises();
+      await nextTick();
+
+      useState<boolean>('isSavingLocked', () => false).value = false;
+      state.fullTranscript.value = [
+        { start: 0, duration: 2, text: 'Edited A before ping-pong' }
+      ];
+      state.bumpTranscriptRevision();
+
+      const hookABtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook A'));
+      const hookBBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook B'));
+      expect(hookABtn).toBeDefined();
+      expect(hookBBtn).toBeDefined();
+
+      try {
+        // Click B (starts in-flight PUT for A), then immediately click A back while PUT A is in-flight
+        await hookBBtn!.trigger('click');
+        await flushPromises();
+        expect(loadClipIds).toEqual([]);
+
+        await hookABtn!.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        // Must NOT call load-ready-clip for Hook A while PUT for Hook A is still in-flight
+        expect(loadClipIds).toEqual([]);
+
+        deferredPutA.resolve({
+          status: 'ok',
+          folder_name: 'test_folder',
+          clip_id: '8_25_Hook_A'
+        });
+        await flushPromises();
+        await nextTick();
+
+        // Only Hook A is loaded (after PUT A finishes), and stale Hook B is never loaded
+        expect(loadClipIds).toEqual(['8_25_Hook_A']);
+        expect(state.clipId.value).toBe('8_25_Hook_A');
+        expect(state.isSwitchingClip.value).toBe(false);
+      } finally {
+        deferredPutA.resolve({
+          status: 'ok',
+          folder_name: 'test_folder',
+          clip_id: '8_25_Hook_A'
+        });
       }
     });
   });

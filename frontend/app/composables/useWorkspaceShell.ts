@@ -10,6 +10,7 @@ import { useReleaseUpdates } from './useReleaseUpdates';
 import { HOOK_DISCOVERY_MODELS } from '../utils/hookDiscoveryModels';
 import { WHISPER_MODELS } from '../utils/whisperModels';
 import { bindShellPersistence } from '../utils/shellPersistence';
+import { isClipSessionHydratedMatch } from '../utils/clipSessionHydration';
 import type {
   Hook,
   JobApiResponse,
@@ -212,6 +213,19 @@ function createWorkspaceShell() {
     return editorState;
   }
 
+  function isReadyClipHydrated(folder: string, targetClipId: string): boolean {
+    return isClipSessionHydratedMatch(
+      {
+        hydratedSession: hydratedSession.value,
+        jobStatus: jobStatus.value,
+        isMediaLoading: isMediaLoading.value,
+        jobId: jobId.value,
+        videoUrl: videoUrl.value
+      },
+      { folderName: folder, clipId: targetClipId }
+    );
+  }
+
   async function openReadyClipInEditor(
     clip: OpenReadyClipInput,
     router: EditorRouterLike,
@@ -222,11 +236,14 @@ function createWorkspaceShell() {
       return false;
     }
 
+    const alreadyHydrated = isReadyClipHydrated(folder, clip.clip_id);
     const previousHdReady = hdReady.value;
     // Mark HD ready before showing the overlay so cold-start lazy loading shows
     // "Initializing Editor" instead of flashing a 0% HD download bar.
     hdReady.value = true;
-    isNavigatingToEditor.value = true;
+    if (!alreadyHydrated) {
+      isNavigatingToEditor.value = true;
+    }
     try {
       const editorState = await loadEditorState();
       const opened = await editorState.openReadyClipInEditor(

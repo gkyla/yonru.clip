@@ -541,3 +541,15 @@ export interface HookDiscoveryModelOption {
   quotaNote: string;
   desc: string;
 }
+
+export interface HydratedClipSessionRef {
+  folderName: string;
+  clipId: string;
+  jobId: string | null;
+}
+
+export interface ClipSessionActivationTarget {
+  jobId?: string | null;
+  folderName?: string | null;
+  clipId?: string | null;
+}

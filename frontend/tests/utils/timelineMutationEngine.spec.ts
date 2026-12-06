@@ -297,4 +297,45 @@ describe('timelineMutationEngine', () => {
     expect(refs.canvasGestureActive.value).toBe(false);
     expect(refs.persistenceRevision.value).toBe(1);
   });
+
+  it('tracks hasDirtyActiveGestures, commits active gestures with configurable persistence bump, and ignores stale handles', () => {
+    const refs = createSharedRefs();
+    const engine = createTimelineMutationEngine(refs);
+    const textItem = refs.timelineTracks.value[0]!.items[0]!;
+
+    expect(engine.hasDirtyActiveGestures()).toBe(false);
+    expect(engine.commitActiveGestures()).toBe(false);
+
+    // Clean gesture (no edits): commitActiveGestures returns false and clears flags without bumping persistence
+    const cleanHandle = engine.beginGesture('timeline');
+    expect(refs.isDraggingTimelineItem.value).toBe(true);
+    expect(engine.hasDirtyActiveGestures()).toBe(false);
+    expect(engine.commitActiveGestures()).toBe(false);
+    expect(refs.isDraggingTimelineItem.value).toBe(false);
+    expect(refs.activeGestures.value).toHaveLength(0);
+    expect(refs.persistenceRevision.value).toBe(0);
+    expect(engine.commitGesture(cleanHandle)).toBe(false);
+
+    // Dirty gesture committed with bumpPersistence: false clears flags and returns true without bumping persistenceRevision
+    const canvasHandle = engine.beginGesture('canvas');
+    engine.patchItem(textItem, { x: 300 }, { trackType: 'text' });
+    expect(engine.hasDirtyActiveGestures()).toBe(true);
+    expect(engine.commitActiveGestures({ bumpPersistence: false })).toBe(true);
+    expect(engine.hasDirtyActiveGestures()).toBe(false);
+    expect(refs.canvasGestureActive.value).toBe(false);
+    expect(refs.persistenceRevision.value).toBe(0);
+
+    // Stale handle commit/cancel after commitActiveGestures are safe no-ops
+    expect(engine.commitGesture(canvasHandle)).toBe(false);
+    engine.cancelGesture(canvasHandle);
+    expect(refs.persistenceRevision.value).toBe(0);
+
+    // Default commitActiveGestures bumps persistenceRevision
+    engine.beginGesture('inspector');
+    engine.patchItem(textItem, { fontSize: 90 }, { trackType: 'text' });
+    expect(engine.hasDirtyActiveGestures()).toBe(true);
+    expect(engine.commitActiveGestures()).toBe(true);
+    expect(engine.hasDirtyActiveGestures()).toBe(false);
+    expect(refs.persistenceRevision.value).toBe(1);
+  });
 });

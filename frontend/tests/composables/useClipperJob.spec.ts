@@ -265,23 +265,21 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     expect(videoTrack?.items[0]?.duration).toBe(18);
   });
 
-  it('locks saving during loadReadyClipIntoEditor to prevent premature auto-saves', async () => {
-    vi.useFakeTimers();
+  it('locks saving during loadReadyClipIntoEditor and unlocks on nextTick without prematurely unlocking newer loads', async () => {
     let wasLockedDuringFetch = false;
+    const resolvers = new Map<string, (val: unknown) => void>();
 
     vi.stubGlobal(
       '$fetch',
-      vi.fn().mockImplementation(url => {
+      vi.fn().mockImplementation((url, opts) => {
         const urlStr = String(url);
         if (urlStr.includes('/api/load-ready-clip')) {
           wasLockedDuringFetch = mockIsSavingLocked.value;
-          return Promise.resolve({
-            job_id: 'job-123',
-            status: 'ready',
-            clip: {
-              asset_url: '/assets/clips/folder/clip_id/video.mp4',
-              duration: 10
-            }
+          const targetId = String(
+            (opts?.body as { clip_id?: string })?.clip_id || 'default'
+          );
+          return new Promise(resolve => {
+            resolvers.set(targetId, resolve);
           });
         }
         return Promise.resolve({});
@@ -291,15 +289,78 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     const { loadReadyClipIntoEditor } = useClipperJob();
 
     const loadPromise = loadReadyClipIntoEditor('folder', '10_20_clip');
-    await loadPromise;
-
     expect(wasLockedDuringFetch).toBe(true);
     expect(mockIsSavingLocked.value).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(500);
+    resolvers.get('10_20_clip')?.({
+      job_id: 'job-123',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/10_20_clip/video.mp4',
+        duration: 10
+      }
+    });
+    await loadPromise;
+
+    await nextTick();
     expect(mockIsSavingLocked.value).toBe(false);
 
-    vi.useRealTimers();
+    // Stale aborted loadReadyClipIntoEditor must NOT prematurely unlock a newer load
+    const staleLoad = loadReadyClipIntoEditor('folder', 'clip_old');
+    const newerLoad = loadReadyClipIntoEditor('folder', 'clip_new');
+    expect(mockIsSavingLocked.value).toBe(true);
+
+    resolvers.get('clip_old')?.({
+      job_id: 'job-old',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/clip_old/video.mp4',
+        duration: 10
+      }
+    });
+    await staleLoad;
+    await nextTick();
+    expect(mockIsSavingLocked.value).toBe(true);
+
+    resolvers.get('clip_new')?.({
+      job_id: 'job-new',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/clip_new/video.mp4',
+        duration: 12
+      }
+    });
+    await newerLoad;
+    await nextTick();
+    expect(mockIsSavingLocked.value).toBe(false);
+
+    // Even if staleLoad resolves its fetch before newerLoad starts (queuing nextTick),
+    // newerLoad starting before nextTick flushes must keep isSavingLocked true.
+    const staleQueued = loadReadyClipIntoEditor('folder', 'clip_q1');
+    resolvers.get('clip_q1')?.({
+      job_id: 'job-q1',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/clip_q1/video.mp4',
+        duration: 10
+      }
+    });
+    await staleQueued;
+    const supersedingLoad = loadReadyClipIntoEditor('folder', 'clip_q2');
+    await nextTick();
+    expect(mockIsSavingLocked.value).toBe(true);
+
+    resolvers.get('clip_q2')?.({
+      job_id: 'job-q2',
+      status: 'ready',
+      clip: {
+        asset_url: '/assets/clips/folder/clip_q2/video.mp4',
+        duration: 14
+      }
+    });
+    await supersedingLoad;
+    await nextTick();
+    expect(mockIsSavingLocked.value).toBe(false);
   });
 
   it('transitions jobStatus to error and stops polling if an unexpected exception occurs during polling tick', async () => {

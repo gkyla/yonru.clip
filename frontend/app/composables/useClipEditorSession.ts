@@ -1,7 +1,8 @@
 // Composable for managing the clip editor session, transcript editing & sanitization,
 // multi-track timeline autosave, style snapshot persistence, and render spec assembly.
-import { markRaw } from 'vue';
+import { markRaw, nextTick } from 'vue';
 import type {
+  ClipSessionActivationTarget,
   Hook,
   TranscriptSegment,
   CropMapPoint,
@@ -16,9 +17,11 @@ import {
 } from '../utils/clipSessionClient';
 import {
   ClipSessionSaveScheduler,
+  type ClipSessionFlushResult,
   type ClipSessionSaveDomain,
   type ClipSessionTarget
 } from '../utils/clipSessionSaveScheduler';
+import { isClipSessionHydratedMatch } from '../utils/clipSessionHydration';
 import { resolveClipHookLocation } from '../utils/hookClipMatcher';
 import {
   findVideoTrack,
@@ -32,6 +35,8 @@ import { useSubtitleStyle } from './useSubtitleStyle';
 import { useSafetyAuditor } from './useSafetyAuditor';
 import { useClipperCover } from './useClipperCover';
 import { useClipperExport } from './useClipperExport';
+
+export type { ClipSessionActivationTarget } from '../types/clipper';
 
 /**
  * Sanitizes transcript segments by coercing numeric start/duration fields
@@ -112,12 +117,6 @@ export interface LoadReadyClipMeta {
   videoTitle?: string;
 }
 
-export interface ClipSessionActivationTarget {
-  jobId?: string | null;
-  folderName?: string | null;
-  clipId?: string | null;
-}
-
 export interface ClipSessionActivationResult {
   action:
     | 'already_hydrated'
@@ -190,6 +189,9 @@ export const useClipEditorSession = (
 
   function bumpTranscriptRevision() {
     transcriptRevision.value += 1;
+    if (!timeline.isSavingLocked?.value) {
+      scheduleSessionSave('transcript');
+    }
   }
   const videoUrl = useState<string | null>('videoUrl', () => null);
   const hooks = useState<Hook[]>('hooks', () => []);
@@ -211,17 +213,6 @@ export const useClipEditorSession = (
   const isSessionSaving = useState<boolean>('isSessionSaving', () => false);
 
   const sessionClient = deps.sessionClient ?? new ClipSessionClient(API_BASE);
-
-  let lastFlushedHistoryMeta: {
-    folder: string;
-    clip: string;
-    undoRef: HistorySnapshot[];
-    undoLen: number;
-    undoTop: HistorySnapshot | undefined;
-    redoRef: HistorySnapshot[];
-    redoLen: number;
-    redoTop: HistorySnapshot | undefined;
-  } | null = null;
 
   let inFlightClipLoad: {
     key: string;
@@ -261,12 +252,23 @@ export const useClipEditorSession = (
     }
     if (domains.has('history')) {
       patch.history = {
-        undo_stack: timeline.timelineUndoStack?.value ?? [],
-        redo_stack: timeline.timelineRedoStack?.value ?? []
+        undo_stack: [...(timeline.timelineUndoStack?.value ?? [])],
+        redo_stack: [...(timeline.timelineRedoStack?.value ?? [])]
       };
     }
 
     return patch;
+  }
+
+  function commitPendingTimelineGestureDomain():
+    ReadonlyArray<ClipSessionSaveDomain> | undefined {
+    if (
+      !timeline.isSavingLocked?.value &&
+      timeline.commitActiveGestures?.({ bumpPersistence: false })
+    ) {
+      return ['timeline'];
+    }
+    return undefined;
   }
 
   const saveScheduler = new ClipSessionSaveScheduler({
@@ -278,6 +280,10 @@ export const useClipEditorSession = (
       },
       buildDomainPatch,
       isLocked: () => Boolean(timeline.isSavingLocked?.value),
+      hasDirtyPendingSource: () =>
+        !timeline.isSavingLocked?.value &&
+        Boolean(timeline.hasDirtyActiveGestures?.()),
+      prepareFlush: () => commitPendingTimelineGestureDomain(),
       onPendingStateChange: pending => {
         isSessionSaving.value = pending;
       },
@@ -286,24 +292,12 @@ export const useClipEditorSession = (
           timeline.isSavingHistory.value = true;
         }
       },
-      onAfterPatch: (domains, target, ok, error) => {
+      onAfterPatch: (domains, _target, ok, error) => {
         if (domains.has('history')) {
           if (ok) {
             if (timeline.hasUnsavedHistory) {
               timeline.hasUnsavedHistory.value = false;
             }
-            const undoStack = timeline.timelineUndoStack?.value ?? [];
-            const redoStack = timeline.timelineRedoStack?.value ?? [];
-            lastFlushedHistoryMeta = {
-              folder: target.folderName,
-              clip: target.clipId,
-              undoRef: undoStack,
-              undoLen: undoStack.length,
-              undoTop: undoStack[undoStack.length - 1],
-              redoRef: redoStack,
-              redoLen: redoStack.length,
-              redoTop: redoStack[redoStack.length - 1]
-            };
           } else {
             console.error('[timeline] Failed to save history:', error);
           }
@@ -370,24 +364,16 @@ export const useClipEditorSession = (
   }
 
   function isClipSessionHydrated(target: ClipSessionActivationTarget): boolean {
-    const hydrated = job.hydratedSession?.value;
-    if (!hydrated) return false;
-    if (job.jobStatus?.value !== 'ready') return false;
-    if (job.isMediaLoading?.value) return false;
-    if (!job.jobId?.value) return false;
-    if (!videoUrl.value) return false;
-
-    if (target.folderName && hydrated.folderName !== target.folderName) {
-      return false;
-    }
-    if (target.clipId && hydrated.clipId !== target.clipId) {
-      return false;
-    }
-    if (target.jobId && job.jobId.value !== target.jobId) {
-      return false;
-    }
-
-    return Boolean(target.clipId || target.jobId);
+    return isClipSessionHydratedMatch(
+      {
+        hydratedSession: job.hydratedSession?.value ?? null,
+        jobStatus: job.jobStatus?.value,
+        isMediaLoading: job.isMediaLoading?.value,
+        jobId: job.jobId?.value,
+        videoUrl: videoUrl.value
+      },
+      target
+    );
   }
 
   async function activateClipSession(
@@ -421,6 +407,21 @@ export const useClipEditorSession = (
     return { action: 'noop' };
   }
 
+  async function flushBeforeClipSwitch(
+    incomingTarget?: ClipSessionTarget | null,
+    options?: { flushOutgoing?: boolean; throwOnError?: boolean }
+  ): Promise<ClipSessionFlushResult> {
+    await nextTick();
+    const outgoingTarget: ClipSessionTarget | null =
+      options?.flushOutgoing === false || !folderName.value || !clipId.value
+        ? null
+        : { folderName: folderName.value, clipId: clipId.value };
+    return saveScheduler.flushBeforeSwitch(outgoingTarget, {
+      incomingTarget: incomingTarget ?? undefined,
+      throwOnError: options?.throwOnError
+    });
+  }
+
   async function openReadyClipInEditor(
     clip: OpenReadyClipInput,
     router: EditorRouterLike,
@@ -429,17 +430,25 @@ export const useClipEditorSession = (
     const folder = clip.folder_name || clip.folder || '';
     if (!folder || !clip.clip_id) return false;
 
-    const minDelayMs = options.minDelayMs ?? 600;
-    const minWait = new Promise<void>(resolve =>
-      setTimeout(resolve, minDelayMs)
-    );
+    const incomingTarget: ClipSessionTarget = {
+      folderName: folder,
+      clipId: clip.clip_id
+    };
+    const alreadyHydrated = isClipSessionHydrated(incomingTarget);
+    const minDelayMs = alreadyHydrated
+      ? 0
+      : Math.max(0, options.minDelayMs ?? 0);
+    const minWait =
+      minDelayMs > 0
+        ? new Promise<void>(resolve => setTimeout(resolve, minDelayMs))
+        : null;
     const previousHdReady = job.hdReady?.value;
 
     try {
       if (job.hdReady) {
         job.hdReady.value = true;
       }
-      if (job.isNavigatingToEditor) {
+      if (!alreadyHydrated && job.isNavigatingToEditor) {
         job.isNavigatingToEditor.value = true;
       }
 
@@ -450,9 +459,15 @@ export const useClipEditorSession = (
         videoTitle: clip.video_title || clip.title
       };
 
-      if (
-        !isClipSessionHydrated({ folderName: folder, clipId: clip.clip_id })
-      ) {
+      if (!alreadyHydrated) {
+        const isSwitchingFromDifferentActiveClip = Boolean(
+          folderName.value &&
+          clipId.value &&
+          (folderName.value !== folder || clipId.value !== clip.clip_id)
+        );
+        await flushBeforeClipSwitch(incomingTarget, {
+          flushOutgoing: isSwitchingFromDifferentActiveClip
+        });
         await loadReadyClipIntoEditor(folder, clip.clip_id, loadMeta);
       } else {
         const parentVideo = library.cachedVideos.value.find(
@@ -479,7 +494,9 @@ export const useClipEditorSession = (
         library.savedHooks?.value
       );
 
-      await minWait;
+      if (minWait) {
+        await minWait;
+      }
       options.onBeforeNavigate?.();
       await router.push({
         path: '/editor',
@@ -505,7 +522,7 @@ export const useClipEditorSession = (
     }
   }
 
-  // Flush pending dirty domains & undo/redo history once per clip switch before stacks clear
+  // Flush pending dirty domains once per clip switch without touching history stacks
   watch(
     [folderName, clipId],
     (_newVal, oldVal) => {
@@ -515,52 +532,10 @@ export const useClipEditorSession = (
         return;
       }
 
-      const oldTarget: ClipSessionTarget = {
-        folderName: oldFolder,
-        clipId: oldClip
-      };
-      const dirtyDomains = saveScheduler.hasDirtyDomains(oldTarget)
-        ? new Set<ClipSessionSaveDomain>(saveScheduler.getDirtyDomains())
-        : new Set<ClipSessionSaveDomain>();
-
-      const undoStack = timeline.timelineUndoStack?.value ?? [];
-      const redoStack = timeline.timelineRedoStack?.value ?? [];
-      const hasHistoryItems = undoStack.length > 0 || redoStack.length > 0;
-      const alreadyFlushedSameHistory =
-        lastFlushedHistoryMeta !== null &&
-        lastFlushedHistoryMeta.folder === oldFolder &&
-        lastFlushedHistoryMeta.clip === oldClip &&
-        lastFlushedHistoryMeta.undoRef === undoStack &&
-        lastFlushedHistoryMeta.undoLen === undoStack.length &&
-        lastFlushedHistoryMeta.undoTop === undoStack[undoStack.length - 1] &&
-        lastFlushedHistoryMeta.redoRef === redoStack &&
-        lastFlushedHistoryMeta.redoLen === redoStack.length &&
-        lastFlushedHistoryMeta.redoTop === redoStack[redoStack.length - 1];
-
-      if (hasHistoryItems && !alreadyFlushedSameHistory) {
-        dirtyDomains.add('history');
-      }
-
-      if (dirtyDomains.size > 0) {
-        const frozenPatch = buildDomainPatch(dirtyDomains);
-        if (frozenPatch.history) {
-          frozenPatch.history = {
-            undo_stack: [...undoStack],
-            redo_stack: [...redoStack]
-          };
-        }
-        if (hasHistoryItems) {
-          if (timeline.timelineUndoStack) timeline.timelineUndoStack.value = [];
-          if (timeline.timelineRedoStack) timeline.timelineRedoStack.value = [];
-          if (timeline.hasUnsavedHistory) {
-            timeline.hasUnsavedHistory.value = false;
-          }
-        }
-        saveScheduler.cancelPending();
-        saveScheduler.enqueueFrozenPatch(oldTarget, frozenPatch, dirtyDomains);
-      } else {
-        saveScheduler.cancelPending();
-      }
+      saveScheduler.flushDirtyTargetSync(
+        { folderName: oldFolder, clipId: oldClip },
+        commitPendingTimelineGestureDomain()
+      );
     },
     { flush: 'sync' }
   );
@@ -606,28 +581,13 @@ export const useClipEditorSession = (
     if (!folderName.value || !clipId.value) return;
     const silent = isSilent === true;
 
-    const cleanTranscript = sanitizeTranscript(fullTranscript.value || []);
-
-    const defaultPayload: ClipSessionPatch = {
-      transcript: cleanTranscript,
-      style_settings: subtitleStyle?.getStyleSnapshot?.() ?? {},
-      timeline: timeline.timelineTracks?.value ?? [],
-      cover_config: buildCoverConfigPayload(),
-      history: {
-        undo_stack: timeline.timelineUndoStack?.value ?? [],
-        redo_stack: timeline.timelineRedoStack?.value ?? []
-      },
-      ...(cropMap.value?.length > 0 ? { crop_map: cropMap.value } : {})
-    };
-
-    const payload: ClipSessionPatch = customPayload
-      ? { ...defaultPayload, ...customPayload }
-      : defaultPayload;
-
     try {
       const res = await saveScheduler.saveNow(
         ['transcript', 'style_settings', 'timeline', 'cover_config', 'history'],
-        { customPatch: payload, throwOnError: true }
+        {
+          ...(customPayload ? { customPatch: customPayload } : {}),
+          throwOnError: true
+        }
       );
       if (!silent) {
         notifier.showToast('Edits saved successfully!', 'success');
@@ -782,7 +742,8 @@ export const useClipEditorSession = (
 
     try {
       if (folderName.value && clipId.value) {
-        await saveClipSession(undefined, true);
+        await nextTick();
+        await saveScheduler.flush({ throwOnError: true });
       }
 
       const spec = buildRenderSpec(hookIndex, outputName);
@@ -816,7 +777,6 @@ export const useClipEditorSession = (
 
   function resetSession() {
     saveScheduler.cancelPending();
-    lastFlushedHistoryMeta = null;
     inFlightClipLoad = null;
     job.clearHydratedSession?.();
     folderName.value = null;
@@ -845,6 +805,7 @@ export const useClipEditorSession = (
     saveScheduler,
     scheduleSessionSave,
     flushSessionSaves,
+    flushBeforeClipSwitch,
     hasPendingSessionSaves,
     loadReadyClipIntoEditor,
     isClipSessionHydrated,
