@@ -99,8 +99,6 @@ export const useTimelineState = () => {
   const coverDuration = useState<number>('coverDuration', () => 1.0);
   const videoDuration = useState<number>('videoDuration');
   const currentTime = useState<number>('currentTime');
-  const folderName = useState<string | null>('folderName');
-  const clipId = useState<string | null>('clipId');
   const fullTranscript = useState<TranscriptSegment[]>(
     'fullTranscript',
     () => []
@@ -115,6 +113,7 @@ export const useTimelineState = () => {
     'timelineRedoStack',
     () => []
   );
+  const historyRevision = useState<number>('timelineHistoryRevision', () => 0);
   const isSavingHistory = useState<boolean>('isSavingHistory', () => false);
   const hasUnsavedHistory = useState<boolean>('hasUnsavedHistory', () => false);
   const isHydratingHistory = useState<boolean>(
@@ -122,8 +121,7 @@ export const useTimelineState = () => {
     () => false
   );
 
-  // Isolate history to specific hook/clip — clear local stacks on clip change
-  watch([folderName, clipId], () => {
+  function resetHistory() {
     isHydratingHistory.value = true;
     timelineUndoStack.value = [];
     timelineRedoStack.value = [];
@@ -131,19 +129,22 @@ export const useTimelineState = () => {
     nextTick(() => {
       isHydratingHistory.value = false;
     });
-  });
+  }
 
   const canUndo = computed(() => timelineUndoStack.value.length > 0);
   const canRedo = computed(() => timelineRedoStack.value.length > 0);
 
   function commitToHistory() {
-    historyManager.commit(
+    const committed = historyManager.commit(
       timelineUndoStack.value,
       timelineRedoStack.value,
       timelineTracks.value,
       fullTranscript.value,
       selectedTimelineItem.value?.id || null
     );
+    if (committed) {
+      historyRevision.value += 1;
+    }
   }
 
   function undo(): {
@@ -176,6 +177,7 @@ export const useTimelineState = () => {
       } else {
         selectedTimelineItem.value = null;
       }
+      historyRevision.value += 1;
       return { transcriptChanged, tracksChanged: true };
     }
     return null;
@@ -211,6 +213,7 @@ export const useTimelineState = () => {
       } else {
         selectedTimelineItem.value = null;
       }
+      historyRevision.value += 1;
       return { transcriptChanged, tracksChanged: true };
     }
     return null;
@@ -321,6 +324,7 @@ export const useTimelineState = () => {
       image: 'image',
       audio: 'audio'
     };
+    resetHistory();
   }
 
   function getActiveTrackId(type: 'text' | 'image' | 'audio'): string {
@@ -670,6 +674,8 @@ export const useTimelineState = () => {
     patchTimelineItem: mutationEngine.patchItem,
     commitTimelineGesture: mutationEngine.commitGesture,
     cancelTimelineGesture: mutationEngine.cancelGesture,
+    hasDirtyActiveGestures: mutationEngine.hasDirtyActiveGestures,
+    commitActiveGestures: mutationEngine.commitActiveGestures,
     replaceTimelineTracks: mutationEngine.replaceTracks,
     hydrateTimelineTracks: mutationEngine.hydrateTracks,
     // History controls
@@ -678,6 +684,8 @@ export const useTimelineState = () => {
     commitToHistory,
     undo,
     redo,
+    resetHistory,
+    historyRevision,
     isSavingHistory,
     hasUnsavedHistory,
     loadHistoryFromResponse,

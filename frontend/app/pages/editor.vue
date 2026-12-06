@@ -442,20 +442,6 @@ const loadingLabel = computed(() => {
   return map[state.jobStatus.value] || 'PROCESSING...';
 });
 
-async function handleSave(isSilent = false) {
-  const silent = isSilent === true;
-  if (state?.saveClipSession) {
-    await state.saveClipSession(undefined, silent);
-  } else {
-    await Promise.all([
-      state.saveTranscript(silent),
-      state.saveStyleSettings(),
-      state.saveTimelineTracks(),
-      state.saveThumbnailConfig()
-    ]);
-  }
-}
-
 let sidebarSwitchSeq = 0;
 
 async function selectSidebarHook(hook: Hook) {
@@ -484,20 +470,23 @@ async function selectSidebarHook(hook: Hook) {
     state?.activeHook?.value && state?.clipId?.value
   );
   // Highlight clicked Studio Hook Card immediately; clipId stays on the outgoing
-  // clip until atomic swap so handleSave persists to the outgoing clip cleanly.
+  // clip until atomic swap so flushBeforeClipSwitch persists to the outgoing clip cleanly.
   if (state?.activeHook) {
     state.activeHook.value = hook;
   }
 
-  if (!wasAlreadySwitching && hadActiveClipToSave) {
-    console.log('[editor] Saving current hook state before switching...');
+  const incomingTarget =
+    matchingClip && state.folderName.value
+      ? { folderName: state.folderName.value, clipId: matchingClip.clip_id }
+      : null;
+  const shouldFlushOutgoing = !wasAlreadySwitching && hadActiveClipToSave;
+  if (shouldFlushOutgoing || incomingTarget) {
     try {
-      await handleSave(true);
+      await state.flushBeforeClipSwitch?.(incomingTarget, {
+        flushOutgoing: shouldFlushOutgoing
+      });
     } catch (e) {
-      console.error(
-        '[editor] Failed to save current hook state before switching:',
-        e
-      );
+      console.error('[editor] Failed to flush clip state before switching:', e);
     }
   }
 

@@ -75,6 +75,7 @@ export interface DomainTimelineReactivityContext {
   canvasGestureActive?: Ref<boolean>;
   timelineUndoStack?: Ref<any[]>;
   timelineRedoStack?: Ref<any[]>;
+  historyRevision?: Ref<number>;
   isHydratingHistory?: Ref<boolean>;
   hasUnsavedHistory?: Ref<boolean>;
   isSavingHistory?: Ref<boolean>;
@@ -480,37 +481,24 @@ export class WorkspacePersistenceCoordinator {
         });
       }
 
-      // Debounced persistence for history stacks (1500ms via coalescing scheduler)
+      // Debounced persistence for history stacks (1500ms via scalar revision counter)
       if (
-        timeline?.timelineUndoStack &&
-        timeline?.timelineRedoStack &&
+        timeline?.historyRevision &&
+        activeScheduler &&
         (editorSession.saveScheduler || saveHistoryFn)
       ) {
-        watch(
-          [
-            () => timeline.timelineUndoStack?.value.length ?? 0,
-            () => timeline.timelineRedoStack?.value.length ?? 0
-          ],
-          () => {
-            if (
-              timeline.isHydratingHistory?.value ||
-              timeline.isSavingLocked?.value
-            ) {
-              return;
-            }
-            if (
-              (timeline.timelineUndoStack?.value.length ?? 0) === 0 &&
-              (timeline.timelineRedoStack?.value.length ?? 0) === 0
-            ) {
-              return;
-            }
-
-            if (timeline.hasUnsavedHistory) {
-              timeline.hasUnsavedHistory.value = true;
-            }
-            activeScheduler?.markDirty('history');
+        watch(timeline.historyRevision, () => {
+          if (
+            timeline.isHydratingHistory?.value ||
+            timeline.isSavingLocked?.value
+          ) {
+            return;
           }
-        );
+          if (timeline.hasUnsavedHistory) {
+            timeline.hasUnsavedHistory.value = true;
+          }
+          activeScheduler.markDirty('history');
+        });
       }
 
       // Global Subtitle Style Syncing to Timeline Text Items
@@ -534,6 +522,7 @@ export class WorkspacePersistenceCoordinator {
 
         if (styleSyncRefs.length > 0) {
           watch(styleSyncRefs, () => {
+            if (timeline.isSavingLocked?.value) return;
             if (timeline.syncGlobalStylesToTextTracks) {
               timeline.syncGlobalStylesToTextTracks();
               return;
@@ -656,7 +645,6 @@ export class WorkspacePersistenceCoordinator {
       }
       if (
         activeScheduler?.hasPendingWork() ||
-        timeline?.hasUnsavedHistory?.value ||
         timeline?.isSavingHistory?.value
       ) {
         e.preventDefault();

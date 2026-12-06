@@ -679,7 +679,6 @@ async function loadReadyClip(clip: ReadyClip) {
       state.hdReady.value = true;
     }
     isNavigatingToEditor.value = true;
-    const minWait = new Promise(resolve => setTimeout(resolve, 600));
     await state.loadReadyClipIntoEditor(clip.folder_name, clip.clip_id);
 
     state.setLastClip(
@@ -697,7 +696,6 @@ async function loadReadyClip(clip: ReadyClip) {
       state.savedHooks.value
     );
 
-    await minWait;
     await router.push({
       path: '/editor',
       query: {
@@ -872,7 +870,6 @@ async function selectHook(hook: Hook) {
   }
 
   isNavigatingToEditor.value = true;
-  const minWait = new Promise(resolve => setTimeout(resolve, 600));
   state.activeHook.value = hook;
 
   try {
@@ -889,7 +886,6 @@ async function selectHook(hook: Hook) {
     const hooksList = state.hooks.value;
     const hookIndex = hooksList.indexOf(hook);
 
-    await minWait;
     await navigateTo({
       path: '/editor',
       query: {

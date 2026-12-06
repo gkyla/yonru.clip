@@ -37,6 +37,10 @@ describe('useTimelineState History Tracking - Undo/Redo', () => {
     const redoStack = useState<any[]>('timelineRedoStack', () => []);
     undoStack.value = [];
     redoStack.value = [];
+    useState<number>('timelineHistoryRevision', () => 0).value = 0;
+    useState<boolean>('hasUnsavedHistory', () => false).value = false;
+    useState<boolean>('isHydratingHistory', () => false).value = false;
+    useState<boolean>('isSavingLocked', () => false).value = false;
 
     const tracks = useState<any[]>('timelineTracks', () => [
       { id: 'video', name: 'Main Video', type: 'video', items: [] },
@@ -160,12 +164,19 @@ describe('useTimelineState History Tracking - Undo/Redo', () => {
 
   it('limits history stack size to 50', () => {
     const { commitToHistory } = useTimelineState();
-    const undoStack = useState<any[]>('timelineUndoStack');
-    const tracks = useState<any[]>('timelineTracks');
+    const undoStack = useState<HistorySnapshot[]>(
+      'timelineUndoStack',
+      () => []
+    );
+    const tracks = useState<TimelineTrack[]>('timelineTracks', () => []);
 
     for (let i = 0; i < 60; i++) {
       // Mutate something so it gets pushed
-      tracks.value[0].items = [{ id: `item-${i}` }];
+      const firstTrack = tracks.value[0];
+      expect(firstTrack).toBeDefined();
+      if (firstTrack) {
+        firstTrack.items = [{ id: `item-${i}`, start: 0, duration: 1 }];
+      }
       commitToHistory();
     }
 
@@ -227,62 +238,139 @@ describe('useTimelineState History Tracking - Undo/Redo', () => {
     expect(timelineTracks.value[0]!.items[0]!.duration).toBe(20);
   });
 
-  it('clears undo/redo stacks when folderName or clipId changes (hook isolation)', async () => {
+  it('preserves Clip B hydrated history on clipId change and clears stacks only via explicit resetHistory/resetTimeline', async () => {
     const { nextTick } = await import('vue');
-    const { commitToHistory, timelineTracks } = useTimelineState();
+    const {
+      commitToHistory,
+      loadHistoryFromResponse,
+      resetHistory,
+      resetTimeline,
+      historyRevision,
+      hasUnsavedHistory,
+      timelineTracks
+    } = useTimelineState();
     const folderName = useState<string | null>('folderName');
     const clipId = useState<string | null>('clipId');
-    const undoStack = useState<any[]>('timelineUndoStack');
-    const redoStack = useState<any[]>('timelineRedoStack');
+    const undoStack = useState<HistorySnapshot[]>(
+      'timelineUndoStack',
+      () => []
+    );
+    const redoStack = useState<HistorySnapshot[]>(
+      'timelineRedoStack',
+      () => []
+    );
 
-    // Populate history
     commitToHistory();
     timelineTracks.value[0]!.items = [
       { id: 'some-item', start: 0, duration: 1 }
     ];
     commitToHistory();
-
     expect(undoStack.value.length).toBeGreaterThan(0);
+    const revBeforeReset = historyRevision.value;
 
-    // Simulate switching hook/clip
-    clipId.value = 'another_clip';
-    await nextTick();
-
-    // The watcher is async (save-before-clear), so wait for it to resolve
-    await new Promise(resolve => setTimeout(resolve, 50));
-
-    // Stacks should be cleared
+    // Explicit resetHistory clears stacks without bumping historyRevision
+    resetHistory();
     expect(undoStack.value.length).toBe(0);
     expect(redoStack.value.length).toBe(0);
+    expect(hasUnsavedHistory.value).toBe(false);
+    expect(historyRevision.value).toBe(revBeforeReset);
+
+    // Atomic clip switch: change folderName/clipId and immediately hydrate Clip B history
+    folderName.value = 'another_folder';
+    clipId.value = 'another_clip';
+    loadHistoryFromResponse({
+      undo_stack: [{ tracks: [], transcript: [], selectedId: 'clip-b-undo' }],
+      redo_stack: [{ tracks: [], transcript: [], selectedId: 'clip-b-redo' }]
+    });
+    await nextTick();
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    // Clip B stacks must remain intact across nextTick and timers (no async watcher wipe)
+    expect(undoStack.value).toHaveLength(1);
+    expect(undoStack.value[0]?.selectedId).toBe('clip-b-undo');
+    expect(redoStack.value).toHaveLength(1);
+    expect(redoStack.value[0]?.selectedId).toBe('clip-b-redo');
+    expect(historyRevision.value).toBe(revBeforeReset);
+
+    // Explicit resetTimeline also clears history without bumping historyRevision
+    resetTimeline();
+    expect(undoStack.value.length).toBe(0);
+    expect(redoStack.value.length).toBe(0);
+    expect(historyRevision.value).toBe(revBeforeReset);
   });
 
-  it('correctly sets hasUnsavedHistory on stack modification but respects isHydratingHistory guard', async () => {
+  it('bumps historyRevision on commit/undo/redo including 51st+ commit at capacity 50 while ignoring hydration/reset', async () => {
     const { initPersistence } = useClipperState();
-    const { loadHistoryFromResponse, hasUnsavedHistory } = useTimelineState();
-    const undoStack = useState<any[]>('timelineUndoStack');
+    const {
+      commitToHistory,
+      undo,
+      redo,
+      loadHistoryFromResponse,
+      resetHistory,
+      historyRevision,
+      hasUnsavedHistory
+    } = useTimelineState();
+    const undoStack = useState<HistorySnapshot[]>(
+      'timelineUndoStack',
+      () => []
+    );
+    const tracks = useState<TimelineTrack[]>('timelineTracks', () => []);
 
-    // Initialize persistence watchers
     initPersistence();
-
-    // 1. Initial state
     hasUnsavedHistory.value = false;
+    const initialRevision = historyRevision.value;
 
-    // 2. Hydrate history from API response
+    // Hydrating history from API response must NOT bump historyRevision or mark unsaved
     loadHistoryFromResponse({
       undo_stack: [{ tracks: [], transcript: [], selectedId: null }],
       redo_stack: []
     });
 
-    // Hydrating history should keep hasUnsavedHistory false
     const { nextTick } = await import('vue');
     await nextTick();
+    expect(historyRevision.value).toBe(initialRevision);
     expect(hasUnsavedHistory.value).toBe(false);
 
-    // 3. User commits to history / mutates stack
-    undoStack.value.push({ tracks: [], transcript: [], selectedId: 'changed' });
+    // Explicit resetHistory must NOT bump historyRevision
+    resetHistory();
     await nextTick();
+    expect(historyRevision.value).toBe(initialRevision);
+    expect(hasUnsavedHistory.value).toBe(false);
 
-    // Changing the stack length should set hasUnsavedHistory to true
+    // Commit to history bumps historyRevision and marks hasUnsavedHistory
+    tracks.value[0]!.items = [{ id: 'item-init', start: 0, duration: 1 }];
+    commitToHistory();
+    await nextTick();
+    expect(historyRevision.value).toBe(initialRevision + 1);
+    expect(hasUnsavedHistory.value).toBe(true);
+
+    // Fill to capacity 50 and verify 51st+ commit still bumps historyRevision
+    for (let i = 1; i <= 52; i++) {
+      tracks.value[0]!.items = [{ id: `item-${i}`, start: 0, duration: 1 }];
+      commitToHistory();
+    }
+    expect(undoStack.value.length).toBe(50);
+    const revAtCap = historyRevision.value;
+
+    hasUnsavedHistory.value = false;
+    tracks.value[0]!.items = [{ id: 'item-53-at-cap', start: 0, duration: 1 }];
+    commitToHistory();
+    await nextTick();
+    expect(undoStack.value.length).toBe(50);
+    expect(historyRevision.value).toBe(revAtCap + 1);
+    expect(hasUnsavedHistory.value).toBe(true);
+
+    // Undo and redo each bump historyRevision
+    hasUnsavedHistory.value = false;
+    undo();
+    await nextTick();
+    expect(historyRevision.value).toBe(revAtCap + 2);
+    expect(hasUnsavedHistory.value).toBe(true);
+
+    hasUnsavedHistory.value = false;
+    redo();
+    await nextTick();
+    expect(historyRevision.value).toBe(revAtCap + 3);
     expect(hasUnsavedHistory.value).toBe(true);
   });
 

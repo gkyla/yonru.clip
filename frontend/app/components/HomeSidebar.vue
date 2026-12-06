@@ -614,7 +614,6 @@ async function handleContinueEditingClick() {
     if (state?.isNavigatingToEditor) {
       state.isNavigatingToEditor.value = true;
     }
-    const minWait = new Promise(resolve => setTimeout(resolve, 600));
 
     const folder = clip.folder || clip.folder_name;
     await state.loadReadyClipIntoEditor(folder, clip.clip_id);
@@ -625,7 +624,6 @@ async function handleContinueEditingClick() {
       state.savedHooks?.value
     );
 
-    await minWait;
     emit('update:activeView', 'editor');
     await router.push({
       path: '/editor',

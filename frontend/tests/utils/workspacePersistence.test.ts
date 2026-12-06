@@ -696,4 +696,143 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
     await vi.advanceTimersByTimeAsync(800);
     expect(saveStyleSettingsSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('guards styleSyncRefs watcher with isSavingLocked so hydration never cascades into timeline saves', async () => {
+    vi.useFakeTimers();
+    const syncTextTracksSpy = vi.fn().mockReturnValue(true);
+    const isSavingLocked = ref(true);
+    const font = ref('Montserrat');
+    const tracksRef = ref<TimelineTrack[]>([
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        items: [{ id: 't1', start: 0, duration: 3, linkToGlobal: true }]
+      }
+    ]);
+
+    const unbind = WorkspacePersistenceCoordinator.bindEditorReactivity({
+      editorSession: {
+        folderName: ref('fLock'),
+        clipId: ref('cLock')
+      },
+      timeline: {
+        isSavingLocked,
+        timelineTracks: tracksRef,
+        syncGlobalStylesToTextTracks: syncTextTracksSpy
+      },
+      subtitleStyle: { font }
+    });
+
+    font.value = 'Oswald';
+    await nextTick();
+    expect(syncTextTracksSpy).not.toHaveBeenCalled();
+
+    isSavingLocked.value = false;
+    font.value = 'Inter';
+    await nextTick();
+    expect(syncTextTracksSpy).toHaveBeenCalledTimes(1);
+
+    unbind();
+  });
+
+  it('watches scalar historyRevision at capacity 50 while ignoring isHydratingHistory and isSavingLocked', async () => {
+    vi.useFakeTimers();
+    const patchSession = vi.fn().mockResolvedValue({ status: 'ok' });
+    const historyRevision = ref(0);
+    const isHydratingHistory = ref(false);
+    const isSavingLocked = ref(false);
+    const hasUnsavedHistory = ref(false);
+
+    const saveScheduler = new ClipSessionSaveScheduler({
+      client: { patchSession },
+      source: {
+        getTarget: () => ({ folderName: 'fHist', clipId: 'cHist' }),
+        isLocked: () => isSavingLocked.value,
+        buildDomainPatch: domains =>
+          domains.has('history')
+            ? { history: { undo_stack: [], redo_stack: [] } }
+            : {}
+      }
+    });
+
+    const unbind = WorkspacePersistenceCoordinator.bindEditorReactivity({
+      editorSession: {
+        folderName: ref('fHist'),
+        clipId: ref('cHist'),
+        saveScheduler
+      },
+      timeline: {
+        historyRevision,
+        isHydratingHistory,
+        isSavingLocked,
+        hasUnsavedHistory
+      }
+    });
+
+    // Ignored during hydration or lock
+    isHydratingHistory.value = true;
+    historyRevision.value += 1;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(hasUnsavedHistory.value).toBe(false);
+    expect(patchSession).not.toHaveBeenCalled();
+
+    isHydratingHistory.value = false;
+    isSavingLocked.value = true;
+    historyRevision.value += 1;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(hasUnsavedHistory.value).toBe(false);
+    expect(patchSession).not.toHaveBeenCalled();
+
+    // Unlocked scalar revision bump (e.g. 51st commit at cap 50) schedules 1500ms history PUT
+    isSavingLocked.value = false;
+    historyRevision.value += 1;
+    await nextTick();
+    expect(hasUnsavedHistory.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(patchSession).toHaveBeenCalledTimes(1);
+    expect(patchSession).toHaveBeenCalledWith('fHist', 'cHist', {
+      history: { undo_stack: [], redo_stack: [] }
+    });
+
+    saveScheduler.dispose();
+    unbind();
+  });
+
+  it('ignores stale hasUnsavedHistory on beforeunload when saveScheduler has no pending work', () => {
+    const patchSession = vi.fn().mockResolvedValue({ status: 'ok' });
+    const hasUnsavedHistory = ref(true);
+    const isSavingHistory = ref(false);
+
+    const saveScheduler = new ClipSessionSaveScheduler({
+      client: { patchSession },
+      source: {
+        getTarget: () => ({
+          folderName: 'fUnloadClean',
+          clipId: 'cUnloadClean'
+        }),
+        buildDomainPatch: () => ({})
+      }
+    });
+
+    const unbind = WorkspacePersistenceCoordinator.bindEditorReactivity({
+      editorSession: {
+        folderName: ref('fUnloadClean'),
+        clipId: ref('cUnloadClean'),
+        saveScheduler
+      },
+      timeline: {
+        hasUnsavedHistory,
+        isSavingHistory
+      }
+    });
+
+    const unloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(false);
+    expect(patchSession).not.toHaveBeenCalled();
+
+    saveScheduler.dispose();
+    unbind();
+  });
 });

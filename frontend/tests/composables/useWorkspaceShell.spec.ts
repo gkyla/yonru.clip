@@ -364,4 +364,42 @@ describe('useWorkspaceShell Composable', () => {
       nuxtApp.payload.state = originalPayloadState;
     }
   });
+
+  it('leaves isNavigatingToEditor false while setting hdReady true when opening an already-hydrated clip', async () => {
+    const shell = useWorkspaceShell();
+    const router = { push: vi.fn() };
+    const bridgeOpen = vi.fn().mockResolvedValue(true);
+
+    shell.hydratedSession.value = {
+      folderName: 'f1',
+      clipId: 'c1',
+      jobId: 'job-hyd'
+    };
+    shell.jobId.value = 'job-hyd';
+    shell.jobStatus.value = 'ready';
+    shell.isMediaLoading.value = false;
+    shell.videoUrl.value = '/assets/clips/f1/c1/video.mp4';
+    shell.hdReady.value = false;
+    shell.isNavigatingToEditor.value = false;
+
+    let navigatingDuringBridgeCall: boolean | null = null;
+    registerClipperStateBridge(
+      makeBridgeStub({
+        openReadyClipInEditor: bridgeOpen.mockImplementation(async () => {
+          navigatingDuringBridgeCall = shell.isNavigatingToEditor.value;
+          return true;
+        })
+      })
+    );
+
+    const ok = await shell.openReadyClipInEditor(
+      { folder_name: 'f1', clip_id: 'c1' },
+      router
+    );
+
+    expect(ok).toBe(true);
+    expect(shell.hdReady.value).toBe(true);
+    expect(navigatingDuringBridgeCall).toBe(false);
+    expect(shell.isNavigatingToEditor.value).toBe(false);
+  });
 });
