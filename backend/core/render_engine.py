@@ -12,13 +12,19 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Generator, List, Literal, Optional, Set, Tuple
 
 from core.hardware_profiler import (
     HardwareProfiler,
     HostHardwareMetrics,
 )
-from core.image_library_repository import probe_static_image_bytes
+from core.media_library import (
+    ResolvedMediaAsset,
+    WorkspaceMediaLibrary,
+    reconcile_image_layer,
+    resolve_default_static_audio_dir,
+)
+from core.media_transcoder import normalize_censored_segments
 from core.tool_runtime_resolver import (
     ToolRuntimeResolver,
     resolve_remotion_command as _resolve_remotion_command,
@@ -721,18 +727,6 @@ def _compute_timeline_duration(tracks: Optional[List[Dict[str, Any]]]) -> float:
     return max_timeline_end
 
 
-def _resolve_default_static_audio_dir() -> str:
-    """Resolve the frontend static audio directory (dev public/ with Nuxt .output fallback)."""
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-    primary = os.path.join(repo_root, "frontend", "public", "audio")
-    if os.path.isdir(primary):
-        return primary
-    built_fallback = os.path.join(repo_root, "frontend", ".output", "public", "audio")
-    if os.path.isdir(built_fallback):
-        return built_fallback
-    return primary
-
-
 def _stage_file(src: str, dst: str) -> None:
     """Stage a media file via zero-copy hardlink, falling back to copy across filesystems."""
     real_src = os.path.realpath(src)
@@ -993,6 +987,8 @@ class StagedRenderContext:
         audio_library_dir: Optional[str] = None,
         static_audio_dir: Optional[str] = None,
         image_library_dir: Optional[str] = None,
+        media_library: Optional[WorkspaceMediaLibrary] = None,
+        media_transcoder: Optional[Any] = None,
     ):
         self.comp = comp
         self.out_filename = out_filename
@@ -1006,8 +1002,11 @@ class StagedRenderContext:
         self.static_audio_dir = (
             os.path.abspath(static_audio_dir)
             if static_audio_dir
-            else _resolve_default_static_audio_dir()
+            else resolve_default_static_audio_dir()
         )
+        self.media_library = media_library
+        self.media_transcoder = media_transcoder
+        self._init_dirs = (self.audio_library_dir, self.image_library_dir, self.static_audio_dir)
         self.public_video_path: Optional[str] = None
         self.thumbnail_image_path: Optional[str] = None
         self.staged_audio_paths: List[str] = []
@@ -1015,35 +1014,89 @@ class StagedRenderContext:
         self.props_path: Optional[str] = None
         self.frames: int = 0
 
-    @staticmethod
-    def _resolve_library_file(src: str, prefix: str, source_root: str) -> Optional[Tuple[str, str]]:
-        """Resolve a local library asset path safely against directory traversal and symlinks."""
-        idx = src.find(prefix)
-        if idx < 0:
+    def _resolve_active_media_library(self) -> WorkspaceMediaLibrary:
+        current_dirs = (
+            os.path.abspath(self.audio_library_dir),
+            os.path.abspath(self.image_library_dir),
+            os.path.abspath(self.static_audio_dir),
+        )
+        if self.media_library is not None and current_dirs == self._init_dirs:
+            return self.media_library
+        return WorkspaceMediaLibrary(
+            audio_dir=current_dirs[0],
+            image_dir=current_dirs[1],
+            static_audio_dir=current_dirs[2],
+            ensure_dirs=False,
+        )
+
+    def _stage_unique_asset(
+        self,
+        bucket: Literal["audio", "image", "bleep"],
+        asset: ResolvedMediaAsset,
+        safe_out_filename: str,
+        base_public_dir: str,
+        staged_cache: Dict[Tuple[str, str], str],
+        used_names: Set[str],
+    ) -> Optional[str]:
+        """Stage a local asset once per (bucket, realpath) across a render."""
+        cache_key = (bucket, asset.local_path)
+        existing_name = staged_cache.get(cache_key)
+        if existing_name is not None:
+            return existing_name
+
+        candidate_name = f"{bucket}_{safe_out_filename}_{asset.filename}"
+        if candidate_name in used_names:
+            stem, ext = os.path.splitext(asset.filename)
+            suffix = hashlib.sha256(asset.local_path.encode("utf-8")).hexdigest()[:6]
+            candidate_name = f"{bucket}_{safe_out_filename}_{stem}_{suffix}{ext}"
+
+        staged_dest = os.path.abspath(os.path.join(base_public_dir, candidate_name))
+        if os.path.commonpath([base_public_dir, staged_dest]) != base_public_dir:
             return None
-        rel_part = src[idx + len(prefix):].split("?", 1)[0].split("#", 1)[0]
-        filename = os.path.basename(rel_part)
-        if not rel_part or filename != rel_part or filename in {".", ".."}:
-            return None
-        base_src_dir = os.path.abspath(source_root)
-        local_path = os.path.abspath(os.path.join(base_src_dir, filename))
-        if (
-            os.path.commonpath([base_src_dir, local_path]) != base_src_dir
-            or not os.path.isfile(local_path)
-        ):
-            return None
-        real_src_dir = os.path.realpath(base_src_dir)
-        real_local_path = os.path.realpath(local_path)
-        if os.path.commonpath([real_src_dir, real_local_path]) != real_src_dir:
-            return None
-        return filename, local_path
+
+        _stage_file(asset.local_path, staged_dest)
+        if bucket == "image":
+            self.staged_image_paths.append(staged_dest)
+        else:
+            self.staged_audio_paths.append(staged_dest)
+        staged_cache[cache_key] = candidate_name
+        used_names.add(candidate_name)
+        return candidate_name
+
+    def _stage_library_audio_item(
+        self,
+        item: Dict[str, Any],
+        safe_out_filename: str,
+        base_public_dir: str,
+        active_library: WorkspaceMediaLibrary,
+        staged_cache: Dict[Tuple[str, str], str],
+        used_names: Set[str],
+    ) -> Dict[str, Any]:
+        """Stage a Timeline Audio Layer item if it points into the Audio Library."""
+        item_copy = dict(item)
+        src = str(item_copy.get("src") or "").strip()
+        if "/assets/audio_library/" not in src:
+            return item_copy
+
+        asset = active_library.resolve_asset("audio", src)
+        if asset is None:
+            item_copy["src"] = ""
+            return item_copy
+
+        staged_name = self._stage_unique_asset(
+            "audio", asset, safe_out_filename, base_public_dir, staged_cache, used_names
+        )
+        item_copy["src"] = staged_name or ""
+        return item_copy
 
     def _stage_library_image_item(
         self,
         item: Dict[str, Any],
-        idx: int,
         safe_out_filename: str,
         base_public_dir: str,
+        active_library: WorkspaceMediaLibrary,
+        staged_cache: Dict[Tuple[str, str], str],
+        used_names: Set[str],
     ) -> Dict[str, Any]:
         """Stage a timeline image asset into public/ and reconcile replaced asset proportions."""
         item_copy = dict(item)
@@ -1052,57 +1105,26 @@ class StagedRenderContext:
             item_copy["src"] = ""
             return item_copy
 
-        resolved = self._resolve_library_file(src, "/assets/image_library/", self.image_library_dir)
-        if resolved is None:
+        asset = active_library.resolve_asset("image", src)
+        if asset is None:
             item_copy["src"] = ""
             return item_copy
 
-        image_filename, local_image_path = resolved
-        try:
-            _, ext = os.path.splitext(image_filename)
-            with open(local_image_path, "rb") as f:
-                raw_bytes = f.read()
-            actual_w, actual_h, _ = probe_static_image_bytes(raw_bytes, ext)
-        except (ValueError, OSError) as exc:
-            print(
-                f"[render-engine] Warning: Invalid or unreadable library image '{image_filename}': {exc}",
-                flush=True,
-            )
-            item_copy["src"] = ""
-            return item_copy
-
-        if actual_w > 0 and actual_h > 0 and (
-            actual_w != item_copy.get("naturalWidth")
-            or actual_h != item_copy.get("naturalHeight")
-        ):
-            crop = item_copy.get("crop") if isinstance(item_copy.get("crop"), dict) else None
-            cw = float(crop.get("width", 1.0)) if crop else 1.0
-            ch = float(crop.get("height", 1.0)) if crop else 1.0
-            cw = cw if 0.0 < cw <= 1.0 else 1.0
-            ch = ch if 0.0 < ch <= 1.0 else 1.0
-            aspect = (actual_w * cw) / (actual_h * ch)
-            cur_width = item_copy.get("width")
-            if isinstance(cur_width, (int, float)) and cur_width > 0 and aspect > 0:
-                item_copy["height"] = round(float(cur_width) / aspect)
-            item_copy["naturalWidth"] = actual_w
-            item_copy["naturalHeight"] = actual_h
-
-        staged_image_name = f"image_{safe_out_filename}_{idx}_{image_filename}"
-        staged_image_dest = os.path.abspath(os.path.join(base_public_dir, staged_image_name))
-        if os.path.commonpath([base_public_dir, staged_image_dest]) != base_public_dir:
-            item_copy["src"] = ""
-            return item_copy
-
-        _stage_file(local_image_path, staged_image_dest)
-        self.staged_image_paths.append(staged_image_dest)
-        item_copy["src"] = staged_image_name
-        return item_copy
+        reconciled = reconcile_image_layer(item_copy, asset)
+        staged_name = self._stage_unique_asset(
+            "image", asset, safe_out_filename, base_public_dir, staged_cache, used_names
+        )
+        reconciled["src"] = staged_name or ""
+        return reconciled
 
     def _stage_bleep_audio(
         self,
         raw_src: Optional[str],
         safe_out_filename: str,
         base_public_dir: str,
+        active_library: WorkspaceMediaLibrary,
+        staged_cache: Dict[Tuple[str, str], str],
+        used_names: Set[str],
     ) -> Optional[str]:
         """Stage bleep audio into .bundle/public/ for headless Remotion or fall back to mute-only (None)."""
         if not raw_src:
@@ -1114,58 +1136,22 @@ class StagedRenderContext:
         if src.startswith(("data:", "http://", "https://", "blob:")):
             return src
 
-        for prefix, source_root in (
-            ("/audio/", self.static_audio_dir),
-            ("/assets/audio_library/", self.audio_library_dir),
-        ):
-            if not src.startswith(prefix):
-                continue
-
-            rel_part = src[len(prefix):].split("?", 1)[0].split("#", 1)[0]
-            bleep_filename = os.path.basename(rel_part)
-            if (
-                not rel_part
-                or bleep_filename != rel_part
-                or bleep_filename in {".", ".."}
-            ):
+        if src.startswith("/audio/") or "/assets/audio_library/" in src:
+            asset = active_library.resolve_asset("audio", src, allow_static_presets=True)
+            if asset is None:
                 print(
-                    f"[render-engine] Warning: Invalid bleep audio path '{src}'; falling back to mute-only censorship.",
+                    f"[render-engine] Warning: Invalid or missing bleep audio asset '{src}'; falling back to mute-only censorship.",
                     flush=True,
                 )
                 return None
-
-            base_src_dir = os.path.abspath(source_root)
-            local_path = os.path.abspath(os.path.join(base_src_dir, bleep_filename))
-            if (
-                os.path.commonpath([base_src_dir, local_path]) != base_src_dir
-                or not os.path.isfile(local_path)
-            ):
+            staged_name = self._stage_unique_asset(
+                "bleep", asset, safe_out_filename, base_public_dir, staged_cache, used_names
+            )
+            if staged_name is None:
                 print(
-                    f"[render-engine] Warning: Bleep audio asset missing at '{local_path}'; falling back to mute-only censorship.",
+                    f"[render-engine] Warning: Unsafe staged bleep destination '{src}'; falling back to mute-only censorship.",
                     flush=True,
                 )
-                return None
-
-            real_src_dir = os.path.realpath(base_src_dir)
-            real_local_path = os.path.realpath(local_path)
-            if os.path.commonpath([real_src_dir, real_local_path]) != real_src_dir:
-                print(
-                    f"[render-engine] Warning: Bleep audio symlink escapes root '{src}'; falling back to mute-only censorship.",
-                    flush=True,
-                )
-                return None
-
-            staged_name = f"bleep_{safe_out_filename}_{bleep_filename}"
-            staged_dest = os.path.abspath(os.path.join(base_public_dir, staged_name))
-            if os.path.commonpath([base_public_dir, staged_dest]) != base_public_dir:
-                print(
-                    f"[render-engine] Warning: Unsafe staged bleep destination '{staged_dest}'; falling back to mute-only censorship.",
-                    flush=True,
-                )
-                return None
-
-            _stage_file(local_path, staged_dest)
-            self.staged_audio_paths.append(staged_dest)
             return staged_name
 
         print(
@@ -1173,6 +1159,102 @@ class StagedRenderContext:
             flush=True,
         )
         return None
+
+    def _prepare_censored_audio(
+        self,
+        *,
+        safe_out_filename: str,
+        base_public_dir: str,
+        cover_duration: float,
+        timeline_video_items: List[Any],
+        active_library: WorkspaceMediaLibrary,
+        staged_cache: Dict[Tuple[str, str], str],
+        used_names: Set[str],
+    ) -> Tuple[Optional[str], Optional[str], Any]:
+        """
+        Pre-mix Word-Level Audio Censorship and bleeps into a single WAV for headless Remotion
+        when censored_segments are active and a transcoder is available, falling back cleanly otherwise.
+        """
+        effective_volume = self.comp.volume
+        normalized_censored = normalize_censored_segments(self.comp.censored_segments)
+        premixed_main_audio_src: Optional[str] = None
+        staged_bleep_src: Optional[str] = None
+        use_fallback_bleep = True
+
+        if (
+            normalized_censored
+            and self.media_transcoder is not None
+            and hasattr(self.media_transcoder, "render_censored_audio_track")
+        ):
+            raw_bleep = str(self.comp.bleep_audio_src or "").strip()
+            if raw_bleep.startswith(("http://", "https://", "blob:")):
+                print(
+                    f"[render-engine] Warning: Remote bleep URL '{raw_bleep}' unsupported for pre-mix; falling back to Remotion audio.",
+                    flush=True,
+                )
+            else:
+                bleep_path: Optional[str] = None
+                bleep_data_uri: Optional[str] = None
+                if raw_bleep.startswith("data:"):
+                    bleep_data_uri = raw_bleep
+                elif raw_bleep:
+                    bleep_asset = active_library.resolve_asset("audio", raw_bleep, allow_static_presets=True)
+                    if bleep_asset is not None:
+                        bleep_path = bleep_asset.local_path
+                    else:
+                        print(
+                            f"[render-engine] Warning: Bleep asset '{raw_bleep}' missing/unsafe; pre-mixing mute-only censorship.",
+                            flush=True,
+                        )
+
+                fps = float(self.comp.fps or 30.0)
+                cover_frames = int(cover_duration * fps)
+                main_video_frames = max(1, self.frames - cover_frames)
+                main_video_duration = main_video_frames / fps
+
+                premix_name = f"audio_censored_{safe_out_filename}.wav"
+                premix_dest = os.path.abspath(os.path.join(base_public_dir, premix_name))
+                if os.path.commonpath([base_public_dir, premix_dest]) == base_public_dir:
+                    used_names.add(premix_name)
+                    base_vol = float(self.comp.volume if self.comp.volume is not None else 0.5)
+                    mix_result = self.media_transcoder.render_censored_audio_track(
+                        self.comp.original_video,
+                        premix_dest,
+                        total_duration_sec=main_video_duration,
+                        fps=fps,
+                        base_volume=base_vol,
+                        censored_segments=self.comp.censored_segments,
+                        timeline_video_items=timeline_video_items,
+                        bleep_path=bleep_path,
+                        bleep_data_uri=bleep_data_uri,
+                    )
+                    if mix_result.mode == "premixed" and mix_result.output_path:
+                        self.staged_audio_paths.append(premix_dest)
+                        premixed_main_audio_src = premix_name
+                        staged_bleep_src = None
+                        use_fallback_bleep = False
+                    elif mix_result.mode == "silent":
+                        premixed_main_audio_src = None
+                        staged_bleep_src = None
+                        effective_volume = 0.0
+                        use_fallback_bleep = False
+                    else:
+                        print(
+                            f"[render-engine] Warning: Audio pre-mix fallback ({mix_result.reason or 'error'}); using Remotion audio path.",
+                            flush=True,
+                        )
+
+        if use_fallback_bleep:
+            staged_bleep_src = self._stage_bleep_audio(
+                self.comp.bleep_audio_src,
+                safe_out_filename,
+                base_public_dir,
+                active_library,
+                staged_cache,
+                used_names,
+            )
+
+        return premixed_main_audio_src, staged_bleep_src, effective_volume
 
     def __enter__(self):
         self.staged_audio_paths = []
@@ -1188,6 +1270,10 @@ class StagedRenderContext:
         base_output_dir = os.path.abspath(self.output_dir)
 
         try:
+            active_library = self._resolve_active_media_library()
+            staged_cache: Dict[Tuple[str, str], str] = {}
+            used_names: Set[str] = set()
+
             temp_public_video_name = f"source_{safe_out_filename}"
             public_video_dest = os.path.abspath(os.path.join(base_public_dir, temp_public_video_name))
             if os.path.commonpath([base_public_dir, public_video_dest]) != base_public_dir:
@@ -1218,37 +1304,28 @@ class StagedRenderContext:
 
             self.frames, cover_duration = self.comp.compute_total_frames()
 
-            staged_audio_items = []
-            base_audio_dir = os.path.abspath(self.audio_library_dir)
-            for idx, item in enumerate(self.comp.timeline_audio_items or []):
-                item_copy = dict(item)
-                src = str(item_copy.get("src") or "")
-                if "/assets/audio_library/" in src:
-                    raw_filename = src.split("/assets/audio_library/")[-1].split("?")[0]
-                    audio_filename = os.path.basename(raw_filename)
-                    local_audio_path = os.path.abspath(os.path.join(base_audio_dir, audio_filename))
-                    if (
-                        audio_filename
-                        and os.path.commonpath([base_audio_dir, local_audio_path]) == base_audio_dir
-                        and os.path.isfile(local_audio_path)
-                    ):
-                        staged_audio_name = f"audio_{safe_out_filename}_{idx}_{audio_filename}"
-                        staged_audio_dest = os.path.abspath(os.path.join(base_public_dir, staged_audio_name))
-                        if os.path.commonpath([base_public_dir, staged_audio_dest]) == base_public_dir:
-                            _stage_file(local_audio_path, staged_audio_dest)
-                            self.staged_audio_paths.append(staged_audio_dest)
-                            item_copy["src"] = staged_audio_name
-                staged_audio_items.append(item_copy)
+            staged_audio_items = [
+                self._stage_library_audio_item(
+                    item, safe_out_filename, base_public_dir, active_library, staged_cache, used_names
+                )
+                for item in (self.comp.timeline_audio_items or [])
+            ]
 
-            staged_bleep_src = self._stage_bleep_audio(
-                self.comp.bleep_audio_src,
-                safe_out_filename,
-                base_public_dir,
+            premixed_main_audio_src, staged_bleep_src, effective_volume = self._prepare_censored_audio(
+                safe_out_filename=safe_out_filename,
+                base_public_dir=base_public_dir,
+                cover_duration=cover_duration,
+                timeline_video_items=timeline_video_items,
+                active_library=active_library,
+                staged_cache=staged_cache,
+                used_names=used_names,
             )
 
             staged_image_items = [
-                self._stage_library_image_item(item, idx, safe_out_filename, base_public_dir)
-                for idx, item in enumerate(self.comp.timeline_image_items or [])
+                self._stage_library_image_item(
+                    item, safe_out_filename, base_public_dir, active_library, staged_cache, used_names
+                )
+                for item in (self.comp.timeline_image_items or [])
             ]
 
             props = {
@@ -1272,7 +1349,7 @@ class StagedRenderContext:
                 "timelineVideoItems": timeline_video_items,
                 "censoredSegments": self.comp.censored_segments or [],
                 "bleepAudioSrc": staged_bleep_src,
-                "volume": self.comp.volume,
+                "volume": effective_volume,
                 "fps": self.comp.fps,
                 "coverEnabled": cover_image_name is not None,
                 "coverDuration": cover_duration,
@@ -1293,6 +1370,8 @@ class StagedRenderContext:
                 "splitOffsetXBottom": getattr(self.comp, "split_offset_x_bottom", 0.0) or 0.0,
                 "splitOffsetYBottom": getattr(self.comp, "split_offset_y_bottom", 0.0) or 0.0,
             }
+            if premixed_main_audio_src:
+                props["premixedMainAudioSrc"] = premixed_main_audio_src
 
             props_dest = os.path.abspath(os.path.join(base_output_dir, f"props_{safe_out_filename}.json"))
             if os.path.commonpath([base_output_dir, props_dest]) != base_output_dir:
@@ -1757,6 +1836,7 @@ class RenderPipelineCoordinator(RenderEngine):
         process_adapter: Optional[RemotionProcessAdapter] = None,
         hardware_profiler: Optional[HardwareProfiler] = None,
         tool_runtime_resolver: Optional[ToolRuntimeResolver] = None,
+        media_library: Optional[WorkspaceMediaLibrary] = None,
     ):
         super().__init__(
             media_transcoder=media_transcoder,
@@ -1768,9 +1848,22 @@ class RenderPipelineCoordinator(RenderEngine):
         self.remotion_dir = os.path.abspath(
             remotion_dir or os.path.join(os.path.dirname(__file__), "../../shared/remotion")
         )
-        self.audio_library_dir = os.path.abspath(audio_library_dir) if audio_library_dir else None
-        self.static_audio_dir = os.path.abspath(static_audio_dir) if static_audio_dir else None
-        self.image_library_dir = os.path.abspath(image_library_dir) if image_library_dir else None
+        self.media_library = media_library
+        self.audio_library_dir = (
+            os.path.abspath(audio_library_dir)
+            if audio_library_dir
+            else (media_library.audio_dir if media_library is not None else None)
+        )
+        self.static_audio_dir = (
+            os.path.abspath(static_audio_dir)
+            if static_audio_dir
+            else (media_library.static_audio_dir if media_library is not None else None)
+        )
+        self.image_library_dir = (
+            os.path.abspath(image_library_dir)
+            if image_library_dir
+            else (media_library.image_dir if media_library is not None else None)
+        )
         os.makedirs(output_dir, exist_ok=True)
 
         if config_store is None:
@@ -2022,6 +2115,8 @@ class RenderPipelineCoordinator(RenderEngine):
             audio_library_dir=self.audio_library_dir,
             static_audio_dir=self.static_audio_dir,
             image_library_dir=self.image_library_dir,
+            media_library=self.media_library,
+            media_transcoder=self.media_transcoder,
         )
 
     def _build_remotion_cmd(

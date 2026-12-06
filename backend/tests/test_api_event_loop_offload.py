@@ -35,11 +35,11 @@ async def test_upload_audio_library_item_offloads_save_item_to_thread(monkeypatc
     loop_thread_id = threading.current_thread().ident
     calls = []
 
-    def fake_save_item(*, filename, content_bytes, duration=0.0, on_duplicate="prompt"):
-        calls.append((threading.current_thread().ident, filename, content_bytes, duration, on_duplicate))
+    def fake_save_item(kind, filename, content_bytes, *, duration=0.0, on_duplicate="prompt"):
+        calls.append((threading.current_thread().ident, kind, filename, content_bytes, duration, on_duplicate))
         return {"status": "created", "item": {"id": "a1", "url": "/assets/audio_library/test.mp3"}}
 
-    monkeypatch.setattr(main.audio_library_repository, "save_item", fake_save_item)
+    monkeypatch.setattr(main.media_library, "save_item", fake_save_item)
 
     transport = httpx.ASGITransport(app=main.app, client=("127.0.0.1", 51234))
     async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8765") as client:
@@ -62,14 +62,14 @@ async def test_upload_image_library_item_offloads_save_item_to_thread(monkeypatc
     loop_thread_id = threading.current_thread().ident
     calls = []
 
-    def fake_save_item(*, filename, content_bytes, on_duplicate="prompt"):
-        calls.append((threading.current_thread().ident, filename, content_bytes, on_duplicate))
+    def fake_save_item(kind, filename, content_bytes, *, duration=0.0, on_duplicate="prompt"):
+        calls.append((threading.current_thread().ident, kind, filename, content_bytes, duration, on_duplicate))
         return {
             "status": "created",
             "item": {"id": "img1", "url": "/assets/image_library/test.png", "width": 100, "height": 100},
         }
 
-    monkeypatch.setattr(main.image_library_repository, "save_item", fake_save_item)
+    monkeypatch.setattr(main.media_library, "save_item", fake_save_item)
 
     transport = httpx.ASGITransport(app=main.app, client=("127.0.0.1", 51234))
     async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8765") as client:

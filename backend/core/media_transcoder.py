@@ -1,13 +1,16 @@
 from abc import ABC, abstractmethod
+import base64
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import math
 import os
+import re
 import sys
 import subprocess
+import tempfile
 import threading
 import json
-from typing import Optional, Dict, Any, List, Tuple, Callable, Set, Sequence, Union
+from typing import Optional, Dict, Any, List, Literal, Tuple, Callable, Set, Sequence, TypeGuard, Union
 from dataclasses import dataclass
 
 from core.hardware_profiler import (
@@ -25,6 +28,386 @@ class MediaSpecs:
     width: int = 0
     height: int = 0
     fps: float = 30.0
+    has_audio: bool = True
+
+
+CENSORED_MERGE_TOLERANCE_SEC = 0.005
+CENSORED_FADE_SEC = 0.015
+PREMIX_SAMPLE_RATE = 48000
+PREMIX_FRAME_SAMPLES = 48
+
+_DATA_AUDIO_URI_RE = re.compile(r"^data:audio/([a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
+_DATA_AUDIO_EXTENSIONS: Dict[str, str] = {
+    "mpeg": ".mp3",
+    "mp3": ".mp3",
+    "wav": ".wav",
+    "wave": ".wav",
+    "x-wav": ".wav",
+    "ogg": ".ogg",
+    "aac": ".aac",
+    "mp4": ".m4a",
+    "x-m4a": ".m4a",
+    "m4a": ".m4a",
+    "flac": ".flac",
+}
+
+
+def parse_data_audio_uri(raw_uri: str) -> Optional[Tuple[bytes, str]]:
+    """Decode a base64 `data:audio/...` URI into `(audio_bytes, extension)` or return None."""
+    if not isinstance(raw_uri, str):
+        return None
+    match = _DATA_AUDIO_URI_RE.match(raw_uri.strip())
+    if not match:
+        return None
+    subtype, b64_payload = match.group(1).lower(), match.group(2)
+    ext = _DATA_AUDIO_EXTENSIONS.get(subtype, ".mp3")
+    try:
+        return base64.b64decode(b64_payload), ext
+    except Exception:
+        return None
+
+
+@dataclass(frozen=True)
+class CensoredAudioMixPlan:
+    """Deterministic FFmpeg filtergraph plan for single-pass censored audio mixdown."""
+
+    mode: Literal["premixed", "silent"]
+    input_args: Tuple[str, ...]
+    filter_script: str
+    output_map: str
+    merged_segments: Tuple[Tuple[float, float], ...]
+    bleep_windows: Tuple[Tuple[float, float], ...]
+
+
+@dataclass(frozen=True)
+class CensoredAudioMixResult:
+    """Result DTO from executing or skipping single-pass censored audio pre-mixing."""
+
+    mode: Literal["premixed", "silent", "fallback"]
+    output_path: Optional[str] = None
+    reason: Optional[str] = None
+
+
+def _is_finite_positive_number(val: Any) -> TypeGuard[Union[int, float]]:
+    return (
+        not isinstance(val, bool)
+        and isinstance(val, (int, float))
+        and math.isfinite(val)
+        and val > 0.0
+    )
+
+
+def _is_finite_number(val: Any) -> TypeGuard[Union[int, float]]:
+    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
+
+
+def normalize_censored_segments(
+    segments: Optional[Sequence[Dict[str, Any]]],
+) -> List[Tuple[float, float]]:
+    """
+    Normalize, clamp negative starts to 0, sort, and merge overlapping or contiguous
+    censored intervals within 5ms to match TimelineFramingIndex.mergeCensoredSegments.
+    """
+    if not segments:
+        return []
+
+    valid: List[Tuple[float, float]] = []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        raw_start = seg.get("start")
+        raw_dur = seg.get("duration")
+        if not _is_finite_number(raw_start) or not _is_finite_positive_number(raw_dur):
+            continue
+        clamped_start = max(0.0, float(raw_start))
+        clamped_dur = float(raw_dur) + float(raw_start) if raw_start < 0.0 else float(raw_dur)
+        start = round(clamped_start * 1000.0) / 1000.0
+        duration = round(clamped_dur * 1000.0) / 1000.0
+        if duration > 0.0:
+            valid.append((start, duration))
+
+    if not valid:
+        return []
+
+    valid.sort(key=lambda pair: pair[0])
+    merged: List[Tuple[float, float]] = [valid[0]]
+    for start, duration in valid[1:]:
+        cur_start, cur_dur = merged[-1]
+        cur_end = round((cur_start + cur_dur) * 1000.0) / 1000.0
+        if start <= cur_end + CENSORED_MERGE_TOLERANCE_SEC:
+            next_end = round((start + duration) * 1000.0) / 1000.0
+            new_end = max(cur_end, next_end)
+            merged[-1] = (cur_start, round((new_end - cur_start) * 1000.0) / 1000.0)
+        else:
+            merged.append((start, duration))
+    return merged
+
+
+def coalesce_video_segments(
+    timeline_video_items: Optional[Sequence[Dict[str, Any]]],
+    fps: float,
+    contiguity_epsilon: float = 0.005,
+) -> Tuple[bool, List[Tuple[float, float, float]]]:
+    """
+    Coalesce contiguous Timeline Video Segments and snap windows to frames matching
+    TimelineFramingIndex.coalesceContiguousVideoSegments and TimelineSegmentIndex.
+    """
+    has_raw_items = bool(timeline_video_items)
+    if not timeline_video_items:
+        return False, []
+
+    valid = [
+        {
+            "start": float(item["start"]),
+            "duration": float(item["duration"]),
+            "mediaStart": float(item["mediaStart"]) if _is_finite_number(item.get("mediaStart")) else 0.0,
+        }
+        for item in timeline_video_items
+        if isinstance(item, dict)
+        and _is_finite_number(item.get("start"))
+        and _is_finite_positive_number(item.get("duration"))
+    ]
+    if not valid:
+        return True, []
+
+    valid.sort(key=lambda entry: entry["start"])
+    coalesced: List[Dict[str, float]] = [dict(valid[0])]
+    for nxt in valid[1:]:
+        prev = coalesced[-1]
+        prev_timeline_end = prev["start"] + prev["duration"]
+        prev_media_end = prev["mediaStart"] + prev["duration"]
+        if (
+            abs(nxt["start"] - prev_timeline_end) <= contiguity_epsilon
+            and abs(nxt["mediaStart"] - prev_media_end) <= contiguity_epsilon
+        ):
+            merged_end = max(prev_timeline_end, nxt["start"] + nxt["duration"])
+            prev["duration"] = merged_end - prev["start"]
+        else:
+            coalesced.append(dict(nxt))
+
+    safe_fps = fps if _is_finite_positive_number(fps) else 30.0
+    snapped: List[Tuple[float, float, float]] = []
+    for seg in coalesced:
+        start_frame = round(seg["start"] * safe_fps)
+        end_frame = round((seg["start"] + seg["duration"]) * safe_fps)
+        duration_frames = max(0, end_frame - start_frame)
+        media_start_frame = round(seg["mediaStart"] * safe_fps)
+        if start_frame < 0:
+            shift = -start_frame
+            start_frame = 0
+            media_start_frame += shift
+            duration_frames = max(0, duration_frames - shift)
+        if duration_frames <= 0:
+            continue
+        snapped.append(
+            (
+                start_frame / safe_fps,
+                duration_frames / safe_fps,
+                max(0, media_start_frame) / safe_fps,
+            )
+        )
+    return True, snapped
+
+
+def _sum_balanced(terms: Sequence[str]) -> str:
+    """Fold expression terms as a balanced binary tree so FFmpeg eval AST depth stays O(log N)."""
+    if not terms:
+        return "0"
+    nodes = list(terms)
+    while len(nodes) > 1:
+        next_level: List[str] = []
+        for idx in range(0, len(nodes), 2):
+            if idx + 1 < len(nodes):
+                next_level.append(f"({nodes[idx]}+{nodes[idx + 1]})")
+            else:
+                next_level.append(nodes[idx])
+        nodes = next_level
+    return nodes[0]
+
+
+def _append_delayed_slices(
+    filters: List[str],
+    *,
+    source_chain: str,
+    split_prefix: str,
+    out_prefix: str,
+    slices: Sequence[Tuple[float, float, float]],
+) -> List[str]:
+    """Emit split + trim + sample-accurate adelay filter chains for `(out_start, dur, trim_start)` slices."""
+    if len(slices) == 1:
+        filters.append(f"{source_chain}[{split_prefix}0]")
+    else:
+        split_labels = "".join(f"[{split_prefix}{i}]" for i in range(len(slices)))
+        filters.append(f"{source_chain},asplit={len(slices)}{split_labels}")
+
+    pads: List[str] = []
+    for idx, (out_start, seg_dur, trim_start) in enumerate(slices):
+        start_samples = round(out_start * PREMIX_SAMPLE_RATE)
+        delay_clause = f",adelay={start_samples}S|{start_samples}S" if start_samples > 0 else ""
+        trim_clause = (
+            f"atrim=start={trim_start:.6f}:duration={seg_dur:.6f}"
+            if trim_start > 0.0
+            else f"atrim=0:{seg_dur:.6f}"
+        )
+        filters.append(
+            f"[{split_prefix}{idx}]{trim_clause},asetpts=PTS-STARTPTS{delay_clause}[{out_prefix}{idx}]"
+        )
+        pads.append(f"[{out_prefix}{idx}]")
+    return pads
+
+
+def build_censored_audio_mix_plan(
+    *,
+    video_path: str,
+    total_duration_sec: float,
+    fps: float,
+    base_volume: float,
+    censored_segments: Sequence[Dict[str, Any]],
+    timeline_video_items: Optional[Sequence[Dict[str, Any]]] = None,
+    bleep_path: Optional[str] = None,
+    has_source_audio: bool = True,
+) -> CensoredAudioMixPlan:
+    """
+    Build a deterministic single-pass FFmpeg filtergraph plan combining jump-cut
+    MainVideo audio, 15ms-faded censorship ducking, and sample-locked looped bleeps.
+    """
+    safe_total_dur = max(0.01, float(total_duration_sec) if _is_finite_positive_number(total_duration_sec) else 0.01)
+    safe_fps = float(fps) if _is_finite_positive_number(fps) else 30.0
+    safe_base_vol = max(0.0, float(base_volume) if _is_finite_number(base_volume) else 0.5)
+
+    merged_segments = normalize_censored_segments(censored_segments)
+    bleep_windows: List[Tuple[float, float]] = []
+    for seg_start, seg_dur in merged_segments:
+        seg_end = round((seg_start + seg_dur) * 1000.0) / 1000.0
+        start_frame = max(0, round(seg_start * safe_fps))
+        end_frame = round(seg_end * safe_fps)
+        dur_frames = max(1, end_frame - start_frame)
+        win_start = start_frame / safe_fps
+        win_dur = dur_frames / safe_fps
+        if win_start >= safe_total_dur:
+            continue
+        if win_start + win_dur > safe_total_dur:
+            win_dur = max(1.0 / safe_fps, safe_total_dur - win_start)
+        bleep_windows.append((round(win_start, 6), round(win_dur, 6)))
+
+    has_raw_video, raw_video_segments = coalesce_video_segments(timeline_video_items, safe_fps)
+    video_segments: List[Tuple[float, float, float]] = []
+    for t_start, seg_dur, m_start in raw_video_segments:
+        if t_start >= safe_total_dur:
+            continue
+        clipped_dur = min(seg_dur, safe_total_dur - t_start)
+        if clipped_dur > 0.0:
+            video_segments.append((round(t_start, 6), round(clipped_dur, 6), round(m_start, 6)))
+
+    include_main_audio = bool(
+        has_source_audio
+        and safe_base_vol > 0.0
+        and not (has_raw_video and len(video_segments) == 0)
+    )
+    include_bleeps = bool(bleep_path and len(bleep_windows) > 0)
+
+    if not include_main_audio and not include_bleeps:
+        return CensoredAudioMixPlan(
+            mode="silent",
+            input_args=(),
+            filter_script="",
+            output_map="",
+            merged_segments=tuple(merged_segments),
+            bleep_windows=tuple(bleep_windows),
+        )
+
+    inputs: List[str] = []
+    filters: List[str] = []
+
+    if include_main_audio:
+        inputs.extend(["-i", video_path])
+        if not has_raw_video:
+            filters.append(
+                f"[0:a]aformat=sample_fmts=fltp:sample_rates={PREMIX_SAMPLE_RATE}:channel_layouts=stereo,"
+                f"apad=whole_dur={safe_total_dur:.6f},atrim=0:{safe_total_dur:.6f},asetpts=PTS-STARTPTS[main_assembled]"
+            )
+        else:
+            filters.append(
+                f"anullsrc=channel_layout=stereo:sample_rate={PREMIX_SAMPLE_RATE},"
+                f"atrim=0:{safe_total_dur:.6f},asetpts=PTS-STARTPTS[bed]"
+            )
+            seg_pads = _append_delayed_slices(
+                filters,
+                source_chain=(
+                    f"[0:a]aformat=sample_fmts=fltp:sample_rates={PREMIX_SAMPLE_RATE}:channel_layouts=stereo"
+                ),
+                split_prefix="ms",
+                out_prefix="v",
+                slices=video_segments,
+            )
+            filters.append(
+                f"[bed]{''.join(seg_pads)}amix=inputs={len(seg_pads) + 1}:"
+                f"duration=first:dropout_transition=0:normalize=0[main_assembled]"
+            )
+
+        if merged_segments:
+            terms: List[str] = []
+            for seg_start, seg_dur in merged_segments:
+                seg_end = round((seg_start + seg_dur) * 1000.0) / 1000.0
+                fade = min(CENSORED_FADE_SEC, (seg_end - seg_start) / 2.0)
+                if fade <= 0.0:
+                    terms.append(f"between(t,{seg_start:.6f},{seg_end:.6f})")
+                else:
+                    terms.append(
+                        f"if(between(t,{seg_start:.6f},{seg_end:.6f}),"
+                        f"min(1,min((t-{seg_start:.6f})/{fade:.6f},({seg_end:.6f}-t)/{fade:.6f})),0)"
+                    )
+            vol_expr = f"{safe_base_vol:.6f}*(1-min(1,({_sum_balanced(terms)})))"
+        else:
+            vol_expr = f"{safe_base_vol:.6f}"
+
+        filters.append(
+            f"[main_assembled]asetnsamples=n={PREMIX_FRAME_SAMPLES},"
+            f"volume='{vol_expr}':eval=frame[main_ducked]"
+        )
+
+    if include_bleeps:
+        assert bleep_path is not None
+        bleep_input_idx = len(inputs) // 2
+        inputs.extend(["-i", bleep_path])
+        max_win_dur = max(dur for _, dur in bleep_windows)
+        bleep_pads = _append_delayed_slices(
+            filters,
+            source_chain=(
+                f"[{bleep_input_idx}:a]aformat=sample_fmts=fltp:sample_rates={PREMIX_SAMPLE_RATE}:channel_layouts=stereo,"
+                f"aloop=loop=-1:size=2147483647,atrim=0:{max_win_dur + 0.05:.6f},asetpts=PTS-STARTPTS"
+            ),
+            split_prefix="bs",
+            out_prefix="b",
+            slices=[(w_start, w_dur, 0.0) for w_start, w_dur in bleep_windows],
+        )
+
+        if include_main_audio:
+            filters.append(
+                f"[main_ducked]{''.join(bleep_pads)}amix=inputs={len(bleep_pads) + 1}:"
+                f"duration=first:dropout_transition=0:normalize=0[out_a]"
+            )
+        else:
+            filters.append(
+                f"anullsrc=channel_layout=stereo:sample_rate={PREMIX_SAMPLE_RATE},"
+                f"atrim=0:{safe_total_dur:.6f},asetpts=PTS-STARTPTS[bed]"
+            )
+            filters.append(
+                f"[bed]{''.join(bleep_pads)}amix=inputs={len(bleep_pads) + 1}:"
+                f"duration=first:dropout_transition=0:normalize=0[out_a]"
+            )
+        output_map = "[out_a]"
+    else:
+        output_map = "[main_ducked]"
+
+    return CensoredAudioMixPlan(
+        mode="premixed",
+        input_args=tuple(inputs),
+        filter_script=";\n".join(filters),
+        output_map=output_map,
+        merged_segments=tuple(merged_segments),
+        bleep_windows=tuple(bleep_windows),
+    )
 
 
 @dataclass(frozen=True)
@@ -235,6 +618,7 @@ class FakeMediaAdapter(MediaProcessAdapter):
         self.ffmpeg_path = ffmpeg_path
         self._lock = threading.Lock()
         self.calls: List[Tuple[str, Any]] = []
+        self.captured_filter_scripts: List[str] = []
         self.probe_overrides: Dict[str, Dict[str, Any]] = {}
         self.simulate_output_creation: bool = True
         self.fail_codecs: Set[str] = set(fail_codecs or ())
@@ -265,8 +649,19 @@ class FakeMediaAdapter(MediaProcessAdapter):
         return self.ffmpeg_path if self.ffmpeg_available else None
 
     def run_ffmpeg(self, args: List[str]) -> bool:
+        captured_script: Optional[str] = None
+        if "-filter_complex_script" in args:
+            script_idx = args.index("-filter_complex_script") + 1
+            if script_idx < len(args) and os.path.isfile(args[script_idx]):
+                try:
+                    with open(args[script_idx], "r", encoding="utf-8") as sf:
+                        captured_script = sf.read()
+                except OSError:
+                    captured_script = None
         with self._lock:
             self.calls.append(("run_ffmpeg", list(args)))
+            if captured_script is not None:
+                self.captured_filter_scripts.append(captured_script)
         if self.ffmpeg_side_effect is not None:
             self.ffmpeg_side_effect(list(args))
 
@@ -480,9 +875,14 @@ class MediaTranscoder:
         width = 0
         height = 0
         fps = 30.0
+        streams = info.get("streams", [])
+        video_found = False
+        audio_found = False
 
-        for stream in info.get("streams", []):
-            if stream.get("codec_type") == "video":
+        for stream in streams:
+            codec_type = stream.get("codec_type")
+            if codec_type == "video" and not video_found:
+                video_found = True
                 width = int(stream.get("width") or 0)
                 height = int(stream.get("height") or 0)
                 parsed_fps = (
@@ -498,7 +898,8 @@ class MediaTranscoder:
                         duration = float(s_dur)
                     except Exception:
                         pass
-                break
+            elif codec_type == "audio":
+                audio_found = True
 
         if duration <= 0:
             fmt_dur = info.get("format", {}).get("duration")
@@ -512,7 +913,8 @@ class MediaTranscoder:
             duration=round(duration, 3),
             width=width,
             height=height,
-            fps=round(fps, 2)
+            fps=round(fps, 2),
+            has_audio=audio_found if streams else True,
         )
 
         if cache_key is not None:
@@ -869,3 +1271,129 @@ class MediaTranscoder:
             "-y", output_wav_path
         ])
         return output_wav_path
+
+    @staticmethod
+    def _decode_data_audio_uri_to_temp(data_uri: str) -> Optional[str]:
+        parsed = parse_data_audio_uri(data_uri)
+        if parsed is None:
+            return None
+        raw_bytes, ext = parsed
+        fd, temp_path = tempfile.mkstemp(prefix="yonru_bleep_", suffix=ext)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw_bytes)
+            return temp_path
+        except Exception:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+            return None
+
+    def render_censored_audio_track(
+        self,
+        video_path: str,
+        output_wav_path: str,
+        *,
+        total_duration_sec: float,
+        fps: float = 30.0,
+        base_volume: float = 0.5,
+        censored_segments: Sequence[Dict[str, Any]],
+        timeline_video_items: Optional[Sequence[Dict[str, Any]]] = None,
+        bleep_path: Optional[str] = None,
+        bleep_data_uri: Optional[str] = None,
+        has_source_audio: Optional[bool] = None,
+    ) -> CensoredAudioMixResult:
+        """
+        Render MainVideo audio + 15ms censorship envelopes + looped bleeps into one
+        48kHz stereo PCM WAV file in a single FFmpeg invocation, retrying once without
+        source audio when needed and falling back safely on unrecoverable errors.
+        """
+        if not normalize_censored_segments(censored_segments):
+            return CensoredAudioMixResult(mode="fallback", reason="no active censored segments")
+
+        temp_bleep_path: Optional[str] = None
+        script_path: Optional[str] = None
+        effective_bleep_path = bleep_path
+
+        try:
+            if not effective_bleep_path and bleep_data_uri:
+                temp_bleep_path = self._decode_data_audio_uri_to_temp(bleep_data_uri)
+                if temp_bleep_path is None:
+                    print("[media_transcoder] Warning: Could not decode bleep data URI; proceeding without custom bleep.")
+                else:
+                    effective_bleep_path = temp_bleep_path
+
+            source_has_audio = (
+                bool(has_source_audio)
+                if has_source_audio is not None
+                else self.probe_video(video_path).has_audio
+            )
+
+            for _ in range(2):
+                plan = build_censored_audio_mix_plan(
+                    video_path=video_path,
+                    total_duration_sec=total_duration_sec,
+                    fps=fps,
+                    base_volume=base_volume,
+                    censored_segments=censored_segments,
+                    timeline_video_items=timeline_video_items,
+                    bleep_path=effective_bleep_path,
+                    has_source_audio=source_has_audio,
+                )
+                if plan.mode == "silent":
+                    return CensoredAudioMixResult(mode="silent")
+
+                os.makedirs(os.path.dirname(os.path.abspath(output_wav_path)), exist_ok=True)
+                fd, script_path = tempfile.mkstemp(prefix="yonru_censor_", suffix=".ffscript")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as sf:
+                        sf.write(plan.filter_script)
+                    cmd = [
+                        "-y",
+                        "-nostdin",
+                        *plan.input_args,
+                        "-filter_complex_script",
+                        script_path,
+                        "-map",
+                        plan.output_map,
+                        "-vn",
+                        "-c:a",
+                        "pcm_s16le",
+                        "-ar",
+                        str(PREMIX_SAMPLE_RATE),
+                        "-ac",
+                        "2",
+                        output_wav_path,
+                    ]
+                    self.run_ffmpeg(cmd)
+                    if os.path.isfile(output_wav_path):
+                        return CensoredAudioMixResult(mode="premixed", output_path=output_wav_path)
+                    return CensoredAudioMixResult(mode="fallback", reason="pre-mixed audio output missing")
+                except RuntimeError as err:
+                    self._cleanup_partial_outputs([output_wav_path])
+                    if source_has_audio and _is_missing_audio_stream_error(str(err)):
+                        print(f"[media_transcoder] Source lacks audio stream during pre-mix; retrying over silence: {err}")
+                        source_has_audio = False
+                        continue
+                    print(f"[media_transcoder] Censored audio pre-mix failed; falling back to Remotion audio path: {err}")
+                    return CensoredAudioMixResult(mode="fallback", reason=str(err))
+                finally:
+                    if script_path and os.path.lexists(script_path):
+                        try:
+                            os.remove(script_path)
+                        except OSError:
+                            pass
+                        script_path = None
+
+            return CensoredAudioMixResult(mode="fallback", reason="pre-mix retry exhausted")
+        except Exception as exc:
+            self._cleanup_partial_outputs([output_wav_path])
+            print(f"[media_transcoder] Unexpected error during censored audio pre-mix; falling back: {exc}")
+            return CensoredAudioMixResult(mode="fallback", reason=str(exc))
+        finally:
+            if temp_bleep_path and os.path.lexists(temp_bleep_path):
+                try:
+                    os.remove(temp_bleep_path)
+                except OSError:
+                    pass

@@ -4,7 +4,7 @@ Date: 2026-09-27
 
 ## Status
 
-Accepted (Evolves and supersedes manual padding mechanism in ADR-0002)
+Accepted (Evolves and supersedes manual padding mechanism in ADR-0002; headless mixdown refined by [ADR 0039](./0039-single-pass-censored-audio-mixdown-and-workspace-media-library.md))
 
 ## Context
 

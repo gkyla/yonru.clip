@@ -4,7 +4,7 @@ Date: 2026-11-11
 
 ## Status
 
-Accepted
+Accepted (Refined by [ADR 0039](./0039-single-pass-censored-audio-mixdown-and-workspace-media-library.md))
 
 ## Context
 

@@ -121,15 +121,15 @@ media_transcoder = MediaTranscoder(
 from core.face_tracker import FaceTracker
 face_tracker = FaceTracker()
 
+from core.media_library import (
+    DuplicateHandlingMode,
+    MAX_IMAGE_FILE_BYTES,
+    WorkspaceMediaLibrary,
+)
+media_library = WorkspaceMediaLibrary(output_dir="temp_assets")
+
 from core.clip_session_store import ClipSessionStore
-clip_session_store = ClipSessionStore("temp_assets/clips", output_dir="temp_assets", config_store=config_store, media_transcoder=media_transcoder, face_tracker=face_tracker)
-
-from core.audio_library_repository import AudioLibraryRepository, DuplicateHandlingMode
-audio_library_repository = AudioLibraryRepository(output_dir="temp_assets", clip_session_store=clip_session_store)
-clip_session_store.audio_library_store = audio_library_repository
-
-from core.image_library_repository import ImageLibraryRepository, MAX_IMAGE_FILE_BYTES
-image_library_repository = ImageLibraryRepository(output_dir="temp_assets", clip_session_store=clip_session_store)
+clip_session_store = ClipSessionStore("temp_assets/clips", output_dir="temp_assets", config_store=config_store, media_transcoder=media_transcoder, face_tracker=face_tracker, media_library=media_library)
 
 youtube_client = YouTubeClient(cookie_path=cookie_path)
 asset_repository = AssetRepository(output_dir="temp_assets", youtube_client=youtube_client, config_store=config_store, media_transcoder=media_transcoder)
@@ -141,6 +141,7 @@ render_engine = RemotionRenderEngine(
     clip_session_store=clip_session_store,
     hardware_profiler=system_repository.hardware_profiler,
     tool_runtime_resolver=tool_runtime_resolver,
+    media_library=media_library,
 )
 
 speech_transcriber = FasterWhisperSpeechTranscriber(
@@ -959,7 +960,7 @@ def track_face_for_clip(folder_name: str, clip_id: str):
 @app.get("/api/audio-library")
 def list_audio_library():
     """Returns all audio items persisted in the workspace Audio Library."""
-    items = audio_library_repository.list_items()
+    items = media_library.list_items("audio")
     return {"status": "ok", "items": items}
 
 
@@ -973,7 +974,8 @@ async def upload_audio_library_item(
     try:
         content_bytes = await file.read()
         result = await asyncio.to_thread(
-            audio_library_repository.save_item,
+            media_library.save_item,
+            "audio",
             filename=file.filename or "audio.mp3",
             content_bytes=content_bytes,
             duration=duration,
@@ -990,7 +992,11 @@ async def upload_audio_library_item(
 def delete_audio_library_item(item_id: str):
     """Deletes an item from the Audio Library catalog and cleans up disk file if unreferenced."""
     try:
-        return audio_library_repository.delete_item(item_id)
+        return media_library.delete_item(
+            "audio",
+            item_id,
+            is_referenced=clip_session_store.is_library_asset_referenced,
+        )
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1002,7 +1008,7 @@ def delete_audio_library_item(item_id: str):
 @app.get("/api/image-library")
 def list_image_library():
     """Returns all image items persisted in the workspace Image Library."""
-    items = image_library_repository.list_items()
+    items = media_library.list_items("image")
     return {"status": "ok", "items": items}
 
 
@@ -1017,7 +1023,8 @@ async def upload_image_library_item(
         if len(content_bytes) > MAX_IMAGE_FILE_BYTES:
             raise HTTPException(status_code=400, detail="Image file exceeds the 20 MB limit.")
         result = await asyncio.to_thread(
-            image_library_repository.save_item,
+            media_library.save_item,
+            "image",
             filename=file.filename or "image.png",
             content_bytes=content_bytes,
             on_duplicate=on_duplicate,
@@ -1035,7 +1042,11 @@ async def upload_image_library_item(
 def delete_image_library_item(item_id: str):
     """Deletes an item from the Image Library catalog and cleans up disk file if unreferenced."""
     try:
-        return image_library_repository.delete_item(item_id)
+        return media_library.delete_item(
+            "image",
+            item_id,
+            is_referenced=clip_session_store.is_library_asset_referenced,
+        )
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

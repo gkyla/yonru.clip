@@ -52,20 +52,20 @@ def _make_animated_webp_bytes() -> bytes:
 
 @pytest.fixture
 def image_library_client(tmp_path, monkeypatch):
-    """Configures FastAPI TestClient with isolated temp_assets for ImageLibraryRepository and ClipSessionStore."""
-    from core.image_library_repository import ImageLibraryRepository
+    """Configures FastAPI TestClient with isolated temp_assets for WorkspaceMediaLibrary and ClipSessionStore."""
+    from core.media_library import WorkspaceMediaLibrary
 
     output_dir = tmp_path / "temp_assets"
     clips_dir = output_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
     test_clip_store = ClipSessionStore(clips_dir=str(clips_dir), output_dir=str(output_dir))
-    test_image_repo = ImageLibraryRepository(output_dir=str(output_dir), clip_session_store=test_clip_store)
+    test_media_library = WorkspaceMediaLibrary(output_dir=str(output_dir))
 
     monkeypatch.setattr(main, "clip_session_store", test_clip_store)
-    monkeypatch.setattr(main, "image_library_repository", test_image_repo, raising=False)
+    monkeypatch.setattr(main, "media_library", test_media_library, raising=False)
 
-    return TestClient(app), test_image_repo, str(clips_dir), str(output_dir)
+    return TestClient(app), test_media_library, str(clips_dir), str(output_dir)
 
 
 def test_upload_validate_and_list_image_library_items(image_library_client):
@@ -395,6 +395,8 @@ def test_compile_composition_and_staged_render_context_for_image_layers(tmp_path
         assert len(staged_images) == 5
         staged_src = staged_images[0]["src"]
         assert staged_src.startswith("image_clip_img_test.mp4_")
+        assert staged_images[1]["src"] == staged_src
+        assert len(ctx.staged_image_paths) == 1
         staged_file = remotion_public / staged_src
         assert staged_file.exists()
         assert staged_file.read_bytes() == logo_bytes
