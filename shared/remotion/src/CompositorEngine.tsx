@@ -238,6 +238,7 @@ const HeadlessOffthreadDriver: React.FC<HeadlessDriverProps> = React.memo(
         <OffthreadVideo
           src={videoSrc}
           volume={volume}
+          muted={volume === 0}
           startFrom={mediaStartFrame}
           endAt={
             durationFrames ? (mediaStartFrame ?? 0) + durationFrames : undefined

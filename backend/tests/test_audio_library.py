@@ -15,20 +15,20 @@ from core.clip_session_store import ClipSessionStore
 
 @pytest.fixture
 def audio_library_client(tmp_path, monkeypatch):
-    """Configures FastAPI TestClient with isolated temp_assets for AudioLibraryRepository and ClipSessionStore."""
-    from core.audio_library_repository import AudioLibraryRepository
+    """Configures FastAPI TestClient with isolated temp_assets for WorkspaceMediaLibrary and ClipSessionStore."""
+    from core.media_library import WorkspaceMediaLibrary
 
     output_dir = tmp_path / "temp_assets"
     clips_dir = output_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
     test_clip_store = ClipSessionStore(clips_dir=str(clips_dir), output_dir=str(output_dir))
-    test_audio_repo = AudioLibraryRepository(output_dir=str(output_dir), clip_session_store=test_clip_store)
+    test_media_library = WorkspaceMediaLibrary(output_dir=str(output_dir))
 
     monkeypatch.setattr(main, "clip_session_store", test_clip_store)
-    monkeypatch.setattr(main, "audio_library_repository", test_audio_repo, raising=False)
+    monkeypatch.setattr(main, "media_library", test_media_library, raising=False)
 
-    return TestClient(app), test_audio_repo, str(clips_dir), str(output_dir)
+    return TestClient(app), test_media_library, str(clips_dir), str(output_dir)
 
 
 def test_upload_and_list_audio_library_items(audio_library_client):

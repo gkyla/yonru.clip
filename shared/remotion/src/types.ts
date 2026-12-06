@@ -121,6 +121,7 @@ export interface YonruClipProps {
   // Censorship & Bleeps
   censoredSegments?: CensoredSegment[];
   bleepAudioSrc?: string;
+  premixedMainAudioSrc?: string;
   // Cover Slide (Intro)
   coverEnabled?: boolean;
   coverDuration?: number; // seconds

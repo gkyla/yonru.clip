@@ -155,19 +155,18 @@ def test_get_clip_session_migrates_legacy_cover_assets():
 
 
 def test_get_clip_session_extracts_legacy_inline_audio_to_library():
-    """Verify legacy data:audio/... URIs in timeline and history are extracted to AudioLibraryStore."""
+    """Verify legacy data:audio/... URIs in timeline and history are extracted to WorkspaceMediaLibrary."""
     import base64
-    from core.audio_library_repository import AudioLibraryRepository
+    from core.media_library import WorkspaceMediaLibrary
 
     with tempfile.TemporaryDirectory() as temp_dir:
         clips_dir = os.path.join(temp_dir, "clips")
-        audio_repo = AudioLibraryRepository(output_dir=temp_dir)
+        media_lib = WorkspaceMediaLibrary(output_dir=temp_dir)
         store = ClipSessionStore(
             clips_dir=clips_dir,
             output_dir=temp_dir,
-            audio_library_store=audio_repo,
+            media_library=media_lib,
         )
-        audio_repo.clip_session_store = store
 
         folder_name = "vid_legacy_audio"
         clip_id = "0_10"
@@ -222,7 +221,7 @@ def test_get_clip_session_extracts_legacy_inline_audio_to_library():
         # Disk manifests updated so future reads and reference checks use Audio Library URL
         with open(os.path.join(clip_dir, "timeline.json"), "r", encoding="utf-8") as f:
             assert json.load(f)[0]["items"][0]["src"] == extracted_src
-        assert len(audio_repo.list_items()) == 1
+        assert len(media_lib.list_items("audio")) == 1
 
 
 def test_atomic_partial_and_complete_persistence():
@@ -1383,3 +1382,83 @@ def test_manifest_json_serialization_compact_vs_pretty():
 
 
 
+
+
+def test_is_library_asset_referenced_index_zero_read_and_external_edit_detection(monkeypatch):
+    """Verify inverted reference index skips disk reads on warm paths and catches external in-place edits."""
+    import builtins
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+
+        store.save_clip_session(
+            "folder_a",
+            "clip_1",
+            {
+                "timeline": [
+                    {
+                        "id": "audio-1",
+                        "type": "audio",
+                        "items": [{"id": "a1", "src": "http://localhost:8000/assets/audio_library/bgm.mp3?t=1"}],
+                    }
+                ],
+                "history": {
+                    "undo_stack": [
+                        {
+                            "tracks": [
+                                {
+                                    "id": "image-1",
+                                    "type": "image",
+                                    "items": [{"id": "i1", "src": "/assets/image_library/logo.png"}],
+                                }
+                            ]
+                        }
+                    ],
+                    "redo_stack": [],
+                },
+            },
+        )
+        store.save_clip_session("folder_b", "clip_2", {"timeline": [], "history": {"undo_stack": [], "redo_stack": []}})
+
+        real_open = builtins.open
+        opened_manifests: list[str] = []
+
+        def spy_open(file, *args, **kwargs):
+            sfile = str(file)
+            if sfile.endswith(("timeline.json", "history.json")):
+                opened_manifests.append(sfile)
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", spy_open)
+
+        # Warm positive hits perform zero manifest reads
+        assert store.is_library_asset_referenced("audio", "bgm.mp3") is True
+        assert store.is_library_asset_referenced("image", "logo.png") is True
+        # Warm negative check reconciles stats only -> zero manifest reads
+        assert store.is_library_asset_referenced("audio", "unused.mp3") is False
+        assert opened_manifests == []
+
+        # External in-place overwrite of timeline.json updates file mtime/size without changing parent dir mtime
+        monkeypatch.undo()
+        ext_timeline = os.path.join(clips_dir, "folder_b", "clip_2", "timeline.json")
+        with real_open(ext_timeline, "w", encoding="utf-8") as f:
+            json.dump(
+                [
+                    {
+                        "id": "image-ext",
+                        "type": "image",
+                        "items": [{"id": "i-ext", "src": "/assets/image_library/external_added.png"}],
+                    }
+                ],
+                f,
+            )
+
+        assert store.is_library_asset_referenced("image", "external_added.png") is True
+
+        # Deleting clips releases references in the index
+        assert store.delete_clip("folder_a", "clip_1") is True
+        assert store.is_library_asset_referenced("audio", "bgm.mp3") is False
+        assert store.is_library_asset_referenced("image", "logo.png") is False
+        assert store.delete_source_clips("folder_b") > 0
+        assert store.is_library_asset_referenced("image", "external_added.png") is False

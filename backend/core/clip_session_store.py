@@ -3,29 +3,14 @@ import re
 import math
 import json
 import uuid
-import base64
 import shutil
 import hashlib
 import tempfile
 import threading
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, List, Set, Tuple, Literal, Protocol, runtime_checkable
-from core.media_transcoder import MediaTranscoder, MediaProcessAdapter
-
-_DATA_AUDIO_RE = re.compile(r"^data:audio/([a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
-_AUDIO_MIME_EXTENSIONS = {
-    "mpeg": ".mp3",
-    "mp3": ".mp3",
-    "wav": ".wav",
-    "wave": ".wav",
-    "x-wav": ".wav",
-    "ogg": ".ogg",
-    "aac": ".aac",
-    "mp4": ".m4a",
-    "x-m4a": ".m4a",
-    "m4a": ".m4a",
-    "flac": ".flac",
-}
+from typing import Optional, Dict, Any, FrozenSet, List, Set, Tuple, cast
+from core.media_library import MediaKind, WorkspaceMediaLibrary
+from core.media_transcoder import MediaTranscoder, MediaProcessAdapter, parse_data_audio_uri
 
 _CANONICAL_MANIFEST_FILES = {
     "transcript": "transcript.json",
@@ -44,15 +29,7 @@ _COMPACT_MANIFEST_FILES = frozenset({
 })
 
 
-@runtime_checkable
-class AudioLibraryStorePort(Protocol):
-    def save_item(
-        self,
-        filename: str,
-        content_bytes: bytes,
-        duration: float = 0.0,
-        on_duplicate: Literal["prompt", "use_existing", "replace"] = "use_existing",
-    ) -> Dict[str, Any]: ...
+_LIBRARY_ASSET_REF_RE = re.compile(r"/(audio|image)_library/([^\"'\s?#\\/]+)")
 
 
 @dataclass(frozen=True)
@@ -115,7 +92,7 @@ class ClipSessionStore:
         config_store: Optional[Any] = None,
         media_transcoder: Optional[MediaTranscoder] = None,
         face_tracker: Optional[Any] = None,
-        audio_library_store: Optional[AudioLibraryStorePort] = None,
+        media_library: Optional[WorkspaceMediaLibrary] = None,
     ):
         self.clips_dir = clips_dir
         self.output_dir = output_dir if output_dir else os.path.dirname(self.clips_dir)
@@ -126,11 +103,14 @@ class ClipSessionStore:
         self._face_tracker_lock = threading.Lock()
         self._crop_map_locks_guard = threading.Lock()
         self._crop_map_locks: Dict[Tuple[str, str], threading.Lock] = {}
-        self.audio_library_store = audio_library_store
+        self.media_library = media_library
         self._index_lock = threading.RLock()
         self._cache_epoch: int = 0
         self._ready_clip_cache: Dict[Tuple[str, str], Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
         self._parent_meta_cache: Dict[str, Tuple[Optional[Tuple[int, int]], Tuple[str, Optional[str]]]] = {}
+        self._ref_lock = threading.Lock()
+        self._manifest_refs: Dict[str, Tuple[Tuple[int, int], FrozenSet[Tuple[MediaKind, str]]]] = {}
+        self._asset_to_manifests: Dict[Tuple[MediaKind, str], Set[str]] = {}
 
     def resolve_clip_dir(self, folder_name: str, clip_id: str) -> str:
 
@@ -383,18 +363,13 @@ class ClipSessionStore:
     def _extract_inline_audio_src(self, item: Dict[str, Any]) -> Optional[str]:
         """Extracts a legacy inline data:audio/... base64 URI into the Audio Library."""
         src = item.get("src")
-        if not self.audio_library_store or not isinstance(src, str):
+        if not self.media_library or not isinstance(src, str):
             return None
-        match = _DATA_AUDIO_RE.match(src)
-        if not match:
+        parsed = parse_data_audio_uri(src)
+        if parsed is None:
             return None
 
-        subtype, b64_payload = match.group(1).lower(), match.group(2)
-        ext = _AUDIO_MIME_EXTENSIONS.get(subtype, ".mp3")
-        try:
-            audio_bytes = base64.b64decode(b64_payload)
-        except Exception:
-            return None
+        audio_bytes, ext = parsed
 
         sha8 = hashlib.sha256(audio_bytes).hexdigest()[:8]
         raw_name = str(item.get("name") or item.get("id") or "audio")
@@ -403,8 +378,8 @@ class ClipSessionStore:
         duration = float(item.get("duration") or 0.0)
 
         try:
-            res = self.audio_library_store.save_item(
-                filename, audio_bytes, duration=duration, on_duplicate="use_existing"
+            res = self.media_library.save_item(
+                "audio", filename, audio_bytes, duration=duration, on_duplicate="use_existing"
             )
             if isinstance(res, dict):
                 item_dict = res.get("item")
@@ -416,7 +391,7 @@ class ClipSessionStore:
         return None
 
     def _extract_inline_audio_in_tracks(self, tracks: List[Any]) -> tuple[List[Any], bool]:
-        if not self.audio_library_store or not isinstance(tracks, list):
+        if not self.media_library or not isinstance(tracks, list):
             return tracks, False
         changed = False
         new_tracks: List[Any] = []
@@ -437,7 +412,7 @@ class ClipSessionStore:
         return new_tracks, changed
 
     def _extract_inline_audio_in_history(self, history: Dict[str, Any]) -> tuple[Dict[str, Any], bool]:
-        if not self.audio_library_store or not isinstance(history, dict):
+        if not self.media_library or not isinstance(history, dict):
             return history, False
         changed = False
         cleaned: Dict[str, Any] = {}
@@ -501,6 +476,7 @@ class ClipSessionStore:
         timeline, timeline_migrated = self._extract_inline_audio_in_tracks(timeline)
         if timeline_migrated:
             self._atomic_write_json(timeline_path, timeline)
+            self._record_manifest_refs_from_obj(timeline_path, timeline)
 
         # 4. History (auto-extract legacy inline data:audio/... URIs if present)
         history_path = os.path.join(clip_dir, "history.json")
@@ -512,6 +488,7 @@ class ClipSessionStore:
         history, history_migrated = self._extract_inline_audio_in_history(history)
         if history_migrated:
             self._atomic_write_json(history_path, history)
+            self._record_manifest_refs_from_obj(history_path, history)
 
         # 5. Cover config + legacy thumbnail.jpg -> cover.jpg migration
         cover_config: Dict[str, Any] = dict(CANONICAL_DEFAULT_COVER_CONFIG)
@@ -596,6 +573,11 @@ class ClipSessionStore:
 
             for tmp_path, target_path in staged_files:
                 os.replace(tmp_path, target_path)
+            for filename in ("timeline.json", "history.json"):
+                if filename in updates:
+                    self._record_manifest_refs_from_obj(
+                        os.path.join(clip_dir, filename), updates[filename]
+                    )
         except Exception:
             for tmp_path, _ in staged_files:
                 if os.path.exists(tmp_path):
@@ -1114,6 +1096,7 @@ class ClipSessionStore:
                     except OSError:
                         pass
             self.invalidate_ready_clips_cache(folder_name, clip_id)
+            self._prune_manifest_dir_refs(clip_dir)
             return True
         return False
 
@@ -1167,6 +1150,7 @@ class ClipSessionStore:
 
         if deleted_count > 0:
             self.invalidate_ready_clips_cache(folder_name)
+            self._prune_manifest_dir_refs(source_clips_dir)
 
         return deleted_count
 
@@ -1230,31 +1214,173 @@ class ClipSessionStore:
         except Exception:
             return False
 
-    def _is_library_asset_referenced(self, folder_segment: str, filename: str, url: str) -> bool:
-        """Checks whether any saved clip session manifest references a workspace library asset."""
-        if not self.clips_dir or not os.path.isdir(self.clips_dir):
+    @staticmethod
+    def _extract_asset_refs_from_text(raw: str) -> FrozenSet[Tuple[MediaKind, str]]:
+        return frozenset(
+            (cast(MediaKind, match.group(1)), match.group(2))
+            for match in _LIBRARY_ASSET_REF_RE.finditer(raw)
+        )
+
+    @classmethod
+    def _extract_asset_refs_from_obj(cls, obj: Any) -> FrozenSet[Tuple[MediaKind, str]]:
+        refs: Set[Tuple[MediaKind, str]] = set()
+        stack: List[Any] = [obj]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, str) and "_library/" in node:
+                for match in _LIBRARY_ASSET_REF_RE.finditer(node):
+                    refs.add((cast(MediaKind, match.group(1)), match.group(2)))
+        return frozenset(refs)
+
+    @classmethod
+    def _read_manifest_asset_refs(
+        cls, manifest_path: str
+    ) -> Optional[Tuple[Tuple[int, int], FrozenSet[Tuple[MediaKind, str]]]]:
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                st = os.fstat(f.fileno())
+                raw = f.read()
+            return (st.st_mtime_ns, st.st_size), cls._extract_asset_refs_from_text(raw)
+        except OSError:
+            return None
+
+    def _detach_manifest_refs_locked(self, manifest_path: str) -> None:
+        old = self._manifest_refs.pop(manifest_path, None)
+        if old is None:
+            return
+        for old_ref in old[1]:
+            paths = self._asset_to_manifests.get(old_ref)
+            if paths is not None:
+                paths.discard(manifest_path)
+                if not paths:
+                    del self._asset_to_manifests[old_ref]
+
+    def _set_manifest_refs_locked(
+        self,
+        manifest_path: str,
+        sig: Tuple[int, int],
+        refs: FrozenSet[Tuple[MediaKind, str]],
+    ) -> None:
+        self._detach_manifest_refs_locked(manifest_path)
+        self._manifest_refs[manifest_path] = (sig, refs)
+        for ref in refs:
+            self._asset_to_manifests.setdefault(ref, set()).add(manifest_path)
+
+    def _check_or_refresh_manifest(
+        self,
+        manifest_path: str,
+        sig: Tuple[int, int],
+        target: Tuple[MediaKind, str],
+    ) -> bool:
+        with self._ref_lock:
+            cached = self._manifest_refs.get(manifest_path)
+            if cached is not None and cached[0] == sig:
+                return target in cached[1]
+
+        parsed = self._read_manifest_asset_refs(manifest_path)
+        with self._ref_lock:
+            if parsed is None:
+                self._detach_manifest_refs_locked(manifest_path)
+                return False
+            file_sig, refs = parsed
+            self._set_manifest_refs_locked(manifest_path, file_sig, refs)
+            return target in refs
+
+    def _record_manifest_refs_from_obj(self, manifest_path: str, data: Any) -> None:
+        abs_path = os.path.abspath(manifest_path)
+        try:
+            st = os.stat(abs_path)
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            with self._ref_lock:
+                self._detach_manifest_refs_locked(abs_path)
+            return
+        refs = self._extract_asset_refs_from_obj(data)
+        with self._ref_lock:
+            self._set_manifest_refs_locked(abs_path, sig, refs)
+
+    def _prune_manifest_dir_refs(self, dir_path: str) -> None:
+        prefix = os.path.abspath(dir_path)
+        with self._ref_lock:
+            victims = [
+                p for p in self._manifest_refs
+                if os.path.commonpath([prefix, p]) == prefix
+            ]
+            for victim in victims:
+                self._detach_manifest_refs_locked(victim)
+
+    def is_library_asset_referenced(self, kind: MediaKind, filename: str, url: str = "") -> bool:
+        """
+        Checks whether any saved clip session manifest references a workspace library asset,
+        using an O(1) warm positive fast path and stat-validated negative reconciliation.
+        """
+        del url  # Match AssetReferencePredicate(kind, filename, url) signature
+        if not self.clips_dir or not os.path.isdir(self.clips_dir) or not filename:
             return False
-        marker = f"/{folder_segment}/{filename}"
-        for root, _, files in os.walk(self.clips_dir):
-            for manifest_name in ("timeline.json", "history.json"):
-                if manifest_name in files:
-                    manifest_path = os.path.join(root, manifest_name)
+
+        target: Tuple[MediaKind, str] = (kind, filename)
+
+        with self._ref_lock:
+            candidate_paths = list(self._asset_to_manifests.get(target, ()))
+
+        for mpath in candidate_paths:
+            try:
+                st = os.stat(mpath)
+                sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                with self._ref_lock:
+                    self._detach_manifest_refs_locked(mpath)
+                continue
+
+            if self._check_or_refresh_manifest(mpath, sig, target):
+                return True
+
+        base_clips = os.path.abspath(self.clips_dir)
+        seen_paths: Set[str] = set()
+        found = False
+
+        def _walk_clips(dir_path: str) -> bool:
+            nonlocal found
+            try:
+                with os.scandir(dir_path) as it:
+                    entries = list(it)
+            except OSError:
+                return False
+
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    if _walk_clips(entry.path):
+                        return True
+                elif entry.name in ("timeline.json", "history.json"):
+                    mpath = os.path.abspath(entry.path)
+                    seen_paths.add(mpath)
                     try:
-                        with open(manifest_path, "r", encoding="utf-8") as f:
-                            raw = f.read()
-                        if url in raw or marker in raw:
-                            return True
-                    except Exception:
+                        st = entry.stat(follow_symlinks=False)
+                        sig = (st.st_mtime_ns, st.st_size)
+                    except OSError:
                         continue
+
+                    if self._check_or_refresh_manifest(mpath, sig, target):
+                        found = True
+                        return True
+            return False
+
+        completed_full_scan = not _walk_clips(base_clips)
+        if found:
+            return True
+
+        if completed_full_scan:
+            with self._ref_lock:
+                stale_paths = [p for p in self._manifest_refs if p not in seen_paths]
+                for p in stale_paths:
+                    self._detach_manifest_refs_locked(p)
+                return bool(self._asset_to_manifests.get(target))
+
         return False
-
-    def is_audio_asset_referenced(self, filename: str, url: str) -> bool:
-        """Checks whether any saved clip session manifest references the given audio asset."""
-        return self._is_library_asset_referenced("audio_library", filename, url)
-
-    def is_image_asset_referenced(self, filename: str, url: str) -> bool:
-        """Checks whether any saved clip session manifest references the given image asset."""
-        return self._is_library_asset_referenced("image_library", filename, url)
 
 
 

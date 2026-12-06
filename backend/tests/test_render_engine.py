@@ -2410,3 +2410,194 @@ async def test_async_http_disconnect_teardown_ordering_and_self_update_preflight
 
 
 
+
+
+def test_staged_render_context_deduplicates_assets_and_blocks_audio_symlink_escape(tmp_path):
+    from core.render_engine import RenderComposition, StagedRenderContext
+
+    assets_dir = tmp_path / "temp_assets"
+    audio_dir = assets_dir / "audio_library"
+    image_dir = assets_dir / "image_library"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    image_dir.mkdir(parents=True, exist_ok=True)
+
+    bgm = audio_dir / "bgm.mp3"
+    bgm.write_bytes(b"BGM_BYTES")
+    secret_audio = tmp_path / "secret.mp3"
+    secret_audio.write_bytes(b"SECRET")
+    os.symlink(str(secret_audio), str(audio_dir / "escape.mp3"))
+
+    import struct
+
+    ihdr = struct.pack(">IIBBBBB", 100, 50, 8, 6, 0, 0, 0)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + struct.pack(">I", 0)
+    logo = image_dir / "logo.png"
+    logo.write_bytes(png_bytes)
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"VIDEO")
+
+    comp = RenderComposition(
+        original_video=str(video),
+        crop_center_x=960,
+        clip_duration=3.0,
+        timeline_audio_items=[
+            {"id": "a1", "src": "/assets/audio_library/bgm.mp3?t=1", "start": 0.0, "duration": 1.0},
+            {"id": "a2", "src": "/assets/audio_library/bgm.mp3?t=2", "start": 1.5, "duration": 1.0},
+            {"id": "a-esc", "src": "/assets/audio_library/escape.mp3", "start": 0.0, "duration": 1.0},
+            {"id": "a-nested", "src": "/assets/audio_library/sub/bgm.mp3", "start": 0.0, "duration": 1.0},
+        ],
+        timeline_image_items=[
+            {"id": "i1", "src": "/assets/image_library/logo.png?v=1", "start": 0.0, "duration": 1.0, "width": 200, "height": 100, "naturalWidth": 100, "naturalHeight": 50},
+            {"id": "i2", "src": "/assets/image_library/logo.png?v=2", "start": 1.0, "duration": 1.0, "width": 400, "height": 400, "naturalWidth": 100, "naturalHeight": 100},
+        ],
+    )
+
+    pub_dir = tmp_path / "public"
+    with StagedRenderContext(
+        comp,
+        out_filename="dedup_test.mp4",
+        output_dir=str(tmp_path / "out"),
+        public_dir=str(pub_dir),
+        audio_library_dir=str(audio_dir),
+        image_library_dir=str(image_dir),
+    ) as ctx:
+        assert len(ctx.staged_audio_paths) == 1
+        assert len(ctx.staged_image_paths) == 1
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            props = json.load(f)
+        assert props["timelineAudioItems"][0]["src"] == "audio_dedup_test.mp4_bgm.mp3"
+        assert props["timelineAudioItems"][1]["src"] == "audio_dedup_test.mp4_bgm.mp3"
+        # Unsafe symlink escape and nested paths remain empty / never staged into public/
+        assert props["timelineAudioItems"][2]["src"] == ""
+        assert props["timelineAudioItems"][3]["src"] == ""
+        assert props["timelineImageItems"][0]["src"] == "image_dedup_test.mp4_logo.png"
+        assert props["timelineImageItems"][1]["src"] == "image_dedup_test.mp4_logo.png"
+        assert props["timelineImageItems"][1]["height"] == 200
+
+
+def test_staged_render_context_premix_silent_skip_and_fallbacks(tmp_path):
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+    from core.render_engine import RenderComposition, RenderPipelineCoordinator, StagedRenderContext
+
+    remotion_dir = tmp_path / "remotion"
+    (remotion_dir / "src").mkdir(parents=True)
+    (remotion_dir / "public").mkdir(parents=True)
+    (remotion_dir / "package.json").write_text('{"name":"test"}', encoding="utf-8")
+
+    static_audio_dir = tmp_path / "static_audio"
+    static_audio_dir.mkdir()
+    (static_audio_dir / "bleep.wav").write_bytes(b"BLEEP_WAV")
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"VIDEO")
+    out_dir = tmp_path / "out"
+    pub_dir = remotion_dir / ".bundle" / "public"
+
+    # Bundle hash stays stable across transient audio_censored_*.wav files
+    hash_before = RenderPipelineCoordinator._compute_remotion_bundle_hash(str(remotion_dir))
+    (remotion_dir / "public" / "audio_censored_demo.mp4.wav").write_bytes(b"WAV")
+    hash_after = RenderPipelineCoordinator._compute_remotion_bundle_hash(str(remotion_dir))
+    assert hash_before == hash_after
+
+    # 1. Happy path pre-mix stages 1 WAV, omits bleepAudioSrc, preserves volume, and cleans up
+    adapter = FakeMediaAdapter()
+    transcoder = MediaTranscoder(adapter=adapter)
+    comp_premix = RenderComposition(
+        original_video=str(video),
+        crop_center_x=960,
+        clip_duration=3.0,
+        fps=30.0,
+        volume=0.7,
+        censored_segments=[{"start": 0.5, "duration": 0.4}, {"start": 1.5, "duration": 0.3}],
+        bleep_audio_src="/audio/bleep.wav",
+    )
+    premix_file_path = None
+    with StagedRenderContext(
+        comp_premix,
+        out_filename="premix_demo.mp4",
+        output_dir=str(out_dir),
+        public_dir=str(pub_dir),
+        static_audio_dir=str(static_audio_dir),
+        media_transcoder=transcoder,
+    ) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            props = json.load(f)
+        assert props["premixedMainAudioSrc"] == "audio_censored_premix_demo.mp4.wav"
+        assert props["bleepAudioSrc"] is None
+        assert props["volume"] == pytest.approx(0.7)
+        premix_file_path = pub_dir / "audio_censored_premix_demo.mp4.wav"
+        assert premix_file_path.is_file()
+        assert len(ctx.staged_audio_paths) == 1
+    assert not premix_file_path.exists()
+
+    # 2. Silent source with mute-only censorship skips FFmpeg and zeroes volume
+    silent_adapter = FakeMediaAdapter()
+    silent_adapter.probe_overrides[str(video)] = {
+        "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "r_frame_rate": "30/1"}],
+        "format": {"duration": "3.0"},
+    }
+    silent_transcoder = MediaTranscoder(adapter=silent_adapter)
+    comp_silent = RenderComposition(
+        original_video=str(video),
+        crop_center_x=960,
+        clip_duration=3.0,
+        volume=0.7,
+        censored_segments=[{"start": 0.5, "duration": 0.4}],
+        bleep_audio_src=None,
+    )
+    with StagedRenderContext(
+        comp_silent,
+        out_filename="silent_demo.mp4",
+        output_dir=str(out_dir),
+        public_dir=str(pub_dir),
+        media_transcoder=silent_transcoder,
+    ) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            props = json.load(f)
+        assert "premixedMainAudioSrc" not in props
+        assert props["bleepAudioSrc"] is None
+        assert props["volume"] == 0.0
+        assert [c for c in silent_adapter.calls if c[0] == "run_ffmpeg"] == []
+
+    # 3. Remote https:// bleep URL and FFmpeg error gracefully fall back to Remotion audio path
+    comp_remote = RenderComposition(
+        original_video=str(video),
+        crop_center_x=960,
+        clip_duration=3.0,
+        censored_segments=[{"start": 0.5, "duration": 0.4}],
+        bleep_audio_src="https://example.com/bleep.wav",
+    )
+    with StagedRenderContext(
+        comp_remote,
+        out_filename="remote_demo.mp4",
+        output_dir=str(out_dir),
+        public_dir=str(pub_dir),
+        media_transcoder=transcoder,
+    ) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            props = json.load(f)
+        assert "premixedMainAudioSrc" not in props
+        assert props["bleepAudioSrc"] == "https://example.com/bleep.wav"
+
+    def fail_ffmpeg(_args):
+        raise RuntimeError("FFmpeg Error: simulated failure")
+
+    failing_transcoder = MediaTranscoder(adapter=FakeMediaAdapter(ffmpeg_side_effect=fail_ffmpeg))
+    with StagedRenderContext(
+        comp_premix,
+        out_filename="fallback_demo.mp4",
+        output_dir=str(out_dir),
+        public_dir=str(pub_dir),
+        static_audio_dir=str(static_audio_dir),
+        media_transcoder=failing_transcoder,
+    ) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            props = json.load(f)
+        assert "premixedMainAudioSrc" not in props
+        assert props["bleepAudioSrc"] == "bleep_fallback_demo.mp4_bleep.wav"

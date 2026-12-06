@@ -183,12 +183,14 @@ vi.mock('remotion', () => {
     OffthreadVideo: ({
       src,
       volume,
+      muted,
       startFrom = 0,
       onVideoFrame,
       style
     }: {
       src?: string;
       volume?: number | ((f: number) => number);
+      muted?: boolean;
       startFrom?: number;
       onVideoFrame?: (frame: CanvasImageSource) => void;
       style?: React.CSSProperties;
@@ -203,6 +205,7 @@ vi.mock('remotion', () => {
         'data-src': src ?? '',
         'data-media-time': String(mediaTime),
         'data-resolved-volume': String(resolvedVolume),
+        'data-muted': muted ? 'true' : 'false',
         'data-has-on-video-frame': onVideoFrame ? 'true' : 'false',
         'data-transform': style?.transform ?? '',
         style
@@ -1427,6 +1430,195 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
         expect(bleepAudio?.getAttribute('src')).toBe(directSrc);
         expect(staticFileSpy).not.toHaveBeenCalledWith(directSrc);
       }
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      getContextSpy.mockRestore();
+    }
+  });
+
+  it('uses single premixedMainAudioSrc in headless mode while preserving preview live censorship and global audio', () => {
+    const { getContextSpy } = createCanvasContextTracker();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const premixProps: YonruClipProps = {
+      videoPath: 'http://localhost/clip.mp4',
+      words: [],
+      cropX: 960,
+      position: 'bottom',
+      fps: 30,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      hideSubtitles: true,
+      coverEnabled: true,
+      coverDuration: 2,
+      coverImagePath: 'cover_test.jpg',
+      volume: 0.75,
+      censoredSegments: [
+        { start: 0.5, duration: 0.4 },
+        { start: 3.0, duration: 0.5 },
+        { start: 6.0, duration: 0.6 }
+      ],
+      bleepAudioSrc: 'bleep_clip_bleep.wav',
+      premixedMainAudioSrc: 'audio_censored_clip.mp4.wav',
+      timelineVideoItems: [
+        { id: 's1', start: 0, duration: 4, mediaStart: 0 },
+        { id: 's2', start: 4, duration: 4, mediaStart: 6 }
+      ],
+      timelineAudioItems: [
+        {
+          id: 'bgm-1',
+          name: 'bgm.mp3',
+          src: 'audio_clip_bgm.mp3',
+          start: 0,
+          duration: 10,
+          volume: 0.4
+        }
+      ]
+    };
+
+    try {
+      // 1. Headless mode with premixedMainAudioSrc: mutes all OffthreadVideos, mounts 1 premix <Audio>, omits Bleep-* Sequences
+      EnvState.isRendering = true;
+      staticFileSpy.mockClear();
+
+      // Frame 78 => inside MainVideo (cover=60) + s1, right on first censored word
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 78 },
+            React.createElement(YonruClip, premixProps)
+          )
+        );
+      });
+
+      const s1Offthread = container
+        .querySelector('[data-sequence-name="VideoSegment-s1"]')
+        ?.querySelector('[data-offthread-video="true"]') as HTMLElement | null;
+      expect(s1Offthread?.getAttribute('data-resolved-volume')).toBe('0');
+      expect(s1Offthread?.getAttribute('data-muted')).toBe('true');
+
+      expect(
+        container.querySelectorAll('[data-sequence-name^="Bleep-"]').length
+      ).toBe(0);
+
+      const mainVideoSeq = container.querySelector(
+        '[data-sequence-name="MainVideo"]'
+      ) as HTMLElement | null;
+      expect(mainVideoSeq).not.toBeNull();
+      const premixAudios = mainVideoSeq!.querySelectorAll(
+        'audio[data-remotion-audio="true"]'
+      );
+      expect(premixAudios.length).toBe(1);
+      expect(premixAudios[0]?.getAttribute('src')).toBe(
+        'audio_censored_clip.mp4.wav'
+      );
+      expect(premixAudios[0]?.getAttribute('data-volume')).toBe('1');
+      expect(staticFileSpy).toHaveBeenCalledWith('audio_censored_clip.mp4.wav');
+
+      // Global timelineAudioItems still mount outside MainVideo untouched
+      const bgmSeq = container.querySelector(
+        '[data-sequence-name="Audio-bgm.mp3"]'
+      ) as HTMLElement | null;
+      expect(bgmSeq).not.toBeNull();
+      expect(bgmSeq!.getAttribute('data-from')).toBe('0');
+
+      // Jump-cut segment s2 (frame 200 => MainVideo frame 140) also stays muted with single premix audio
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 200 },
+            React.createElement(YonruClip, premixProps)
+          )
+        );
+      });
+      const s2Offthread = container
+        .querySelector('[data-sequence-name="VideoSegment-s2"]')
+        ?.querySelector('[data-offthread-video="true"]') as HTMLElement | null;
+      expect(s2Offthread?.getAttribute('data-resolved-volume')).toBe('0');
+      expect(s2Offthread?.getAttribute('data-muted')).toBe('true');
+      expect(
+        container.querySelectorAll('[data-sequence-name^="Bleep-"]').length
+      ).toBe(0);
+
+      // 2. Interactive preview mode ignores premixedMainAudioSrc and preserves live ducking + bleep Sequences
+      EnvState.isRendering = false;
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 78 },
+            React.createElement(YonruClip, premixProps)
+          )
+        );
+      });
+      const previewMedia = container
+        .querySelector('[data-sequence-name="VideoSegment-s1"]')
+        ?.querySelector('[data-remotion-video="true"]') as HTMLElement | null;
+      expect(previewMedia?.getAttribute('data-resolved-volume')).toBe('0');
+      const liveBleep = container.querySelector(
+        '[data-sequence-name="Bleep-0"]'
+      ) as HTMLElement | null;
+      expect(liveBleep).not.toBeNull();
+
+      // Uncensored frame in preview uses baseVolume
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 110 },
+            React.createElement(YonruClip, premixProps)
+          )
+        );
+      });
+      const previewUnmuted = container
+        .querySelector('[data-sequence-name="VideoSegment-s1"]')
+        ?.querySelector('[data-remotion-video="true"]') as HTMLElement | null;
+      expect(previewUnmuted?.getAttribute('data-resolved-volume')).toBe('0.75');
+
+      // 3. Zero-volume mute-only silent skip in headless mode passes scalar 0 and sets muted=true
+      EnvState.isRendering = true;
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 78 },
+            React.createElement(YonruClip, {
+              ...premixProps,
+              volume: 0,
+              bleepAudioSrc: undefined,
+              premixedMainAudioSrc: undefined
+            })
+          )
+        );
+      });
+      const silentOffthread = container
+        .querySelector('[data-sequence-name="VideoSegment-s1"]')
+        ?.querySelector('[data-offthread-video="true"]') as HTMLElement | null;
+      expect(silentOffthread?.getAttribute('data-resolved-volume')).toBe('0');
+      expect(silentOffthread?.getAttribute('data-muted')).toBe('true');
+
+      // 4. Headless fallback when premixedMainAudioSrc is omitted keeps existing live Bleep-* Sequences
+      EnvState.isRendering = true;
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 78 },
+            React.createElement(YonruClip, {
+              ...premixProps,
+              premixedMainAudioSrc: undefined
+            })
+          )
+        );
+      });
+      expect(
+        container.querySelector('[data-sequence-name="Bleep-0"]')
+      ).not.toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();

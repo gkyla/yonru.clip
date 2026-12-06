@@ -7,6 +7,7 @@ import {
   Sequence,
   staticFile,
   useCurrentFrame,
+  useRemotionEnvironment,
   useVideoConfig
 } from 'remotion';
 import { AnimatedSubtitles } from './AnimatedSubtitles';
@@ -436,9 +437,11 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   sourceWidth,
   sourceHeight,
   censoredSegments = [],
-  bleepAudioSrc
+  bleepAudioSrc,
+  premixedMainAudioSrc
 }) => {
   const { fps } = useVideoConfig();
+  const { isRendering } = useRemotionEnvironment();
 
   const isCoverActive = coverEnabled ?? thumbnailEnabled;
   const activeCoverDuration = coverDuration ?? thumbnailDuration;
@@ -461,6 +464,11 @@ export const YonruClip: React.FC<YonruClipProps> = ({
     () => resolveMediaSrc(bleepAudioSrc),
     [bleepAudioSrc]
   );
+  const resolvedPremixedMainAudioSrc = useMemo(
+    () => (isRendering ? resolveMediaSrc(premixedMainAudioSrc) : ''),
+    [isRendering, premixedMainAudioSrc]
+  );
+  const usePremixedMainAudio = Boolean(resolvedPremixedMainAudioSrc);
 
   // Pre-index contiguous video segments and frame windows once per clip edit
   const segmentIndex = useMemo(
@@ -474,8 +482,11 @@ export const YonruClip: React.FC<YonruClipProps> = ({
     [censoredSegments, fps]
   );
   const mainVideoVolume = useMemo(
-    () => censoredAudioIndex.createSegmentVolume(baseVolume, 0),
-    [censoredAudioIndex, baseVolume]
+    () =>
+      usePremixedMainAudio || baseVolume <= 0
+        ? 0
+        : censoredAudioIndex.createSegmentVolume(baseVolume, 0),
+    [usePremixedMainAudio, censoredAudioIndex, baseVolume]
   );
 
   const framingIndex = useMemo(
@@ -621,8 +632,11 @@ export const YonruClip: React.FC<YonruClipProps> = ({
           <TimelineTextLayers timelineTextItems={timelineTextItems} fps={fps} />
         )}
 
-        {/* Frame-Locked Censorship Bleep Audio Layers */}
-        {resolvedBleepAudioSrc &&
+        {/* Frame-Locked Censorship Audio: Single pre-mix for headless renders, or live bleeps */}
+        {usePremixedMainAudio ? (
+          <Audio src={resolvedPremixedMainAudioSrc} volume={1} />
+        ) : (
+          resolvedBleepAudioSrc &&
           censoredAudioIndex.bleepWindows.map((win, idx) => (
             <Sequence
               key={`bleep-${idx}-${win.startFrame}`}
@@ -632,7 +646,8 @@ export const YonruClip: React.FC<YonruClipProps> = ({
             >
               <Audio src={resolvedBleepAudioSrc} loop volume={1} />
             </Sequence>
-          ))}
+          ))
+        )}
       </Sequence>
 
       {/* Global Span Timeline Audio layers */}
