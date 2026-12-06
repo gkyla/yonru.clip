@@ -1,4 +1,5 @@
 import { afterEach, afterAll } from 'vitest';
+import { resetWorkspaceCatalogCache } from '../app/utils/workspaceCatalogCache';
 
 const raf = (callback: FrameRequestCallback): number => {
   return setTimeout(() => {
@@ -27,5 +28,8 @@ const defineGlobals = () => {
 };
 
 defineGlobals();
-afterEach(defineGlobals);
+afterEach(() => {
+  defineGlobals();
+  resetWorkspaceCatalogCache();
+});
 afterAll(defineGlobals);

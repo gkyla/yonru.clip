@@ -1445,7 +1445,7 @@ async function toggleImageLibrary() {
 
 async function retryFetchImageLibrary() {
   if (typeof state.fetchImageLibrary === 'function') {
-    await state.fetchImageLibrary();
+    await state.fetchImageLibrary({ force: true });
   }
 }
 

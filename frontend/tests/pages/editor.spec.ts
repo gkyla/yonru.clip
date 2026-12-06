@@ -3,6 +3,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import editor from '../../app/pages/editor.vue';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache,
+  type CatalogChangeEvent
+} from '../../app/utils/workspaceCatalogCache';
 
 enableAutoUnmount(afterEach);
 
@@ -31,6 +36,11 @@ const mockCachedVideos = ref<any[]>([]);
 const mockFetchCached = vi.fn().mockResolvedValue(undefined);
 const mockFetchSavedHooks = vi.fn().mockResolvedValue(undefined);
 const mockFetchReadyClips = vi.fn().mockResolvedValue([]);
+const mockInvalidateReadyClipsCache = vi.fn(() => {
+  getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
+});
+const mockRenderStatus = ref('idle');
+let includeFetchReadyClips = true;
 const mockStartPolling = vi.fn();
 const mockStopPolling = vi.fn();
 const mockActivateClipSession = vi
@@ -66,14 +76,15 @@ vi.mock('../../app/composables/useClipperState', () => ({
     isMediaLoading: mockIsMediaLoading,
     fetchCached: mockFetchCached,
     fetchSavedHooks: mockFetchSavedHooks,
-    fetchReadyClips: mockFetchReadyClips,
+    ...(includeFetchReadyClips ? { fetchReadyClips: mockFetchReadyClips } : {}),
+    invalidateReadyClipsCache: mockInvalidateReadyClipsCache,
     activateClipSession: mockActivateClipSession,
     initPersistence: vi.fn(),
     stopPolling: mockStopPolling,
     startPolling: mockStartPolling,
     isPlaying: mockIsPlaying,
     flushSessionSaves: mockFlushSessionSaves,
-    renderStatus: { value: 'idle' },
+    renderStatus: mockRenderStatus,
     outputUrl: mockOutputUrl,
     isRenderPreviewActive: mockIsRenderPreviewActive,
     isEditorLocked: mockIsEditorLocked,
@@ -111,6 +122,9 @@ describe('Editor Page', () => {
     mockFetchCached.mockClear();
     mockFetchSavedHooks.mockClear();
     mockFetchReadyClips.mockClear();
+    mockInvalidateReadyClipsCache.mockClear();
+    mockRenderStatus.value = 'idle';
+    includeFetchReadyClips = true;
     mockStartPolling.mockClear();
     mockStopPolling.mockClear();
     mockActivateClipSession.mockClear();
@@ -724,5 +738,94 @@ describe('Editor Page', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await wrapper.vm.$nextTick();
     expect(wrapper.find('.w-\\[500px\\]').exists()).toBe(false);
+  });
+
+  it('invalidates readyClips and invokes forced silent fetchReadyClips when renderStatus hits done or jobStatus transitions to ready, with no raw $fetch fallback', async () => {
+    const rawFetchSpy = vi.fn().mockResolvedValue({ clips: [] });
+    vi.stubGlobal('$fetch', rawFetchSpy);
+
+    const cache = getWorkspaceCatalogCache();
+    const events: CatalogChangeEvent[] = [];
+    const unsubscribe = cache.subscribe(CATALOG_KEYS.readyClips, event => {
+      events.push(event);
+    });
+
+    const wrapper = mount(editor, {
+      global: {
+        stubs: {
+          HomeSidebar: true,
+          SidebarSettings: true,
+          VideoPreview: true,
+          TimelinePanel: true,
+          TimelineEditor: true,
+          BlacklistSettings: true,
+          TranscriptEditor: true,
+          AuditLogsPanel: true,
+          RenderingOverlay: true,
+          Icon: true
+        }
+      }
+    });
+    await wrapper.vm.$nextTick();
+    mockFetchReadyClips.mockClear();
+    mockInvalidateReadyClipsCache.mockClear();
+
+    // 1. renderStatus === 'done' invalidates readyClips and forces silent refresh
+    cache.prime(CATALOG_KEYS.readyClips, [{ clip_id: 'stale-render' }]);
+    mockRenderStatus.value = 'done';
+    await wrapper.vm.$nextTick();
+    expect(mockInvalidateReadyClipsCache).toHaveBeenCalledTimes(1);
+    expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
+    expect(mockFetchReadyClips).toHaveBeenCalledWith({
+      force: true,
+      silent: true
+    });
+
+    // 2. jobStatus transitioning to 'ready' invalidates readyClips and forces silent refresh
+    mockFetchReadyClips.mockClear();
+    mockInvalidateReadyClipsCache.mockClear();
+    cache.prime(CATALOG_KEYS.readyClips, [{ clip_id: 'stale-extract' }]);
+    mockJobStatus.value = 'cutting';
+    await wrapper.vm.$nextTick();
+    mockJobStatus.value = 'ready';
+    await wrapper.vm.$nextTick();
+    expect(mockInvalidateReadyClipsCache).toHaveBeenCalledTimes(1);
+    expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
+    expect(mockFetchReadyClips).toHaveBeenCalledWith({
+      force: true,
+      silent: true
+    });
+    expect(events.filter(e => e.type === 'invalidate')).toHaveLength(2);
+    unsubscribe();
+
+    // 3. Even if state.fetchReadyClips is absent, no raw $fetch('/api/ready-clips') fallback runs
+    includeFetchReadyClips = false;
+    const wrapperWithoutDelegate = mount(editor, {
+      global: {
+        stubs: {
+          HomeSidebar: true,
+          SidebarSettings: true,
+          VideoPreview: true,
+          TimelinePanel: true,
+          TimelineEditor: true,
+          BlacklistSettings: true,
+          TranscriptEditor: true,
+          AuditLogsPanel: true,
+          RenderingOverlay: true,
+          Icon: true
+        }
+      }
+    });
+    await wrapperWithoutDelegate.vm.$nextTick();
+    mockRenderStatus.value = 'rendering';
+    await wrapperWithoutDelegate.vm.$nextTick();
+    mockRenderStatus.value = 'done';
+    await wrapperWithoutDelegate.vm.$nextTick();
+
+    const readyClipFetchCalls = rawFetchSpy.mock.calls.filter(call =>
+      String(call[0]).includes('/api/ready-clips')
+    );
+    expect(readyClipFetchCalls).toHaveLength(0);
+    vi.unstubAllGlobals();
   });
 });

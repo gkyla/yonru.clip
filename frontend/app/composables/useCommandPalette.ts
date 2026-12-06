@@ -1,4 +1,4 @@
-import { ref, computed, watch } from 'vue';
+import { computed, effectScope, markRaw, ref, watch } from 'vue';
 import type {
   CommandPaletteItem,
   CommandPaletteCategory,
@@ -6,7 +6,26 @@ import type {
   Hook,
   CachedVideo
 } from '../types/clipper';
+import { resolveApiBase } from '../utils/apiBase';
+import {
+  CATALOG_KEYS,
+  CATALOG_TTLS,
+  type CachedVideosCachePayload,
+  buildCachedVideosCacheKey,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
 import { useWorkspaceShell } from './useWorkspaceShell';
+
+type PaletteFetchFn = <T>(
+  url: string,
+  opts?: { params?: Record<string, string | number> }
+) => Promise<T>;
+
+interface PaletteRouterLike {
+  push: (
+    to: string | { path: string; query?: Record<string, string> }
+  ) => unknown;
+}
 
 let cachedCommandPalette: ReturnType<typeof createCommandPaletteState> | null =
   null;
@@ -31,65 +50,157 @@ function createCommandPaletteState() {
   const isPaletteCachedLoading = ref(false);
 
   const state = useWorkspaceShell();
-  let searchDebounceTimer: any = null;
+  const cache = getWorkspaceCatalogCache();
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let activeRequestId = 0;
+  let paletteFetchedTotal: number | null = null;
+  let paletteInvalidationVersion = 0;
 
-  async function safeFetch<T>(url: string, opts?: any): Promise<T> {
-    try {
-      if (typeof $fetch === 'function') {
-        return await $fetch<T>(url, opts);
+  if (!import.meta.server) {
+    cache.subscribe(CATALOG_KEYS.cachedVideosPrefix, event => {
+      if (event.type === 'invalidate' || event.type === 'reset') {
+        paletteInvalidationVersion += 1;
+        paletteCachedVideos.value = [];
+        paletteFetchedTotal = null;
       }
-    } catch {}
-    try {
-      if (typeof (globalThis as any).$fetch === 'function') {
-        return await (globalThis as any).$fetch(url, opts);
-      }
-    } catch {}
-    return { videos: [], total: 0 } as any;
+    });
+  }
+
+  async function rawFetch<T>(
+    url: string,
+    opts?: { params?: Record<string, string | number> }
+  ): Promise<T> {
+    const globalScope = globalThis as { $fetch?: PaletteFetchFn };
+    const fetchFn: PaletteFetchFn | undefined =
+      typeof globalScope.$fetch === 'function'
+        ? globalScope.$fetch
+        : typeof $fetch === 'function'
+          ? ($fetch as PaletteFetchFn)
+          : undefined;
+    if (!fetchFn) {
+      throw new Error('$fetch is not available');
+    }
+    return await fetchFn<T>(url, opts);
+  }
+
+  function hasCompleteLocalCatalog(): boolean {
+    return (
+      !state.cachedVideosSearch?.value?.trim() &&
+      state.cachedVideosHasMore?.value === false &&
+      cache.hasFresh(
+        buildCachedVideosCacheKey({
+          page: 1,
+          limit: state.cachedVideosLimit?.value ?? 6,
+          sortBy: state.cachedVideosSortBy?.value ?? 'date',
+          order: state.cachedVideosSortOrder?.value ?? 'desc',
+          search: ''
+        }),
+        CATALOG_TTLS.cachedVideos
+      )
+    );
+  }
+
+  function hasCompletePaletteCache(): boolean {
+    return (
+      paletteFetchedTotal !== null &&
+      paletteCachedVideos.value.length >= paletteFetchedTotal &&
+      cache.hasFresh(
+        buildCachedVideosCacheKey({
+          page: 1,
+          limit: 100,
+          sortBy: 'date',
+          order: 'desc',
+          search: ''
+        })
+      )
+    );
   }
 
   async function fetchPaletteCachedVideos(searchQueryParam?: string) {
     const reqId = ++activeRequestId;
-    isPaletteCachedLoading.value = true;
-    try {
-      const q = (searchQueryParam ?? '').trim();
-      const queryParams: Record<string, any> = {
-        limit: q ? 30 : 100,
-        sort_by: 'date',
-        order: 'desc'
-      };
-      if (q) {
-        queryParams.search = q;
-      }
+    const versionBeforeLoad = paletteInvalidationVersion;
+    const q = (searchQueryParam ?? '').trim();
+    const cacheKey = buildCachedVideosCacheKey({
+      page: 1,
+      limit: q ? 30 : 100,
+      sortBy: 'date',
+      order: 'desc',
+      search: q
+    });
+    const isFreshHit = cache.hasFresh(cacheKey, CATALOG_TTLS.cachedVideos);
+    if (!isFreshHit) {
+      isPaletteCachedLoading.value = true;
+    }
 
-      const res = await safeFetch<{ videos: CachedVideo[]; total: number }>(
-        `${resolveApiBase()}/api/cached`,
-        { params: queryParams }
+    try {
+      const result = await cache.loadWithMeta<
+        CachedVideosCachePayload<CachedVideo>
+      >(
+        cacheKey,
+        async () => {
+          const queryParams: Record<string, string | number> = {
+            limit: q ? 30 : 100,
+            sort_by: 'date',
+            order: 'desc'
+          };
+          if (q) {
+            queryParams.search = q;
+          }
+
+          const fetched = await rawFetch<{
+            videos?: CachedVideo[];
+            total?: number;
+            has_more?: boolean;
+          }>(`${resolveApiBase()}/api/cached`, { params: queryParams });
+
+          if (
+            !fetched ||
+            typeof fetched !== 'object' ||
+            !Array.isArray(fetched.videos)
+          ) {
+            throw new Error('Invalid cached videos payload');
+          }
+
+          const videos = markRaw([...fetched.videos]);
+          const total =
+            typeof fetched.total === 'number' ? fetched.total : videos.length;
+          const hasMore =
+            typeof fetched.has_more === 'boolean'
+              ? fetched.has_more
+              : videos.length < total;
+          return { videos, total, hasMore };
+        },
+        { ttlMs: CATALOG_TTLS.cachedVideos }
       );
 
-      if (reqId !== activeRequestId) return;
+      if (
+        reqId !== activeRequestId ||
+        versionBeforeLoad !== paletteInvalidationVersion ||
+        result.stale
+      ) {
+        return;
+      }
 
-      if (res && Array.isArray(res.videos)) {
+      const res = result.value;
+
+      if (!q) {
+        paletteCachedVideos.value = markRaw([...res.videos]);
+        paletteFetchedTotal =
+          typeof res.total === 'number' ? res.total : res.videos.length;
+      } else {
         const existingMap = new Map<string, CachedVideo>();
         for (const v of paletteCachedVideos.value) {
           const id = v.video_id || v.folder_name;
           if (id) existingMap.set(id, v);
         }
-        if (state.cachedVideos && state.cachedVideos.value) {
-          for (const v of state.cachedVideos.value) {
-            const id = v.video_id || v.folder_name;
-            if (id && !existingMap.has(id)) existingMap.set(id, v);
-          }
-        }
         for (const v of res.videos) {
           const id = v.video_id || v.folder_name;
           if (id) existingMap.set(id, v);
         }
-
-        paletteCachedVideos.value = Array.from(existingMap.values());
+        paletteCachedVideos.value = markRaw(Array.from(existingMap.values()));
       }
-    } catch (e) {
-      // safe fallback
+    } catch {
+      // Never cache failures; preserve current palette items
     } finally {
       if (reqId === activeRequestId) {
         isPaletteCachedLoading.value = false;
@@ -97,14 +208,20 @@ function createCommandPaletteState() {
     }
   }
 
-  function useSafeRouter() {
+  function useSafeRouter(): PaletteRouterLike {
     try {
       const r = useRouter();
       if (r && typeof r.push === 'function') return r;
     } catch {}
     try {
-      if (typeof (globalThis as any).useRouter === 'function') {
-        return (globalThis as any).useRouter();
+      const globalRouter = (
+        globalThis as { useRouter?: () => PaletteRouterLike }
+      ).useRouter;
+      if (typeof globalRouter === 'function') {
+        const r = globalRouter();
+        if (r && typeof r.push === 'function') {
+          return r;
+        }
       }
     } catch {}
     return { push: async () => true };
@@ -118,14 +235,22 @@ function createCommandPaletteState() {
     selectedIndex.value = 0;
     activeCategoryFilter.value = 'all';
 
+    if (hasCompleteLocalCatalog()) {
+      paletteCachedVideos.value = markRaw([
+        ...(state.cachedVideos?.value ?? [])
+      ]);
+      paletteFetchedTotal = paletteCachedVideos.value.length;
+      return;
+    }
+
     if (
       paletteCachedVideos.value.length === 0 &&
       state.cachedVideos &&
       state.cachedVideos.value
     ) {
-      paletteCachedVideos.value = [...state.cachedVideos.value];
+      paletteCachedVideos.value = markRaw([...state.cachedVideos.value]);
     }
-    fetchPaletteCachedVideos();
+    void fetchPaletteCachedVideos();
   }
 
   function close() {
@@ -142,15 +267,30 @@ function createCommandPaletteState() {
     }
   }
 
-  watch(searchQuery, newVal => {
-    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  const handleSearchQueryChange = (newVal: string) => {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     const q = (newVal || '').trim();
     if (q.length >= 2) {
+      if (hasCompleteLocalCatalog() || hasCompletePaletteCache()) {
+        return;
+      }
       searchDebounceTimer = setTimeout(() => {
-        fetchPaletteCachedVideos(q);
+        void fetchPaletteCachedVideos(q);
       }, 250);
     }
-  });
+  };
+
+  if (import.meta.server) {
+    watch(searchQuery, handleSearchQueryChange);
+  } else {
+    const paletteScope = effectScope(true);
+    paletteScope.run(() => {
+      watch(searchQuery, handleSearchQueryChange);
+    });
+  }
 
   function formatTime(seconds: number): string {
     if (!seconds || isNaN(seconds) || seconds < 0) return '0:00';
@@ -497,7 +637,7 @@ function createCommandPaletteState() {
 
     // 5. CACHED VIDEOS
     const sourceVideosList =
-      paletteCachedVideos.value.length > 0
+      paletteFetchedTotal !== null || paletteCachedVideos.value.length > 0
         ? paletteCachedVideos.value
         : state.cachedVideos?.value || [];
 

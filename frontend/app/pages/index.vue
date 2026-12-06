@@ -137,7 +137,7 @@
           @reanalyze="triggerReanalyze"
           @redownload="confirmRedownload"
           @delete-video="deleteVideo"
-          @refresh-cached="state.fetchCached(true)"
+          @refresh-cached="state.fetchCached(true, { force: true })"
         />
       </div>
     </Transition>
@@ -157,8 +157,7 @@ import type {
   CachedVideo,
   Hook,
   HookIntentPreset,
-  ReadyClip,
-  PromptTemplate
+  ReadyClip
 } from '../types/clipper';
 
 const state = useWorkspaceShell();
@@ -221,15 +220,11 @@ const { cachedVideos, isCachedLoading, isNavigatingToEditor } = state;
 
 const readyClips =
   state.readyClips ?? useState<ReadyClip[]>('readyClips', () => []);
-const fallbackIsReadyClipsLoading = ref(readyClips.value.length === 0);
 const isReadyClipsLoading = computed(() => {
-  if (state.isReadyClipsLoading) {
-    return (
-      state.isReadyClipsLoading.value ||
-      (!state.hasReadyClipsLoaded?.value && readyClips.value.length === 0)
-    );
-  }
-  return fallbackIsReadyClipsLoading.value;
+  return Boolean(
+    state.isReadyClipsLoading?.value ||
+    (!state.hasReadyClipsLoaded?.value && readyClips.value.length === 0)
+  );
 });
 const showProcessingOverlay = ref(false);
 const isReanalyzingCached = ref(false);
@@ -566,12 +561,20 @@ function confirmRedownload(vid: CachedVideo) {
   }
 }
 
+async function invalidateSourceAndRefresh(targetFolder: string): Promise<void> {
+  state.invalidateCachedVideoSource?.(targetFolder);
+  await Promise.all([
+    state.fetchCached(true, { force: true }),
+    fetchReadyClips({ force: true })
+  ]);
+}
+
 async function deleteThenRedownload(folderName: string, videoId: string) {
   try {
     await $fetch(`${API_BASE}/api/cached/${folderName}`, { method: 'DELETE' });
     state.youtubeUrl.value = `https://youtube.com/watch?v=${videoId}`;
-    state.analyzeUrl();
-    await state.fetchCached(true);
+    void state.analyzeUrl();
+    await invalidateSourceAndRefresh(folderName);
   } catch (e: unknown) {
     assignNonAnalysisError(e);
   }
@@ -596,7 +599,7 @@ async function deleteVideo(folderName: string) {
       }
     }
 
-    await state.fetchCached(true);
+    await invalidateSourceAndRefresh(folderName);
     state.showToast('Video source successfully deleted.', 'success');
   } catch (e: unknown) {
     const msg = assignNonAnalysisError(e);
@@ -609,10 +612,7 @@ async function resetToStart() {
   state.resetWorkspace();
   state.youtubeUrl.value = '';
   isReanalyzingCached.value = false;
-  await Promise.allSettled([
-    state.fetchCached(true),
-    fetchReadyClips({ force: true })
-  ]);
+  await Promise.allSettled([state.fetchCached(true), fetchReadyClips()]);
 }
 
 function dismissJobError() {
@@ -639,24 +639,11 @@ async function fetchReadyClips(options?: {
   force?: boolean;
   silent?: boolean;
 }) {
-  if (state.fetchReadyClips) {
-    return state.fetchReadyClips(options);
-  }
-  if (readyClips.value.length === 0) {
-    fallbackIsReadyClipsLoading.value = true;
-  }
-  try {
-    const res = await $fetch<{ clips: ReadyClip[] }>(
-      `${API_BASE}/api/ready-clips`
-    );
-    readyClips.value = res.clips || [];
-    return readyClips.value;
-  } catch {
-    if (readyClips.value.length === 0) readyClips.value = [];
-    return readyClips.value;
-  } finally {
-    fallbackIsReadyClipsLoading.value = false;
-  }
+  return (
+    (options !== undefined
+      ? state.fetchReadyClips?.(options)
+      : state.fetchReadyClips?.()) ?? Promise.resolve(readyClips.value)
+  );
 }
 
 async function loadReadyClip(clip: ReadyClip) {
@@ -932,7 +919,7 @@ async function initDashboard() {
     state.fetchPrompts(),
     state.fetchSavedHooks(),
     state.fetchCached(true),
-    fetchReadyClips({ force: true })
+    fetchReadyClips()
   ]);
   state.initPersistence();
   state.checkSystemHealth();

@@ -1,3 +1,4 @@
+import { computed } from 'vue';
 import { isPrerequisiteMissing } from '../utils/systemDiagnostics';
 import type { SystemHealth } from '../utils/systemDiagnostics';
 import type {
@@ -13,9 +14,23 @@ import {
   DEFAULT_WHISPER_MODEL,
   parseWhisperModel
 } from '../utils/whisperModels';
+import { resolveApiBase } from '../utils/apiBase';
+import {
+  CATALOG_KEYS,
+  CATALOG_TTLS,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
+
+/**
+ * Invalidates the cached system health entry so the next check re-fetches.
+ */
+export function invalidateSystemHealthCache(): void {
+  getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.systemHealth);
+}
 
 export const useSystemDiagnostics = () => {
   const API_BASE = resolveApiBase();
+  const cache = getWorkspaceCatalogCache();
 
   const systemHealth = useState<SystemHealth | null>(
     'systemHealth',
@@ -46,6 +61,11 @@ export const useSystemDiagnostics = () => {
   );
   const detectingHardware = useState<boolean>('detectingHardware', () => false);
   const hardwareError = useState<string | null>('hardwareError', () => null);
+  const activeHealthChecks = useState<number>('activeHealthChecks', () => 0);
+  const inFlightHealthWhisperVersion = useState<number | null>(
+    'inFlightHealthWhisperVersion',
+    () => null
+  );
 
   const isAnyPrerequisiteMissing = computed(() => {
     return isPrerequisiteMissing(systemHealth.value);
@@ -63,29 +83,60 @@ export const useSystemDiagnostics = () => {
     }
   }
 
-  async function checkSystemHealth() {
-    checkingHealth.value = true;
+  async function checkSystemHealth(options?: {
+    force?: boolean;
+  }): Promise<void> {
+    const force = options?.force === true;
+    const isFreshHit =
+      !force &&
+      cache.hasFresh(CATALOG_KEYS.systemHealth, CATALOG_TTLS.systemHealth);
+    const whisperVersionBeforeCall = whisperModelSyncVersion.value;
+
+    if (!isFreshHit) {
+      checkingHealth.value = true;
+      activeHealthChecks.value += 1;
+    }
     healthError.value = null;
-    const whisperVersionBeforeFetch = whisperModelSyncVersion.value;
+
     try {
-      const res = await $fetch<SystemHealth>(`${API_BASE}/api/system-health`);
-      if (
-        !res ||
-        typeof res !== 'object' ||
-        !('ffmpeg' in res) ||
-        !('python_env' in res)
-      ) {
-        healthError.value =
-          'Could not check system tools right now. Make sure the local app service is running and try again.';
+      const result = await cache.loadWithMeta<SystemHealth>(
+        CATALOG_KEYS.systemHealth,
+        async () => {
+          inFlightHealthWhisperVersion.value = whisperModelSyncVersion.value;
+          const payload = await $fetch<SystemHealth>(
+            `${API_BASE}/api/system-health`
+          );
+          if (
+            !payload ||
+            typeof payload !== 'object' ||
+            !('ffmpeg' in payload) ||
+            !('python_env' in payload)
+          ) {
+            throw new Error('Invalid system health payload');
+          }
+          return payload;
+        },
+        {
+          ttlMs: CATALOG_TTLS.systemHealth,
+          force
+        }
+      );
+
+      if (result.stale) {
         return;
       }
+
+      const res = result.value;
+      healthError.value = null;
       systemHealth.value = res;
       if (res?.gemini_api?.model) {
         geminiModel.value = normalizeHookDiscoveryModel(res.gemini_api.model);
       }
+      const startedWhisperVersion =
+        inFlightHealthWhisperVersion.value ?? whisperVersionBeforeCall;
       if (
         res?.whisper?.configured &&
-        whisperModelSyncVersion.value === whisperVersionBeforeFetch
+        whisperModelSyncVersion.value === startedWhisperVersion
       ) {
         const configuredWhisper = parseWhisperModel(res.whisper.model);
         if (configuredWhisper) {
@@ -97,7 +148,13 @@ export const useSystemDiagnostics = () => {
       healthError.value =
         'Could not check system tools right now. Make sure the local app service is running and try again.';
     } finally {
-      checkingHealth.value = false;
+      if (!isFreshHit) {
+        activeHealthChecks.value = Math.max(0, activeHealthChecks.value - 1);
+      }
+      if (activeHealthChecks.value === 0) {
+        checkingHealth.value = false;
+        inFlightHealthWhisperVersion.value = null;
+      }
     }
   }
 
@@ -133,6 +190,7 @@ export const useSystemDiagnostics = () => {
     whisperModelSyncVersion,
     isAnyPrerequisiteMissing,
     checkSystemHealth,
+    invalidateSystemHealthCache,
     hardwareProfile,
     detectingHardware,
     hardwareError,

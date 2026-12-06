@@ -10,6 +10,11 @@ import { useClipperExport } from '../../app/composables/useClipperExport';
 import { useTimelineState } from '../../app/composables/useTimelineState';
 import { useCachedLibrary } from '../../app/composables/useCachedLibrary';
 import { resolveApiBase } from '../../app/utils/apiBase';
+import type { ToastMessage } from '../../app/composables/useAppNotifier';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 import type {
   TranscriptSegment,
   Hook,
@@ -160,7 +165,11 @@ describe('useClipEditorSession Composable', () => {
     it('sanitizes and sends transcript to PUT /api/clip-session with toast on success', async () => {
       const mockFetch = vi.fn().mockResolvedValue({ status: 'ok' });
       vi.stubGlobal('$fetch', mockFetch);
-      const mockNotifier = { showToast: vi.fn() };
+      const mockNotifier = {
+        toast: ref<ToastMessage | null>(null),
+        showToast: vi.fn(),
+        dismissToast: vi.fn()
+      };
 
       const session = useClipEditorSession({ notifier: mockNotifier as any });
       session.folderName.value = 'my-folder';
@@ -189,7 +198,11 @@ describe('useClipEditorSession Composable', () => {
     it('suppresses toast when isSilent is true', async () => {
       const mockFetch = vi.fn().mockResolvedValue({ status: 'ok' });
       vi.stubGlobal('$fetch', mockFetch);
-      const mockNotifier = { showToast: vi.fn() };
+      const mockNotifier = {
+        toast: ref<ToastMessage | null>(null),
+        showToast: vi.fn(),
+        dismissToast: vi.fn()
+      };
 
       const session = useClipEditorSession({ notifier: mockNotifier as any });
       session.folderName.value = 'my-folder';
@@ -207,7 +220,11 @@ describe('useClipEditorSession Composable', () => {
     it('shows error toast when fetch fails and isSilent is false', async () => {
       const mockFetch = vi.fn().mockRejectedValue(new Error('Network error'));
       vi.stubGlobal('$fetch', mockFetch);
-      const mockNotifier = { showToast: vi.fn() };
+      const mockNotifier = {
+        toast: ref<ToastMessage | null>(null),
+        showToast: vi.fn(),
+        dismissToast: vi.fn()
+      };
 
       const session = useClipEditorSession({ notifier: mockNotifier as any });
       session.folderName.value = 'my-folder';
@@ -245,7 +262,11 @@ describe('useClipEditorSession Composable', () => {
         .fn()
         .mockResolvedValue({ status: 'ok', session: {} });
       vi.stubGlobal('$fetch', mockFetch);
-      const mockNotifier = { showToast: vi.fn() };
+      const mockNotifier = {
+        toast: ref<ToastMessage | null>(null),
+        showToast: vi.fn(),
+        dismissToast: vi.fn()
+      };
       const mockTimeline = {
         timelineTracks: ref([
           { id: 'text', name: 'Text', type: 'text', items: [] }
@@ -333,12 +354,21 @@ describe('useClipEditorSession Composable', () => {
   });
 
   describe('updateHooks, style settings, and presets', () => {
-    it('updates hook names via PUT /api/hooks', async () => {
+    it('updates hook names via PUT /api/hooks and invalidates readyClips cache on success', async () => {
+      const cache = getWorkspaceCatalogCache();
+      cache.prime(CATALOG_KEYS.readyClips, [
+        { clip_id: 'c1', folder_name: 'folderHooks' }
+      ]);
+
       const mockFetch = vi.fn().mockResolvedValue({ status: 'ok' });
       vi.stubGlobal('$fetch', mockFetch);
-      const mockNotifier = { showToast: vi.fn() };
+      const mockNotifier = {
+        toast: ref<ToastMessage | null>(null),
+        showToast: vi.fn(),
+        dismissToast: vi.fn()
+      };
 
-      const session = useClipEditorSession({ notifier: mockNotifier as any });
+      const session = useClipEditorSession({ notifier: mockNotifier });
       session.folderName.value = 'folderHooks';
       session.hooks.value = [{ theme: 'Updated Hook Name', start: 0, end: 10 }];
 
@@ -354,9 +384,22 @@ describe('useClipEditorSession Composable', () => {
           }
         })
       );
+      expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
       expect(mockNotifier.showToast).toHaveBeenCalledWith(
         'Hook names updated',
         'success'
+      );
+
+      // Failed PUT /api/hooks must NOT invalidate readyClips
+      cache.prime(CATALOG_KEYS.readyClips, [
+        { clip_id: 'c1', folder_name: 'folderHooks' }
+      ]);
+      mockFetch.mockRejectedValueOnce(new Error('Write error'));
+      await session.updateHooks();
+      expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(true);
+      expect(mockNotifier.showToast).toHaveBeenCalledWith(
+        'Failed to update hook names',
+        'error'
       );
     });
 
@@ -1290,6 +1333,58 @@ describe('useClipEditorSession Composable', () => {
         'load:clip_b'
       ]);
       expect(pushSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('useClipperExport cache invalidation', () => {
+    it('invalidates readyClips cache when render SSE stream emits done', async () => {
+      const cache = getWorkspaceCatalogCache();
+      cache.prime(CATALOG_KEYS.readyClips, [
+        { clip_id: 'old-clip', folder_name: 'f-render' }
+      ]);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => {
+              let sent = false;
+              return {
+                read: () => {
+                  if (sent) {
+                    return Promise.resolve({ done: true, value: undefined });
+                  }
+                  sent = true;
+                  const sse =
+                    'data: {"stage":"done","percent":100,"outputUrl":"/static/output/final.mp4"}\n\n';
+                  return Promise.resolve({
+                    done: false,
+                    value: new TextEncoder().encode(sse)
+                  });
+                }
+              };
+            }
+          }
+        })
+      );
+
+      const { exportClip, renderStatus } = useClipperExport();
+      await exportClip({
+        jobId: 'job-sse-done',
+        hookIndex: 0,
+        fps: 30,
+        volume: 0.5,
+        videoLayout: 'vertical',
+        cropMode: 'face_tracking',
+        cropPercentX: 50,
+        timelineTracks: [],
+        transcript: []
+      });
+
+      expect(renderStatus.value).toBe('done');
+      expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
     });
   });
 });

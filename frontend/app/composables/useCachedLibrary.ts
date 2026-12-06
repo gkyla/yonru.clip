@@ -1,3 +1,11 @@
+import {
+  computed,
+  effectScope,
+  markRaw,
+  watch,
+  type EffectScope,
+  type Ref
+} from 'vue';
 import type {
   CachedVideo,
   LastAccessedClip,
@@ -5,13 +13,22 @@ import type {
   ReadyClip
 } from '../types/clipper';
 import { resolveApiBase } from '../utils/apiBase';
+import {
+  CATALOG_KEYS,
+  CATALOG_TTLS,
+  type CachedVideosCachePayload,
+  buildCachedVideosCacheKey,
+  buildSavedHooksCacheKey,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
 
 export interface FetchReadyClipsOptions {
   force?: boolean;
   silent?: boolean;
 }
 
-const READY_CLIPS_FRESH_MS = 5000;
+let lastAccessedSyncScope: EffectScope | null = null;
+let boundCachedVideosRef: Ref<CachedVideo[]> | null = null;
 
 export const useCachedLibrary = () => {
   const API_BASE = resolveApiBase();
@@ -66,7 +83,7 @@ export const useCachedLibrary = () => {
   // Saved Hooks State
   const savedHooks = useState<Hook[]>('savedHooks', () => []);
 
-  // Ready Clips State & Single-Flight Cache
+  // Ready Clips State
   const readyClips = useState<ReadyClip[]>('readyClips', () => []);
   const isReadyClipsLoading = useState<boolean>(
     'isReadyClipsLoading',
@@ -76,9 +93,10 @@ export const useCachedLibrary = () => {
     'hasReadyClipsLoaded',
     () => false
   );
-  let readyClipsInFlight: Promise<ReadyClip[]> | null = null;
-  let readyClipsLastFetchedAt = 0;
-  let readyClipsRequestId = 0;
+  const activeReadyClipsLoads = useState<number>(
+    'activeReadyClipsLoads',
+    () => 0
+  );
 
   function updateStoredVideo(vid: CachedVideo) {
     lastAccessedVideoStored.value = vid;
@@ -127,74 +145,130 @@ export const useCachedLibrary = () => {
     return null;
   });
 
-  // Synchronize lastAccessedVideoStored reactively via watcher to avoid computed side-effects
-  watch(
-    [lastAccessedClip, lastAccessedVideoId, cachedVideos],
-    ([clip, vidId, videos]) => {
-      if (clip && clip.folder) {
-        const vid = videos.find(
-          v => v.folder_name === clip.folder || v.video_id === clip.folder
-        );
-        if (vid) {
-          updateStoredVideo(vid);
-          return;
-        }
+  function syncLastAccessedVideoStored([clip, vidId, videos]: [
+    LastAccessedClip | null,
+    string | null,
+    CachedVideo[]
+  ]) {
+    if (clip && clip.folder) {
+      const vid = videos.find(
+        v => v.folder_name === clip.folder || v.video_id === clip.folder
+      );
+      if (vid) {
+        updateStoredVideo(vid);
+        return;
       }
-      if (vidId) {
-        const vid = videos.find(v => v.video_id === vidId);
-        if (vid) {
-          updateStoredVideo(vid);
-        }
+    }
+    if (vidId) {
+      const vid = videos.find(v => v.video_id === vidId);
+      if (vid) {
+        updateStoredVideo(vid);
       }
-    },
-    { immediate: true }
-  );
+    }
+  }
 
-  async function fetchCached(reset = false) {
+  // Isolate singleton watcher inside detached scope so repeated composable calls do not duplicate watchers
+  if (import.meta.server) {
+    watch(
+      [lastAccessedClip, lastAccessedVideoId, cachedVideos],
+      syncLastAccessedVideoStored,
+      { immediate: true }
+    );
+  } else if (!lastAccessedSyncScope || boundCachedVideosRef !== cachedVideos) {
+    lastAccessedSyncScope?.stop();
+    boundCachedVideosRef = cachedVideos;
+    lastAccessedSyncScope = effectScope(true);
+    lastAccessedSyncScope.run(() => {
+      watch(
+        [lastAccessedClip, lastAccessedVideoId, cachedVideos],
+        syncLastAccessedVideoStored,
+        { immediate: true }
+      );
+    });
+  }
+
+  async function fetchCached(reset = false, options?: { force?: boolean }) {
     if (reset) {
       cachedVideosPage.value = 1;
       cachedVideosFetchError.value = false;
       isCachedMoreLoading.value = false;
     }
-    if (cachedVideosPage.value === 1) {
-      isCachedLoading.value = true;
+    const requestedPage = reset ? 1 : cachedVideosPage.value;
+    const force = options?.force === true;
+    const cache = getWorkspaceCatalogCache();
+    const cacheKey = buildCachedVideosCacheKey({
+      page: requestedPage,
+      limit: cachedVideosLimit.value,
+      sortBy: cachedVideosSortBy.value,
+      order: cachedVideosSortOrder.value,
+      search: cachedVideosSearch.value
+    });
+    const isFreshHit =
+      !force && cache.hasFresh(cacheKey, CATALOG_TTLS.cachedVideos);
+
+    if (requestedPage === 1) {
+      if (!isFreshHit) {
+        isCachedLoading.value = true;
+      }
     } else {
-      isCachedMoreLoading.value = true;
+      if (!isFreshHit) {
+        isCachedMoreLoading.value = true;
+      }
       cachedVideosFetchError.value = false;
     }
 
     cachedVideosRequestId.value++;
     const reqId = cachedVideosRequestId.value;
-    const requestedPage = reset ? 1 : cachedVideosPage.value;
 
     try {
-      const queryParams: Record<string, string | number> = {
-        page: cachedVideosPage.value,
-        limit: cachedVideosLimit.value,
-        sort_by: cachedVideosSortBy.value,
-        order: cachedVideosSortOrder.value
-      };
-      if (cachedVideosSearch.value) {
-        queryParams.search = cachedVideosSearch.value;
-      }
+      const result = await cache.loadWithMeta<
+        CachedVideosCachePayload<CachedVideo>
+      >(
+        cacheKey,
+        async () => {
+          const queryParams: Record<string, string | number> = {
+            page: requestedPage,
+            limit: cachedVideosLimit.value,
+            sort_by: cachedVideosSortBy.value,
+            order: cachedVideosSortOrder.value
+          };
+          if (cachedVideosSearch.value) {
+            queryParams.search = cachedVideosSearch.value;
+          }
 
-      const res = await $fetch<{
-        videos: CachedVideo[];
-        total: number;
-        has_more: boolean;
-      }>(`${API_BASE}/api/cached`, { params: queryParams });
+          const res = await $fetch<{
+            videos?: CachedVideo[];
+            total?: number;
+            has_more?: boolean;
+          }>(`${API_BASE}/api/cached`, { params: queryParams });
 
-      if (reqId !== cachedVideosRequestId.value) {
+          return {
+            videos: markRaw([...(res.videos || [])]),
+            total: res.total || 0,
+            hasMore: res.has_more || false
+          };
+        },
+        {
+          ttlMs: CATALOG_TTLS.cachedVideos,
+          force
+        }
+      );
+
+      if (reqId !== cachedVideosRequestId.value || result.stale) {
         return;
       }
 
+      const cachedPage = result.value;
       if (requestedPage === 1) {
-        cachedVideos.value = res.videos || [];
+        cachedVideos.value = markRaw([...cachedPage.videos]);
       } else {
-        cachedVideos.value = [...cachedVideos.value, ...(res.videos || [])];
+        cachedVideos.value = markRaw([
+          ...cachedVideos.value,
+          ...cachedPage.videos
+        ]);
       }
-      cachedVideosTotal.value = res.total || 0;
-      cachedVideosHasMore.value = res.has_more || false;
+      cachedVideosTotal.value = cachedPage.total;
+      cachedVideosHasMore.value = cachedPage.hasMore;
       cachedVideosFetchError.value = false;
     } catch (e) {
       if (reqId !== cachedVideosRequestId.value) {
@@ -250,16 +324,38 @@ export const useCachedLibrary = () => {
       localStorage.setItem('yonru_last_clip', JSON.stringify(payload));
   }
 
-  async function fetchSavedHooks(folder?: string) {
+  async function fetchSavedHooks(
+    folder?: string,
+    options?: { force?: boolean }
+  ) {
     const targetFolder = folder ?? folderName.value;
     if (!targetFolder) return;
+    const cache = getWorkspaceCatalogCache();
+    const key = buildSavedHooksCacheKey(targetFolder);
     try {
-      const res = await $fetch<{ saved_hooks: Hook[] }>(
-        `${API_BASE}/api/cached/${targetFolder}/saved_hooks`
+      const result = await cache.loadWithMeta<Hook[]>(
+        key,
+        async () => {
+          const res = await $fetch<{ saved_hooks?: Hook[] }>(
+            `${API_BASE}/api/cached/${targetFolder}/saved_hooks`
+          );
+          return markRaw([...(res.saved_hooks || [])]);
+        },
+        {
+          ttlMs: CATALOG_TTLS.savedHooks,
+          force: options?.force === true
+        }
       );
-      savedHooks.value = res.saved_hooks || [];
+      if (result.stale) {
+        return;
+      }
+      if (folder !== undefined || folderName.value === targetFolder) {
+        savedHooks.value = markRaw([...result.value]);
+      }
     } catch {
-      savedHooks.value = [];
+      if (folder !== undefined || folderName.value === targetFolder) {
+        savedHooks.value = [];
+      }
     }
   }
 
@@ -267,14 +363,20 @@ export const useCachedLibrary = () => {
     const targetFolder = folder ?? folderName.value;
     if (!targetFolder) return false;
     try {
-      const res = await $fetch<{ saved_hooks: Hook[] }>(
+      const res = await $fetch<{ saved_hooks?: Hook[] }>(
         `${API_BASE}/api/cached/saved_hooks`,
         {
           method: 'POST',
           body: { folder_name: targetFolder, hook }
         }
       );
-      savedHooks.value = res.saved_hooks || [];
+      const next = markRaw([...(res.saved_hooks || [])]);
+      savedHooks.value = next;
+      getWorkspaceCatalogCache().prime<Hook[]>(
+        buildSavedHooksCacheKey(targetFolder),
+        next,
+        CATALOG_TTLS.savedHooks
+      );
       return true;
     } catch {
       return false;
@@ -285,73 +387,92 @@ export const useCachedLibrary = () => {
     const targetFolder = folder ?? folderName.value;
     if (!targetFolder) return;
     try {
-      const res = await $fetch<{ saved_hooks: Hook[] }>(
+      const res = await $fetch<{ saved_hooks?: Hook[] }>(
         `${API_BASE}/api/cached/${targetFolder}/saved_hooks/${hookId}`,
         {
           method: 'DELETE'
         }
       );
-      savedHooks.value = res.saved_hooks || [];
+      const next = markRaw([...(res.saved_hooks || [])]);
+      savedHooks.value = next;
+      getWorkspaceCatalogCache().prime<Hook[]>(
+        buildSavedHooksCacheKey(targetFolder),
+        next,
+        CATALOG_TTLS.savedHooks
+      );
     } catch {}
   }
 
   function invalidateReadyClipsCache() {
-    readyClipsLastFetchedAt = 0;
+    getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
+  }
+
+  function invalidateCachedVideosCache(): void {
+    getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
+  }
+
+  function invalidateCachedVideoSource(targetFolder?: string): void {
+    const cache = getWorkspaceCatalogCache();
+    cache.invalidate(CATALOG_KEYS.cachedVideosPrefix);
+    cache.invalidate(CATALOG_KEYS.readyClips);
+    if (targetFolder) {
+      cache.invalidate(buildSavedHooksCacheKey(targetFolder));
+    }
   }
 
   async function fetchReadyClips(
     options: FetchReadyClipsOptions = {}
   ): Promise<ReadyClip[]> {
+    const cache = getWorkspaceCatalogCache();
     const force = options.force === true;
-    if (!force && readyClipsInFlight) {
-      return readyClipsInFlight;
-    }
-    if (
+    const isFreshHit =
       !force &&
-      readyClipsLastFetchedAt > 0 &&
-      Date.now() - readyClipsLastFetchedAt < READY_CLIPS_FRESH_MS
-    ) {
-      return readyClips.value;
-    }
+      cache.hasFresh(CATALOG_KEYS.readyClips, CATALOG_TTLS.readyClips);
 
-    if (!options.silent && readyClips.value.length === 0) {
+    if (!options.silent && readyClips.value.length === 0 && !isFreshHit) {
       isReadyClipsLoading.value = true;
     }
+    if (!isFreshHit) {
+      activeReadyClipsLoads.value += 1;
+    }
 
-    readyClipsRequestId += 1;
-    const reqId = readyClipsRequestId;
-    let requestPromise: Promise<ReadyClip[]> | null = null;
-
-    requestPromise = (async (): Promise<ReadyClip[]> => {
-      try {
-        const res = await $fetch<{ clips?: ReadyClip[] }>(
-          `${API_BASE}/api/ready-clips`
-        );
-        if (reqId === readyClipsRequestId) {
-          readyClips.value = res.clips || [];
-          readyClipsLastFetchedAt = Date.now();
-          hasReadyClipsLoaded.value = true;
+    try {
+      const result = await cache.loadWithMeta<ReadyClip[]>(
+        CATALOG_KEYS.readyClips,
+        async () => {
+          const res = await $fetch<{ clips?: ReadyClip[] }>(
+            `${API_BASE}/api/ready-clips`
+          );
+          return markRaw([...(res.clips || [])]);
+        },
+        {
+          ttlMs: CATALOG_TTLS.readyClips,
+          force
         }
+      );
+      if (result.stale) {
         return readyClips.value;
-      } catch (e) {
-        if (reqId === readyClipsRequestId && readyClips.value.length === 0) {
-          readyClips.value = [];
-        }
-        console.error('[yonru] Failed to fetch ready clips:', e);
-        return readyClips.value;
-      } finally {
-        if (readyClipsInFlight === requestPromise) {
-          readyClipsInFlight = null;
-        }
-        if (reqId === readyClipsRequestId) {
-          isReadyClipsLoading.value = false;
-          hasReadyClipsLoaded.value = true;
-        }
       }
-    })();
-
-    readyClipsInFlight = requestPromise;
-    return requestPromise;
+      readyClips.value = markRaw([...result.value]);
+      hasReadyClipsLoaded.value = true;
+      return readyClips.value;
+    } catch (e) {
+      if (readyClips.value.length === 0) {
+        readyClips.value = [];
+      }
+      console.error('[yonru] Failed to fetch ready clips:', e);
+      return readyClips.value;
+    } finally {
+      if (!isFreshHit) {
+        activeReadyClipsLoads.value = Math.max(
+          0,
+          activeReadyClipsLoads.value - 1
+        );
+      }
+      if (activeReadyClipsLoads.value === 0) {
+        isReadyClipsLoading.value = false;
+      }
+    }
   }
 
   return {
@@ -383,6 +504,8 @@ export const useCachedLibrary = () => {
     saveHook,
     deleteSavedHook,
     fetchReadyClips,
-    invalidateReadyClipsCache
+    invalidateReadyClipsCache,
+    invalidateCachedVideosCache,
+    invalidateCachedVideoSource
   };
 };

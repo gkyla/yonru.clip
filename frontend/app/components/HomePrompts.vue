@@ -103,7 +103,6 @@ import PromptDiscardNewModal from './prompts/PromptDiscardNewModal.vue';
 import PromptDeleteModal from './prompts/PromptDeleteModal.vue';
 
 const state = useWorkspaceShell();
-const API_BASE = resolveApiBase();
 
 const editingId = ref<string | null>(null);
 const isCreatingNew = ref(false);
@@ -430,32 +429,30 @@ async function savePrompt(keepEditingActive: boolean = true): Promise<boolean> {
     }
     return false;
   } else {
-    try {
-      const res = await $fetch<{ id?: string }>(`${API_BASE}/api/prompts/add`, {
-        method: 'POST',
-        body: {
-          promptName: promptName.value,
-          suitableFor: tags,
-          prompt: promptText.value,
-          numHooks: 10,
-          autoHooks: true
+    const createFn = state.createPrompt ?? state.addPrompt;
+    const success = await createFn(
+      promptName.value,
+      tags,
+      promptText.value,
+      10,
+      true,
+      {
+        onCreated: (id?: string) => {
+          if (id) {
+            editingId.value = id;
+            isCreatingNew.value = false;
+          }
         }
-      });
-      state.showToast('Prompt saved successfully', 'success');
-      await state.fetchPrompts();
-      if (res && res.id) {
-        editingId.value = res.id;
-        isCreatingNew.value = false;
       }
-      updateBaselineSnapshot();
-      if (!keepEditingActive) {
-        cancelEdit();
-      }
-      return true;
-    } catch {
-      state.showToast('Failed to save prompt', 'error');
+    );
+    if (!success) {
       return false;
     }
+    updateBaselineSnapshot();
+    if (!keepEditingActive) {
+      cancelEdit();
+    }
+    return true;
   }
 }
 

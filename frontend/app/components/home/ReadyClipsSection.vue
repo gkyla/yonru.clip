@@ -207,6 +207,7 @@ async function executeDeleteClips(): Promise<void> {
         'success'
       );
     }
+    state.invalidateReadyClipsCache?.();
     emit('refresh-clips');
   } catch (err: unknown) {
     console.error('Failed to delete clip(s)', err);

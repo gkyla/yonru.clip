@@ -15,6 +15,10 @@ import {
   type PollingPhase,
   type PollingStopReason
 } from '../utils/jobCoordinator';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
 import type {
   CropMapPoint,
   Hook,
@@ -524,6 +528,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       ) {
         folderName.value = meta.folderName;
       }
+      if (!isCachedAnalysis.value && meta.folderName) {
+        getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
+      }
     },
     onHooksDiscovered: (discoveredHooks, firstHook) => {
       hooks.value = discoveredHooks;
@@ -532,7 +539,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       }
     },
     onSavedHooksDiscovered: saved => {
-      savedHooks.value = saved;
+      savedHooks.value = markRaw(saved);
     },
     onClipReady: bundle => {
       const wasLocked = timeline.isSavingLocked.value;
@@ -549,6 +556,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           });
         }
       }
+      getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
     },
     onSelfHeal: async (selfHealFolder, selfHealClipId) => {
       await loadReadyClipIntoEditor(selfHealFolder, selfHealClipId);
@@ -644,6 +652,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         createJobCallbacks()
       );
       jobId.value = newJobId;
+      getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
     } catch (e: unknown) {
       jobStatus.value = 'error';
       setJobError(e instanceof Error ? e.message : 'Failed to start analysis');

@@ -349,22 +349,12 @@ async function removeCurrentSavedHook() {
 async function fetchReadyClips(
   options: { force?: boolean; silent?: boolean } = { silent: true }
 ) {
-  if (state.fetchReadyClips) {
-    return state.fetchReadyClips({
+  return (
+    state.fetchReadyClips?.({
       force: options.force,
       silent: options.silent ?? true
-    });
-  }
-  try {
-    const res = await $fetch<{ clips: ReadyClip[] }>(
-      `${API_BASE}/api/ready-clips`
-    );
-    readyClips.value = res.clips || [];
-    return readyClips.value;
-  } catch (e) {
-    console.error('[yonru] Failed to fetch ready clips in background:', e);
-    return readyClips.value;
-  }
+    }) ?? Promise.resolve(readyClips.value)
+  );
 }
 
 function findMatchingClip(hook: Hook | null): ReadyClip | undefined {
@@ -693,6 +683,7 @@ watch(
   () => state.renderStatus.value,
   newStatus => {
     if (newStatus === 'done') {
+      state.invalidateReadyClipsCache?.();
       void fetchReadyClips({ force: true, silent: true });
     }
   }
@@ -702,6 +693,7 @@ watch(
   () => state.jobStatus.value,
   (newStatus, oldStatus) => {
     if (newStatus === 'ready' && oldStatus !== 'ready') {
+      state.invalidateReadyClipsCache?.();
       void fetchReadyClips({ force: true, silent: true });
     }
   }

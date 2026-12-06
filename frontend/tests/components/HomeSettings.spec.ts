@@ -5,6 +5,10 @@ import { computed, ref } from 'vue';
 import HomeSettings from '../../app/components/HomeSettings.vue';
 import { HOOK_DISCOVERY_MODELS } from '../../app/utils/hookDiscoveryModels';
 import { isPrerequisiteMissing } from '../../app/utils/systemDiagnostics';
+import {
+  CATALOG_KEYS,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 import { useRouter, useRoute } from '#imports';
 
 // Mock useClipperState
@@ -19,6 +23,9 @@ const mockWhisperModel = ref('base');
 const mockGeminiModel = ref('gemini-3.5-flash-lite');
 const mockShowToast = vi.fn();
 const mockCheckSystemHealth = vi.fn();
+const mockInvalidateSystemHealthCache = vi.fn(() => {
+  getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.systemHealth);
+});
 
 vi.mock('../../app/composables/useWorkspaceShell', () => ({
   useWorkspaceShell: () => ({
@@ -75,7 +82,8 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
       }
     ],
     showToast: mockShowToast,
-    checkSystemHealth: mockCheckSystemHealth
+    checkSystemHealth: mockCheckSystemHealth,
+    invalidateSystemHealthCache: mockInvalidateSystemHealthCache
   })
 }));
 
@@ -94,6 +102,7 @@ describe('HomeSettings Component', () => {
     mockGeminiModel.value = 'gemini-3.5-flash-lite';
     mockShowToast.mockClear();
     mockCheckSystemHealth.mockClear();
+    mockInvalidateSystemHealthCache.mockClear();
 
     // Mock global $fetch to return mock settings
     vi.stubGlobal(
@@ -1699,5 +1708,207 @@ describe('HomeSettings Component', () => {
 
     expect(mockWhisperModel.value).toBe('medium');
     expect(localStorage.getItem('yonru_model')).toBe('medium');
+  });
+
+  it('calls unforced checkSystemHealth on mount and invalidates cache + force-refreshes on recheck and settings mutations via DOM controls', async () => {
+    const cache = getWorkspaceCatalogCache();
+    const primeHealthCache = () => {
+      cache.prime(CATALOG_KEYS.systemHealth, {
+        ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+        node: { status: 'OK', path: '/usr/bin/node' },
+        python_env: { status: 'OK', active: true }
+      });
+    };
+
+    let cookiesUploaded = false;
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          return Promise.resolve({ status: 'ok' });
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: 'AIzaSy_key_1',
+              GEMINI_MODEL: 'gemini-4-hydrogen',
+              WHISPER_MODEL: 'base',
+              FFMPEG_PATH: '',
+              NODE_PATH: '/custom/node'
+            }
+          });
+        }
+        if (urlStr.includes('/api/validate-gemini-key')) {
+          return Promise.resolve({
+            status: 'valid',
+            results: [{ key: 'AIzaSy_key_1', status: 'valid', error: null }]
+          });
+        }
+        if (urlStr.includes('/api/validate-binary-path')) {
+          return Promise.resolve({
+            valid: true,
+            detected_path: '/custom/ffmpeg',
+            message: 'OK'
+          });
+        }
+        if (urlStr.includes('/api/upload-cookies')) {
+          cookiesUploaded = true;
+          return Promise.resolve({ status: 'ok', message: 'Uploaded' });
+        }
+        if (urlStr.includes('/api/delete-cookies')) {
+          cookiesUploaded = false;
+          return Promise.resolve({ status: 'ok', message: 'Deleted' });
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: cookiesUploaded,
+            size_bytes: cookiesUploaded ? 128 : 0,
+            last_modified: null
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    // Initial mount uses unforced cacheable checkSystemHealth()
+    expect(mockCheckSystemHealth).toHaveBeenCalledTimes(1);
+    expect(mockCheckSystemHealth).toHaveBeenCalledWith();
+    expect(mockInvalidateSystemHealthCache).not.toHaveBeenCalled();
+
+    const clickSidebarTab = async (label: string) => {
+      const navBtn = wrapper
+        .findAll('nav[aria-label="Settings sections"] button')
+        .find(b => b.text().includes(label));
+      expect(navBtn).toBeDefined();
+      await navBtn!.trigger('click');
+      await flushPromises();
+    };
+
+    const assertInvalidatedAndForced = async (action: () => Promise<void>) => {
+      primeHealthCache();
+      mockCheckSystemHealth.mockClear();
+      mockInvalidateSystemHealthCache.mockClear();
+      await action();
+      await vi.waitFor(() => {
+        expect(mockCheckSystemHealth).toHaveBeenCalledWith({ force: true });
+      });
+      expect(mockInvalidateSystemHealthCache).toHaveBeenCalledTimes(1);
+      expect(cache.hasFresh(CATALOG_KEYS.systemHealth)).toBe(false);
+    };
+
+    // 1. Read-only Test Connections on AI Model tab must NOT invalidate or force-refresh systemHealth
+    await clickSidebarTab('AI Model');
+    primeHealthCache();
+    mockCheckSystemHealth.mockClear();
+    mockInvalidateSystemHealthCache.mockClear();
+    const testBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(testBtn).toBeDefined();
+    await testBtn!.trigger('click');
+    await flushPromises();
+    expect(mockInvalidateSystemHealthCache).not.toHaveBeenCalled();
+    expect(cache.hasFresh(CATALOG_KEYS.systemHealth)).toBe(true);
+    expect(mockCheckSystemHealth).toHaveBeenCalledTimes(1);
+    expect(mockCheckSystemHealth).toHaveBeenCalledWith();
+
+    // 2. Selecting a Gemini model invalidates and force-refreshes
+    await assertInvalidatedAndForced(async () => {
+      await wrapper
+        .find('#hook-discovery-model-select')
+        .setValue('gemini-3.8-flash');
+      await flushPromises();
+    });
+
+    // 3. Clicking Save Keys invalidates and force-refreshes
+    const saveKeysBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Save Keys'));
+    expect(saveKeysBtn).toBeDefined();
+    await assertInvalidatedAndForced(async () => {
+      await saveKeysBtn!.trigger('click');
+      await flushPromises();
+    });
+
+    // 4. Selecting a Whisper model in Transcription tab invalidates and force-refreshes
+    await clickSidebarTab('Transcription');
+    const smallCard = wrapper
+      .findAll('button[role="radio"]')
+      .find(b => b.text().includes('Small'));
+    expect(smallCard).toBeDefined();
+    await assertInvalidatedAndForced(async () => {
+      await smallCard!.trigger('click');
+      await flushPromises();
+    });
+
+    // 5. Uploading and deleting cookies in YouTube Cookies tab invalidates and force-refreshes
+    await clickSidebarTab('YouTube Cookies');
+    const cookieInput = wrapper.find('#settings-cookies input[type="file"]');
+    expect(cookieInput.exists()).toBe(true);
+    const cookieFile = new File(
+      ['# Netscape HTTP Cookie File'],
+      'cookies.txt',
+      { type: 'text/plain' }
+    );
+    Object.defineProperty(cookieInput.element, 'files', {
+      value: [cookieFile],
+      configurable: true
+    });
+    await assertInvalidatedAndForced(async () => {
+      await cookieInput.trigger('change');
+      await flushPromises();
+    });
+
+    await flushPromises();
+    const deleteCookiesBtn = wrapper.find('[data-testid="delete-cookies-btn"]');
+    expect(deleteCookiesBtn.exists()).toBe(true);
+    await assertInvalidatedAndForced(async () => {
+      await deleteCookiesBtn.trigger('click');
+      await flushPromises();
+    });
+
+    // 6. Saving FFmpeg path, resetting Node.js path, and clicking Re-check in System tab
+    await clickSidebarTab('System');
+    const ffmpegCustomBtn = wrapper.find(
+      'button[aria-controls="ffmpeg-override-panel"]'
+    );
+    expect(ffmpegCustomBtn.exists()).toBe(true);
+    await ffmpegCustomBtn.trigger('click');
+    await flushPromises();
+
+    await wrapper.find('#ffmpeg-path-input').setValue('/custom/ffmpeg');
+    await assertInvalidatedAndForced(async () => {
+      await wrapper.find('#ffmpeg-override-panel').trigger('submit');
+      await flushPromises();
+    });
+
+    const resetNodeBtn = wrapper
+      .find('#node-override-panel')
+      .findAll('button')
+      .find(b => b.text().includes('Reset to default'));
+    expect(resetNodeBtn).toBeDefined();
+    await assertInvalidatedAndForced(async () => {
+      await resetNodeBtn!.trigger('click');
+      await flushPromises();
+    });
+
+    const recheckBtn = wrapper
+      .find('#settings-system')
+      .findAll('button')
+      .find(b => b.text().includes('Re-check'));
+    expect(recheckBtn).toBeDefined();
+    await assertInvalidatedAndForced(async () => {
+      await recheckBtn!.trigger('click');
+      await flushPromises();
+    });
   });
 });

@@ -2,6 +2,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { isReactive, toRaw, watch, nextTick } from 'vue';
 import { useClipperJob } from '../../app/composables/useClipperJob';
+import {
+  CATALOG_KEYS,
+  buildCachedVideosCacheKey,
+  getWorkspaceCatalogCache,
+  type CatalogChangeEvent
+} from '../../app/utils/workspaceCatalogCache';
 
 import type {
   ClipSessionData,
@@ -1360,5 +1366,229 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     expect(job.downloadPercent.value).toBe(100);
     expect(job.hdPrefetchError.value).toBeNull();
     job.stopPolling();
+  });
+
+  it('invalidates cachedVideos prefix on analyzeUrl resolution and newly materialized folderName, without invalidating on error', async () => {
+    const cache = getWorkspaceCatalogCache();
+    const cachedKey = buildCachedVideosCacheKey({
+      page: 1,
+      limit: 6,
+      sortBy: 'date',
+      order: 'desc'
+    });
+    const events: CatalogChangeEvent[] = [];
+    const unsubscribe = cache.subscribe(
+      CATALOG_KEYS.cachedVideosPrefix,
+      event => {
+        events.push(event);
+      }
+    );
+
+    const youtubeUrl = useState<string>('youtubeUrl', () => '');
+    youtubeUrl.value = 'https://youtube.com/watch?v=inv12345678';
+
+    // 1. Failing POST /api/analyze-url does NOT invalidate cachedVideos
+    cache.prime(cachedKey, { videos: [], total: 0, has_more: false });
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockRejectedValueOnce(new Error('Analyze rejected'))
+    );
+    const job = useClipperJob();
+    await job.analyzeUrl();
+    expect(cache.hasFresh(cachedKey)).toBe(true);
+    expect(events.filter(e => e.type === 'invalidate')).toHaveLength(0);
+
+    // 2. Successful analyzeUrl invalidates cachedVideos immediately, and onVideoMetadata invalidates again when folderName materializes
+    vi.useFakeTimers();
+    try {
+      let resolvePoll!: (val: unknown) => void;
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/analyze-url')) {
+            return Promise.resolve({
+              job_id: 'job-inv-1',
+              status: 'queued'
+            });
+          }
+          if (urlStr.includes('/api/job/job-inv-1')) {
+            return new Promise(resolve => {
+              resolvePoll = resolve;
+            });
+          }
+          return Promise.resolve({ saved_hooks: [] });
+        })
+      );
+
+      await job.analyzeUrl();
+      expect(cache.hasFresh(cachedKey)).toBe(false);
+      expect(events.filter(e => e.type === 'invalidate')).toHaveLength(1);
+
+      // Re-prime cache before polling metadata brings newly materialized folderName
+      cache.prime(cachedKey, { videos: [], total: 0, has_more: false });
+      resolvePoll({
+        status: 'hooks_ready',
+        folder_name: 'new_url_folder',
+        video: {
+          title: 'Materialized Video',
+          folder_name: 'new_url_folder',
+          hd_ready: false
+        },
+        hooks: []
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(cache.hasFresh(cachedKey)).toBe(false);
+      expect(events.filter(e => e.type === 'invalidate')).toHaveLength(2);
+    } finally {
+      job.stopPolling();
+      unsubscribe();
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates readyClips when onClipReady fires and stores onSavedHooksDiscovered as markRaw', async () => {
+    vi.useFakeTimers();
+    const cache = getWorkspaceCatalogCache();
+    cache.prime(CATALOG_KEYS.readyClips, [{ clip_id: 'old-clip' }]);
+
+    const savedHooks = useState<Array<{ theme: string }>>(
+      'savedHooks',
+      () => []
+    );
+    savedHooks.value = [];
+
+    const { startPolling, stopPolling, jobId, analyzeCached } = useClipperJob();
+    try {
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/analyze-cached/raw-hooks-vid')) {
+            return Promise.resolve({
+              job_id: 'job-raw-hooks',
+              status: 'ready',
+              video: {
+                title: 'Raw Hooks Video',
+                duration: 60,
+                folder_name: 'raw_folder',
+                hd_ready: true
+              },
+              hooks: [
+                {
+                  theme: 'Hook',
+                  start: 0,
+                  end: 10,
+                  thumbnail_url: '/thumb.jpg'
+                }
+              ],
+              saved_hooks: [{ id: 's1', theme: 'Saved Raw', start: 0, end: 10 }]
+            });
+          }
+          if (urlStr.includes('/api/job/job-ready-inv')) {
+            return Promise.resolve({
+              status: 'ready',
+              clip: {
+                asset_url: '/assets/clips/raw_folder/clip-ready-1/video.mp4',
+                duration: 12
+              }
+            });
+          }
+          if (urlStr.includes('/api/clip-session/raw_folder/clip-ready-1')) {
+            return Promise.resolve({
+              status: 'ok',
+              session: {
+                folder_name: 'raw_folder',
+                clip_id: 'clip-ready-1',
+                timeline: [],
+                style_settings: {},
+                transcript: [],
+                crop_map: []
+              }
+            });
+          }
+          return Promise.resolve({ saved_hooks: [] });
+        })
+      );
+
+      await analyzeCached('raw-hooks-vid');
+      expect(savedHooks.value).toHaveLength(1);
+      expect(isReactive(savedHooks.value)).toBe(false);
+
+      jobId.value = 'job-ready-inv';
+      startPolling('extracting_clip');
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(false);
+    } finally {
+      stopPolling();
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves fresh cachedVideos cache during analyzeCached while invalidating on analyzeUrl', async () => {
+    const cache = getWorkspaceCatalogCache();
+    const cachedKey = buildCachedVideosCacheKey({
+      page: 1,
+      limit: 6,
+      sortBy: 'date',
+      order: 'desc'
+    });
+    const youtubeUrl = useState<string>('youtubeUrl', () => '');
+    youtubeUrl.value = 'https://youtube.com/watch?v=preserve123';
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/analyze-cached/vid-cached-keep')) {
+          return Promise.resolve({
+            job_id: 'job-cached-keep',
+            status: 'ready',
+            video: {
+              title: 'Cached Video',
+              duration: 90,
+              folder_name: 'cached_folder_keep',
+              hd_ready: true
+            },
+            hooks: [
+              {
+                theme: 'Cached Hook',
+                start: 0,
+                end: 10,
+                thumbnail_url: '/thumb.jpg'
+              }
+            ],
+            saved_hooks: [{ id: 'sh-1', theme: 'Saved', start: 0, end: 10 }]
+          });
+        }
+        if (urlStr.includes('/api/analyze-url')) {
+          return Promise.resolve({
+            job_id: 'job-url-inv-2',
+            status: 'queued'
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const job = useClipperJob();
+    try {
+      cache.prime(cachedKey, {
+        videos: [{ video_id: 'v1' }],
+        total: 1,
+        hasMore: false
+      });
+      await job.analyzeCached('vid-cached-keep');
+      expect(cache.hasFresh(cachedKey)).toBe(true);
+
+      await job.analyzeUrl();
+      expect(cache.hasFresh(cachedKey)).toBe(false);
+    } finally {
+      job.stopPolling();
+    }
   });
 });

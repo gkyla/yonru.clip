@@ -53,6 +53,7 @@ describe('CachedVideoLibrary Component', () => {
     mockState.cachedVideosFetchError.value = false;
     mockState.cachedVideosPage.value = 1;
     mockState.hooks.value = [];
+    mockState.fetchCached.mockClear();
   });
 
   it('renders channel name, fallback, and relative added date in grid view', () => {
@@ -118,5 +119,35 @@ describe('CachedVideoLibrary Component', () => {
     expect(text).toContain('Unknown Channel');
     expect(text).toContain('2h ago');
     expect(text).toContain('ID: vid-12345678');
+  });
+
+  it('retries failed pagination via fetchCached(false, { force: true }) without incrementing page', async () => {
+    mockState.cachedVideosHasMore.value = true;
+    mockState.cachedVideosFetchError.value = true;
+    mockState.cachedVideosPage.value = 2;
+
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: sampleVideos,
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    });
+
+    const retryBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'RETRY');
+    expect(retryBtn).toBeDefined();
+
+    await retryBtn!.trigger('click');
+
+    expect(mockState.cachedVideosPage.value).toBe(2);
+    expect(mockState.fetchCached).toHaveBeenCalledTimes(1);
+    expect(mockState.fetchCached).toHaveBeenCalledWith(false, { force: true });
   });
 });

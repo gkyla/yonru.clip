@@ -6,6 +6,11 @@ import {
   type CachedAnalysisSpec,
   type ClipExtractSpec
 } from '../../app/utils/jobCoordinator';
+import {
+  CATALOG_TTLS,
+  buildSavedHooksCacheKey,
+  getWorkspaceCatalogCache
+} from '../../app/utils/workspaceCatalogCache';
 
 describe('IngestionJobCoordinator Unit Tests', () => {
   let mockFetcher: ReturnType<typeof vi.fn>;
@@ -973,6 +978,101 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       );
       expect(hdErrSpy).toHaveBeenCalledWith(null);
       expect(coordinator.isPolling()).toBe(false);
+    });
+  });
+
+  describe('savedHooks caching & priming', () => {
+    it('reuses savedHooks:${folder} cache within 30s TTL, expires afterward, and never caches errors', async () => {
+      vi.setSystemTime(500_000);
+      const savedList = [{ id: 'sh-1', start: 2, end: 12, theme: 'Saved 1' }];
+      const updatedList = [{ id: 'sh-2', start: 5, end: 18, theme: 'Saved 2' }];
+      mockFetcher
+        .mockResolvedValueOnce({ saved_hooks: savedList })
+        .mockResolvedValueOnce({ saved_hooks: updatedList });
+
+      const first = await coordinator.fetchSavedHooks('folder-cache');
+      expect(first).toEqual(savedList);
+      expect(mockFetcher).toHaveBeenCalledTimes(1);
+      expect(
+        getWorkspaceCatalogCache().peek(buildSavedHooksCacheKey('folder-cache'))
+      ).toEqual(savedList);
+
+      // Within 30s TTL -> reuses cache without network call
+      vi.advanceTimersByTime(CATALOG_TTLS.savedHooks - 1);
+      const second = await coordinator.fetchSavedHooks('folder-cache');
+      expect(second).toEqual(savedList);
+      expect(mockFetcher).toHaveBeenCalledTimes(1);
+
+      // Past 30s TTL -> refetches
+      vi.advanceTimersByTime(2);
+      const third = await coordinator.fetchSavedHooks('folder-cache');
+      expect(third).toEqual(updatedList);
+      expect(mockFetcher).toHaveBeenCalledTimes(2);
+
+      // Errors are never cached and return []
+      mockFetcher
+        .mockRejectedValueOnce(new Error('Saved hooks fetch failed'))
+        .mockResolvedValueOnce({ saved_hooks: savedList });
+
+      const errResult = await coordinator.fetchSavedHooks('folder-err');
+      expect(errResult).toEqual([]);
+      expect(
+        getWorkspaceCatalogCache().hasFresh(
+          buildSavedHooksCacheKey('folder-err')
+        )
+      ).toBe(false);
+
+      const retryResult = await coordinator.fetchSavedHooks('folder-err');
+      expect(retryResult).toEqual(savedList);
+    });
+
+    it('primes savedHooks:${folder} cache when analyzeCached returns inline saved_hooks', async () => {
+      const inlineSaved = [
+        { id: 'sh-inline', start: 4, end: 24, theme: 'Inline Saved Hook' }
+      ];
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/analyze-cached/vid-primed')) {
+          return Promise.resolve({
+            job_id: 'job-primed-1',
+            status: 'ready',
+            video: {
+              title: 'Primed Video',
+              duration: 120,
+              folder_name: 'primed_folder',
+              hd_ready: true
+            },
+            hooks: [
+              {
+                theme: 'H1',
+                start: 0,
+                end: 15,
+                thumbnail_url: '/assets/sources/primed_folder/h0.jpg'
+              }
+            ],
+            saved_hooks: inlineSaved
+          });
+        }
+        return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+      });
+
+      const savedHooksSpy = vi.fn();
+      await coordinator.analyzeCached(
+        { videoId: 'vid-primed' },
+        { onSavedHooksDiscovered: savedHooksSpy }
+      );
+
+      expect(savedHooksSpy).toHaveBeenCalledWith(inlineSaved);
+      expect(
+        getWorkspaceCatalogCache().peek(
+          buildSavedHooksCacheKey('primed_folder')
+        )
+      ).toEqual(inlineSaved);
+
+      // Subsequent fetchSavedHooks hits the primed cache with 0 network calls
+      const callsBefore = mockFetcher.mock.calls.length;
+      const fromCache = await coordinator.fetchSavedHooks('primed_folder');
+      expect(fromCache).toEqual(inlineSaved);
+      expect(mockFetcher).toHaveBeenCalledTimes(callsBefore);
     });
   });
 });

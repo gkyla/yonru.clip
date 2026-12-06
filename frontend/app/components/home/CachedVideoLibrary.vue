@@ -476,7 +476,7 @@
         >
         <button
           class="px-8 py-3 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-500 hover:text-white rounded-none cursor-pointer text-xs font-black uppercase tracking-widest transition-all active:scale-95 shadow-md"
-          @click="loadMoreCached"
+          @click="retryLoadMoreCached"
         >
           RETRY
         </button>
@@ -802,6 +802,10 @@ function handleExecuteDeleteVideo() {
 function loadMoreCached() {
   state.cachedVideosPage.value += 1;
   state.fetchCached(false);
+}
+
+function retryLoadMoreCached() {
+  state.fetchCached(false, { force: true });
 }
 
 function triggerLazyLoad() {
