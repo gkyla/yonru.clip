@@ -489,6 +489,26 @@ class TestWorkflowCoordinatorCropMap(unittest.TestCase):
         # Coordinate fallback 960 points should not be present in workflow_coordinator
         self.assertNotIn('"x": 960', content)
 
+    def test_get_or_create_crop_map_uses_store_inspect_clip(self):
+        mock_job_store = InMemoryJobStore()
+        mock_asset_repo = MagicMock()
+        clips_dir = os.path.join(self.test_dir, "clips")
+        mock_asset_repo.clips_dir = clips_dir
+        mock_asset_repo.output_dir = self.test_dir
+        coordinator = ClipWorkflowCoordinator(
+            job_store=mock_job_store,
+            asset_repository=mock_asset_repo,
+            youtube_client=MagicMock(),
+            speech_transcriber=MagicMock(),
+            prompt_repository=MagicMock(),
+            config_store=MagicMock(),
+            face_tracker=MagicMock(),
+        )
+        with self.assertRaises(FileNotFoundError):
+            coordinator.get_or_create_crop_map("missing_folder", "missing_clip")
+        with self.assertRaises(ValueError):
+            coordinator.get_or_create_crop_map("../escape", "clip_1")
+
 
 if __name__ == "__main__":
     unittest.main()

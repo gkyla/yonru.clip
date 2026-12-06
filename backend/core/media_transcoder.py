@@ -30,6 +30,111 @@ class MediaSpecs:
     fps: float = 30.0
     has_audio: bool = True
 
+    def is_valid_probe(self) -> bool:
+        """Return True if this DTO holds finite, non-empty stream bounds."""
+        return (
+            not isinstance(self.duration, bool)
+            and not isinstance(self.width, bool)
+            and not isinstance(self.height, bool)
+            and not isinstance(self.fps, bool)
+            and isinstance(self.has_audio, bool)
+            and math.isfinite(self.duration)
+            and math.isfinite(self.fps)
+            and self.duration >= 0.0
+            and self.width >= 0
+            and self.height >= 0
+            and self.fps > 0.0
+            and (self.duration > 0.0 or (self.width > 0 and self.height > 0))
+        )
+
+    def to_persisted_dict(
+        self,
+        *,
+        filename: str,
+        mtime_ns: int,
+        size: int,
+    ) -> Dict[str, Any]:
+        """Serialize MediaSpecs with its file fingerprint for sidecar persistence."""
+        return {
+            "filename": filename,
+            "mtime_ns": int(mtime_ns),
+            "size": int(size),
+            "duration": round(float(self.duration), 3),
+            "width": int(self.width),
+            "height": int(self.height),
+            "fps": round(float(self.fps), 2),
+            "has_audio": bool(self.has_audio),
+        }
+
+    @classmethod
+    def from_persisted_dict(
+        cls,
+        raw: Any,
+        *,
+        filename: str,
+        mtime_ns: int,
+        size: int,
+    ) -> Optional["MediaSpecs"]:
+        """
+        Validate a persisted media_specs payload against the target file fingerprint.
+        Returns None when stale, corrupt, missing strict boolean `has_audio`, or invalid.
+        """
+        if not isinstance(raw, dict):
+            return None
+
+        raw_filename = raw.get("filename")
+        raw_mtime_ns = raw.get("mtime_ns")
+        raw_size = raw.get("size")
+        if (
+            not isinstance(raw_filename, str)
+            or raw_filename != filename
+            or isinstance(raw_mtime_ns, bool)
+            or not isinstance(raw_mtime_ns, int)
+            or raw_mtime_ns != mtime_ns
+            or isinstance(raw_size, bool)
+            or not isinstance(raw_size, int)
+            or raw_size != size
+        ):
+            return None
+
+        raw_dur = raw.get("duration")
+        raw_w = raw.get("width")
+        raw_h = raw.get("height")
+        raw_fps = raw.get("fps")
+        raw_has_audio = raw.get("has_audio")
+        if (
+            not isinstance(raw_has_audio, bool)
+            or isinstance(raw_dur, bool)
+            or isinstance(raw_w, bool)
+            or isinstance(raw_h, bool)
+            or isinstance(raw_fps, bool)
+            or not isinstance(raw_dur, (int, float, str))
+            or not isinstance(raw_w, (int, float, str))
+            or not isinstance(raw_h, (int, float, str))
+            or not isinstance(raw_fps, (int, float, str))
+        ):
+            return None
+
+        try:
+            dur = float(raw_dur)
+            width = int(raw_w)
+            height = int(raw_h)
+            fps = float(raw_fps)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+        if not (math.isfinite(dur) and math.isfinite(fps)):
+            return None
+
+        candidate = cls(
+            duration=round(dur, 3),
+            width=width,
+            height=height,
+            fps=round(fps, 2),
+            has_audio=raw_has_audio,
+        )
+        return candidate if candidate.is_valid_probe() else None
+
 
 CENSORED_MERGE_TOLERANCE_SEC = 0.005
 CENSORED_FADE_SEC = 0.015

@@ -9,11 +9,12 @@ import inspect
 import threading
 import anyio
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request, UploadFile, File, Form
-from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Any, Optional
+
+from core.frontend_delivery import FrontendDelivery
 
 from core.youtube_client import YouTubeClient
 from core.asset_repository import AssetRepository
@@ -41,6 +42,16 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Yonru API", version="0.5.0", lifespan=lifespan)
 
+backend_dir = os.path.dirname(os.path.abspath(__file__))
+frontend_dist = os.path.abspath(os.path.join(backend_dir, "../frontend/.output/public"))
+frontend_delivery = FrontendDelivery(
+    lambda: frontend_dist,
+    static_dir="static",
+    assets_dir="temp_assets",
+)
+# Install selective GZip before CORS so Starlette LIFO keeps CORSMiddleware outermost.
+frontend_delivery.install_middleware(app)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -49,18 +60,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-backend_dir = os.path.dirname(os.path.abspath(__file__))
-frontend_dist = os.path.abspath(os.path.join(backend_dir, "../frontend/.output/public"))
-nuxt_dist = os.path.join(frontend_dist, "_nuxt")
-if os.path.isdir(nuxt_dist):
-    app.mount("/_nuxt", StaticFiles(directory=nuxt_dist), name="_nuxt")
-
-# Serve rendered output files
-os.makedirs("static/output", exist_ok=True)
-os.makedirs("temp_assets/sources", exist_ok=True)
-os.makedirs("temp_assets/clips", exist_ok=True)
-app.mount("/static", StaticFiles(directory="static"), name="static")
-app.mount("/assets", StaticFiles(directory="temp_assets"), name="assets")
+# Mount /_nuxt, /static, and /assets and ensure required asset directories exist
+frontend_delivery.mount_static_assets(app)
 
 # Thread-safe Job Management Seam
 from core.job_store import JSONFileJobStore
@@ -1055,42 +1056,6 @@ def delete_image_library_item(item_id: str):
 
 # --- Frontend SPA Serving and Route Fallback ---
 
-@app.get("/")
-def serve_root():
-    index_file = os.path.join(frontend_dist, "index.html")
-    if os.path.isfile(index_file):
-        return FileResponse(index_file)
-    return {"status": "ok", "service": "Yonru API v2"}
-
-
-@app.get("/{full_path:path}")
-def serve_spa_fallback(full_path: str):
-    # Strictly protect internal API, static, and assets routes from SPA fallback
-    if (
-        full_path == "api"
-        or full_path.startswith("api/")
-        or full_path == "static"
-        or full_path.startswith("static/")
-        or full_path == "assets"
-        or full_path.startswith("assets/")
-    ):
-        raise HTTPException(status_code=404, detail="Not Found")
-
-    # 1. Exact static file match (e.g. favicon.ico, robots.txt, saweria.png)
-    candidate = os.path.join(frontend_dist, full_path)
-    if os.path.isfile(candidate):
-        return FileResponse(candidate)
-
-    # 2. Directory index.html match (e.g. editor/index.html, settings/index.html)
-    dir_index = os.path.join(candidate, "index.html")
-    if os.path.isfile(dir_index):
-        return FileResponse(dir_index)
-
-    # 3. SPA Fallback: root index.html
-    index_file = os.path.join(frontend_dist, "index.html")
-    if os.path.isfile(index_file):
-        return FileResponse(index_file)
-
-    raise HTTPException(status_code=404, detail="Frontend build not found")
+frontend_delivery.register_spa_routes(app)
 
 

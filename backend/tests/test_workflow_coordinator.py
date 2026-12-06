@@ -9,8 +9,9 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.workflow_coordinator import ClipWorkflowCoordinator
-from core.clip_session_store import ClipSessionStore
+from core.clip_session_store import ClipInspection, ClipRenderArtifacts, ClipSessionStore
 from core.job_store import InMemoryJobStore
+from core.media_transcoder import FakeMediaAdapter, MediaSpecs, MediaTranscoder
 
 
 @pytest.fixture
@@ -545,6 +546,11 @@ def test_provision_clip_cached_ready(mock_dependencies, tmp_path):
 
 def test_provision_clip_new_cut_enqueues_background_task(mock_dependencies, tmp_path):
     """Verify provision_clip sets status to 'cutting' and enqueues background cut when clip does not exist."""
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+
     coordinator = ClipWorkflowCoordinator(
         job_store=mock_dependencies["job_store"],
         asset_repository=mock_dependencies["asset_repository"],
@@ -553,11 +559,6 @@ def test_provision_clip_new_cut_enqueues_background_task(mock_dependencies, tmp_
         prompt_repository=mock_dependencies["prompt_repository"],
         config_store=mock_dependencies["config_store"]
     )
-    
-    clips_dir = tmp_path / "clips"
-    clips_dir.mkdir()
-    coordinator.asset_repository.clips_dir = str(clips_dir)
-    coordinator.asset_repository.output_dir = str(tmp_path)
     
     job_id = "job_new_cut"
     video_path = tmp_path / "sources" / "vid2" / "video.mp4"
@@ -599,6 +600,11 @@ def test_provision_clip_new_cut_enqueues_background_task(mock_dependencies, tmp_
 
 def test_provision_clip_corrupt_transcript_cleans_and_schedules(mock_dependencies, tmp_path):
     """Verify provision_clip deletes corrupt transcript.json and triggers background cut."""
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+
     coordinator = ClipWorkflowCoordinator(
         job_store=mock_dependencies["job_store"],
         asset_repository=mock_dependencies["asset_repository"],
@@ -607,11 +613,6 @@ def test_provision_clip_corrupt_transcript_cleans_and_schedules(mock_dependencie
         prompt_repository=mock_dependencies["prompt_repository"],
         config_store=mock_dependencies["config_store"]
     )
-    
-    clips_dir = tmp_path / "clips"
-    clips_dir.mkdir()
-    coordinator.asset_repository.clips_dir = str(clips_dir)
-    coordinator.asset_repository.output_dir = str(tmp_path)
     
     job_id = "job_corrupt"
     video_path = tmp_path / "sources" / "vid3" / "video.mp4"
@@ -989,7 +990,21 @@ def test_get_job_summary_hydration(mock_dependencies, tmp_path):
 
 
 def test_extract_clip_thumbnail_bounds_clamping(mock_dependencies, tmp_path):
+    clip_dir = tmp_path / "clips" / "my_folder" / "clip_1"
+    clip_dir.mkdir(parents=True)
+    clip_path = clip_dir / "video.mp4"
+    clip_path.write_text("dummy")
+
     mock_clip_store = MagicMock()
+    mock_clip_store.resolve_clip_artifacts.return_value = ClipRenderArtifacts(
+        folder_name="my_folder",
+        clip_id="clip_1",
+        clip_dir=str(clip_dir),
+        video_path=str(clip_path),
+        transcript_path=None,
+        crop_map_path=None,
+        cover_image_path=None,
+    )
     mock_clip_store.extract_cover_frame.return_value = {
         "status": "ok",
         "timestamp": 9.9,
@@ -1006,11 +1021,6 @@ def test_extract_clip_thumbnail_bounds_clamping(mock_dependencies, tmp_path):
         clip_session_store=mock_clip_store,
     )
     
-    clip_dir = tmp_path / "clips" / "my_folder" / "clip_1"
-    clip_dir.mkdir(parents=True)
-    clip_path = clip_dir / "video.mp4"
-    clip_path.write_text("dummy")
-    
     job_id = "thumb_job"
     coordinator.jobs[job_id] = {
         "status": "ready",
@@ -1025,6 +1035,7 @@ def test_extract_clip_thumbnail_bounds_clamping(mock_dependencies, tmp_path):
     assert "cover.jpg" in res["cover_url"]
     
     # Verify coordinator delegates directly to clip_session_store without callback leaks
+    mock_clip_store.resolve_clip_artifacts.assert_called_once_with(video_path=str(clip_path))
     mock_clip_store.extract_cover_frame.assert_called_once_with(
         "my_folder", "clip_1", timestamp=25.0
     )
@@ -1126,7 +1137,22 @@ def test_load_ready_clip_calls_get_clip_session_once(mock_dependencies, tmp_path
     mock_dependencies["asset_repository"].get_saved_hooks.return_value = []
 
     mock_store = MagicMock()
-    mock_store.resolve_clip_dir.return_value = str(clip_dir)
+    mock_store.inspect_clip.return_value = ClipInspection(
+        folder_name="video1",
+        clip_id="0_10",
+        clip_dir=str(clip_dir),
+        video_path=str(clip_dir / "video.mp4"),
+        transcript_path=str(clip_dir / "transcript.json"),
+        has_video=True,
+        has_transcript=False,
+        has_valid_transcript=False,
+        start_time=0.0,
+        end_time=10.0,
+        theme="",
+        has_valid_bounds=True,
+        asset_url="/assets/clips/video1/0_10/video.mp4",
+    )
+    mock_store.get_clip_media_specs.return_value = MediaSpecs(duration=10.0)
     mock_store.get_clip_session.return_value = {
         "folder_name": "video1",
         "clip_id": "0_10",
@@ -1201,6 +1227,30 @@ def test_run_local_cut_uses_injected_clip_session_store(mock_dependencies, tmp_p
         "file_path": str(clip_file),
         "duration": 15.0
     }
+    mock_clip_store.resolve_clip_artifacts.return_value = ClipRenderArtifacts(
+        folder_name="mock_folder",
+        clip_id="5_20",
+        clip_dir=str(tmp_path),
+        video_path=str(clip_file),
+        transcript_path=None,
+        crop_map_path=None,
+        cover_image_path=None,
+    )
+    mock_clip_store.inspect_clip.return_value = ClipInspection(
+        folder_name="mock_folder",
+        clip_id="5_20",
+        clip_dir=str(tmp_path),
+        video_path=str(clip_file),
+        transcript_path=str(tmp_path / "transcript.json"),
+        has_video=True,
+        has_transcript=False,
+        has_valid_transcript=False,
+        start_time=5.0,
+        end_time=20.0,
+        theme="",
+        has_valid_bounds=True,
+        asset_url="/assets/clips/mock_folder/5_20/video.mp4",
+    )
     mock_clip_store.extract_clip_audio.return_value = "dummy.wav"
 
     coordinator = ClipWorkflowCoordinator(
@@ -2260,6 +2310,189 @@ def test_run_full_analysis_skips_prefetch_when_source_already_hd_ready(mock_depe
     assert coordinator.jobs[job_id]["status"] == "ready"
     assert coordinator.jobs[job_id]["download_percent"] == 100.0
     coordinator.run_source_download.assert_not_called()
+
+
+def test_load_ready_clip_backfills_media_specs_and_seeds_probe_cache(mock_dependencies, tmp_path):
+    """load_ready_clip backfills media_specs.json once, keeps ensure_crop_map=True, and hits 0 ffprobe on cold restart."""
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    clip_dir = clips_dir / "vid_backfill" / "10_25_hook"
+    source_dir = sources_dir / "vid_backfill"
+    clip_dir.mkdir(parents=True)
+    source_dir.mkdir(parents=True)
+
+    clip_video = clip_dir / "video.mp4"
+    clip_video.write_bytes(b"ready clip bytes")
+    (clip_dir / "transcript.json").write_text(
+        json.dumps([{"start": 0.0, "duration": 1.0, "text": "Hello"}]),
+        encoding="utf-8",
+    )
+    (source_dir / "full.mp4").write_bytes(b"source bytes")
+
+    adapter = FakeMediaAdapter()
+    adapter.probe_overrides[str(clip_video)] = {
+        "streams": [{"codec_type": "video", "width": 1080, "height": 1920, "avg_frame_rate": "60/1"}],
+        "format": {"duration": "15.4"},
+    }
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_tracker = MagicMock()
+    mock_tracker.analyze_video.return_value = [{"time": 0.0, "x": 640}]
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+    mock_dependencies["asset_repository"].get_saved_hooks.return_value = []
+    mock_dependencies["asset_repository"].get_cached_video_by_folder.return_value = {
+        "folder_name": "vid_backfill",
+        "video_id": "yt_bf",
+        "file_path": str(source_dir / "full.mp4"),
+        "fps": 60.0,
+        "duration": 120.0,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=mock_tracker,
+    )
+
+    res = coordinator.load_ready_clip("vid_backfill", "10_25_hook")
+    assert res["status"] == "ready"
+    assert res["job"]["clip"]["duration"] == 15.4
+    assert res["session"]["crop_map"] == [{"time": 0.0, "x": 640}]
+    assert (clip_dir / "crop_map.json").exists()
+    assert (clip_dir / "media_specs.json").exists()
+    assert len([c for c in adapter.calls if c[0] == "ffprobe_info"]) == 1
+
+    # Cold restart coordinator reads media_specs.json with 0 ffprobe calls and seeds its transcoder.probe_cache
+    cold_adapter = FakeMediaAdapter()
+    cold_transcoder = MediaTranscoder(adapter=cold_adapter)
+    mock_dependencies["asset_repository"].transcoder = cold_transcoder
+    cold_coordinator = ClipWorkflowCoordinator(
+        job_store=InMemoryJobStore(),
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=mock_tracker,
+    )
+    cold_res = cold_coordinator.load_ready_clip("vid_backfill", "10_25_hook")
+    assert cold_res["job"]["clip"]["duration"] == 15.4
+    assert cold_transcoder.probe_video(str(clip_video)).has_audio is False
+    assert cold_adapter.calls == []
+
+
+def test_load_ready_clip_discards_empty_transcript_via_session_store(mock_dependencies, tmp_path):
+    """load_ready_clip prunes empty transcript.json via discard_invalid_transcript and queues background cut."""
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    clip_dir = clips_dir / "vid_empty_t" / "0_10_hook"
+    source_dir = sources_dir / "vid_empty_t"
+    clip_dir.mkdir(parents=True)
+    source_dir.mkdir(parents=True)
+
+    (clip_dir / "video.mp4").write_bytes(b"clip")
+    transcript_path = clip_dir / "transcript.json"
+    transcript_path.write_text("[]", encoding="utf-8")
+    (source_dir / "full.mp4").write_bytes(b"source")
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["asset_repository"].transcoder = MediaTranscoder(adapter=FakeMediaAdapter(default_duration=10.0))
+    mock_dependencies["asset_repository"].get_saved_hooks.return_value = []
+    mock_dependencies["asset_repository"].get_cached_video_by_folder.return_value = {
+        "folder_name": "vid_empty_t",
+        "video_id": "yt_et",
+        "file_path": str(source_dir / "full.mp4"),
+        "fps": 30.0,
+        "duration": 100.0,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=MagicMock(analyze_video=MagicMock(return_value=[{"time": 0.0, "x": 960}])),
+    )
+
+    mock_bg = MagicMock()
+    res = coordinator.load_ready_clip("vid_empty_t", "0_10_hook", background_tasks=mock_bg)
+    assert res["status"] == "queued"
+    assert not transcript_path.exists()
+    mock_bg.add_task.assert_called_once()
+
+
+def test_load_ready_clip_preserves_empty_theme_for_two_part_clip_id(mock_dependencies, tmp_path):
+    """load_ready_clip keeps theme='' for 2-part IDs (0_10) so re-transcription does not duplicate the clip folder."""
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "vid_no_theme"
+    clip_dir = clips_dir / "vid_no_theme" / "0_10"
+    source_dir.mkdir(parents=True)
+    clip_dir.mkdir(parents=True)
+
+    (clip_dir / "video.mp4").write_bytes(b"clip")
+    (source_dir / "full.mp4").write_bytes(b"source")
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["asset_repository"].transcoder = MediaTranscoder(
+        adapter=FakeMediaAdapter(default_duration=10.0)
+    )
+    mock_dependencies["asset_repository"].get_saved_hooks.return_value = []
+    mock_dependencies["asset_repository"].get_cached_video_by_folder.return_value = {
+        "folder_name": "vid_no_theme",
+        "video_id": "yt_nt",
+        "file_path": str(source_dir / "full.mp4"),
+        "fps": 30.0,
+        "duration": 60.0,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=MagicMock(analyze_video=MagicMock(return_value=[{"time": 0.0, "x": 960}])),
+    )
+
+    # 1. Missing/empty transcript queues run_local_cut with theme=""
+    mock_bg = MagicMock()
+    queued_res = coordinator.load_ready_clip("vid_no_theme", "0_10", background_tasks=mock_bg)
+    assert queued_res["status"] == "queued"
+    assert queued_res["job"]["clip"]["theme"] == ""
+    mock_bg.add_task.assert_called_once_with(
+        coordinator.run_local_cut,
+        queued_res["job_id"],
+        0.0,
+        10.0,
+        "",
+        "base",
+    )
+
+    # 2. Valid transcript for 0_10 also keeps theme=""
+    (clip_dir / "transcript.json").write_text(
+        json.dumps([{"start": 0.0, "duration": 1.0, "text": "Hello"}]),
+        encoding="utf-8",
+    )
+    ready_res = coordinator.load_ready_clip("vid_no_theme", "0_10")
+    assert ready_res["status"] == "ready"
+    assert ready_res["job"]["clip"]["theme"] == ""
+
+
 
 
 

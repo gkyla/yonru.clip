@@ -1,7 +1,6 @@
 import os
 import re
 import json
-import math
 import threading
 import uuid
 import shutil
@@ -222,44 +221,11 @@ class AssetRepository(AssetStore):
         """Return validated MediaSpecs if metadata.json holds matching fingerprinted specs."""
         if not isinstance(raw_meta, dict):
             return None
-        ms = raw_meta.get("media_specs")
-        if not isinstance(ms, dict):
-            return None
-        if ms.get("filename") != filename or ms.get("mtime_ns") != mtime_ns or ms.get("size") != size:
-            return None
-
-        raw_dur = ms.get("duration")
-        raw_w = ms.get("width")
-        raw_h = ms.get("height")
-        raw_fps = ms.get("fps")
-        if (
-            isinstance(raw_dur, bool)
-            or isinstance(raw_w, bool)
-            or isinstance(raw_h, bool)
-            or isinstance(raw_fps, bool)
-            or not isinstance(raw_dur, (int, float, str))
-            or not isinstance(raw_w, (int, float, str))
-            or not isinstance(raw_h, (int, float, str))
-            or not isinstance(raw_fps, (int, float, str))
-        ):
-            return None
-        try:
-            dur = float(raw_dur)
-            width = int(raw_w)
-            height = int(raw_h)
-            fps = float(raw_fps)
-        except (TypeError, ValueError):
-            return None
-        if not (math.isfinite(dur) and math.isfinite(fps)) or dur < 0.0 or width < 0 or height < 0 or fps <= 0.0:
-            return None
-        if dur <= 0.0 and (width <= 0 or height <= 0):
-            return None
-
-        return MediaSpecs(
-            duration=round(dur, 3),
-            width=width,
-            height=height,
-            fps=round(fps, 2),
+        return MediaSpecs.from_persisted_dict(
+            raw_meta.get("media_specs"),
+            filename=filename,
+            mtime_ns=mtime_ns,
+            size=size,
         )
 
     @staticmethod
@@ -269,15 +235,11 @@ class AssetRepository(AssetStore):
         size: int,
         specs: MediaSpecs,
     ) -> Dict[str, Any]:
-        return {
-            "filename": filename,
-            "mtime_ns": mtime_ns,
-            "size": size,
-            "duration": specs.duration,
-            "width": specs.width,
-            "height": specs.height,
-            "fps": specs.fps,
-        }
+        return specs.to_persisted_dict(
+            filename=filename,
+            mtime_ns=mtime_ns,
+            size=size,
+        )
 
     # ── High Leverage Deep Interface Methods ────────────────────────
 
