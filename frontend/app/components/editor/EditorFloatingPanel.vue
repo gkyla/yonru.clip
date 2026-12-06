@@ -196,11 +196,16 @@
                     title="Start time (sec)"
                     @input="
                       e => {
-                        updateSegmentStart(
-                          seg,
-                          parseFloat((e.target as HTMLInputElement).value)
+                        const nextStart = parseFloat(
+                          (e.target as HTMLInputElement).value
                         );
-                        triggerDebouncedAutoSave();
+                        if (
+                          Number.isFinite(nextStart) &&
+                          layoutEngine.updateChunkStart(i, nextStart)
+                        ) {
+                          state?.bumpTranscriptRevision?.();
+                          triggerDebouncedAutoSave();
+                        }
                       }
                     "
                   />
@@ -218,12 +223,16 @@
                         const newEnd = parseFloat(
                           (e.target as HTMLInputElement).value
                         );
-                        if (!isNaN(newEnd) && newEnd > seg.start) {
-                          updateSegmentDuration(
-                            seg,
-                            parseFloat((newEnd - seg.start).toFixed(2))
+                        if (Number.isFinite(newEnd) && newEnd > seg.start) {
+                          const nextDuration = parseFloat(
+                            (newEnd - seg.start).toFixed(2)
                           );
-                          triggerDebouncedAutoSave();
+                          if (
+                            layoutEngine.updateChunkDuration(i, nextDuration)
+                          ) {
+                            state?.bumpTranscriptRevision?.();
+                            triggerDebouncedAutoSave();
+                          }
                         }
                       }
                     "
@@ -242,10 +251,14 @@
                   placeholder="Enter subtitle text..."
                   @input="
                     e => {
-                      updateSegmentText(
-                        seg,
-                        (e.target as HTMLTextAreaElement).value
-                      );
+                      if (
+                        layoutEngine.updateChunkText(
+                          i,
+                          (e.target as HTMLTextAreaElement).value
+                        )
+                      ) {
+                        state?.bumpTranscriptRevision?.();
+                      }
                       autoGrow(e);
                       triggerDebouncedAutoSave();
                     }
@@ -415,12 +428,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import {
-  createSubtitleLayoutEngine,
-  updateSegmentText,
-  updateSegmentStart,
-  updateSegmentDuration
-} from '../../utils/subtitleChunker';
+import { createSubtitleLayoutEngine } from '../../utils/subtitleChunker';
 import {
   mapMediaTimeToTimelineTime,
   resolveActiveVideoMediaTime
@@ -518,7 +526,7 @@ const isEditPanelVisible = computed(
 
 const layoutEngine = computed(() => {
   return createSubtitleLayoutEngine(
-    (state?.fullTranscript?.value || []) as any,
+    state?.fullTranscript?.value || [],
     state?.subtitleMode?.value || 'word'
   );
 });
@@ -528,6 +536,7 @@ const visibleSegments = computed(() => layoutEngine.value.chunks);
 const activeSegIdx = computed(() => {
   if (!isEditPanelVisible.value) return -1;
   if (!state?.fullTranscript?.value || !state?.activeHook?.value) return -1;
+  void state?.transcriptRevision?.value;
   const activeMediaTime = resolveActiveVideoMediaTime(
     state?.currentTime?.value || 0,
     Boolean(state?.thumbnailEnabled?.value),

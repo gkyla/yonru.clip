@@ -1,3 +1,4 @@
+import { markRaw } from 'vue';
 import {
   SubtitleStyleCoordinator,
   DEFAULT_SUBTITLE_STYLES,
@@ -64,7 +65,7 @@ export const useSubtitleStyle = () => {
     'cropMode',
     () => DEFAULT_SUBTITLE_STYLES.cropMode ?? 'face_tracking'
   );
-  const cropMap = useState<CropMapPoint[]>('cropMap', () => []);
+  const cropMap = useState<CropMapPoint[]>('cropMap', () => markRaw([]));
   const cropPercentX = useState<number>(
     'cropPercentX',
     () => DEFAULT_SUBTITLE_STYLES.cropPercentX ?? 50

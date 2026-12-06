@@ -28,7 +28,8 @@ import {
   canDeleteTimelineTrack,
   hasTrackIntervalOverlap,
   insertItemWithAutoRoute,
-  moveTimelineItemToTrack
+  moveTimelineItemToTrack,
+  hasSplitFramingInCropMap
 } from '../../app/utils/timelineHelpers';
 
 describe('Timeline Helpers TDD', () => {
@@ -155,6 +156,44 @@ describe('Timeline Helpers TDD', () => {
       expect(calculateVideoTime(5.0, false, 0, tracks)).toBe(20.0);
       expect(calculateVideoTime(15.0, false, 0, tracks)).toBe(55.0);
       expect(calculateVideoTime(18.0, true, 3.0, tracks)).toBe(55.0);
+    });
+
+    it('updates calculateVideoTime after in-place mutations to the same video items array', () => {
+      const items = [{ id: 'v1', start: 0, duration: 10, mediaStart: 5 }];
+      const tracks = [
+        {
+          id: 'video' as const,
+          name: 'Video Track',
+          type: 'video' as const,
+          items
+        }
+      ];
+
+      expect(calculateVideoTime(4.0, false, 0, tracks)).toBe(9.0);
+
+      // Simulate in-place drag/trim on the same array reference
+      items[0]!.start = 2;
+      items[0]!.duration = 6;
+      items[0]!.mediaStart = 12;
+
+      expect(calculateVideoTime(4.0, false, 0, tracks)).toBe(14.0);
+    });
+
+    it('detects split framing presence via shared cropMap index', () => {
+      expect(hasSplitFramingInCropMap(undefined)).toBe(false);
+      expect(hasSplitFramingInCropMap([])).toBe(false);
+      expect(
+        hasSplitFramingInCropMap([
+          { time: 0, x: 500, mode: 'single' },
+          { time: 3, x: 700, mode: 'single' }
+        ])
+      ).toBe(false);
+      expect(
+        hasSplitFramingInCropMap([
+          { time: 0, x: 500, mode: 'single' },
+          { time: 3, x: 700, mode: 'split', top_x: 300, bottom_x: 1100 }
+        ])
+      ).toBe(true);
     });
   });
 

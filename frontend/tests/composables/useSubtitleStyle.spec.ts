@@ -1,5 +1,6 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { isReactive, toRaw } from 'vue';
 import { useSubtitleStyle } from '../../app/composables/useSubtitleStyle';
 
 describe('useSubtitleStyle Composable - Persistence & HTTP Semantics', () => {
@@ -12,6 +13,10 @@ describe('useSubtitleStyle Composable - Persistence & HTTP Semantics', () => {
 
   it('calls PUT /api/default-style-settings when saving default style settings', async () => {
     const subtitleStyle = useSubtitleStyle();
+    expect(isReactive(subtitleStyle.cropMap.value)).toBe(false);
+    expect(toRaw(subtitleStyle.cropMap.value)).toBe(
+      subtitleStyle.cropMap.value
+    );
     await subtitleStyle.saveDefaultStyleSettings();
 
     expect(mockFetch).toHaveBeenCalledWith(

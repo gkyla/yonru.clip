@@ -1,5 +1,6 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { isReactive, toRaw, watch, nextTick } from 'vue';
 import { useClipperJob } from '../../app/composables/useClipperJob';
 
 import type {
@@ -413,6 +414,37 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     expect(cropMap.value).toEqual(canonicalCropMap);
     expect(cropPercentXTop.value).toBe(35);
     expect(cropPercentXBottom.value).toBe(70);
+  });
+
+  it('stores cropMap as markRaw while keeping reference replacement reactive', async () => {
+    const cropMap = useState<CropMapPoint[]>('cropMap');
+    const onReplace = vi.fn();
+    const stop = watch(cropMap, val => onReplace(val));
+
+    const { applyHydratedClipBundle } = useClipperJob();
+    const bundleMap: CropMapPoint[] = [
+      { time: 0, x: 500, mode: 'single' },
+      { time: 2, x: 960, mode: 'split', top_x: 350, bottom_x: 1350 }
+    ];
+
+    applyHydratedClipBundle({
+      folderName: 'folder-raw',
+      clipId: '0_10_clip',
+      status: 'ready',
+      transcript: [],
+      styleSettings: {},
+      cropMap: bundleMap,
+      timelineTracks: [],
+      thumbnailConfig: null,
+      assetUrl: '/assets/clips/folder-raw/0_10_clip/video.mp4'
+    });
+    await nextTick();
+
+    expect(isReactive(cropMap.value)).toBe(false);
+    expect(toRaw(cropMap.value)).toBe(bundleMap);
+    expect(isReactive(cropMap.value[0])).toBe(false);
+    expect(onReplace).toHaveBeenCalledTimes(1);
+    stop();
   });
 
   it('populates videoUrl during analyzeCached even when activeHook is populated', async () => {

@@ -706,5 +706,18 @@ describe('Subtitle synchronization with Main Video track segments', () => {
       5
     );
     expect(mapMediaTimeToTimelineTime(1.5, false, 0, [])).toBeCloseTo(1.5, 5);
+
+    // In-place item mutations on the same video array must invalidate cached lookup bounds
+    const videoItems = tracks[0]!.items;
+    videoItems[0]!.start = 1;
+    videoItems[0]!.mediaStart = 20;
+    expect(resolveActiveVideoMediaTime(4.5, true, 2, tracks)).toBeCloseTo(
+      21.5,
+      5
+    );
+    expect(mapMediaTimeToTimelineTime(21.5, true, 2, tracks)).toBeCloseTo(
+      4.5,
+      5
+    );
   });
 });

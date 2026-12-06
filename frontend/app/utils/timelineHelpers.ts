@@ -1,4 +1,7 @@
-import { getOrCreateCropMapIndex } from '@yonru/remotion/TimelineFramingIndex';
+import {
+  getOrCreateCropMapIndex,
+  getOrCreateTimelineSegmentIndex
+} from '@yonru/remotion/TimelineFramingIndex';
 import type {
   CropMapPoint,
   TimelineTrack,
@@ -910,46 +913,18 @@ export function calculateVideoTime(
   currentTime: number,
   thumbnailEnabled: boolean,
   thumbnailDuration: number,
-  tracks: TimelineTrack[]
+  tracks: ReadonlyArray<TimelineTrack> | undefined | null
 ): number {
   const thumbSec = thumbnailEnabled ? thumbnailDuration : 0;
   const t = Math.max(0, currentTime - thumbSec);
   const videoTrack = findVideoTrack(tracks);
-  if (!videoTrack || !videoTrack.items || videoTrack.items.length === 0)
+  if (!videoTrack || !videoTrack.items || videoTrack.items.length === 0) {
     return t;
-
-  const activeItem =
-    videoTrack.items.find(i => t >= i.start && t <= i.start + i.duration) ||
-    videoTrack.items[videoTrack.items.length - 1];
-
-  if (activeItem) {
-    const mediaStart =
-      activeItem.mediaStart !== undefined
-        ? activeItem.mediaStart
-        : activeItem.start;
-    return mediaStart + (t - activeItem.start);
   }
 
-  return t;
-}
-
-function getSortedVideoSegments(
-  tracks?: ReadonlyArray<TimelineTrack> | null
-): TimelineTrackItem[] {
-  const videoTrack = findVideoTrack(tracks);
-  if (!videoTrack?.items || videoTrack.items.length === 0) return [];
-  return videoTrack.items
-    .filter(
-      item =>
-        item &&
-        typeof item.start === 'number' &&
-        Number.isFinite(item.start) &&
-        typeof item.duration === 'number' &&
-        Number.isFinite(item.duration) &&
-        item.duration > 0
-    )
-    .slice()
-    .sort((a, b) => a.start - b.start);
+  return getOrCreateTimelineSegmentIndex(
+    videoTrack.items
+  ).resolvePlaybackMediaTimeSec(t);
 }
 
 /**
@@ -962,9 +937,7 @@ export function resolveActiveVideoMediaTime(
   thumbnailDuration: number,
   tracks?: ReadonlyArray<TimelineTrack> | null
 ): number | null {
-  const thumbSec = thumbnailEnabled
-    ? Math.max(0, Number(thumbnailDuration) || 0)
-    : 0;
+  const thumbSec = resolveCoverOffsetSec(thumbnailEnabled, thumbnailDuration);
   const relTime = currentTime - thumbSec;
   if (relTime < 0) return null;
 
@@ -973,16 +946,9 @@ export function resolveActiveVideoMediaTime(
     return relTime;
   }
 
-  const active = getSortedVideoSegments(tracks).find(
-    item => relTime >= item.start && relTime < item.start + item.duration
-  );
-  if (!active) return null;
-
-  const segMediaStart =
-    typeof active.mediaStart === 'number' && Number.isFinite(active.mediaStart)
-      ? active.mediaStart
-      : 0;
-  return segMediaStart + (relTime - active.start);
+  return getOrCreateTimelineSegmentIndex(
+    videoTrack.items
+  ).resolveActiveMediaTimeSec(relTime);
 }
 
 /**
@@ -995,36 +961,15 @@ export function mapMediaTimeToTimelineTime(
   thumbnailDuration: number,
   tracks?: ReadonlyArray<TimelineTrack> | null
 ): number {
-  const thumbSec = thumbnailEnabled
-    ? Math.max(0, Number(thumbnailDuration) || 0)
-    : 0;
-  const segments = getSortedVideoSegments(tracks);
-  if (segments.length === 0) {
-    return Math.max(0, thumbSec + mediaTime);
-  }
-
-  const matched = segments.find(item => {
-    const segMediaStart =
-      typeof item.mediaStart === 'number' && Number.isFinite(item.mediaStart)
-        ? item.mediaStart
-        : 0;
-    return (
-      mediaTime >= segMediaStart - 0.001 &&
-      mediaTime <= segMediaStart + item.duration + 0.001
-    );
-  });
-
-  if (matched) {
-    const segMediaStart =
-      typeof matched.mediaStart === 'number' &&
-      Number.isFinite(matched.mediaStart)
-        ? matched.mediaStart
-        : 0;
-    const localOffset = Math.max(
-      0,
-      Math.min(matched.duration, mediaTime - segMediaStart)
-    );
-    return Math.round((thumbSec + matched.start + localOffset) * 1000) / 1000;
+  const thumbSec = resolveCoverOffsetSec(thumbnailEnabled, thumbnailDuration);
+  const videoTrack = findVideoTrack(tracks);
+  if (videoTrack?.items && videoTrack.items.length > 0) {
+    const relTimeline = getOrCreateTimelineSegmentIndex(
+      videoTrack.items
+    ).mapMediaTimeToTimelineSec(mediaTime);
+    if (relTimeline !== null) {
+      return Math.round((thumbSec + relTimeline) * 1000) / 1000;
+    }
   }
 
   return Math.max(0, thumbSec + mediaTime);
@@ -1035,6 +980,12 @@ export function getCropEntryAtMediaTime(
   mediaTime: number
 ): CropMapPoint | null {
   return getOrCreateCropMapIndex(cropMap).getEntryAt(mediaTime);
+}
+
+export function hasSplitFramingInCropMap(
+  cropMap: ReadonlyArray<CropMapPoint> | undefined
+): boolean {
+  return getOrCreateCropMapIndex(cropMap).getSplitWindows().length > 0;
 }
 
 export function isSplitFramingAtTimelineTime(
@@ -1070,10 +1021,9 @@ export function findSplitTimelineJumpTime(
 
   const thumbOffset = thumbnailEnabled ? thumbnailDuration : 0;
   const videoTrack = findVideoTrack(tracks);
-  const videoItems = (videoTrack?.items ?? [])
-    .filter(item => item.duration > 0)
-    .slice()
-    .sort((a, b) => a.start - b.start);
+  const videoItems = getOrCreateTimelineSegmentIndex(
+    videoTrack?.items
+  ).sortedSegments;
 
   // Collect contiguous split windows in source media time
   const splitWindows = getOrCreateCropMapIndex(cropMap).getSplitWindows();

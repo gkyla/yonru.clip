@@ -1,4 +1,5 @@
 // useClipperJob.ts - Reactive bridge delegating to IngestionJobCoordinator
+import { markRaw } from 'vue';
 import { useTimelineState } from './useTimelineState';
 import { mapThumbnailOverlays } from '../utils/thumbnailHelpers';
 import {
@@ -15,6 +16,7 @@ import {
   type PollingStopReason
 } from '../utils/jobCoordinator';
 import type {
+  CropMapPoint,
   Hook,
   ImageLibraryItem,
   JobApiResponse,
@@ -184,10 +186,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   const font = useState<string>('font', () => 'Montserrat');
   const fontSize = useState<number>('fontSize', () => 50);
   const cropMode = useState<string>('cropMode', () => 'face_tracking');
-  const cropMap = useState<Array<{ time: number; x: number }>>(
-    'cropMap',
-    () => []
-  );
+  const cropMap = useState<CropMapPoint[]>('cropMap', () => markRaw([]));
   const cropPercentX = useState<number>('cropPercentX', () => 50);
   const cropPercentXTop = useState<number>('cropPercentXTop', () => 50);
   const cropPercentXBottom = useState<number>('cropPercentXBottom', () => 50);
@@ -393,7 +392,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     }
 
     if (Array.isArray(bundle.cropMap)) {
-      cropMap.value = bundle.cropMap;
+      cropMap.value = markRaw(bundle.cropMap);
     }
 
     const createDefaultMainVideoItem = (
@@ -624,7 +623,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     clipId.value = null;
     timeline.isSavingLocked.value = true;
     fullTranscript.value = [];
-    cropMap.value = [];
+    cropMap.value = markRaw([]);
     resetTimelineTracksState();
     resetThumbnailState(true);
     nextTick(() => {
@@ -683,7 +682,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     clipId.value = null;
     timeline.isSavingLocked.value = true;
     fullTranscript.value = [];
-    cropMap.value = [];
+    cropMap.value = markRaw([]);
     resetTimelineTracksState();
     resetThumbnailState(true);
 
@@ -790,7 +789,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     outputUrl.value = null;
     renderStatus.value = 'idle';
     fullTranscript.value = [];
-    cropMap.value = [];
+    cropMap.value = markRaw([]);
     resetTimelineTracksState();
     resetThumbnailState(true);
     nextTick(() => {
@@ -870,7 +869,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     outputUrl.value = null;
     renderStatus.value = 'idle';
     fullTranscript.value = [];
-    cropMap.value = [];
+    cropMap.value = markRaw([]);
 
     resetTimelineTracksState();
     resetThumbnailState(true);

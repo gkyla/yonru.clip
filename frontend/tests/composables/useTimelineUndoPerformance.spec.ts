@@ -129,6 +129,7 @@ describe('Timeline Undo/Redo Performance & Compact Payload Feedback Loop', () =>
 
     // Commit before moving audio block to 3s
     timeline.commitToHistory();
+    const committedTranscript = timeline.timelineUndoStack.value[0]!.transcript;
     audioTrack.items[0]!.start = 3;
 
     // Undo move
@@ -140,6 +141,10 @@ describe('Timeline Undo/Redo Performance & Compact Payload Feedback Loop', () =>
     // Reference must remain untouched to avoid triggering VideoPreview/Remotion transcript watchers
     expect(transcriptState.value).toBe(initialTranscriptRef);
 
+    // Non-transcript undo must structurally reuse archived transcript array without cloning
+    const redoTop = timeline.timelineRedoStack.value[0]!;
+    expect(redoTop.transcript).toBe(committedTranscript);
+
     // Redo move
     const redoRes = timeline.redo();
     expect(redoRes).toEqual({ transcriptChanged: false, tracksChanged: true });
@@ -147,5 +152,8 @@ describe('Timeline Undo/Redo Performance & Compact Payload Feedback Loop', () =>
       timeline.timelineTracks.value.find(t => t.id === 'audio')!.items[0]!.start
     ).toBe(3);
     expect(transcriptState.value).toBe(initialTranscriptRef);
+    expect(timeline.timelineUndoStack.value[0]!.transcript).toBe(
+      committedTranscript
+    );
   });
 });

@@ -737,6 +737,7 @@
 import { computed, useAttrs } from 'vue';
 import { useClipperState } from '../../composables/useClipperState';
 import {
+  hasSplitFramingInCropMap,
   isSplitFramingAtTimelineTime,
   findSplitTimelineJumpTime
 } from '../../utils/timelineHelpers';
@@ -775,7 +776,7 @@ const isCurrentSplit = computed(() => {
 });
 
 const hasAnySplit = computed(() => {
-  return state?.cropMap?.value?.some(entry => entry.mode === 'split') ?? false;
+  return hasSplitFramingInCropMap(state?.cropMap?.value);
 });
 
 function jumpToSplit() {

@@ -8,6 +8,7 @@ import {
 } from '../../app/utils/previewProjection';
 import { MockPlayerBridge } from '../../app/utils/playerBridge';
 import type { FlaggedSegment } from '../../app/utils/safetyEngine';
+import type { RemotionWord } from '../../app/utils/subtitleChunker';
 import {
   createInitialTrackRevisions,
   createTimelineMutationEngine
@@ -100,6 +101,7 @@ function makeSession() {
 type FakeSession = ReturnType<typeof makeSession> & {
   flaggedSegments?: Ref<FlaggedSegment[]>;
   timelineTrackRevisions?: Ref<TimelineTrackRevisions>;
+  transcriptRevision?: Ref<number>;
 };
 
 describe('Preview Projection', () => {
@@ -299,6 +301,42 @@ describe('Preview Projection', () => {
         .words.map((w: any) => w.word)
         .join(' ');
       expect(words.toLowerCase()).toContain('brand');
+    });
+
+    it('uses scalar transcriptRevision instead of deep watching fullTranscript when provided', async () => {
+      session.transcriptRevision = ref(0);
+      create();
+      bridge.calls = [];
+
+      // In-place text edit without bumping revision should NOT fire a deep watch
+      session.fullTranscript.value[0].text = 'silent edit';
+      await settle();
+      expect(updates()).toHaveLength(0);
+
+      // Bumping scalar revision projects updated transcript props
+      session.transcriptRevision.value += 1;
+      await settle();
+      expect(updates()).toHaveLength(1);
+      expect(
+        lastPayload()
+          .words.map((w: RemotionWord) => w.word)
+          .join(' ')
+          .toLowerCase()
+      ).toContain('silent');
+
+      // Replacing fullTranscript array reference still projects immediately
+      bridge.calls = [];
+      session.fullTranscript.value = [
+        { start: 0, duration: 1, text: 'replaced array' }
+      ];
+      await settle();
+      expect(updates()).toHaveLength(1);
+      expect(
+        lastPayload()
+          .words.map((w: RemotionWord) => w.word)
+          .join(' ')
+          .toLowerCase()
+      ).toContain('replaced');
     });
 
     it('updates style props when the layout changes', async () => {
