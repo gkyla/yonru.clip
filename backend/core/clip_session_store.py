@@ -10,7 +10,7 @@ import threading
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, FrozenSet, List, Set, Tuple, cast
 from core.media_library import MediaKind, WorkspaceMediaLibrary
-from core.media_transcoder import MediaTranscoder, MediaProcessAdapter, parse_data_audio_uri
+from core.media_transcoder import MediaSpecs, MediaTranscoder, MediaProcessAdapter, parse_data_audio_uri
 
 _CANONICAL_MANIFEST_FILES = {
     "transcript": "transcript.json",
@@ -43,6 +43,25 @@ class ClipRenderArtifacts:
     transcript_path: Optional[str]
     crop_map_path: Optional[str]
     cover_image_path: Optional[str]
+
+
+@dataclass(frozen=True)
+class ClipInspection:
+    """Snapshot of a Ready Clip's directory layout, asset availability, and parsed ID bounds."""
+
+    folder_name: str
+    clip_id: str
+    clip_dir: str
+    video_path: str
+    transcript_path: str
+    has_video: bool
+    has_transcript: bool
+    has_valid_transcript: bool
+    start_time: float
+    end_time: float
+    theme: str
+    has_valid_bounds: bool
+    asset_url: Optional[str]
 
 CANONICAL_DEFAULT_STYLE_SETTINGS: Dict[str, Any] = {
 
@@ -107,6 +126,7 @@ class ClipSessionStore:
         self._index_lock = threading.RLock()
         self._cache_epoch: int = 0
         self._ready_clip_cache: Dict[Tuple[str, str], Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
+        self._clip_specs_cache: Dict[Tuple[str, str], Tuple[int, int, MediaSpecs, bool]] = {}
         self._parent_meta_cache: Dict[str, Tuple[Optional[Tuple[int, int]], Tuple[str, Optional[str]]]] = {}
         self._ref_lock = threading.Lock()
         self._manifest_refs: Dict[str, Tuple[Tuple[int, int], FrozenSet[Tuple[MediaKind, str]]]] = {}
@@ -771,6 +791,7 @@ class ClipSessionStore:
         )
 
         self.ensure_clip_defaults(folder_name, clip_id)
+        self._invalidate_clip_specs_cache(folder_name, clip_id)
         self.invalidate_ready_clips_cache(folder_name, clip_id)
 
         if extract_audio:
@@ -821,9 +842,8 @@ class ClipSessionStore:
         if not os.path.exists(clip_path):
             raise ValueError(f"No clip video available at {clip_path}. Extract a clip first.")
 
-        clip_duration = float(
-            (self.transcoder.probe_video(clip_path).duration if self.transcoder else 0.0) or 10.0
-        )
+        specs = self.get_clip_media_specs(folder_name, clip_id, persist=True)
+        clip_duration = float((specs.duration if specs else 0.0) or 10.0)
 
         if timestamp is not None:
             ts = max(0.0, min(float(timestamp), max(0.0, clip_duration - 0.1)))
@@ -849,6 +869,213 @@ class ClipSessionStore:
 
     # ── Ready Clips Discovery & Lifecycle ────────────────────────────
 
+    def _invalidate_clip_specs_cache(
+        self,
+        folder_name: Optional[str] = None,
+        clip_id: Optional[str] = None,
+    ) -> None:
+        """Invalidate cached clip MediaSpecs entries safely across threads."""
+        with self._index_lock:
+            if folder_name is None:
+                self._clip_specs_cache.clear()
+                return
+            if clip_id is not None:
+                self._clip_specs_cache.pop((folder_name, clip_id), None)
+                return
+            stale_keys = [k for k in self._clip_specs_cache if k[0] == folder_name]
+            for key in stale_keys:
+                self._clip_specs_cache.pop(key, None)
+
+    def _seed_transcoder_probe_cache(
+        self,
+        video_path: str,
+        specs: MediaSpecs,
+        *,
+        mtime_ns: int,
+        size: int,
+    ) -> None:
+        if self.transcoder is not None and hasattr(self.transcoder, "seed_probe_cache"):
+            self.transcoder.seed_probe_cache(
+                video_path, specs, mtime_ns=mtime_ns, size=size
+            )
+
+    def _persist_clip_media_specs(
+        self,
+        specs_path: str,
+        specs: MediaSpecs,
+        *,
+        mtime_ns: int,
+        size: int,
+    ) -> bool:
+        try:
+            payload = specs.to_persisted_dict(
+                filename="video.mp4",
+                mtime_ns=mtime_ns,
+                size=size,
+            )
+            self._atomic_write_json(specs_path, payload)
+            return True
+        except Exception as exc:
+            print(f"[session] Failed to write media_specs.json: {exc}")
+            return False
+
+    def get_clip_media_specs(
+        self,
+        folder_name: str,
+        clip_id: str,
+        *,
+        persist: bool = True,
+    ) -> MediaSpecs:
+        """
+        Return fingerprinted MediaSpecs for a Ready Clip's video.mp4.
+        Checks memory cache -> media_specs.json sidecar -> ffprobe once (and optionally backfills).
+        """
+        clip_dir = self.resolve_clip_dir(folder_name, clip_id)
+        video_path = os.path.join(clip_dir, "video.mp4")
+        try:
+            st = os.stat(video_path)
+        except OSError as exc:
+            raise FileNotFoundError(f"Clip video not found at: {video_path}") from exc
+
+        mtime_ns = st.st_mtime_ns
+        size = st.st_size
+        cache_key = (folder_name, clip_id)
+        specs_path = os.path.join(clip_dir, "media_specs.json")
+
+        with self._index_lock:
+            cached_hit = self._clip_specs_cache.get(cache_key)
+        if cached_hit is not None and cached_hit[0] == mtime_ns and cached_hit[1] == size:
+            specs = cached_hit[2]
+            has_persisted = cached_hit[3]
+            self._seed_transcoder_probe_cache(
+                video_path, specs, mtime_ns=mtime_ns, size=size
+            )
+            if persist and not has_persisted:
+                if self._persist_clip_media_specs(specs_path, specs, mtime_ns=mtime_ns, size=size):
+                    with self._index_lock:
+                        latest = self._clip_specs_cache.get(cache_key)
+                        if latest is not None and latest[0] == mtime_ns and latest[1] == size:
+                            self._clip_specs_cache[cache_key] = (mtime_ns, size, specs, True)
+            return specs
+
+        if os.path.exists(specs_path):
+            raw_specs: Any = None
+            try:
+                with open(specs_path, "r", encoding="utf-8") as f:
+                    raw_specs = json.load(f)
+            except Exception:
+                raw_specs = None
+            parsed = MediaSpecs.from_persisted_dict(
+                raw_specs,
+                filename="video.mp4",
+                mtime_ns=mtime_ns,
+                size=size,
+            )
+            if parsed is not None:
+                with self._index_lock:
+                    self._clip_specs_cache[cache_key] = (mtime_ns, size, parsed, True)
+                self._seed_transcoder_probe_cache(
+                    video_path, parsed, mtime_ns=mtime_ns, size=size
+                )
+                return parsed
+
+        if self.transcoder is None:
+            return MediaSpecs()
+        probed = self.transcoder.probe_video(video_path)
+        if not isinstance(probed, MediaSpecs):
+            raw_dur = getattr(probed, "duration", None)
+            if (
+                not isinstance(raw_dur, bool)
+                and isinstance(raw_dur, (int, float))
+                and math.isfinite(raw_dur)
+                and raw_dur > 0.0
+            ):
+                return MediaSpecs(duration=round(float(raw_dur), 3))
+            return MediaSpecs()
+
+        if probed.is_valid_probe():
+            persisted_ok = False
+            if persist:
+                persisted_ok = self._persist_clip_media_specs(
+                    specs_path, probed, mtime_ns=mtime_ns, size=size
+                )
+            with self._index_lock:
+                self._clip_specs_cache[cache_key] = (mtime_ns, size, probed, persisted_ok)
+        return probed
+
+    @staticmethod
+    def _is_transcript_file_valid(transcript_path: str) -> bool:
+        if not os.path.exists(transcript_path):
+            return False
+        try:
+            with open(transcript_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return isinstance(data, list) and len(data) > 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def _remove_file_quietly(path: str) -> bool:
+        try:
+            os.remove(path)
+            return True
+        except OSError:
+            return False
+
+    def discard_invalid_transcript(self, folder_name: str, clip_id: str) -> bool:
+        """Delete transcript.json if it exists and is empty or invalid JSON."""
+        transcript_path = self._resolve_clip_path(folder_name, clip_id, "transcript.json")
+        if not os.path.exists(transcript_path) or self._is_transcript_file_valid(transcript_path):
+            return False
+        return self._remove_file_quietly(transcript_path)
+
+    def inspect_clip(
+        self,
+        folder_name: str,
+        clip_id: str,
+        *,
+        validate_transcript: bool = False,
+        prune_invalid_transcript: bool = False,
+    ) -> ClipInspection:
+        """
+        Inspect a clip folder safely: validate IDs against traversal, resolve paths,
+        check video/transcript state, and optionally prune invalid transcript manifests.
+        """
+        clip_dir = self.resolve_clip_dir(folder_name, clip_id)
+        video_path = os.path.join(clip_dir, "video.mp4")
+        transcript_path = os.path.join(clip_dir, "transcript.json")
+
+        has_video = os.path.exists(video_path)
+        has_transcript = os.path.exists(transcript_path)
+        has_valid_transcript = False
+
+        if validate_transcript or prune_invalid_transcript:
+            has_valid_transcript = has_transcript and self._is_transcript_file_valid(transcript_path)
+            if prune_invalid_transcript and has_transcript and not has_valid_transcript:
+                if self._remove_file_quietly(transcript_path):
+                    has_transcript = False
+
+        start_time, end_time, theme, has_valid_bounds = self._parse_clip_id_metadata(
+            clip_id,
+            synthesize_display_theme=False,
+        )
+
+        return ClipInspection(
+            folder_name=folder_name,
+            clip_id=clip_id,
+            clip_dir=clip_dir,
+            video_path=video_path,
+            transcript_path=transcript_path,
+            has_video=has_video,
+            has_transcript=has_transcript,
+            has_valid_transcript=has_valid_transcript,
+            start_time=start_time,
+            end_time=end_time,
+            theme=theme,
+            has_valid_bounds=has_valid_bounds,
+            asset_url=f"/assets/clips/{folder_name}/{clip_id}/video.mp4" if has_video else None,
+        )
+
     def invalidate_ready_clips_cache(
         self,
         folder_name: Optional[str] = None,
@@ -870,8 +1097,12 @@ class ClipSessionStore:
             self._parent_meta_cache.pop(folder_name, None)
 
     @staticmethod
-    def _parse_clip_id_metadata(clip_id: str) -> Tuple[float, float, str, bool]:
-        """Parse start/end timestamps, display theme, and numeric bound validity from clip_id."""
+    def _parse_clip_id_metadata(
+        clip_id: str,
+        *,
+        synthesize_display_theme: bool = True,
+    ) -> Tuple[float, float, str, bool]:
+        """Parse start/end timestamps, theme, and numeric bound validity from clip_id."""
         parts = clip_id.split("_")
         if len(parts) >= 2:
             try:
@@ -880,10 +1111,12 @@ class ClipSessionStore:
                 if math.isfinite(start_time) and math.isfinite(end_time):
                     if len(parts) >= 3:
                         theme = " ".join(parts[2:]).replace("_", " ")
-                    else:
+                    elif synthesize_display_theme:
                         m1, s1 = divmod(int(start_time), 60)
                         m2, s2 = divmod(int(end_time), 60)
                         theme = f"Clip {m1:02d}:{s1:02d} - {m2:02d}:{s2:02d}"
+                    else:
+                        theme = ""
                     return start_time, end_time, theme, end_time > start_time
             except Exception:
                 pass
@@ -1024,7 +1257,12 @@ class ClipSessionStore:
                 if has_valid_bounds:
                     duration = round(end_time - start_time, 3)
                 else:
-                    duration = self.transcoder.probe_video(video_path).duration if self.transcoder else 0.0
+                    try:
+                        duration = self.get_clip_media_specs(
+                            parent_name, clip_id, persist=False
+                        ).duration
+                    except (FileNotFoundError, ValueError):
+                        duration = 0.0
 
                 thumbnail_url = (
                     f"/assets/clips/{parent_name}/{clip_id}/thumbnail.jpg"
@@ -1095,6 +1333,7 @@ class ClipSessionStore:
                         os.rmdir(parent_dir)
                     except OSError:
                         pass
+            self._invalidate_clip_specs_cache(folder_name, clip_id)
             self.invalidate_ready_clips_cache(folder_name, clip_id)
             self._prune_manifest_dir_refs(clip_dir)
             return True
@@ -1148,6 +1387,7 @@ class ClipSessionStore:
             deleted_count = len(clip_dirs) or 1
             shutil.rmtree(source_clips_dir)
 
+        self._invalidate_clip_specs_cache(folder_name)
         if deleted_count > 0:
             self.invalidate_ready_clips_cache(folder_name)
             self._prune_manifest_dir_refs(source_clips_dir)

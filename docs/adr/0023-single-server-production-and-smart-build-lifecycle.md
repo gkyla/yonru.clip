@@ -52,6 +52,23 @@ We adopt a **Single-Server Production Architecture with Smart Build Lifecycle an
    - If `frontend/.output/public` does not exist or the computed hash differs from the sentinel file, `run.py` automatically initiates `npm run generate`.
    - If the build artifact exists and the hash matches, `run.py` skips the build step and starts instantaneously (< 1 second).
 
+6. **HTTP Delivery Layer (`FrontendDelivery`)**:
+   - `backend/core/frontend_delivery.py` owns HTTP compression, static mounts, caching headers, and SPA fallback serving, keeping `backend/main.py` focused on API wiring while importing only stdlib and FastAPI/Starlette.
+   - **Selective GZip Middleware**: Installed before `CORSMiddleware` so Starlette's LIFO middleware stack keeps `CORSMiddleware` outermost. Compresses responses of at least 500 bytes (`compresslevel=5`) for compressible types (`.js`, `.css`, `.wasm`, `.json`, `.html`, `.svg`, plain text) and keeps `Vary: Accept-Encoding` clean. Skips compression and buffering for:
+     - `/assets/*`, `/static/*`, and `/api/render-stream`
+     - `HEAD` requests, `206` Partial Content, `204`, `304`, `<200`, or responses that already set `Content-Encoding`
+     - Streaming and already-compressed media types: `text/event-stream`, `video/*`, `audio/*`, `font/woff*` / `application/font-woff*`, compressed images (`png`, `jpeg`, `jpg`, `webp`, `gif`, `avif`), `application/gzip`, and `application/zip`.
+     - Server-Sent Events (`text/event-stream` and `POST /api/render-stream`) flush headers and stream chunks immediately without buffering.
+   - **Cache-Control Matrix**:
+     - `/_nuxt/builds/latest.json`: `no-cache` (not content-hashed on disk).
+     - All other `/_nuxt/*` assets: `public, max-age=31536000, immutable`.
+     - `/__nuxt_content/*`, `/`, `*.html` (including `editor/index.html`, `settings/index.html`, and SPA fallback): `no-cache`.
+     - `/assets/*` and `/static/*`: `no-cache` (never `immutable`, because covers, thumbnails, source clips, and rendered videos can be overwritten at the same URL).
+     - Unhashed root static files (`/favicon.*`, `/robots.txt`, etc.): `no-cache`.
+     - `/api/*`: left unset so API JSON is never cached by the browser.
+   - **Dynamic `/_nuxt` Mount**: `/_nuxt`, `/static`, and `/assets` are mounted unconditionally using a `StaticFiles` subclass (preserving `Accept-Ranges`, `206`, `ETag`, `304`, and `HEAD`). `/_nuxt` resolves `frontend_dist` on each request instead of checking `os.path.isdir` at import time, so builds created after startup and test overrides work without falling back to HTML; missing `/_nuxt/*` files or a missing `_nuxt/` directory always return `404`.
+   - **SPA Routes, `HEAD`/`304`, and Path Containment**: `/` and `/{full_path:path}` are registered as synchronous `def` routes handling both `GET` and `HEAD` (keeping FastAPI's threadpool offload behavior intact), returning `ETag` + `304 Not Modified` on matching `If-None-Match` or `If-Modified-Since`, and returning `{"status": "ok", "service": "Yonru API v2"}` at `/` when `index.html` is absent. All static mounts and SPA routes reject null bytes and `..` segments and enforce `os.path.realpath` + `os.path.commonpath` containment so traversal attempts and symlink escapes return `404` immediately instead of falling back to `index.html`. Reserved prefixes (`/api`, `/static`, `/assets`, `/_nuxt`) also return `404` from SPA fallback.
+
 ## Consequences
 
 ### Positive

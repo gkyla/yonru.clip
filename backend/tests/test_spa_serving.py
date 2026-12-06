@@ -79,3 +79,56 @@ def test_api_and_assets_404_not_intercepted_by_spa(client, tmp_path, monkeypatch
     res = client.get("/assets/nonexistent.jpg")
     assert res.status_code == 404
     assert "Yonru App SPA" not in res.text
+
+    res = client.get("/_nuxt")
+    assert res.status_code == 404
+    assert "Yonru App SPA" not in res.text
+
+    res = client.get("/_nuxt/missing-chunk.js")
+    assert res.status_code == 404
+    assert "Yonru App SPA" not in res.text
+
+
+def test_spa_head_304_and_cache_control_no_cache(client, tmp_path, monkeypatch):
+    """SPA HTML routes and root static files support HEAD, ETag/304, and Cache-Control: no-cache."""
+    (tmp_path / "index.html").write_text("<!DOCTYPE html><html><body>Yonru App</body></html>", encoding="utf-8")
+    (tmp_path / "robots.txt").write_text("User-agent: *\nDisallow: /", encoding="utf-8")
+    (tmp_path / "editor").mkdir()
+    (tmp_path / "editor" / "index.html").write_text(
+        "<!DOCTYPE html><html><body>Yonru Editor</body></html>", encoding="utf-8"
+    )
+
+    import main
+    monkeypatch.setattr(main, "frontend_dist", str(tmp_path))
+
+    for path in ["/", "/editor", "/settings", "/robots.txt"]:
+        get_res = client.get(path)
+        assert get_res.status_code == 200
+        assert get_res.headers.get("cache-control") == "no-cache"
+        etag = get_res.headers.get("etag")
+        assert etag
+
+        head_res = client.head(path)
+        assert head_res.status_code == 200
+        assert head_res.content == b""
+        assert head_res.headers.get("cache-control") == "no-cache"
+        assert head_res.headers.get("etag") == etag
+
+        not_mod = client.get(path, headers={"If-None-Match": etag})
+        assert not_mod.status_code == 304
+        assert not_mod.content == b""
+        assert not_mod.headers.get("cache-control") == "no-cache"
+        assert not_mod.headers.get("etag") == etag
+
+
+def test_spa_traversal_returns_404(client, tmp_path, monkeypatch):
+    """Path traversal attempts return 404 and never fall back to index.html."""
+    (tmp_path / "index.html").write_text("<!DOCTYPE html><html><body>Yonru App SPA</body></html>", encoding="utf-8")
+
+    import main
+    monkeypatch.setattr(main, "frontend_dist", str(tmp_path))
+
+    for path in ["/%2e%2e/%2e%2e/package.json", "/..%2f..%2fbackend/.env"]:
+        res = client.get(path)
+        assert res.status_code == 404
+        assert "Yonru App SPA" not in res.text

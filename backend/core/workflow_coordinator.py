@@ -1,7 +1,5 @@
 import os
 import json
-import shutil
-import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -79,17 +77,15 @@ class ClipWorkflowCoordinator:
         Generates, caches, and returns Auto-Reframe crop_map.json for a clip.
         Validates path traversal on folder_name and clip_id.
         """
-        clip_dir = self.clip_session_store.resolve_clip_dir(folder_name, clip_id)
-
-        video_path = os.path.join(clip_dir, "video.mp4")
-        if not os.path.exists(video_path):
+        inspection = self.clip_session_store.inspect_clip(folder_name, clip_id)
+        if not inspection.has_video:
             raise FileNotFoundError("Clip video not found")
 
         active_tracker = tracker or getattr(self, "face_tracker", None)
         points = self.clip_session_store.ensure_crop_map(
             folder_name,
             clip_id,
-            video_path=video_path,
+            video_path=inspection.video_path,
             tracker=active_tracker,
         )
         return {"status": "ready", "crop_map": points}
@@ -182,8 +178,11 @@ class ClipWorkflowCoordinator:
             }
             response["folder_name"] = folder_name
         elif job.get("clip_path"):
-            folder_name = os.path.basename(os.path.dirname(os.path.dirname(job["clip_path"])))
-            response["folder_name"] = folder_name
+            artifacts = self.clip_session_store.resolve_clip_artifacts(
+                video_path=job["clip_path"]
+            )
+            if artifacts is not None:
+                response["folder_name"] = artifacts.folder_name
 
         if job.get("clip"):
             response["clip"] = {
@@ -210,14 +209,19 @@ class ClipWorkflowCoordinator:
             raise KeyError(f"Job {job_id} not found")
 
         clip_path = job.get("clip_path")
-        if not clip_path or not os.path.exists(clip_path):
+        artifacts = (
+            self.clip_session_store.resolve_clip_artifacts(video_path=clip_path)
+            if clip_path
+            else None
+        )
+        if artifacts is None or not os.path.exists(artifacts.video_path):
             raise ValueError("No clip available. Extract a clip first.")
 
-        clip_dir = os.path.dirname(clip_path)
-        clip_id = os.path.basename(clip_dir)
-        folder_name = os.path.basename(os.path.dirname(clip_dir))
-
-        return self.clip_session_store.extract_cover_frame(folder_name, clip_id, timestamp=timestamp)
+        return self.clip_session_store.extract_cover_frame(
+            artifacts.folder_name,
+            artifacts.clip_id,
+            timestamp=timestamp,
+        )
 
 
     def extract_clip_thumbnail(self, job_id: str, timestamp: Optional[float] = None) -> Dict[str, Any]:
@@ -510,52 +514,37 @@ class ClipWorkflowCoordinator:
             raise KeyError(f"Job {job_id} not found")
 
         cached_info = job.get("video_info")
+        resolved_clip_id: Optional[str] = None
         if cached_info and cached_info.get("file_path"):
-            folder_name = os.path.basename(os.path.dirname(cached_info["file_path"]))
-            safe_theme = re.sub(r'[^\w\s-]', '', theme).strip().replace(' ', '_')[:50] if theme else ""
-            clip_id = f"{int(start_time)}_{int(end_time)}_{safe_theme}" if safe_theme else f"{int(start_time)}_{int(end_time)}"
-            
-            clips_dir = getattr(self.asset_repository, "clips_dir", os.path.join("temp_assets", "clips"))
-            target_dir = os.path.join(clips_dir, folder_name, clip_id)
-            video_file = os.path.join(target_dir, "video.mp4")
-            transcript_path = os.path.join(target_dir, "transcript.json")
+            folder_name = cached_info.get("folder_name") or os.path.basename(os.path.dirname(cached_info["file_path"]))
+            clip_id = self.clip_session_store.derive_clip_id(start_time, end_time, theme=theme)
+            resolved_clip_id = clip_id
+            inspection = self.clip_session_store.inspect_clip(
+                folder_name,
+                clip_id,
+                validate_transcript=True,
+                prune_invalid_transcript=True,
+            )
 
-            is_transcript_valid = False
-            if os.path.exists(transcript_path):
-                try:
-                    with open(transcript_path, "r", encoding="utf-8") as f:
-                        t_data = json.load(f)
-                        if isinstance(t_data, list) and len(t_data) > 0:
-                            is_transcript_valid = True
-                except Exception:
-                    pass
-
-            if os.path.exists(video_file) and not is_transcript_valid:
-                if os.path.exists(transcript_path):
-                    try:
-                        os.remove(transcript_path)
-                    except Exception:
-                        pass
-
-            if os.path.exists(video_file) and is_transcript_valid:
+            if inspection.has_video and inspection.has_valid_transcript:
                 print(f"[provision] Clip {clip_id} already ready on disk. Ensuring defaults and crop map...")
                 self.clip_session_store.ensure_clip_defaults(folder_name, clip_id)
                 self.clip_session_store.ensure_crop_map(
                     folder_name,
                     clip_id,
-                    video_path=video_file,
+                    video_path=inspection.video_path,
                     tracker=getattr(self, "face_tracker", None),
                 )
 
                 self.jobs.update_job(
                     job_id,
                     status="ready",
-                    clip_path=video_file,
+                    clip_path=inspection.video_path,
                     clip_duration=end_time - start_time,
                     clip_start=start_time,
                     fps=cached_info.get("fps", 30.0),
                     clip={
-                        "asset_url": f"/assets/clips/{folder_name}/{clip_id}/video.mp4",
+                        "asset_url": inspection.asset_url or f"/assets/clips/{folder_name}/{clip_id}/video.mp4",
                         "thumbnail_url": f"/assets/clips/{folder_name}/{clip_id}/thumbnail.jpg",
                         "duration": end_time - start_time,
                         "start": start_time,
@@ -566,12 +555,6 @@ class ClipWorkflowCoordinator:
                 return {"job_id": job_id, "status": "ready"}
 
         # Clear previous clip state to prevent UI race conditions atomically
-        resolved_clip_id = None
-        if cached_info and cached_info.get("file_path"):
-            folder_name = os.path.basename(os.path.dirname(cached_info["file_path"]))
-            safe_theme = re.sub(r'[^\w\s-]', '', theme).strip().replace(' ', '_')[:50] if theme else ""
-            resolved_clip_id = f"{int(start_time)}_{int(end_time)}_{safe_theme}" if safe_theme else f"{int(start_time)}_{int(end_time)}"
-
         self.jobs.update_job(
             job_id,
             clip=None,
@@ -604,30 +587,18 @@ class ClipWorkflowCoordinator:
         """
         Loads and initializes a job state from an existing ready clip on disk.
         """
-        clip_dir = self.clip_session_store.resolve_clip_dir(folder_name, clip_id)
-        clip_path = os.path.join(clip_dir, "video.mp4")
-        transcript_path = os.path.join(clip_dir, "transcript.json")
-
-        if not os.path.exists(clip_path):
+        inspection = self.clip_session_store.inspect_clip(folder_name, clip_id)
+        if not inspection.has_video:
             raise FileNotFoundError("Ready clip assets not found")
+        clip_path = inspection.video_path
 
         video_info = self.asset_repository.get_cached_video_by_folder(folder_name)
         if not video_info:
             raise FileNotFoundError("Source video folder not found")
 
-        # Parse clip metadata from ID
-        start_time = 0.0
-        end_time = 0.0
-        theme = ""
-        parts = clip_id.split("_")
-        if len(parts) >= 2:
-            try:
-                start_time = float(parts[0])
-                end_time = float(parts[1])
-                if len(parts) >= 3:
-                    theme = " ".join(parts[2:]).replace("_", " ")
-            except Exception:
-                pass
+        start_time = inspection.start_time
+        end_time = inspection.end_time
+        theme = inspection.theme
 
         # Load unified Clip Session once (heals defaults, migrates legacy cover/audio, computes crop_map)
         session = self.clip_session_store.get_clip_session(folder_name, clip_id)
@@ -641,11 +612,8 @@ class ClipWorkflowCoordinator:
             ).strip()
             if len(active_quote) > 1000:
                 active_quote = active_quote[:997] + "..."
-        elif os.path.exists(transcript_path):
-            try:
-                os.remove(transcript_path)
-            except Exception:
-                pass
+        else:
+            self.clip_session_store.discard_invalid_transcript(folder_name, clip_id)
 
         # Deterministic job_id
         import hashlib
@@ -653,24 +621,15 @@ class ClipWorkflowCoordinator:
         job_id = hashlib.md5(hash_input.encode('utf-8')).hexdigest()[:8]
         
         duration = end_time - start_time
-        transcoder = (
-            getattr(self.clip_session_store, "transcoder", None)
-            or getattr(self.asset_repository, "transcoder", None)
-        )
-        if transcoder and hasattr(transcoder, "probe_video"):
-            try:
-                dur = transcoder.probe_video(clip_path).duration
-                if dur and dur > 0:
-                    duration = dur
-            except Exception:
-                pass
-        elif transcoder and hasattr(transcoder, "get_video_duration"):
-            try:
-                dur = transcoder.get_video_duration(clip_path)
-                if dur and dur > 0:
-                    duration = dur
-            except Exception:
-                pass
+        try:
+            specs = self.clip_session_store.get_clip_media_specs(
+                folder_name, clip_id, persist=True
+            )
+            dur = getattr(specs, "duration", None)
+            if isinstance(dur, (int, float)) and not isinstance(dur, bool) and dur > 0:
+                duration = float(dur)
+        except Exception:
+            pass
 
         # Load generated hooks from sources folder using real source video_info
         ready_hooks = []
@@ -1090,24 +1049,27 @@ class ClipWorkflowCoordinator:
             should_cleanup_audio: bool = bool(ephemeral_audio_path)
 
             try:
-                clip_dir = os.path.dirname(clip["file_path"])
-                clip_id = os.path.basename(clip_dir)
-                folder_name = os.path.basename(os.path.dirname(clip_dir))
+                folder_name = clip.get("folder_name")
+                clip_id = clip.get("clip_id")
+                if not folder_name or not clip_id:
+                    artifacts = self.clip_session_store.resolve_clip_artifacts(
+                        video_path=clip["file_path"]
+                    )
+                    if artifacts is None:
+                        raise ValueError(f"Could not resolve clip identity for: {clip.get('file_path')}")
+                    folder_name = artifacts.folder_name
+                    clip_id = artifacts.clip_id
 
                 # Step 3: Use existing transcript if available (prevents overwriting manual edits)
-                transcript_path = os.path.join(clip_dir, "transcript.json")
-                is_transcript_valid = False
-                if os.path.exists(transcript_path):
-                    try:
-                        with open(transcript_path, "r", encoding="utf-8") as f:
-                            t_data = json.load(f)
-                            if isinstance(t_data, list) and len(t_data) > 0:
-                                is_transcript_valid = True
-                    except Exception:
-                        pass
+                inspection = self.clip_session_store.inspect_clip(
+                    folder_name,
+                    clip_id,
+                    validate_transcript=True,
+                )
+                is_transcript_valid = inspection.has_valid_transcript
 
                 if is_transcript_valid:
-                    print(f"[transcribe] Reuse existing transcript at {transcript_path}")
+                    print(f"[transcribe] Reuse existing transcript at {inspection.transcript_path}")
 
                     self.clip_session_store.ensure_clip_defaults(folder_name, clip_id)
                     self.clip_session_store.ensure_crop_map(

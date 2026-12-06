@@ -278,4 +278,70 @@ def test_track_face_endpoint_path_traversal_400(client_with_temp_storage):
         assert "Path traversal detected" in res.json()["detail"]
 
 
+def test_clip_session_endpoints_exclude_media_specs_sidecar(client_with_temp_storage):
+    """GET and PUT /api/clip-session keep canonical payload schemas unchanged and never touch media_specs.json."""
+    client, clips_dir, _ = client_with_temp_storage
+    folder_name = "test_vid_sidecar"
+    clip_id = "0_15_sidecar"
+    clip_dir = os.path.join(clips_dir, folder_name, clip_id)
+    os.makedirs(clip_dir, exist_ok=True)
+    with open(os.path.join(clip_dir, "video.mp4"), "wb") as f:
+        f.write(b"dummy clip bytes")
+
+    sidecar_payload = {
+        "filename": "video.mp4",
+        "mtime_ns": 123,
+        "size": 16,
+        "duration": 15.0,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30.0,
+        "has_audio": False,
+    }
+    sidecar_path = os.path.join(clip_dir, "media_specs.json")
+    with open(sidecar_path, "w", encoding="utf-8") as f:
+        json.dump(sidecar_payload, f)
+
+    get_res = client.get(f"/api/clip-session/{folder_name}/{clip_id}")
+    assert get_res.status_code == 200
+    session = get_res.json()["session"]
+    assert set(session.keys()) == {
+        "folder_name",
+        "clip_id",
+        "transcript",
+        "style_settings",
+        "timeline",
+        "history",
+        "cover_config",
+        "crop_map",
+        "asset_url",
+        "thumbnail_url",
+        "cover_url",
+    }
+    assert "media_specs" not in session
+
+    # Sending media_specs in PUT payload must be ignored and leave media_specs.json untouched
+    put_res = client.put(
+        f"/api/clip-session/{folder_name}/{clip_id}",
+        json={
+            "transcript": [{"start": 0.0, "duration": 1.0, "text": "Saved"}],
+            "media_specs": {"duration": 999.0, "has_audio": True},
+        },
+    )
+    assert put_res.status_code == 200
+    with open(sidecar_path, "r", encoding="utf-8") as f:
+        assert json.load(f) == sidecar_payload
+
+    # PUT on a clip without media_specs.json must not create one
+    other_clip_dir = os.path.join(clips_dir, folder_name, "0_10_clean")
+    os.makedirs(other_clip_dir, exist_ok=True)
+    put_other = client.put(
+        f"/api/clip-session/{folder_name}/0_10_clean",
+        json={"media_specs": {"duration": 10.0}},
+    )
+    assert put_other.status_code == 200
+    assert not os.path.exists(os.path.join(other_clip_dir, "media_specs.json"))
+
+
+
 

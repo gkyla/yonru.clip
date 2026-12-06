@@ -556,4 +556,65 @@ def test_subprocess_adapter_run_ffmpeg_strips_leading_ffmpeg_token(mock_subproce
     assert mock_subprocess.call_args[0][0] == ["ffmpeg", "-y", "-version"]
 
 
+def test_media_specs_persisted_dict_roundtrip_and_strict_has_audio_validation():
+    specs_with_audio = MediaSpecs(duration=12.3456, width=1920, height=1080, fps=29.9704, has_audio=True)
+    payload = specs_with_audio.to_persisted_dict(filename="video.mp4", mtime_ns=123456789, size=4096)
+    assert payload == {
+        "filename": "video.mp4",
+        "mtime_ns": 123456789,
+        "size": 4096,
+        "duration": 12.346,
+        "width": 1920,
+        "height": 1080,
+        "fps": 29.97,
+        "has_audio": True,
+    }
+    assert MediaSpecs.from_persisted_dict(
+        payload, filename="video.mp4", mtime_ns=123456789, size=4096
+    ) == MediaSpecs(duration=12.346, width=1920, height=1080, fps=29.97, has_audio=True)
+
+    # Preserve has_audio=False accurately
+    silent_specs = MediaSpecs(duration=0.0, width=1080, height=1920, fps=24.0, has_audio=False)
+    silent_payload = silent_specs.to_persisted_dict(filename="video.mp4", mtime_ns=99, size=0)
+    assert silent_payload["has_audio"] is False
+    assert MediaSpecs.from_persisted_dict(
+        silent_payload, filename="video.mp4", mtime_ns=99, size=0
+    ) == silent_specs
+
+    # Legacy payloads missing has_audio or using non-bool values must be rejected
+    missing_audio = dict(payload)
+    del missing_audio["has_audio"]
+    assert MediaSpecs.from_persisted_dict(missing_audio, filename="video.mp4", mtime_ns=123456789, size=4096) is None
+    for invalid_has_audio in (None, 1, 0, "true", "false"):
+        bad = {**payload, "has_audio": invalid_has_audio}
+        assert MediaSpecs.from_persisted_dict(bad, filename="video.mp4", mtime_ns=123456789, size=4096) is None
+
+    # Reject mismatched fingerprint, bool-encoded numbers/fingerprint, non-finite values, and empty bounds
+    assert MediaSpecs.from_persisted_dict("not-a-dict", filename="video.mp4", mtime_ns=123456789, size=4096) is None
+    assert MediaSpecs.from_persisted_dict(payload, filename="other.mp4", mtime_ns=123456789, size=4096) is None
+    assert MediaSpecs.from_persisted_dict(payload, filename="video.mp4", mtime_ns=123456788, size=4096) is None
+    assert MediaSpecs.from_persisted_dict(payload, filename="video.mp4", mtime_ns=123456789, size=4097) is None
+    assert MediaSpecs.from_persisted_dict({**silent_payload, "size": False}, filename="video.mp4", mtime_ns=99, size=0) is None
+    assert MediaSpecs.from_persisted_dict({**payload, "mtime_ns": True}, filename="video.mp4", mtime_ns=1, size=4096) is None
+    for bad_fields in (
+        {"duration": True},
+        {"width": False},
+        {"height": True},
+        {"fps": True},
+        {"duration": float("nan")},
+        {"fps": float("inf")},
+        {"duration": -0.1},
+        {"width": -1},
+        {"height": -1},
+        {"fps": 0.0},
+        {"fps": 0.001},
+        {"duration": 0.0, "width": 0, "height": 1080},
+        {"duration": 0.0, "width": 1920, "height": 0},
+    ):
+        assert MediaSpecs.from_persisted_dict(
+            {**payload, **bad_fields}, filename="video.mp4", mtime_ns=123456789, size=4096
+        ) is None
+
+
+
 

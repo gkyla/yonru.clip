@@ -101,6 +101,7 @@ class TestAssetRepository(unittest.TestCase):
             "width": 1920,
             "height": 1080,
             "fps": 30.0,
+            "has_audio": False,
         })
 
     def test_get_or_create_source_preserves_added_at_across_quality_upgrade(self):
@@ -298,6 +299,7 @@ class TestAssetRepository(unittest.TestCase):
         assert by_url is not None and by_folder is not None
         self.assertEqual(by_url["fps"], 60.0)
         self.assertEqual(by_folder["duration"], 95.5)
+        self.assertFalse(cold_transcoder.probe_video(full_video_path).has_audio)
         self.assertEqual(cold_adapter.calls, [])
 
         # 3. Replacing full.mp4 with new size/mtime invalidates catalog + persisted fingerprint and re-probes once
@@ -398,6 +400,82 @@ class TestAssetRepository(unittest.TestCase):
         assert folder_res is not None
         self.assertEqual(folder_res["title"], "Yang Merasa Sehat Coba Nonton Ini?! #shorts")
         self.assertEqual(folder_res["channel"], "Raditya Dika")
+
+    def test_legacy_or_non_bool_has_audio_media_specs_reprobes_and_self_heals(self):
+        folder_name = "[Channel] Silent_Clip_abc12345678"
+        source_dir = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(source_dir, exist_ok=True)
+        full_video_path = os.path.join(source_dir, "full.mp4")
+        with open(full_video_path, "wb") as f:
+            f.write(b"silent source bytes")
+        st = os.stat(full_video_path)
+
+        # Case 1: Legacy metadata.json missing has_audio must NOT hit cache with default has_audio=True
+        meta_path = os.path.join(source_dir, "metadata.json")
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "video_id": "abc12345678",
+                "title": "Silent Clip",
+                "channel": "Channel",
+                "media_specs": {
+                    "filename": "full.mp4",
+                    "mtime_ns": st.st_mtime_ns,
+                    "size": st.st_size,
+                    "duration": 42.0,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30.0,
+                },
+            }, f)
+
+        self.media_adapter.probe_overrides[full_video_path] = {
+            "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "30/1"}],
+            "format": {"duration": "42.0"},
+        }
+        info = self.repo.get_cached_video_by_folder(folder_name)
+        self.assertIsNotNone(info)
+        self.assertEqual(len([c for c in self.media_adapter.calls if c[0] == "ffprobe_info"]), 1)
+        self.assertFalse(self.transcoder.probe_video(full_video_path).has_audio)
+        with open(meta_path, "r", encoding="utf-8") as f:
+            healed = json.load(f)
+        self.assertIs(healed["media_specs"]["has_audio"], False)
+
+        # Cold restart now reads healed media_specs with has_audio=False and 0 ffprobe calls
+        cold_adapter = FakeMediaAdapter()
+        cold_transcoder = MediaTranscoder(adapter=cold_adapter)
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=self.mock_client,
+            media_transcoder=cold_transcoder,
+        )
+        cold_info = cold_repo.get_cached_video_by_folder(folder_name)
+        self.assertIsNotNone(cold_info)
+        self.assertFalse(cold_transcoder.probe_video(full_video_path).has_audio)
+        self.assertEqual(cold_adapter.calls, [])
+
+        # Case 2: Non-bool has_audio (e.g., 1 or "true") must also be rejected and re-probed
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "video_id": "abc12345678",
+                "title": "Silent Clip",
+                "channel": "Channel",
+                "media_specs": {
+                    "filename": "full.mp4",
+                    "mtime_ns": st.st_mtime_ns,
+                    "size": st.st_size,
+                    "duration": 42.0,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30.0,
+                    "has_audio": 1,
+                },
+            }, f)
+        self.media_adapter.calls.clear()
+        self.repo.invalidate_catalog(folder_name)
+        self.transcoder.invalidate_probe_cache(full_video_path)
+        self.repo.get_cached_video_by_folder(folder_name)
+        self.assertEqual(len([c for c in self.media_adapter.calls if c[0] == "ffprobe_info"]), 1)
+
 
 
 

@@ -4,7 +4,7 @@ import tempfile
 import threading
 from unittest.mock import MagicMock
 import pytest
-from core.clip_session_store import ClipSessionStore
+from core.clip_session_store import ClipInspection, ClipSessionStore
 from core.job_store import InMemoryJobStore
 from core.media_transcoder import FakeMediaAdapter, MediaSpecs, MediaTranscoder
 
@@ -409,12 +409,13 @@ def test_clip_session_store_media_delegations():
         clip_vid = os.path.join(clip_dir, "video.mp4")
         open(clip_vid, "w").close()
 
-        # 1. list_all_clips falls back to probe_video for non-numeric clip_id without triggering screenshot/healing
+        # 1. list_all_clips falls back to probe_video for non-numeric clip_id without triggering screenshot/healing or writing media_specs.json
         clips = store.list_all_clips()
         assert len(clips) == 1
         assert clips[0]["duration"] == 18.5
         mock_transcoder.probe_video.assert_called_once_with(clip_vid)
         mock_transcoder.capture_screenshot.assert_not_called()
+        assert not os.path.exists(os.path.join(clip_dir, "media_specs.json"))
 
         # 2. ensure_clip_defaults generates thumbnail via extract_clip_screenshot explicitly
         store.ensure_clip_defaults("f1", "c1")
@@ -422,15 +423,36 @@ def test_clip_session_store_media_delegations():
             clip_vid, 0.0, os.path.join(clip_dir, "thumbnail.jpg")
         )
 
-        # 3. extract_cover_frame captures cover image and clamps timestamp via probe_video
+        # 3. extract_cover_frame reuses _clip_specs_cache, seeds probe_cache, backfills media_specs.json, and clamps timestamp
         mock_transcoder.probe_video.reset_mock()
+        mock_transcoder.seed_probe_cache.reset_mock()
         mock_transcoder.capture_screenshot.reset_mock()
         res = store.extract_cover_frame("f1", "c1", timestamp=12.0)
         assert res["status"] == "ok"
         assert res["timestamp"] == 12.0
-        mock_transcoder.probe_video.assert_called_once_with(clip_vid)
+        mock_transcoder.probe_video.assert_not_called()
+        st = os.stat(clip_vid)
+        mock_transcoder.seed_probe_cache.assert_called_once_with(
+            clip_vid, MediaSpecs(duration=18.5), mtime_ns=st.st_mtime_ns, size=st.st_size
+        )
+        assert os.path.exists(os.path.join(clip_dir, "media_specs.json"))
         mock_transcoder.capture_screenshot.assert_called_once_with(
             clip_vid, 12.0, os.path.join(clip_dir, "cover.jpg")
+        )
+
+        # 4. extract_cover_frame on an uncached clip probes via transcoder and writes media_specs.json
+        c2_dir = os.path.join(clips_dir, "f1", "c2")
+        os.makedirs(c2_dir, exist_ok=True)
+        c2_vid = os.path.join(c2_dir, "video.mp4")
+        open(c2_vid, "w").close()
+        mock_transcoder.probe_video.reset_mock()
+        mock_transcoder.capture_screenshot.reset_mock()
+        res2 = store.extract_cover_frame("f1", "c2", timestamp=25.0)
+        assert res2["timestamp"] == 18.4
+        mock_transcoder.probe_video.assert_called_once_with(c2_vid)
+        assert os.path.exists(os.path.join(c2_dir, "media_specs.json"))
+        mock_transcoder.capture_screenshot.assert_called_once_with(
+            c2_vid, 18.4, os.path.join(c2_dir, "cover.jpg")
         )
 
 
@@ -1462,3 +1484,302 @@ def test_is_library_asset_referenced_index_zero_read_and_external_edit_detection
         assert store.is_library_asset_referenced("image", "logo.png") is False
         assert store.delete_source_clips("folder_b") > 0
         assert store.is_library_asset_referenced("image", "external_added.png") is False
+
+
+def test_get_clip_media_specs_persists_sidecar_and_survives_cold_restart(monkeypatch):
+    """Verify get_clip_media_specs caches in memory, persists media_specs.json, seeds probe_cache, and heals stale/corrupt sidecars."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        clip_dir = os.path.join(clips_dir, "folder_a", "10_25_hook")
+        os.makedirs(clip_dir, exist_ok=True)
+        video_path = os.path.join(clip_dir, "video.mp4")
+
+        adapter = FakeMediaAdapter()
+        adapter.probe_overrides[video_path] = {
+            "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "60/1"}],
+            "format": {"duration": "15.25"},
+        }
+        transcoder = MediaTranscoder(adapter=adapter)
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir, media_transcoder=transcoder)
+
+        with pytest.raises(FileNotFoundError):
+            store.get_clip_media_specs("folder_a", "10_25_hook")
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            store.get_clip_media_specs("../bad", "10_25_hook")
+
+        with open(video_path, "wb") as f:
+            f.write(b"clip-bytes-v1")
+
+        # 1. First persist=True call probes once and writes media_specs.json with has_audio=False
+        specs = store.get_clip_media_specs("folder_a", "10_25_hook", persist=True)
+        assert specs == MediaSpecs(duration=15.25, width=1920, height=1080, fps=60.0, has_audio=False)
+        assert len([c for c in adapter.calls if c[0] == "ffprobe_info"]) == 1
+
+        specs_path = os.path.join(clip_dir, "media_specs.json")
+        assert os.path.exists(specs_path)
+        session = store.get_clip_session("folder_a", "10_25_hook", ensure_crop_map=False)
+        assert "media_specs" not in session
+        with open(specs_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        st = os.stat(video_path)
+        assert raw == {
+            "filename": "video.mp4",
+            "mtime_ns": st.st_mtime_ns,
+            "size": st.st_size,
+            "duration": 15.25,
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+            "has_audio": False,
+        }
+
+        # 2. Second call hits _clip_specs_cache and seeds probe_cache without ffprobe
+        adapter.calls.clear()
+        transcoder.invalidate_probe_cache(video_path)
+        cached_specs = store.get_clip_media_specs("folder_a", "10_25_hook")
+        assert cached_specs == specs
+        assert transcoder.probe_video(video_path).has_audio is False
+        assert adapter.calls == []
+
+        # 3. Cold restart reads media_specs.json and seeds new transcoder probe_cache with 0 ffprobe calls
+        cold_adapter = FakeMediaAdapter()
+        cold_transcoder = MediaTranscoder(adapter=cold_adapter)
+        cold_store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir, media_transcoder=cold_transcoder)
+        cold_specs = cold_store.get_clip_media_specs("folder_a", "10_25_hook")
+        assert cold_specs == specs
+        assert cold_transcoder.probe_video(video_path) == specs
+        assert cold_adapter.calls == []
+
+        # 4. Legacy media_specs.json missing has_audio or corrupt JSON re-probes once and self-heals
+        legacy_payload = dict(raw)
+        del legacy_payload["has_audio"]
+        with open(specs_path, "w", encoding="utf-8") as f:
+            json.dump(legacy_payload, f)
+        cold_adapter.probe_overrides[video_path] = {
+            "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "60/1"}],
+            "format": {"duration": "15.25"},
+        }
+        healed_store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir, media_transcoder=MediaTranscoder(adapter=cold_adapter))
+        healed_specs = healed_store.get_clip_media_specs("folder_a", "10_25_hook")
+        assert healed_specs.has_audio is False
+        assert len([c for c in cold_adapter.calls if c[0] == "ffprobe_info"]) == 1
+        with open(specs_path, "r", encoding="utf-8") as f:
+            assert json.load(f)["has_audio"] is False
+
+        with open(specs_path, "w", encoding="utf-8") as f:
+            f.write("{corrupt")
+        cold_adapter.calls.clear()
+        corrupt_store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir, media_transcoder=MediaTranscoder(adapter=cold_adapter))
+        assert corrupt_store.get_clip_media_specs("folder_a", "10_25_hook") == specs
+        assert len([c for c in cold_adapter.calls if c[0] == "ffprobe_info"]) == 1
+
+        # 5. Modifying video.mp4 invalidates stale fingerprint and re-probes once
+        with open(video_path, "wb") as f:
+            f.write(b"clip-bytes-v2-different-size")
+        cold_adapter.probe_overrides[video_path] = {
+            "streams": [
+                {"codec_type": "video", "width": 1280, "height": 720, "avg_frame_rate": "30/1"},
+                {"codec_type": "audio"},
+            ],
+            "format": {"duration": "22.5"},
+        }
+        cold_adapter.calls.clear()
+        updated = corrupt_store.get_clip_media_specs("folder_a", "10_25_hook")
+        assert updated == MediaSpecs(duration=22.5, width=1280, height=720, fps=30.0, has_audio=True)
+        assert len([c for c in cold_adapter.calls if c[0] == "ffprobe_info"]) == 1
+
+        # 6. Write failure during media_specs.json persistence still returns probed specs gracefully
+        os.remove(specs_path)
+        fallback_store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=cold_adapter),
+        )
+        monkeypatch.setattr(os, "replace", MagicMock(side_effect=OSError("disk full")))
+        fallback_specs = fallback_store.get_clip_media_specs("folder_a", "10_25_hook", persist=True)
+        assert fallback_specs == updated
+        assert not os.path.exists(specs_path)
+
+
+def test_list_all_clips_persist_false_is_readonly_and_reads_existing_media_specs():
+    """list_all_clips never writes media_specs.json, yet reuses persisted sidecars with 0 ffprobe on cold boot."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        numeric_dir = os.path.join(clips_dir, "folder_a", "10_25_hook")
+        custom_dir = os.path.join(clips_dir, "folder_a", "custom_clip")
+        for d in (numeric_dir, custom_dir):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "video.mp4"), "wb") as f:
+                f.write(b"video-data")
+
+        adapter = FakeMediaAdapter(default_duration=19.25)
+        transcoder = MediaTranscoder(adapter=adapter)
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir, media_transcoder=transcoder)
+
+        clips = store.list_all_clips()
+        assert {c["clip_id"]: c["duration"] for c in clips} == {
+            "10_25_hook": 15.0,
+            "custom_clip": 19.25,
+        }
+        assert len([c for c in adapter.calls if c[0] == "ffprobe_info"]) == 1
+        assert not os.path.exists(os.path.join(numeric_dir, "media_specs.json"))
+        assert not os.path.exists(os.path.join(custom_dir, "media_specs.json"))
+
+        # Persist sidecar for custom_clip via get_clip_media_specs(..., persist=True)
+        store.get_clip_media_specs("folder_a", "custom_clip", persist=True)
+        assert os.path.exists(os.path.join(custom_dir, "media_specs.json"))
+
+        # Cold restart list_all_clips reads media_specs.json with 0 ffprobe calls
+        cold_adapter = FakeMediaAdapter(default_duration=99.0)
+        cold_store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=cold_adapter),
+        )
+        cold_clips = cold_store.list_all_clips()
+        assert {c["clip_id"]: c["duration"] for c in cold_clips} == {
+            "10_25_hook": 15.0,
+            "custom_clip": 19.25,
+        }
+        assert cold_adapter.calls == []
+
+
+def test_clip_specs_cache_invalidated_on_create_delete_and_delete_source():
+    """Verify _clip_specs_cache invalidates cleanly on create_clip, delete_clip, and delete_source_clips."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        source_dir = os.path.join(temp_dir, "sources", "src_1")
+        os.makedirs(source_dir, exist_ok=True)
+        source_video = os.path.join(source_dir, "full.mp4")
+        with open(source_video, "wb") as f:
+            f.write(b"source-bytes")
+
+        adapter = FakeMediaAdapter(default_duration=15.0)
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=adapter),
+        )
+
+        # create_clip stays lazy (0 ffprobe calls, no media_specs.json)
+        created = store.create_clip(source_video, 0.0, 15.0, theme="Intro")
+        assert created["clip_id"] == "0_15_Intro"
+        assert [c for c in adapter.calls if c[0] == "ffprobe_info"] == []
+        clip_dir = store.resolve_clip_dir("src_1", "0_15_Intro")
+        assert not os.path.exists(os.path.join(clip_dir, "media_specs.json"))
+
+        # Populate cache, then delete_clip invalidates it and subsequent recreation re-probes cleanly
+        first_specs = store.get_clip_media_specs("src_1", "0_15_Intro", persist=False)
+        assert first_specs.duration == 15.0
+        assert store.delete_clip("src_1", "0_15_Intro") is True
+        with pytest.raises(FileNotFoundError):
+            store.get_clip_media_specs("src_1", "0_15_Intro")
+
+        clip_video = os.path.join(clip_dir, "video.mp4")
+        adapter.probe_overrides[clip_video] = {
+            "streams": [{"codec_type": "video", "width": 1280, "height": 720, "avg_frame_rate": "24/1"}],
+            "format": {"duration": "16.5"},
+        }
+        store.create_clip(source_video, 0.0, 15.0, theme="Intro")
+        with open(clip_video, "wb") as f:
+            f.write(b"recreated-after-delete-clip")
+        adapter.calls.clear()
+        recreated_specs = store.get_clip_media_specs("src_1", "0_15_Intro", persist=False)
+        assert recreated_specs == MediaSpecs(duration=16.5, width=1280, height=720, fps=24.0, has_audio=False)
+        assert len([c for c in adapter.calls if c[0] == "ffprobe_info"]) == 1
+
+        # delete_source_clips also clears cached specs so recreating probes updated stream properties
+        assert store.delete_source_clips("src_1") == 1
+        with pytest.raises(FileNotFoundError):
+            store.get_clip_media_specs("src_1", "0_15_Intro")
+
+        adapter.probe_overrides[clip_video] = {
+            "streams": [
+                {"codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "60/1"},
+                {"codec_type": "audio"},
+            ],
+            "format": {"duration": "18.0"},
+        }
+        store.create_clip(source_video, 0.0, 15.0, theme="Intro")
+        with open(clip_video, "wb") as f:
+            f.write(b"recreated-after-delete-source-longer")
+        adapter.calls.clear()
+        recreated_after_source_delete = store.get_clip_media_specs("src_1", "0_15_Intro", persist=False)
+        assert recreated_after_source_delete == MediaSpecs(duration=18.0, width=1920, height=1080, fps=60.0, has_audio=True)
+        assert len([c for c in adapter.calls if c[0] == "ffprobe_info"]) == 1
+
+
+def test_inspect_clip_and_discard_invalid_transcript():
+    """Verify ClipInspection metadata parsing, optional transcript validation/pruning, and discard_invalid_transcript."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            store.inspect_clip("../bad", "0_10")
+
+        clip_dir = os.path.join(clips_dir, "src_a", "10_25_best_hook")
+        os.makedirs(clip_dir, exist_ok=True)
+
+        # Missing video & transcript
+        missing = store.inspect_clip("src_a", "10_25_best_hook")
+        assert isinstance(missing, ClipInspection)
+        assert missing.has_video is False
+        assert missing.has_transcript is False
+        assert missing.has_valid_transcript is False
+        assert missing.start_time == 10.0
+        assert missing.end_time == 25.0
+        assert missing.theme == "best hook"
+        assert missing.has_valid_bounds is True
+        assert missing.asset_url is None
+
+        # Add video + corrupt transcript -> validate_transcript=False leaves file untouched
+        with open(os.path.join(clip_dir, "video.mp4"), "wb") as f:
+            f.write(b"video")
+        transcript_path = os.path.join(clip_dir, "transcript.json")
+        with open(transcript_path, "w", encoding="utf-8") as f:
+            f.write("CORRUPT{{{")
+
+        shallow = store.inspect_clip("src_a", "10_25_best_hook", validate_transcript=False)
+        assert shallow.has_video is True
+        assert shallow.has_transcript is True
+        assert shallow.has_valid_transcript is False
+        assert os.path.exists(transcript_path)
+
+        # prune_invalid_transcript=True removes corrupt/empty transcript
+        pruned = store.inspect_clip(
+            "src_a", "10_25_best_hook", validate_transcript=True, prune_invalid_transcript=True
+        )
+        assert pruned.has_video is True
+        assert pruned.has_transcript is False
+        assert pruned.has_valid_transcript is False
+        assert not os.path.exists(transcript_path)
+
+        # Empty list discarded via discard_invalid_transcript; valid transcript preserved
+        with open(transcript_path, "w", encoding="utf-8") as f:
+            json.dump([], f)
+        assert store.discard_invalid_transcript("src_a", "10_25_best_hook") is True
+        assert not os.path.exists(transcript_path)
+        assert store.discard_invalid_transcript("src_a", "10_25_best_hook") is False
+
+        with open(transcript_path, "w", encoding="utf-8") as f:
+            json.dump([{"start": 0.0, "duration": 1.0, "text": "Hi"}], f)
+        assert store.discard_invalid_transcript("src_a", "10_25_best_hook") is False
+        valid = store.inspect_clip(
+            "src_a", "10_25_best_hook", validate_transcript=True, prune_invalid_transcript=True
+        )
+        assert valid.has_transcript is True
+        assert valid.has_valid_transcript is True
+        assert os.path.exists(transcript_path)
+
+        # Two-part clip IDs keep theme="" when inspected so load_ready_clip never synthesizes display themes
+        no_theme_dir = os.path.join(clips_dir, "src_a", "0_10")
+        os.makedirs(no_theme_dir, exist_ok=True)
+        with open(os.path.join(no_theme_dir, "video.mp4"), "wb") as f:
+            f.write(b"video")
+        no_theme = store.inspect_clip("src_a", "0_10")
+        assert no_theme.start_time == 0.0
+        assert no_theme.end_time == 10.0
+        assert no_theme.theme == ""
+        assert no_theme.has_valid_bounds is True
+
