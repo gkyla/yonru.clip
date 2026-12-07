@@ -1274,6 +1274,47 @@ def test_bootstrap_fonts_skips_when_canonical_fonts_and_split_css_exist(mocker, 
     mock_copytree.assert_not_called()
 
 
+def test_bootstrap_fonts_prunes_unused_italic_woff2_without_touching_external_symlinks(
+    mocker, tmp_path, monkeypatch
+):
+    """Verify _bootstrap_fonts removes orphaned *-italic.woff2 files while keeping normal fonts and external symlink targets intact."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("run.log_system")
+    mock_sub_run = mocker.patch("run.subprocess.run")
+
+    remotion_src = tmp_path / "shared" / "remotion" / "src"
+    font_subdir = remotion_src / "assets" / "fonts" / "montserrat"
+    font_subdir.mkdir(parents=True)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_keep = outside_dir / "keep.woff2"
+    outside_keep.write_bytes(b"external-keep")
+
+    normal_files = [font_subdir / f"montserrat-{100 * (i + 1)}-normal.woff2" for i in range(10)]
+    for path in normal_files:
+        path.write_bytes(b"normal-woff2")
+    stale_italics = [
+        font_subdir / "montserrat-400-italic.woff2",
+        font_subdir / "montserrat-700-italic.woff2",
+    ]
+    for path in stale_italics:
+        path.write_bytes(b"italic-woff2")
+    linked_italic = font_subdir / "linked-400-italic.woff2"
+    os.symlink(outside_keep, linked_italic)
+
+    (remotion_src / "ui-fonts.css").write_text("@font-face {}", encoding="utf-8")
+    (remotion_src / "editor-fonts.css").write_text("@font-face {}", encoding="utf-8")
+
+    launcher = run.BootstrappedLauncher(target="all")
+    launcher._bootstrap_fonts()
+
+    mock_sub_run.assert_not_called()
+    assert all(path.is_file() for path in normal_files)
+    assert all(not path.exists() for path in stale_italics)
+    assert outside_keep.is_file()
+    assert outside_keep.read_bytes() == b"external-keep"
+
+
 def test_bootstrap_fonts_downloads_missing_without_copytree(mocker, tmp_path, monkeypatch):
     """Verify _bootstrap_fonts runs download_fonts.py directly without shutil.copytree when split CSS or fonts are missing."""
     monkeypatch.chdir(tmp_path)

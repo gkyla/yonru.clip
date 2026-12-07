@@ -1268,6 +1268,45 @@ class BootstrappedLauncher:
                 sentinel.write(current_hash)
         return venv_python
 
+    @staticmethod
+    def _prune_unused_italic_fonts(remotion_font_dir: str) -> int:
+        """Remove unused *-italic.woff2 files strictly inside remotion_font_dir."""
+        if os.path.islink(remotion_font_dir) or not os.path.isdir(remotion_font_dir):
+            return 0
+
+        real_base = os.path.realpath(remotion_font_dir)
+        removed = 0
+        for root, _, files in os.walk(remotion_font_dir, followlinks=False):
+            real_root = os.path.realpath(root)
+            try:
+                if os.path.commonpath([real_base, real_root]) != real_base:
+                    continue
+            except ValueError:
+                continue
+
+            for fname in files:
+                if not fname.endswith("-italic.woff2"):
+                    continue
+                candidate = os.path.join(root, fname)
+                if os.path.islink(candidate):
+                    continue
+                real_candidate = os.path.realpath(candidate)
+                try:
+                    if (
+                        os.path.commonpath([real_base, real_candidate]) != real_base
+                        or real_candidate == real_base
+                    ):
+                        continue
+                except ValueError:
+                    continue
+                if os.path.isfile(candidate):
+                    try:
+                        os.unlink(candidate)
+                        removed += 1
+                    except OSError:
+                        pass
+        return removed
+
     def _bootstrap_fonts(self):
         remotion_font_dir = "shared/remotion/src/assets/fonts"
         legacy_frontend_font_dir = "frontend/app/assets/fonts"
@@ -1286,6 +1325,9 @@ class BootstrappedLauncher:
 
         has_canonical_fonts = False
         if os.path.exists(remotion_font_dir) and not self.force_fonts:
+            pruned_italics = self._prune_unused_italic_fonts(remotion_font_dir)
+            if pruned_italics > 0:
+                log_system(f"Removed {pruned_italics} unused italic font file(s) from {remotion_font_dir}.")
             woff2_count = sum(
                 len([f for f in files if f.endswith(".woff2")])
                 for _, _, files in os.walk(remotion_font_dir)

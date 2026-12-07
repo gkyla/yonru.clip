@@ -1950,7 +1950,7 @@ class RenderPipelineCoordinator(RenderEngine):
     def _compute_remotion_bundle_hash(remotion_dir: str) -> str:
         """Compute deterministic SHA-256 hash of Remotion dependencies, config, src/, and public/."""
         hasher = hashlib.sha256()
-        hasher.update(b"remotion-bundle-v1\0")
+        hasher.update(b"remotion-bundle-v2\0")
 
         for fname in ("package.json", "package-lock.json", "remotion.config.ts", "tsconfig.json"):
             fpath = os.path.join(remotion_dir, fname)
@@ -1988,6 +1988,16 @@ class RenderPipelineCoordinator(RenderEngine):
 
         return hasher.hexdigest()
 
+    @staticmethod
+    def _is_path_strictly_inside(base_dir: str, target_path: str) -> bool:
+        """Return True only when resolved target_path is strictly contained inside resolved base_dir."""
+        real_base = os.path.realpath(base_dir)
+        real_target = os.path.realpath(target_path)
+        try:
+            return os.path.commonpath([real_base, real_target]) == real_base and real_target != real_base
+        except ValueError:
+            return False
+
     def _inspect_bundle_state(self, remotion_dir: str) -> Tuple[bool, str, str]:
         """Inspect whether .bundle/index.html exists and matches the current source SHA-256 hash."""
         bundle_dir = os.path.join(remotion_dir, ".bundle")
@@ -1995,25 +2005,85 @@ class RenderPipelineCoordinator(RenderEngine):
         hash_file = os.path.join(bundle_dir, ".bundle.hash")
         current_hash = self._compute_remotion_bundle_hash(remotion_dir)
 
+        is_safe_dir = (
+            not os.path.islink(bundle_dir)
+            and os.path.isdir(bundle_dir)
+            and self._is_path_strictly_inside(remotion_dir, bundle_dir)
+        )
+
         stored_hash = ""
-        if os.path.isfile(hash_file):
+        if is_safe_dir and os.path.isfile(hash_file) and not os.path.islink(hash_file):
             try:
                 with open(hash_file, "r", encoding="utf-8") as f:
                     stored_hash = f.read().strip()
             except OSError:
                 stored_hash = ""
 
-        is_fresh = os.path.isfile(index_html) and bool(current_hash) and stored_hash == current_hash
+        is_fresh = (
+            is_safe_dir
+            and os.path.isfile(index_html)
+            and not os.path.islink(index_html)
+            and bool(current_hash)
+            and stored_hash == current_hash
+        )
         return is_fresh, bundle_dir, current_hash
+
+    @staticmethod
+    def _remove_bundle_dir(remotion_dir: str, bundle_dir: str) -> None:
+        """Safely remove .bundle/ only when its resolved path and parent stay inside remotion_dir."""
+        if not os.path.lexists(bundle_dir):
+            return
+
+        real_remotion = os.path.realpath(remotion_dir)
+        abs_bundle = os.path.abspath(bundle_dir)
+        real_parent = os.path.realpath(os.path.dirname(abs_bundle))
+        try:
+            parent_inside = os.path.commonpath([real_remotion, real_parent]) == real_remotion
+        except ValueError:
+            parent_inside = False
+        if not parent_inside:
+            return
+
+        if os.path.islink(bundle_dir):
+            if os.path.normcase(os.path.normpath(abs_bundle)) == os.path.normcase(
+                os.path.normpath(os.path.abspath(remotion_dir))
+            ):
+                return
+            try:
+                os.unlink(bundle_dir)
+            except OSError as exc:
+                print(
+                    f"[render-engine] Warning: failed to unlink Remotion bundle symlink at {bundle_dir}: {exc}",
+                    flush=True,
+                )
+            return
+
+        if not RenderPipelineCoordinator._is_path_strictly_inside(remotion_dir, bundle_dir):
+            return
+
+        if os.path.isdir(bundle_dir):
+            try:
+                shutil.rmtree(bundle_dir)
+            except OSError as exc:
+                print(
+                    f"[render-engine] Warning: failed to remove stale Remotion bundle at {bundle_dir}: {exc}",
+                    flush=True,
+                )
+                shutil.rmtree(bundle_dir, ignore_errors=True)
+        else:
+            try:
+                os.unlink(bundle_dir)
+            except OSError as exc:
+                print(
+                    f"[render-engine] Warning: failed to remove non-directory Remotion bundle at {bundle_dir}: {exc}",
+                    flush=True,
+                )
 
     @staticmethod
     def _cleanup_incomplete_bundle(remotion_dir: str, bundle_dir: str) -> None:
         hash_file = os.path.join(bundle_dir, ".bundle.hash")
-        if os.path.isdir(bundle_dir) and not os.path.isfile(hash_file):
-            real_remotion = os.path.realpath(remotion_dir)
-            real_bundle = os.path.realpath(bundle_dir)
-            if os.path.commonpath([real_remotion, real_bundle]) == real_remotion and real_bundle != real_remotion:
-                shutil.rmtree(bundle_dir, ignore_errors=True)
+        if os.path.islink(bundle_dir) or (os.path.lexists(bundle_dir) and not os.path.isfile(hash_file)):
+            RenderPipelineCoordinator._remove_bundle_dir(remotion_dir, bundle_dir)
 
     @staticmethod
     def _remove_partial_output(output_path: str) -> None:
@@ -2046,17 +2116,19 @@ class RenderPipelineCoordinator(RenderEngine):
                 return bundle_dir
 
             hash_file = os.path.join(bundle_dir, ".bundle.hash")
-            if os.path.isfile(hash_file):
+            if os.path.lexists(bundle_dir):
+                self._remove_bundle_dir(remotion_dir, bundle_dir)
+
+            if (
+                not os.path.islink(bundle_dir)
+                and os.path.isfile(hash_file)
+                and not os.path.islink(hash_file)
+                and self._is_path_strictly_inside(remotion_dir, hash_file)
+            ):
                 try:
                     os.remove(hash_file)
                 except OSError:
                     pass
-
-            if os.path.isdir(bundle_dir) and not os.path.isfile(os.path.join(bundle_dir, "index.html")):
-                real_remotion = os.path.realpath(remotion_dir)
-                real_bundle = os.path.realpath(bundle_dir)
-                if os.path.commonpath([real_remotion, real_bundle]) == real_remotion and real_bundle != real_remotion:
-                    shutil.rmtree(bundle_dir, ignore_errors=True)
 
             env = self._build_subprocess_env()
             remotion_cmd = self.resolve_remotion_command(remotion_dir, env_path=env.get("PATH"))
