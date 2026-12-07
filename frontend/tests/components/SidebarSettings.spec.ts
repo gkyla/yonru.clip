@@ -436,4 +436,41 @@ describe('SidebarSettings Component', () => {
     expect(saveBtn?.attributes('disabled')).toBeDefined();
     expect(renderBtn?.attributes('disabled')).toBeDefined();
   });
+
+  it('pauses sidebar PresetStudioViewport while PresetStudioModal is open and resumes when closed', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined);
+    try {
+      const wrapper = mount(SidebarSettings, {
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true,
+            BlacklistSettings: true,
+            PresetStudioModal: true
+          }
+        }
+      });
+      await wrapper.vm.$nextTick();
+
+      const sidebarViewport = wrapper.find('.preset-studio-viewport');
+      expect(sidebarViewport.attributes('data-animation-paused')).toBe('false');
+
+      const changeBtn = wrapper
+        .findAll('button')
+        .find(b => b.text().includes('Change'));
+      expect(changeBtn).toBeDefined();
+      await changeBtn!.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(sidebarViewport.attributes('data-animation-paused')).toBe('true');
+
+      const modal = wrapper.findComponent(PresetStudioModal);
+      modal.vm.$emit('close');
+      await wrapper.vm.$nextTick();
+
+      expect(sidebarViewport.attributes('data-animation-paused')).toBe('false');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

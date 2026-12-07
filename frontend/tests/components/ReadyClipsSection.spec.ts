@@ -265,18 +265,73 @@ describe('ReadyClipsSection & Ready Clips Library Components', () => {
     expect(card.classes()).toContain('border-accent-500/60');
     expect(card.classes()).not.toContain('ring-offset-4');
 
-    // Missing/blank channel is omitted cleanly, and missing thumbnail falls back to lazy metadata video
+    // Missing/blank channel is omitted cleanly, and missing thumbnail gates metadata video behind viewport visibility
     await wrapper.setProps({
       clip: { ...sampleClip, channel: '   ', thumbnail_url: undefined }
     });
+    await nextTick();
     expect(wrapper.find('[data-testid="ready-clip-channel"]').exists()).toBe(
       false
     );
     expect(wrapper.find('img').exists()).toBe(false);
+    expect(wrapper.find('video').exists()).toBe(false);
+
+    expect(triggerIntersection).not.toBeNull();
+    triggerIntersection!([{ isIntersecting: true }]);
+    await nextTick();
+
     const fallbackVideo = wrapper.find('video');
     expect(fallbackVideo.exists()).toBe(true);
     expect(fallbackVideo.attributes('preload')).toBe('metadata');
-    expect(fallbackVideo.attributes('loading')).toBe('lazy');
+    expect(fallbackVideo.attributes('loading')).toBeUndefined();
+  });
+
+  it('fails open for missing-thumbnail fallback video when IntersectionObserver is unavailable', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined);
+    const wrapper = mount(ReadyClipCard, {
+      props: {
+        clip: { ...sampleClip, thumbnail_url: undefined },
+        apiBase: 'http://localhost:8000'
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+    await nextTick();
+
+    const fallbackVideo = wrapper.find('video');
+    expect(fallbackVideo.exists()).toBe(true);
+    expect(fallbackVideo.attributes('preload')).toBe('metadata');
+    expect(fallbackVideo.attributes('loading')).toBeUndefined();
+  });
+
+  it('clears ready-clip hover preview when hover video emits an error', async () => {
+    vi.useFakeTimers();
+
+    const wrapper = mount(ReadyClipCard, {
+      props: {
+        clip: sampleClip,
+        apiBase: 'http://localhost:8000'
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+
+    await wrapper.find('[data-testid="ready-clip-card"]').trigger('mouseenter');
+    vi.advanceTimersByTime(160);
+    await nextTick();
+
+    const hoverVideo = wrapper.find('[data-testid="ready-clip-hover-video"]');
+    expect(hoverVideo.exists()).toBe(true);
+
+    await hoverVideo.trigger('error');
+    await nextTick();
+    expect(
+      wrapper.find('[data-testid="ready-clip-hover-video"]').exists()
+    ).toBe(false);
+
+    wrapper.unmount();
   });
 
   it('opens max-w-5xl Ready Clips Library modal without ESC kbd badge or font-mono and progressively loads infinite batches', async () => {

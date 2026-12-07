@@ -1,5 +1,6 @@
 <template>
   <article
+    ref="cardRef"
     data-testid="ready-clip-card"
     :data-selected="selectable && selected ? 'true' : 'false'"
     class="group relative flex flex-col overflow-hidden transition-colors duration-150"
@@ -8,8 +9,8 @@
         ? 'border border-accent-500/60 bg-accent-500/[0.04]'
         : 'border border-surface-border bg-surface-card hover:border-white/25 hover:bg-surface-panel/70'
     "
-    @mouseenter="onCardMouseEnter"
-    @mouseleave="onCardMouseLeave"
+    @mouseenter="onPointerEnter"
+    @mouseleave="onPointerLeave"
   >
     <!-- Primary Card Trigger -->
     <button
@@ -33,9 +34,8 @@
         />
 
         <video
-          v-else-if="videoSrc && !fallbackVideoError"
+          v-else-if="shouldMountFallbackVideo && videoSrc"
           :src="videoSrc"
-          loading="lazy"
           preload="metadata"
           muted
           playsinline
@@ -66,7 +66,8 @@
           height="360"
           class="absolute inset-0 w-full h-full object-cover transition-opacity duration-200 pointer-events-none"
           :class="isHoverVideoReady ? 'opacity-100' : 'opacity-0'"
-          @canplay="onHoverVideoReady"
+          @canplay="onCanPlay"
+          @error="clearHoverPreview"
         ></video>
 
         <!-- Center Play Cue (Browse Mode only) -->
@@ -181,11 +182,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
 import type { ReadyClip } from '../../types/clipper';
 import { formatClipDuration } from '../../composables/useReadyClipsLibrary';
-
-const HOVER_INTENT_DELAY_MS = 150;
+import {
+  VIEWPORT_SCROLL_ROOT_KEY,
+  useViewportVisibility
+} from '../../composables/useViewportVisibility';
+import { useHoverVideoPreview } from '../../composables/useHoverVideoPreview';
 
 const props = withDefaults(
   defineProps<{
@@ -208,12 +212,10 @@ const emit = defineEmits<{
   'request-delete': [clip: ReadyClip];
 }>();
 
+const cardRef = ref<HTMLElement | null>(null);
+const scrollRoot = inject(VIEWPORT_SCROLL_ROOT_KEY, null);
 const thumbnailError = ref(false);
 const fallbackVideoError = ref(false);
-const isHoverPreviewMounted = ref(false);
-const isHoverVideoReady = ref(false);
-const hoverVideoRef = ref<HTMLVideoElement | null>(null);
-let hoverTimer: ReturnType<typeof setTimeout> | null = null;
 
 function resolveMediaUrl(path?: string | null): string | null {
   if (!path) return null;
@@ -234,6 +236,37 @@ const formattedDuration = computed(() =>
   formatClipDuration(props.clip.duration)
 );
 
+const needsFallbackVideo = computed(
+  () =>
+    (!thumbnailSrc.value || thumbnailError.value) &&
+    Boolean(videoSrc.value) &&
+    !fallbackVideoError.value
+);
+
+const { isVisible: isFallbackVisible } = useViewportVisibility(cardRef, {
+  root: () => scrollRoot?.value ?? null,
+  rootMargin: '200px 0px',
+  enabled: needsFallbackVideo
+});
+
+const shouldMountFallbackVideo = computed(
+  () => needsFallbackVideo.value && isFallbackVisible.value
+);
+
+const {
+  hoverVideoRef,
+  isHoverPreviewMounted,
+  isHoverVideoReady,
+  onPointerEnter,
+  onPointerLeave,
+  onCanPlay,
+  clear: clearHoverPreview
+} = useHoverVideoPreview({
+  videoSrc,
+  disabled: () => props.selectionActive,
+  delayMs: 150
+});
+
 watch(
   () => props.clip.thumbnail_url,
   () => {
@@ -245,72 +278,8 @@ watch(
   () => props.clip.asset_url,
   () => {
     fallbackVideoError.value = false;
-    clearHoverPreview();
   }
 );
-
-watch(
-  () => props.selectionActive,
-  active => {
-    if (active) {
-      clearHoverPreview();
-    }
-  }
-);
-
-function prefersReducedMotion(): boolean {
-  if (
-    typeof window === 'undefined' ||
-    typeof window.matchMedia !== 'function'
-  ) {
-    return false;
-  }
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
-function clearHoverTimer(): void {
-  if (hoverTimer !== null) {
-    clearTimeout(hoverTimer);
-    hoverTimer = null;
-  }
-}
-
-function clearHoverPreview(): void {
-  clearHoverTimer();
-  isHoverPreviewMounted.value = false;
-  isHoverVideoReady.value = false;
-}
-
-function onCardMouseEnter(): void {
-  if (props.selectionActive || !videoSrc.value || prefersReducedMotion()) {
-    return;
-  }
-  clearHoverTimer();
-  hoverTimer = setTimeout(() => {
-    hoverTimer = null;
-    if (!props.selectionActive && videoSrc.value) {
-      isHoverPreviewMounted.value = true;
-    }
-  }, HOVER_INTENT_DELAY_MS);
-}
-
-function onCardMouseLeave(): void {
-  clearHoverPreview();
-}
-
-function onHoverVideoReady(): void {
-  isHoverVideoReady.value = true;
-  const videoEl = hoverVideoRef.value;
-  if (!videoEl) return;
-  try {
-    const playPromise = videoEl.play?.();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {});
-    }
-  } catch {
-    // Ignore autoplay blocks or unready test media elements.
-  }
-}
 
 function handleCardClick(event: MouseEvent): void {
   if (props.selectable && props.selectionActive) {
@@ -323,8 +292,4 @@ function handleCardClick(event: MouseEvent): void {
 function handleCheckboxClick(event: MouseEvent): void {
   emit('toggle-select', { clip: props.clip, shiftKey: event.shiftKey });
 }
-
-onUnmounted(() => {
-  clearHoverPreview();
-});
 </script>

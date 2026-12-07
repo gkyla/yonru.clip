@@ -54,7 +54,10 @@
     </div>
 
     <!-- Scrollable Tab Content View (Dimmed during pipeline/render) -->
-    <div class="flex-1 overflow-y-auto custom-scrollbar">
+    <div
+      ref="sidebarScrollContainerRef"
+      class="flex-1 overflow-y-auto custom-scrollbar"
+    >
       <div
         class="flex flex-col px-2.5 py-3 gap-3.5 transition-all duration-300 min-h-full"
         :class="{
@@ -73,6 +76,7 @@
             v-if="activeTab === 'style'"
             key="style"
             :clipper-state="state"
+            :viewport-paused="showPresetStudio"
             @open-studio="showPresetStudio = true"
           />
 
@@ -324,8 +328,9 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { provide, ref, onMounted, onUnmounted } from 'vue';
 import { useClipperState } from '../composables/useClipperState';
+import { VIEWPORT_SCROLL_ROOT_KEY } from '../composables/useViewportVisibility';
 import PresetStudioModal from './editor/PresetStudioModal.vue';
 import BlacklistSettings from './BlacklistSettings.vue';
 import SubtitlePresetPane from './editor/SubtitlePresetPane.vue';
@@ -336,6 +341,8 @@ const state = useClipperState();
 const { isOverlayVisible } = state;
 
 const showPresetStudio = ref(false);
+const sidebarScrollContainerRef = ref(null);
+provide(VIEWPORT_SCROLL_ROOT_KEY, sidebarScrollContainerRef);
 const showBlacklistSettings = ref(false);
 const isNamingClip = ref(false);
 const renderName = ref('');

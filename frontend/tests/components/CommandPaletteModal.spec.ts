@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { nextTick, ref } from 'vue';
 import CommandPaletteModal from '~/components/CommandPaletteModal.vue';
 import { useCommandPalette } from '~/composables/useCommandPalette';
 
@@ -163,5 +163,54 @@ describe('CommandPaletteModal Component', () => {
     await navItem!.trigger('click');
     expect(pushSpy).toHaveBeenCalledWith('/settings');
     expect(palette.isOpen.value).toBe(false);
+  });
+
+  it('highlights hovered items via selectItemById and scrolls CSS-special IDs safely without DOMException', async () => {
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      mockHooks.value = [
+        {
+          theme: 'He said "Wait!" [Shocking] \\ test',
+          start: 15,
+          end: 45,
+          virality_score: 91
+        }
+      ];
+
+      const palette = useCommandPalette();
+      palette.open();
+
+      const wrapper = mount(CommandPaletteModal, {
+        global: {
+          stubs: {
+            Teleport: true,
+            Icon: { template: '<span class="icon-stub" />' },
+            NuxtIcon: { template: '<span class="nuxt-icon-stub" />' }
+          }
+        }
+      });
+
+      const specialId = 'hook-clip-15-45-He said "Wait!" [Shocking] \\ test';
+      const specialRow = wrapper
+        .findAll('[data-item-id]')
+        .find(el => el.attributes('data-item-id') === specialId);
+      expect(specialRow).toBeDefined();
+
+      // Hovering moves selection to the item and renders the active accent pill without querySelector crash
+      await specialRow!.trigger('mouseenter');
+      await nextTick();
+      await nextTick();
+
+      expect(specialRow!.classes()).toContain('bg-white/[0.08]');
+      expect(scrollSpy).toHaveBeenCalled();
+      const scrolledEl = scrollSpy.mock.contexts[0] as HTMLElement;
+      expect(scrolledEl.getAttribute('data-item-id')).toBe(specialId);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+      mockHooks.value = [];
+    }
   });
 });

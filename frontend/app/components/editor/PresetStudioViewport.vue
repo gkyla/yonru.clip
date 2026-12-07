@@ -1,12 +1,15 @@
 <template>
   <div
+    ref="viewportRootRef"
     class="preset-studio-viewport relative w-full h-full flex items-center justify-center overflow-hidden select-none"
+    :class="{ 'viewport-paused': isAnimationPaused }"
     :data-preset-id="preset.id"
     :data-animation="preset.animation"
     :data-animation-mode="animationMode"
     :data-highlight-mode="preset.highlightMode"
     :data-background="preset.background"
     :data-stagger-delay="formattedStaggerDelay"
+    :data-animation-paused="isAnimationPaused ? 'true' : 'false'"
     :style="rootStyle"
   >
     <div
@@ -43,22 +46,37 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, inject, ref } from 'vue';
 import type { SubtitlePreset } from '../../constants/subtitlePresets';
 import { getOuterStrokeShadow } from '../../utils/subtitleStyleCoordinator';
+import {
+  VIEWPORT_SCROLL_ROOT_KEY,
+  useViewportVisibility
+} from '../../composables/useViewportVisibility';
 
 interface Props {
   preset: SubtitlePreset;
   sampleWords?: string[];
   staggerDelay?: string | number;
   fontSize?: number | string;
+  paused?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   sampleWords: () => ['THAT', 'WAS', 'CRAZY'],
   staggerDelay: 0,
-  fontSize: 13
+  fontSize: 13,
+  paused: false
 });
+
+const viewportRootRef = ref<HTMLElement | null>(null);
+const scrollRoot = inject(VIEWPORT_SCROLL_ROOT_KEY, null);
+const { isVisible } = useViewportVisibility(viewportRootRef, {
+  root: () => scrollRoot?.value ?? null,
+  enabled: () => !props.paused,
+  pauseWhenDocumentHidden: true
+});
+const isAnimationPaused = computed(() => props.paused || !isVisible.value);
 
 const words = computed(() => {
   if (Array.isArray(props.sampleWords)) {
@@ -556,7 +574,7 @@ function getWordStyle(_index: number) {
 .kinetic-sweep-color-0 {
   animation: kinetic-sweep-color-w0 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s);
-  will-change: color, transform;
+  will-change: transform;
 }
 
 @keyframes kinetic-sweep-color-w0 {
@@ -581,7 +599,7 @@ function getWordStyle(_index: number) {
 .kinetic-sweep-color-1 {
   animation: kinetic-sweep-color-w1 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s);
-  will-change: color, transform;
+  will-change: transform;
 }
 
 @keyframes kinetic-sweep-color-w1 {
@@ -611,7 +629,7 @@ function getWordStyle(_index: number) {
 .kinetic-sweep-color-2 {
   animation: kinetic-sweep-color-w2 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s);
-  will-change: color, transform;
+  will-change: transform;
 }
 
 @keyframes kinetic-sweep-color-w2 {
@@ -717,7 +735,6 @@ function getWordStyle(_index: number) {
 .kinetic-sweep-box-0 {
   animation: kinetic-sweep-box-w0 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s);
-  will-change: background-color, color;
 }
 
 @keyframes kinetic-sweep-box-w0 {
@@ -746,7 +763,6 @@ function getWordStyle(_index: number) {
 .kinetic-sweep-box-1 {
   animation: kinetic-sweep-box-w1 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s);
-  will-change: background-color, color;
 }
 
 @keyframes kinetic-sweep-box-w1 {
@@ -781,7 +797,6 @@ function getWordStyle(_index: number) {
 .kinetic-sweep-box-2 {
   animation: kinetic-sweep-box-w2 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s);
-  will-change: background-color, color;
 }
 
 @keyframes kinetic-sweep-box-w2 {
@@ -914,7 +929,7 @@ function getWordStyle(_index: number) {
     kinetic-karaoke-w0 2.4s ease-in-out infinite,
     kinetic-sweep-color-w0 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: opacity, color, transform;
+  will-change: opacity, transform;
 }
 
 .kinetic-karaoke-word-1.kinetic-sweep-color-1 {
@@ -922,7 +937,7 @@ function getWordStyle(_index: number) {
     kinetic-karaoke-w1 2.4s ease-in-out infinite,
     kinetic-sweep-color-w1 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: opacity, color, transform;
+  will-change: opacity, transform;
 }
 
 .kinetic-karaoke-word-2.kinetic-sweep-color-2 {
@@ -930,7 +945,7 @@ function getWordStyle(_index: number) {
     kinetic-karaoke-w2 2.4s ease-in-out infinite,
     kinetic-sweep-color-w2 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: opacity, color, transform;
+  will-change: opacity, transform;
 }
 
 /* Karaoke + Scale Sweep */
@@ -964,7 +979,7 @@ function getWordStyle(_index: number) {
     kinetic-karaoke-w0 2.4s ease-in-out infinite,
     kinetic-sweep-box-w0 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: opacity, background-color, color;
+  will-change: opacity;
 }
 
 .kinetic-karaoke-word-1.kinetic-sweep-box-1 {
@@ -972,7 +987,7 @@ function getWordStyle(_index: number) {
     kinetic-karaoke-w1 2.4s ease-in-out infinite,
     kinetic-sweep-box-w1 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: opacity, background-color, color;
+  will-change: opacity;
 }
 
 .kinetic-karaoke-word-2.kinetic-sweep-box-2 {
@@ -980,7 +995,7 @@ function getWordStyle(_index: number) {
     kinetic-karaoke-w2 2.4s ease-in-out infinite,
     kinetic-sweep-box-w2 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: opacity, background-color, color;
+  will-change: opacity;
 }
 
 /* Typewriter + Color Sweep */
@@ -989,7 +1004,7 @@ function getWordStyle(_index: number) {
     kinetic-typewriter-w0 2.4s ease-out infinite,
     kinetic-sweep-color-w0 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: transform, opacity, color;
+  will-change: transform, opacity;
 }
 
 .kinetic-typewriter-word-1.kinetic-sweep-color-1 {
@@ -997,7 +1012,7 @@ function getWordStyle(_index: number) {
     kinetic-typewriter-w1 2.4s ease-out infinite,
     kinetic-sweep-color-w1 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: transform, opacity, color;
+  will-change: transform, opacity;
 }
 
 .kinetic-typewriter-word-2.kinetic-sweep-color-2 {
@@ -1005,7 +1020,7 @@ function getWordStyle(_index: number) {
     kinetic-typewriter-w2 2.4s ease-out infinite,
     kinetic-sweep-color-w2 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: transform, opacity, color;
+  will-change: transform, opacity;
 }
 
 /* Typewriter + Scale Sweep */
@@ -1039,7 +1054,7 @@ function getWordStyle(_index: number) {
     kinetic-typewriter-w0 2.4s ease-out infinite,
     kinetic-sweep-box-w0 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: transform, opacity, background-color, color;
+  will-change: transform, opacity;
 }
 
 .kinetic-typewriter-word-1.kinetic-sweep-box-1 {
@@ -1047,7 +1062,7 @@ function getWordStyle(_index: number) {
     kinetic-typewriter-w1 2.4s ease-out infinite,
     kinetic-sweep-box-w1 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: transform, opacity, background-color, color;
+  will-change: transform, opacity;
 }
 
 .kinetic-typewriter-word-2.kinetic-sweep-box-2 {
@@ -1055,7 +1070,15 @@ function getWordStyle(_index: number) {
     kinetic-typewriter-w2 2.4s ease-out infinite,
     kinetic-sweep-box-w2 2.4s ease-in-out infinite;
   animation-delay: var(--stagger-delay, 0s), var(--stagger-delay, 0s);
-  will-change: transform, opacity, background-color, color;
+  will-change: transform, opacity;
+}
+
+/* Viewport & background-tab animation pause */
+.preset-studio-viewport.viewport-paused .viewport-text-wrapper,
+.preset-studio-viewport.viewport-paused .viewport-word,
+.preset-studio-viewport.viewport-paused .viewport-underline-bar {
+  animation-play-state: paused !important;
+  will-change: auto !important;
 }
 
 /* Accessibility: fallback for users with prefers-reduced-motion */

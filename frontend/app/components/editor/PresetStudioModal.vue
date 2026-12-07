@@ -119,6 +119,7 @@
 
           <!-- Presets Grid -->
           <div
+            ref="presetsScrollContainerRef"
             class="p-5 overflow-y-auto custom-scrollbar flex-1 min-h-0 flex flex-col"
           >
             <div
@@ -221,13 +222,22 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import {
+  ref,
+  computed,
+  provide,
+  watch,
+  nextTick,
+  onMounted,
+  onUnmounted
+} from 'vue';
 import PresetStudioViewport from './PresetStudioViewport.vue';
 import {
   SUBTITLE_PRESETS,
   PRESET_CATEGORIES,
   type SubtitlePreset
 } from '../../constants/subtitlePresets';
+import { VIEWPORT_SCROLL_ROOT_KEY } from '../../composables/useViewportVisibility';
 
 const props = defineProps<{
   show: boolean;
@@ -243,6 +253,8 @@ const selectedCategory = ref<
   'all' | 'viral' | 'minimal' | 'podcast' | 'creative'
 >('all');
 const searchQuery = ref('');
+const presetsScrollContainerRef = ref<HTMLElement | null>(null);
+provide(VIEWPORT_SCROLL_ROOT_KEY, presetsScrollContainerRef);
 const categoriesContainerRef = ref<HTMLElement | null>(null);
 const canScrollLeft = ref(false);
 const canScrollRight = ref(false);

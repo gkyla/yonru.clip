@@ -146,8 +146,10 @@ import {
 } from 'vue';
 import type { CachedVideo, Hook, ReadyClip } from '../types/clipper';
 import {
-  findMatchingClip as matchClipDomain,
-  isHookRendered as checkHookRenderedDomain
+  HookClipMatcher,
+  findHookByBoundsInIndex,
+  hooksHaveSameBounds,
+  indexHooksByBounds
 } from '../utils/hookClipMatcher';
 
 definePageMeta({
@@ -301,38 +303,21 @@ const readyClips =
   state.readyClips ?? useState<ReadyClip[]>('readyClips', () => []);
 const API_BASE = resolveApiBase();
 
-const isCurrentHookSaved = computed(() => {
-  if (!state?.activeHook?.value || !state?.savedHooks?.value?.length)
-    return false;
-  const active = state.activeHook.value;
-  const aStart =
-    typeof active.start === 'string' ? parseFloat(active.start) : active.start;
-  const aEnd =
-    typeof active.end === 'string' ? parseFloat(active.end) : active.end;
+const savedHookBoundsIndex = computed(() =>
+  indexHooksByBounds(state?.savedHooks?.value)
+);
 
-  return state.savedHooks.value.some((h: Hook) => {
-    const hStart = typeof h.start === 'string' ? parseFloat(h.start) : h.start;
-    const hEnd = typeof h.end === 'string' ? parseFloat(h.end) : h.end;
-    return Math.abs(aStart - hStart) < 0.1 && Math.abs(aEnd - hEnd) < 0.1;
-  });
-});
+const currentSavedHook = computed(
+  () =>
+    findHookByBoundsInIndex(
+      savedHookBoundsIndex.value,
+      state?.activeHook?.value
+    ) ?? null
+);
 
-const currentSavedHookId = computed(() => {
-  if (!state?.activeHook?.value || !state?.savedHooks?.value?.length)
-    return null;
-  const active = state.activeHook.value;
-  const aStart =
-    typeof active.start === 'string' ? parseFloat(active.start) : active.start;
-  const aEnd =
-    typeof active.end === 'string' ? parseFloat(active.end) : active.end;
+const isCurrentHookSaved = computed(() => currentSavedHook.value !== null);
 
-  const match = state.savedHooks.value.find((h: Hook) => {
-    const hStart = typeof h.start === 'string' ? parseFloat(h.start) : h.start;
-    const hEnd = typeof h.end === 'string' ? parseFloat(h.end) : h.end;
-    return Math.abs(aStart - hStart) < 0.1 && Math.abs(aEnd - hEnd) < 0.1;
-  });
-  return match?._id || null;
-});
+const currentSavedHookId = computed(() => currentSavedHook.value?._id || null);
 
 function saveCurrentHook() {
   if (state?.activeHook?.value && state.saveHook) {
@@ -358,39 +343,29 @@ async function fetchReadyClips(
   );
 }
 
+const hookClipMatcher = computed(
+  () =>
+    new HookClipMatcher({
+      readyClips: readyClips.value,
+      folderName: state.folderName.value,
+      safetyBuffer: state.startSafetyBuffer?.value ?? 2.0
+    })
+);
+
 function findMatchingClip(hook: Hook | null): ReadyClip | undefined {
-  return matchClipDomain(
-    hook,
-    readyClips.value,
-    state.folderName.value,
-    state.startSafetyBuffer?.value ?? 2.0
-  );
+  return hookClipMatcher.value.findMatchingClip(hook);
 }
 
 function isHookRendered(hook: Hook | null): boolean {
-  return checkHookRenderedDomain(
-    hook,
-    readyClips.value,
-    state.folderName.value,
-    state.jobStatus.value,
-    state.activeHook.value,
-    state.clipId.value,
-    state.startSafetyBuffer?.value ?? 2.0
-  );
+  return hookClipMatcher.value.isHookRendered(hook, undefined, {
+    jobStatus: state.jobStatus.value,
+    activeHook: state.activeHook.value,
+    clipId: state.clipId.value
+  });
 }
 
-function isActiveHook(hook: Hook) {
-  if (!state?.activeHook?.value) return false;
-  const active = state.activeHook.value;
-  const hStart =
-    typeof hook.start === 'string' ? parseFloat(hook.start) : hook.start;
-  const hEnd = typeof hook.end === 'string' ? parseFloat(hook.end) : hook.end;
-  const aStart =
-    typeof active.start === 'string' ? parseFloat(active.start) : active.start;
-  const aEnd =
-    typeof active.end === 'string' ? parseFloat(active.end) : active.end;
-
-  return Math.abs(aStart - hStart) < 0.1 && Math.abs(aEnd - hEnd) < 0.1;
+function isActiveHook(hook: Hook): boolean {
+  return hooksHaveSameBounds(hook, state?.activeHook?.value);
 }
 
 function handleErrorBack() {

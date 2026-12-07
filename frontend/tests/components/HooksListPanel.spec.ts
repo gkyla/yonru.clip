@@ -245,4 +245,47 @@ describe('HooksListPanel Component', () => {
 
     vi.useRealTimers();
   });
+
+  it('evaluates isActiveHook and isHookRendered at most once per hook and skips re-evaluation on unrelated panel toggles', async () => {
+    const isActiveHookSpy = vi.fn(
+      (h: { start: number }) => h.start === mockState.activeHook.value?.start
+    );
+    const isHookRenderedSpy = vi.fn(() => false);
+
+    const wrapper = mount(HooksListPanel, {
+      props: {
+        panelTab: 'generated',
+        isCurrentHookSaved: false,
+        isOverlayVisible: false,
+        isHookRendered: isHookRenderedSpy,
+        isActiveHook: isActiveHookSpy
+      },
+      global: {
+        stubs: { Icon: true, NuxtIcon: true, ContentAuditPanel: true }
+      }
+    });
+
+    expect(isActiveHookSpy).toHaveBeenCalledTimes(2);
+    expect(isHookRenderedSpy).toHaveBeenCalledTimes(2);
+
+    isActiveHookSpy.mockClear();
+    isHookRenderedSpy.mockClear();
+
+    // Toggling audit accordion must not re-evaluate hook row predicates
+    wrapper
+      .findComponent({ name: 'ContentAuditPanel' })
+      .vm.$emit('toggle-expand');
+    await wrapper.vm.$nextTick();
+
+    expect(isActiveHookSpy).not.toHaveBeenCalled();
+    expect(isHookRenderedSpy).not.toHaveBeenCalled();
+
+    // Changing activeHook updates the active card classes reactively
+    mockState.activeHook.value = mockHooks[1]!;
+    await wrapper.vm.$nextTick();
+
+    const activeCards = wrapper.findAll('.hook-item-active');
+    expect(activeCards).toHaveLength(1);
+    expect(activeCards[0]?.text()).toContain('HOOK 02');
+  });
 });

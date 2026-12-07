@@ -1,8 +1,10 @@
 // @vitest-environment nuxt
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { enableAutoUnmount, mount } from '@vue/test-utils';
 import HookResultsGallery from '../../app/components/home/HookResultsGallery.vue';
-import { ref } from 'vue';
+import { nextTick, ref } from 'vue';
+
+enableAutoUnmount(afterEach);
 
 const mockState = {
   hooks: ref([
@@ -69,8 +71,15 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
 }));
 
 describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
+  const defaultHooks = mockState.hooks.value.map(h => ({ ...h }));
+
   beforeEach(() => {
     vi.clearAllMocks();
+    mockState.hooks.value = defaultHooks.map(h => ({ ...h }));
+    mockState.videoUrl.value =
+      'http://localhost:8000/static/test_folder/full.mp4';
+    mockState.folderName.value = 'test_folder';
+    mockState.hasPreview.value = true;
     mockState.savedHooks.value = [
       {
         start: 10,
@@ -82,6 +91,11 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
         virality_reason: 'High intrigue hook with strong value proposition.'
       }
     ];
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('renders unified hook score pill in top-left overlay with virality color tiers', () => {
@@ -601,6 +615,266 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     expect(vm.edgeScrollDirection).toBe(0);
 
     vm.stopDragging();
+    wrapper.unmount();
+  });
+
+  function installMockIO(): {
+    observed: Element[];
+    triggerIntersection: (
+      entries: Array<{ target: Element; isIntersecting: boolean }>
+    ) => void;
+  } {
+    let observerCb: IntersectionObserverCallback | null = null;
+    const observed: Element[] = [];
+    class MockIO implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '200px 0px';
+      readonly scrollMargin = '0px';
+      readonly thresholds = [0];
+      constructor(cb: IntersectionObserverCallback) {
+        observerCb = cb;
+      }
+      observe(el: Element): void {
+        observed.push(el);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+    vi.stubGlobal('IntersectionObserver', MockIO);
+    return {
+      observed,
+      triggerIntersection(entries) {
+        observerCb!(
+          entries.map(e => e as IntersectionObserverEntry),
+          {} as IntersectionObserver
+        );
+      }
+    };
+  }
+
+  it('uses lazy/async thumbnails without eager videos and falls back to viewport-gated video on image error', async () => {
+    const { observed, triggerIntersection } = installMockIO();
+
+    mockState.hooks.value = [
+      {
+        ...defaultHooks[0]!,
+        thumbnail_url: '/assets/thumbs/hook1.jpg'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string }
+    ];
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: 'http://localhost:8000/static/test_folder/preview.mp4',
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+    await nextTick();
+
+    const img = wrapper.find('img');
+    expect(img.exists()).toBe(true);
+    expect(img.attributes('loading')).toBe('lazy');
+    expect(img.attributes('decoding')).toBe('async');
+    expect(
+      wrapper.find('[data-testid="hook-card-fallback-video"]').exists()
+    ).toBe(false);
+    expect(observed).toHaveLength(0);
+
+    // Trigger image error -> registers with IO, stays deferred until intersecting
+    await img.trigger('error');
+    await nextTick();
+    expect(observed).toHaveLength(1);
+    expect(
+      wrapper.find('[data-testid="hook-card-fallback-video"]').exists()
+    ).toBe(false);
+
+    triggerIntersection([{ target: observed[0]!, isIntersecting: true }]);
+    await nextTick();
+    const fallback = wrapper.find('[data-testid="hook-card-fallback-video"]');
+    expect(fallback.exists()).toBe(true);
+    expect(fallback.attributes('preload')).toBe('metadata');
+
+    // Trigger fallback video error -> cleared cleanly when hooks update on same video URL
+    await fallback.trigger('error');
+    await nextTick();
+    expect(
+      wrapper.find('[data-testid="hook-card-fallback-video"]').exists()
+    ).toBe(false);
+
+    mockState.hooks.value = [{ ...defaultHooks[1]! }];
+    await nextTick();
+    triggerIntersection([
+      { target: observed[observed.length - 1]!, isIntersecting: true }
+    ]);
+    await nextTick();
+    expect(
+      wrapper.find('[data-testid="hook-card-fallback-video"]').exists()
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('defers missing-thumbnail fallback videos until intersection and only mounts intersecting cards', async () => {
+    const { observed, triggerIntersection } = installMockIO();
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: 'http://localhost:8000/static/test_folder/preview.mp4',
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+    await nextTick();
+
+    expect(observed).toHaveLength(3);
+    expect(
+      wrapper.findAll('[data-testid="hook-card-fallback-video"]')
+    ).toHaveLength(0);
+
+    triggerIntersection([{ target: observed[0]!, isIntersecting: true }]);
+    await nextTick();
+    expect(
+      wrapper.findAll('[data-testid="hook-card-fallback-video"]')
+    ).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it('plays hover video preview from card hover after 150ms intent, loops within hook bounds, and stops when modal opens', async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: 'http://localhost:8000/static/test_folder/preview.mp4',
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+
+    const cards = wrapper.findAll('[data-testid="hook-result-card"]');
+    expect(cards).toHaveLength(3);
+
+    await cards[0]!.trigger('mouseenter');
+    vi.advanceTimersByTime(140);
+    await nextTick();
+    expect(wrapper.find('[data-testid="hook-card-hover-video"]').exists()).toBe(
+      false
+    );
+
+    vi.advanceTimersByTime(20);
+    await nextTick();
+    const hoverVideo = wrapper.find('[data-testid="hook-card-hover-video"]');
+    expect(hoverVideo.exists()).toBe(true);
+
+    const videoEl = hoverVideo.element as HTMLVideoElement;
+    const playSpy = vi.fn().mockResolvedValue(undefined);
+    const pauseSpy = vi.fn();
+    let currentTimeVal = 0;
+    Object.defineProperty(videoEl, 'play', {
+      configurable: true,
+      value: playSpy
+    });
+    Object.defineProperty(videoEl, 'pause', {
+      configurable: true,
+      value: pauseSpy
+    });
+    Object.defineProperty(videoEl, 'currentTime', {
+      configurable: true,
+      get: () => currentTimeVal,
+      set: (v: number) => {
+        currentTimeVal = v;
+      }
+    });
+
+    await hoverVideo.trigger('canplay');
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(currentTimeVal).toBe(8); // hook.start (10) - startSafetyBuffer (2)
+
+    currentTimeVal = 40.2;
+    await hoverVideo.trigger('timeupdate');
+    expect(currentTimeVal).toBe(8);
+
+    // Opening modal via card click clears active hover preview
+    await cards[0]!.trigger('click');
+    await nextTick();
+    expect(wrapper.find('[data-testid="hook-card-hover-video"]').exists()).toBe(
+      false
+    );
+    expect(pauseSpy).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it('retains thumbnail error state on cloned hook poll refresh until thumbnail_url changes', async () => {
+    installMockIO();
+
+    mockState.hooks.value = [
+      {
+        ...defaultHooks[0]!,
+        thumbnail_url: '/assets/thumbs/hook1.jpg'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string }
+    ];
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: 'http://localhost:8000/static/test_folder/preview.mp4',
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+    await nextTick();
+
+    const initialImg = wrapper.find('img');
+    expect(initialImg.exists()).toBe(true);
+    await initialImg.trigger('error');
+    await nextTick();
+    expect(wrapper.find('img').exists()).toBe(false);
+
+    // Cloned hook object from polling with identical broken thumbnail_url keeps error state
+    mockState.hooks.value = [
+      {
+        ...defaultHooks[0]!,
+        thumbnail_url: '/assets/thumbs/hook1.jpg',
+        virality_reason: 'Refreshed poll metadata'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string }
+    ];
+    await nextTick();
+    expect(wrapper.find('img').exists()).toBe(false);
+
+    // Updating thumbnail_url clears thumbnail error and renders new image
+    mockState.hooks.value = [
+      {
+        ...defaultHooks[0]!,
+        thumbnail_url: '/assets/thumbs/hook1-v2.jpg'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string }
+    ];
+    await nextTick();
+    const updatedImg = wrapper.find('img');
+    expect(updatedImg.exists()).toBe(true);
+    expect(updatedImg.attributes('src')).toBe(
+      'http://localhost:8765/assets/thumbs/hook1-v2.jpg'
+    );
+
     wrapper.unmount();
   });
 });

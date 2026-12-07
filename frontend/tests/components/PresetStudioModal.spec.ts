@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { nextTick } from 'vue';
 import PresetStudioModal from '../../app/components/editor/PresetStudioModal.vue';
 import { SUBTITLE_PRESETS } from '../../app/constants/subtitlePresets';
 
@@ -168,5 +169,77 @@ describe('PresetStudioModal Component', () => {
     // 1st filtered item gets index 0 wave delay
     expect(viewports[0]?.attributes('data-stagger-delay')).toBe('0s');
     expect(viewports[0]?.attributes('data-preset-id')).toBe('cyber-neon');
+  });
+
+  it('shares one scroll-root IntersectionObserver across all 16 preset cards and pauses off-screen cards', async () => {
+    const observers: Array<{
+      root: Element | Document | null;
+      targets: Element[];
+      cb: IntersectionObserverCallback;
+    }> = [];
+
+    class MockIO implements IntersectionObserver {
+      readonly root: Element | Document | null;
+      readonly rootMargin = '0px';
+      readonly scrollMargin = '0px';
+      readonly thresholds = [0];
+      private readonly rec: (typeof observers)[number];
+
+      constructor(
+        cb: IntersectionObserverCallback,
+        opts?: IntersectionObserverInit
+      ) {
+        this.root = opts?.root ?? null;
+        this.rec = { root: this.root, targets: [], cb };
+        observers.push(this.rec);
+      }
+      observe(el: Element): void {
+        this.rec.targets.push(el);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+
+    vi.stubGlobal('IntersectionObserver', MockIO);
+    try {
+      const wrapper = mount(PresetStudioModal, {
+        props: {
+          show: true,
+          activePresetId: 'bold-podcast'
+        },
+        global: globalMountOptions
+      });
+      await nextTick();
+
+      const viewports = wrapper.findAll('.preset-studio-viewport');
+      expect(viewports).toHaveLength(16);
+      expect(observers).toHaveLength(1);
+      expect(observers[0]!.root).not.toBeNull();
+      expect(observers[0]!.targets).toHaveLength(16);
+
+      // Only mark the first 2 cards visible; off-screen cards stay paused
+      observers[0]!.cb(
+        observers[0]!.targets.map(
+          (target, idx) =>
+            ({
+              target,
+              isIntersecting: idx < 2
+            }) as IntersectionObserverEntry
+        ),
+        {} as IntersectionObserver
+      );
+      await nextTick();
+
+      expect(viewports[0]?.attributes('data-animation-paused')).toBe('false');
+      expect(viewports[1]?.attributes('data-animation-paused')).toBe('false');
+      expect(viewports[15]?.attributes('data-animation-paused')).toBe('true');
+
+      wrapper.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

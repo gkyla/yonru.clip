@@ -365,6 +365,50 @@ describe('useWorkspaceShell Composable', () => {
     }
   });
 
+  it('keeps shell computeds and notifier watchers alive after the first calling page component unmounts', async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    const nuxtApp = useNuxtApp();
+    const originalPayloadState = nuxtApp.payload.state;
+    nuxtApp.payload.state = reactive({});
+
+    try {
+      const { useWorkspaceShell: useIsolatedWorkspaceShell } =
+        await import('../../app/composables/useWorkspaceShell');
+
+      let shell!: ReturnType<typeof useIsolatedWorkspaceShell>;
+      const TransientHomePage = defineComponent({
+        setup() {
+          shell = useIsolatedWorkspaceShell();
+          return () => null;
+        }
+      });
+
+      const wrapper = mount(TransientHomePage);
+      await nextTick();
+      expect(shell.canRetryLastAnalysis.value).toBe(false);
+
+      wrapper.unmount();
+
+      shell.lastAnalysisRequest.value = {
+        type: 'url',
+        force: false,
+        url: 'https://youtube.com/watch?v=scope123'
+      };
+      expect(shell.canRetryLastAnalysis.value).toBe(true);
+
+      shell.lastAnalysisRequest.value = null;
+      expect(shell.canRetryLastAnalysis.value).toBe(false);
+
+      shell.showToast('Survives shell unmount');
+      vi.advanceTimersByTime(3000);
+      expect(shell.toast.value).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      nuxtApp.payload.state = originalPayloadState;
+    }
+  });
+
   it('leaves isNavigatingToEditor false while setting hdReady true when opening an already-hydrated clip', async () => {
     const shell = useWorkspaceShell();
     const router = { push: vi.fn() };

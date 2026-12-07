@@ -1,8 +1,9 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ref, nextTick, watchEffect } from 'vue';
+import { mount } from '@vue/test-utils';
+import { defineComponent, nextTick, reactive, ref, watchEffect } from 'vue';
 import { useClipperState } from '../../app/composables/useClipperState';
-import { useState } from '#imports';
+import { useNuxtApp, useState } from '#imports';
 
 describe('useClipperState Composable', () => {
   beforeEach(() => {
@@ -913,6 +914,44 @@ describe('useClipperState Composable', () => {
         expect(timelineFactorySpy).toHaveBeenCalledTimes(1);
       } finally {
         vi.doUnmock('../../app/composables/useTimelineState');
+        vi.resetModules();
+      }
+    });
+
+    it('keeps sub-composable watchers and computeds alive after the first calling component unmounts', async () => {
+      vi.resetModules();
+      const nuxtApp = useNuxtApp();
+      const originalPayloadState = nuxtApp.payload.state;
+      nuxtApp.payload.state = reactive({});
+
+      try {
+        const { useClipperState: useIsolatedClipperState } =
+          await import('../../app/composables/useClipperState');
+
+        let state!: ReturnType<typeof useIsolatedClipperState>;
+        const TransientEditor = defineComponent({
+          setup() {
+            state = useIsolatedClipperState();
+            return () => null;
+          }
+        });
+
+        const wrapper = mount(TransientEditor);
+        await nextTick();
+        wrapper.unmount();
+
+        // Cover duration watcher from useClipperCover must keep shifting currentTime after unmount
+        state.coverEnabled.value = true;
+        state.currentTime.value = 5;
+        state.coverDuration.value = 3;
+        await nextTick();
+        expect(state.currentTime.value).toBe(7);
+
+        // Editor lock computed must keep recomputing after unmount
+        state.isOverlayVisible.value = true;
+        expect(state.isEditorLocked.value).toBe(true);
+      } finally {
+        nuxtApp.payload.state = originalPayloadState;
         vi.resetModules();
       }
     });

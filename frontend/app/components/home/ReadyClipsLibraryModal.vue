@@ -314,6 +314,7 @@ import {
   nextTick,
   onMounted,
   onUnmounted,
+  provide,
   ref,
   toRef,
   watch
@@ -324,6 +325,7 @@ import {
   useReadyClipsLibrary,
   type ReadyClipsSortOption
 } from '../../composables/useReadyClipsLibrary';
+import { VIEWPORT_SCROLL_ROOT_KEY } from '../../composables/useViewportVisibility';
 import {
   attachLightDismiss,
   closeModalDialog,
@@ -357,6 +359,7 @@ const emit = defineEmits<{
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const scrollContainerRef = ref<HTMLElement | null>(null);
+provide(VIEWPORT_SCROLL_ROOT_KEY, scrollContainerRef);
 const sentinelRef = ref<HTMLElement | null>(null);
 const shouldRenderContent = ref(props.open);
 const liveAnnouncement = ref('');

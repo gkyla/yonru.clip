@@ -31,6 +31,38 @@ interface ScoredHookCandidate {
   matchesTheme: boolean;
 }
 
+interface HookMatchContext {
+  hStart: number;
+  hEnd: number;
+  hookDuration: number;
+  expectedStart: number;
+  expectedStartDefault: number;
+  expectedStartNone: number;
+  expectedEnd: number;
+  rawTheme: string;
+  normalizedTheme: string | null;
+}
+
+interface IndexedReadyClip {
+  clip: ReadyClip;
+  start: number;
+  end: number;
+  normalizedTheme: string;
+}
+
+interface HookMatchCacheEntry {
+  start: number | string | undefined;
+  end: number | string | undefined;
+  theme: string | undefined;
+  match: ReadyClip | undefined;
+}
+
+const ACTIVE_EXTRACTION_STATUSES = new Set([
+  'cutting',
+  'transcribing',
+  'queued'
+]);
+
 function parseNumericBound(value: number | string | undefined): number | null {
   if (value === undefined) return null;
   const num = typeof value === 'string' ? parseFloat(value) : value;
@@ -45,7 +77,17 @@ function normalizeThemeText(theme?: string | null): string {
     .trim();
 }
 
-function hooksHaveSameBounds(a?: Hook | null, b?: Hook | null): boolean {
+function boundsWithinEpsilon(
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+  epsilon: number = 0.1
+): boolean {
+  return Math.abs(aStart - bStart) < epsilon && Math.abs(aEnd - bEnd) < epsilon;
+}
+
+export function hooksHaveSameBounds(a?: Hook | null, b?: Hook | null): boolean {
   if (!a || !b) return false;
   const aStart = parseNumericBound(a.start);
   const aEnd = parseNumericBound(a.end);
@@ -54,7 +96,63 @@ function hooksHaveSameBounds(a?: Hook | null, b?: Hook | null): boolean {
   if (aStart === null || aEnd === null || bStart === null || bEnd === null) {
     return false;
   }
-  return Math.abs(aStart - bStart) < 0.1 && Math.abs(aEnd - bEnd) < 0.1;
+  return boundsWithinEpsilon(aStart, aEnd, bStart, bEnd);
+}
+
+export type HookBoundsIndex = Map<number, Hook[]>;
+
+/**
+ * Buckets hooks by rounded start second so bound-equality checks run in O(1).
+ */
+export function indexHooksByBounds(
+  hooksList: Hook[] | null | undefined
+): HookBoundsIndex {
+  const index: HookBoundsIndex = new Map();
+  if (!hooksList?.length) return index;
+  for (const hook of hooksList) {
+    const hStart = parseNumericBound(hook.start);
+    const hEnd = parseNumericBound(hook.end);
+    if (hStart === null || hEnd === null) continue;
+    const bucket = Math.round(hStart);
+    const list = index.get(bucket);
+    if (list) {
+      list.push(hook);
+    } else {
+      index.set(bucket, [hook]);
+    }
+  }
+  return index;
+}
+
+/**
+ * Finds the first hook matching target bounds (< 0.1s) in an indexed bucket map.
+ */
+export function findHookByBoundsInIndex(
+  index: HookBoundsIndex,
+  target: Hook | null | undefined
+): Hook | undefined {
+  if (!target || index.size === 0) return undefined;
+  const tStart = parseNumericBound(target.start);
+  const tEnd = parseNumericBound(target.end);
+  if (tStart === null || tEnd === null) return undefined;
+
+  const center = Math.round(tStart);
+  for (let b = center - 1; b <= center + 1; b++) {
+    const candidates = index.get(b);
+    if (!candidates) continue;
+    for (const candidate of candidates) {
+      const cStart = parseNumericBound(candidate.start);
+      const cEnd = parseNumericBound(candidate.end);
+      if (
+        cStart !== null &&
+        cEnd !== null &&
+        boundsWithinEpsilon(cStart, cEnd, tStart, tEnd)
+      ) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
 }
 
 function themesMatch(aTheme: string, bTheme: string): boolean {
@@ -365,6 +463,101 @@ export function resolveClipHookLocation(
   return { hookIndex: 0, tab: 'generated' };
 }
 
+function buildHookMatchContext(
+  hook: Hook | null | undefined,
+  safetyBuffer: number
+): HookMatchContext | null {
+  if (!hook) return null;
+  const hStart = parseNumericBound(hook.start);
+  const hEnd = parseNumericBound(hook.end);
+  if (hStart === null || hEnd === null) {
+    return null;
+  }
+  return {
+    hStart,
+    hEnd,
+    hookDuration: hEnd - hStart,
+    expectedStart: Math.max(0, Math.floor(hStart - safetyBuffer)),
+    expectedStartDefault: Math.max(0, Math.floor(hStart - 2.0)),
+    expectedStartNone: Math.max(0, Math.floor(hStart)),
+    expectedEnd: Math.ceil(hEnd),
+    rawTheme: hook.theme || '',
+    normalizedTheme: null
+  };
+}
+
+function clipMatchesContext(
+  ctx: HookMatchContext,
+  cStart: number,
+  cEnd: number,
+  getNormalizedClipTheme: () => string
+): boolean {
+  // 1-3. Custom, default (2.0s), or zero safety buffer interval
+  if (Math.abs(cEnd - ctx.expectedEnd) < 1.5) {
+    if (
+      Math.abs(cStart - ctx.expectedStart) < 1.5 ||
+      Math.abs(cStart - ctx.expectedStartDefault) < 1.5 ||
+      Math.abs(cStart - ctx.expectedStartNone) < 1.5
+    ) {
+      return true;
+    }
+  }
+
+  // 4. Overlap ratio >= 80%
+  if (ctx.hookDuration > 0) {
+    const overlapStart = Math.max(cStart, ctx.hStart);
+    const overlapEnd = Math.min(cEnd, ctx.hEnd);
+    const overlap = overlapEnd - overlapStart;
+    if (overlap > 0 && overlap / ctx.hookDuration >= 0.8) {
+      return true;
+    }
+  }
+
+  // 5. Theme slug matching
+  if (ctx.rawTheme) {
+    const cleanClipTheme = getNormalizedClipTheme();
+    if (cleanClipTheme) {
+      if (ctx.normalizedTheme === null) {
+        ctx.normalizedTheme = normalizeThemeText(ctx.rawTheme);
+      }
+      if (themesMatch(ctx.normalizedTheme, cleanClipTheme)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function indexClipsForFolder(
+  readyClips: ReadyClip[] | null | undefined,
+  folderName: string | null | undefined
+): IndexedReadyClip[] {
+  if (!readyClips?.length || !folderName) {
+    return [];
+  }
+  const indexed: IndexedReadyClip[] = [];
+  for (const clip of readyClips) {
+    if (clip.folder_name !== folderName) continue;
+    const parts = clip.clip_id.split('_');
+    if (parts.length < 2) continue;
+    const cStart = parseNumericBound(parts[0]);
+    const cEnd = parseNumericBound(parts[1]);
+    if (cStart === null || cEnd === null) continue;
+    const normalizedTheme =
+      parts.length >= 3
+        ? normalizeThemeText(parts.slice(2).join(' ').replace(/_/g, ' '))
+        : '';
+    indexed.push({
+      clip,
+      start: cStart,
+      end: cEnd,
+      normalizedTheme
+    });
+  }
+  return indexed;
+}
+
 /**
  * Finds the matching ReadyClip for a given Hook based on:
  * 1. Timestamp boundaries matching custom safetyBuffer (tolerance < 1.5s)
@@ -379,91 +572,28 @@ export function findMatchingClip(
   folderName?: string | null,
   safetyBuffer: number = 2.0
 ): ReadyClip | undefined {
-  if (!readyClips?.length || !folderName || !hook) {
+  if (!readyClips?.length || !folderName) {
     return undefined;
   }
 
-  const hStart =
-    typeof hook.start === 'string' ? parseFloat(hook.start) : hook.start;
-  const hEnd = typeof hook.end === 'string' ? parseFloat(hook.end) : hook.end;
-  if (isNaN(hStart) || isNaN(hEnd)) {
+  const ctx = buildHookMatchContext(hook, safetyBuffer);
+  if (!ctx) {
     return undefined;
   }
-
-  const hookDuration = hEnd - hStart;
 
   return readyClips.find(c => {
     if (c.folder_name !== folderName) return false;
     const parts = c.clip_id.split('_');
-    const part0 = parts[0];
-    const part1 = parts[1];
-    if (part0 === undefined || part1 === undefined) return false;
-    const cStart = parseFloat(part0);
-    const cEnd = parseFloat(part1);
-    if (isNaN(cStart) || isNaN(cEnd)) return false;
+    if (parts.length < 2) return false;
+    const cStart = parseNumericBound(parts[0]);
+    const cEnd = parseNumericBound(parts[1]);
+    if (cStart === null || cEnd === null) return false;
 
-    // 1. Custom safety buffer interval
-    const expectedStart = Math.max(0, Math.floor(hStart - safetyBuffer));
-    const expectedEnd = Math.ceil(hEnd);
-    if (
-      Math.abs(cStart - expectedStart) < 1.5 &&
-      Math.abs(cEnd - expectedEnd) < 1.5
-    ) {
-      return true;
-    }
-
-    // 2. Default 2.0s safety buffer interval
-    const expectedStartDefault = Math.max(0, Math.floor(hStart - 2.0));
-    if (
-      Math.abs(cStart - expectedStartDefault) < 1.5 &&
-      Math.abs(cEnd - expectedEnd) < 1.5
-    ) {
-      return true;
-    }
-
-    // 3. Zero safety buffer interval
-    const expectedStartNone = Math.max(0, Math.floor(hStart));
-    if (
-      Math.abs(cStart - expectedStartNone) < 1.5 &&
-      Math.abs(cEnd - expectedEnd) < 1.5
-    ) {
-      return true;
-    }
-
-    // 4. Overlap ratio >= 80%
-    if (hookDuration > 0) {
-      const overlapStart = Math.max(cStart, hStart);
-      const overlapEnd = Math.min(cEnd, hEnd);
-      const overlap = overlapEnd - overlapStart;
-      if (overlap > 0 && overlap / hookDuration >= 0.8) {
-        return true;
-      }
-    }
-
-    // 5. Theme slug matching
-    if (hook.theme && parts.length >= 3) {
-      const cleanHookTheme = hook.theme
-        .toLowerCase()
-        .replace(/[^\w\s-]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const clipThemeStr = parts.slice(2).join(' ').replace(/_/g, ' ');
-      const cleanClipTheme = clipThemeStr
-        .toLowerCase()
-        .replace(/[^\w\s-]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (
-        cleanHookTheme &&
-        cleanClipTheme &&
-        (cleanClipTheme.includes(cleanHookTheme) ||
-          cleanHookTheme.includes(cleanClipTheme))
-      ) {
-        return true;
-      }
-    }
-
-    return false;
+    return clipMatchesContext(ctx, cStart, cEnd, () =>
+      parts.length >= 3
+        ? normalizeThemeText(parts.slice(2).join(' ').replace(/_/g, ' '))
+        : ''
+    );
   });
 }
 
@@ -482,25 +612,9 @@ export function isHookRendered(
 ): boolean {
   if (!hook) return false;
 
-  const status = jobStatus || '';
-  if (['cutting', 'transcribing', 'queued'].includes(status)) {
-    if (activeHook) {
-      const hStart =
-        typeof hook.start === 'string' ? parseFloat(hook.start) : hook.start;
-      const hEnd =
-        typeof hook.end === 'string' ? parseFloat(hook.end) : hook.end;
-      const aStart =
-        typeof activeHook.start === 'string'
-          ? parseFloat(activeHook.start)
-          : activeHook.start;
-      const aEnd =
-        typeof activeHook.end === 'string'
-          ? parseFloat(activeHook.end)
-          : activeHook.end;
-      if (Math.abs(aStart - hStart) < 0.1 && Math.abs(aEnd - hEnd) < 0.1) {
-        return false;
-      }
-    }
+  const isExtracting = ACTIVE_EXTRACTION_STATUSES.has(jobStatus || '');
+  if (isExtracting && hooksHaveSameBounds(hook, activeHook)) {
+    return false;
   }
 
   const matchingClip = findMatchingClip(
@@ -511,52 +625,144 @@ export function isHookRendered(
   );
   if (!matchingClip) return false;
 
-  if (
-    ['cutting', 'transcribing', 'queued'].includes(status) &&
-    clipId === matchingClip.clip_id
-  ) {
+  if (isExtracting && clipId === matchingClip.clip_id) {
     return false;
   }
 
   return true;
 }
 
+export interface HookMatcherRuntimeState {
+  jobStatus?: string | null;
+  activeHook?: Hook | null;
+  clipId?: string | null;
+}
+
 /**
- * HookClipMatcher encapsulates hook-to-clip matching heuristics
- * and rendered state evaluation.
+ * HookClipMatcher pre-indexes folder-scoped ReadyClips so callers reuse the index
+ * and WeakMap match cache across transient jobStatus, activeHook, or clipId updates.
  */
 export class HookClipMatcher {
-  private options: HookClipMatcherOptions;
+  private readonly indexedClips: IndexedReadyClip[];
+  private readonly defaultSafetyBuffer: number;
+  private readonly runtimeState: HookMatcherRuntimeState;
+  private readonly matchCache = new WeakMap<Hook, HookMatchCacheEntry>();
 
   constructor(options: HookClipMatcherOptions = {}) {
-    this.options = options;
+    this.indexedClips = indexClipsForFolder(
+      options.readyClips,
+      options.folderName
+    );
+    this.defaultSafetyBuffer = options.safetyBuffer ?? 2.0;
+    this.runtimeState = {
+      jobStatus: options.jobStatus,
+      activeHook: options.activeHook,
+      clipId: options.clipId
+    };
+  }
+
+  public isActiveHook(
+    hook: Hook | null | undefined,
+    activeHookOverride?: Hook | null
+  ): boolean {
+    const targetActive =
+      activeHookOverride !== undefined
+        ? activeHookOverride
+        : this.runtimeState.activeHook;
+    return hooksHaveSameBounds(hook, targetActive);
+  }
+
+  private lookupAgainstIndex(
+    hook: Hook | null | undefined,
+    safetyBuffer: number
+  ): ReadyClip | undefined {
+    const ctx = buildHookMatchContext(hook, safetyBuffer);
+    if (!ctx || this.indexedClips.length === 0) {
+      return undefined;
+    }
+    for (const entry of this.indexedClips) {
+      if (
+        clipMatchesContext(
+          ctx,
+          entry.start,
+          entry.end,
+          () => entry.normalizedTheme
+        )
+      ) {
+        return entry.clip;
+      }
+    }
+    return undefined;
   }
 
   public findMatchingClip(
     hook: Hook | null | undefined,
     overrideBuffer?: number
   ): ReadyClip | undefined {
-    return findMatchingClip(
-      hook,
-      this.options.readyClips,
-      this.options.folderName,
-      overrideBuffer ?? this.options.safetyBuffer ?? 2.0
-    );
+    if (!hook || this.indexedClips.length === 0) {
+      return undefined;
+    }
+
+    const useDefaultCache =
+      overrideBuffer === undefined ||
+      overrideBuffer === this.defaultSafetyBuffer;
+
+    if (useDefaultCache) {
+      const cached = this.matchCache.get(hook);
+      if (
+        cached &&
+        cached.start === hook.start &&
+        cached.end === hook.end &&
+        cached.theme === hook.theme
+      ) {
+        return cached.match;
+      }
+    }
+
+    const safetyBuffer = overrideBuffer ?? this.defaultSafetyBuffer;
+    const match = this.lookupAgainstIndex(hook, safetyBuffer);
+
+    if (useDefaultCache) {
+      this.matchCache.set(hook, {
+        start: hook.start,
+        end: hook.end,
+        theme: hook.theme,
+        match
+      });
+    }
+
+    return match;
   }
 
   public isHookRendered(
     hook: Hook | null | undefined,
-    overrideBuffer?: number
+    overrideBuffer?: number,
+    runtimeOverride?: HookMatcherRuntimeState
   ): boolean {
-    return isHookRendered(
-      hook,
-      this.options.readyClips,
-      this.options.folderName,
-      this.options.jobStatus,
-      this.options.activeHook,
-      this.options.clipId,
-      overrideBuffer ?? this.options.safetyBuffer ?? 2.0
-    );
+    if (!hook) return false;
+    const jobStatus = runtimeOverride
+      ? runtimeOverride.jobStatus
+      : this.runtimeState.jobStatus;
+    const activeHook = runtimeOverride
+      ? runtimeOverride.activeHook
+      : this.runtimeState.activeHook;
+    const clipId = runtimeOverride
+      ? runtimeOverride.clipId
+      : this.runtimeState.clipId;
+
+    const isExtracting = ACTIVE_EXTRACTION_STATUSES.has(jobStatus || '');
+    if (isExtracting && hooksHaveSameBounds(hook, activeHook)) {
+      return false;
+    }
+
+    const matchingClip = this.findMatchingClip(hook, overrideBuffer);
+    if (!matchingClip) return false;
+
+    if (isExtracting && clipId === matchingClip.clip_id) {
+      return false;
+    }
+
+    return true;
   }
 
   public static findMatchingClip = findMatchingClip;
