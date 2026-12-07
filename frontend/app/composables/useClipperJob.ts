@@ -86,6 +86,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     'hydratedSession',
     () => null
   );
+  const clipReadyVersion = useState<number>('clipReadyVersion', () => 0);
 
   let readyClipLoadSeq = 0;
   let pendingSwitchClipId: string | null = null;
@@ -557,6 +558,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         }
       }
       getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
+      clipReadyVersion.value += 1;
     },
     onSelfHeal: async (selfHealFolder, selfHealClipId) => {
       await loadReadyClipIntoEditor(selfHealFolder, selfHealClipId);
@@ -999,6 +1001,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     loadReadyClipIntoEditor,
     applyHydratedClipBundle,
     hydratedSession,
+    clipReadyVersion,
     clearHydratedSession,
     isPolling,
     isPollingJob,

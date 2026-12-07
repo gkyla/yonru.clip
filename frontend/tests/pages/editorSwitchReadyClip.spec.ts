@@ -5,6 +5,7 @@ import { nextTick, reactive, watch } from 'vue';
 import { useState } from '#app';
 import editor from '../../app/pages/editor.vue';
 import { useClipperState } from '../../app/composables/useClipperState';
+import { resetWorkspaceCatalogCache } from '../../app/utils/workspaceCatalogCache';
 import type { Hook, ReadyClip, TimelineTrack } from '../../app/types/clipper';
 
 enableAutoUnmount(afterEach);
@@ -1618,6 +1619,382 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
           clip_id: '8_25_Hook_A'
         });
       }
+    });
+  });
+
+  describe('Ready clips sync after hook extraction and cold job_id refresh', () => {
+    const hookCRecord: ReadyClip = {
+      folder_name: 'test_folder',
+      clip_id: '58_80_Hook_C',
+      duration: 22,
+      created_at: '2026-01-01T00:00:02Z'
+    };
+
+    const delayMs = (ms: number) =>
+      new Promise<void>(resolve => setTimeout(resolve, ms));
+
+    let serverReadyClips: ReadyClip[];
+    let extractClipCalls: string[];
+    let loadReadyClipCalls: string[];
+    let extractPollCount: number;
+    let extractStarted: boolean;
+    let latencies: {
+      job: number;
+      clipSession: number;
+      readyClips: number;
+      loadReadyClip: number;
+    };
+
+    const buildSessionPayload = (clipId: string) => ({
+      folder_name: 'test_folder',
+      clip_id: clipId,
+      transcript: [{ text: 'hello', start: 0, duration: 1 }],
+      style_settings: {},
+      timeline: [],
+      history: { undo_stack: [], redo_stack: [] },
+      cover_config: { enabled: false },
+      crop_map: [],
+      asset_url: `/assets/clips/test_folder/${clipId}/video.mp4`
+    });
+
+    const resetColdEntryState = (query: Record<string, string>) => {
+      resetWorkspaceCatalogCache();
+      for (const key of Object.keys(mockRouteQuery)) {
+        Reflect.deleteProperty(mockRouteQuery, key);
+      }
+      Object.assign(mockRouteQuery, query);
+
+      const state = useClipperState();
+      state.stopPolling();
+      state.clearHydratedSession();
+      state.invalidateReadyClipsCache();
+      useState<ReadyClip[]>('readyClips', () => []).value = [];
+      useState<boolean>('isReadyClipsLoading', () => false).value = false;
+      useState<boolean>('hasReadyClipsLoaded', () => false).value = false;
+      useState<number>('activeReadyClipsLoads', () => 0).value = 0;
+      useState<number>('clipReadyVersion', () => 0).value = 0;
+      useState<boolean>('isOverlayVisible', () => false).value = false;
+
+      state.folderName.value = null;
+      state.clipId.value = '';
+      state.jobId.value = null;
+      state.jobStatus.value = 'idle';
+      state.jobError.value = null;
+      state.isMediaLoading.value = false;
+      state.isSwitchingClip.value = false;
+      state.isNavigatingToEditor.value = false;
+      state.isPlaying.value = false;
+      state.videoUrl.value = null;
+      state.outputUrl.value = null;
+      state.hooks.value = [];
+      state.savedHooks.value = [];
+      state.activeHook.value = null;
+    };
+
+    beforeEach(() => {
+      resetWorkspaceCatalogCache();
+      useState<boolean>('isReadyClipsLoading', () => false).value = false;
+      useState<boolean>('hasReadyClipsLoaded', () => false).value = false;
+      useState<number>('activeReadyClipsLoads', () => 0).value = 0;
+      useState<number>('clipReadyVersion', () => 0).value = 0;
+
+      serverReadyClips = [...readyClipsFixture];
+      extractClipCalls = [];
+      loadReadyClipCalls = [];
+      extractPollCount = 0;
+      extractStarted = false;
+      latencies = { job: 5, clipSession: 5, readyClips: 25, loadReadyClip: 5 };
+
+      fetchHandler = async (url, opts) => {
+        if (url.includes('/api/ready-clips')) {
+          await delayMs(latencies.readyClips);
+          return { clips: serverReadyClips.map(c => ({ ...c })) };
+        }
+
+        if (url.includes('/api/extract-clip')) {
+          extractClipCalls.push(JSON.stringify(opts?.body || {}));
+          extractPollCount = 0;
+          extractStarted = true;
+          return { job_id: 'job-1', status: 'cutting' };
+        }
+
+        if (url.includes('/api/job/')) {
+          await delayMs(latencies.job);
+          if (extractStarted) {
+            extractPollCount += 1;
+            if (extractPollCount === 1) {
+              return {
+                status: 'cutting',
+                folder_name: 'test_folder',
+                hooks: [hookA, hookB, hookC]
+              };
+            }
+            if (extractPollCount === 2) {
+              return {
+                status: 'transcribing',
+                folder_name: 'test_folder',
+                hooks: [hookA, hookB, hookC]
+              };
+            }
+            if (!serverReadyClips.some(c => c.clip_id === '58_80_Hook_C')) {
+              serverReadyClips.push({ ...hookCRecord });
+            }
+          }
+          return {
+            job_id: 'job-1',
+            status: 'ready',
+            folder_name: 'test_folder',
+            hooks: [hookA, hookB, hookC],
+            video: {
+              title: 'Source Video',
+              duration: 120,
+              folder_name: 'test_folder',
+              asset_url: '/assets/sources/test_folder/full.mp4',
+              hd_ready: true,
+              has_preview: true,
+              has_heatmap: false,
+              heatmap_segments: 0
+            },
+            clip: {
+              asset_url: '/assets/clips/test_folder/58_80_Hook_C/video.mp4',
+              duration: 22,
+              start: 58,
+              end: 80,
+              theme: 'Hook C',
+              transcript_quote: 'Quote C'
+            }
+          };
+        }
+
+        if (url.includes('/api/load-ready-clip')) {
+          await delayMs(latencies.loadReadyClip);
+          const requestedClipId = String(opts?.body?.clip_id || '8_25_Hook_A');
+          loadReadyClipCalls.push(requestedClipId);
+          return {
+            job_id: `job-load-${requestedClipId}`,
+            status: 'ready',
+            hooks: [hookA, hookB, hookC],
+            clip: {
+              clip_id: requestedClipId,
+              asset_url: `/assets/clips/test_folder/${requestedClipId}/video.mp4`,
+              duration: requestedClipId === '58_80_Hook_C' ? 22 : 17,
+              start:
+                requestedClipId === '58_80_Hook_C'
+                  ? 58
+                  : requestedClipId === '28_45_Hook_B'
+                    ? 28
+                    : 8,
+              end:
+                requestedClipId === '58_80_Hook_C'
+                  ? 80
+                  : requestedClipId === '28_45_Hook_B'
+                    ? 45
+                    : 25,
+              theme: requestedClipId.includes('Hook_C')
+                ? 'Hook C'
+                : requestedClipId.includes('Hook_B')
+                  ? 'Hook B'
+                  : 'Hook A',
+              transcript_quote: 'Quote'
+            },
+            session: buildSessionPayload(requestedClipId)
+          };
+        }
+
+        if (url.includes('/api/clip-session/test_folder/')) {
+          const clipIdPart =
+            url.split('/api/clip-session/test_folder/')[1]?.split('?')[0] ||
+            '8_25_Hook_A';
+          if (opts?.method === 'PUT') {
+            return {
+              status: 'ok',
+              folder_name: 'test_folder',
+              clip_id: clipIdPart
+            };
+          }
+          await delayMs(latencies.clipSession);
+          return { status: 'ok', session: buildSessionPayload(clipIdPart) };
+        }
+
+        if (url.includes('/api/cached/') && url.includes('/saved_hooks')) {
+          return { saved_hooks: [] };
+        }
+
+        if (url.includes('/api/cached')) {
+          return {
+            videos: [
+              {
+                video_id: 'vid-1',
+                title: 'Source Video',
+                duration: 120,
+                folder_name: 'test_folder',
+                hooks: [hookA, hookB, hookC]
+              }
+            ],
+            total: 1,
+            has_more: false
+          };
+        }
+
+        return { status: 'ok' };
+      };
+    });
+
+    it('marks a newly extracted hook Ready and instant-loads it when clip-session settles before ready-clips', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      const readyClips = useState<ReadyClip[]>('readyClips', () => []);
+      const isOverlayVisible = useState<boolean>(
+        'isOverlayVisible',
+        () => false
+      );
+
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      const stopVideoWatch = watch(
+        () => state.videoUrl.value,
+        url => {
+          if (url) {
+            state.isMediaLoading.value = true;
+          }
+        }
+      );
+
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        await nextTick();
+
+        const findHookBtn = (label: string) =>
+          wrapper.findAll('button').find(btn => btn.text().includes(label));
+
+        expect(findHookBtn('Hook C')!.text()).not.toContain('Ready');
+
+        await findHookBtn('Hook C')!.trigger('click');
+        await vi.advanceTimersByTimeAsync(50);
+        await flushPromises();
+        await nextTick();
+
+        for (let i = 0; i < 3; i++) {
+          await vi.advanceTimersByTimeAsync(2000);
+          await flushPromises();
+          await nextTick();
+        }
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        await nextTick();
+
+        expect(state.jobStatus.value).toBe('ready');
+
+        state.isMediaLoading.value = false;
+        await vi.advanceTimersByTimeAsync(900);
+        await flushPromises();
+        await nextTick();
+
+        expect(isOverlayVisible.value).toBe(false);
+
+        await findHookBtn('Hook A')!.trigger('click');
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        await nextTick();
+
+        expect(readyClips.value.map(c => c.clip_id)).toContain('58_80_Hook_C');
+        const hookCBtnAfterSwitch = findHookBtn('Hook C');
+        expect(hookCBtnAfterSwitch?.text()).toContain('Ready');
+
+        const extractBefore = extractClipCalls.length;
+        const overlaySeenTrue: boolean[] = [];
+        const stopSpy = watch(
+          isOverlayVisible,
+          v => {
+            if (v) overlaySeenTrue.push(true);
+          },
+          { flush: 'sync' }
+        );
+        try {
+          await hookCBtnAfterSwitch!.trigger('click');
+          await vi.advanceTimersByTimeAsync(100);
+          await flushPromises();
+          await nextTick();
+        } finally {
+          stopSpy();
+        }
+
+        expect(extractClipCalls.length).toBe(extractBefore);
+        expect(loadReadyClipCalls).toContain('58_80_Hook_C');
+        expect(overlaySeenTrue).toEqual([]);
+        expect(isOverlayVisible.value).toBe(false);
+      } finally {
+        stopVideoWatch();
+      }
+    });
+
+    it('populates readyClips on cold /editor?job_id=... refresh when clip-session resolves faster than ready-clips', async () => {
+      serverReadyClips = [...readyClipsFixture, { ...hookCRecord }];
+      resetColdEntryState({
+        job_id: 'job-1',
+        folder: 'test_folder',
+        hook_index: '2',
+        tab: 'generated'
+      });
+
+      const readyClips = useState<ReadyClip[]>('readyClips', () => []);
+      const isOverlayVisible = useState<boolean>(
+        'isOverlayVisible',
+        () => false
+      );
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+
+      await delayMs(150);
+      await flushPromises();
+      await nextTick();
+
+      const hookCBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook C'));
+      const hookBBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook B'));
+
+      expect(readyClips.value.map(c => c.clip_id)).toContain('58_80_Hook_C');
+      expect(hookCBtn?.text()).toContain('Ready');
+
+      await hookBBtn!.trigger('click');
+      await delayMs(80);
+      await flushPromises();
+      await nextTick();
+
+      expect(extractClipCalls).toHaveLength(0);
+      expect(loadReadyClipCalls).toContain('28_45_Hook_B');
+      expect(isOverlayVisible.value).toBe(false);
+    });
+
+    it('refreshes readyClips when onClipReady fires while jobStatus is already ready on /editor?job_id=... entry', async () => {
+      serverReadyClips = [...readyClipsFixture, { ...hookCRecord }];
+      resetColdEntryState({
+        job_id: 'job-1',
+        folder: 'test_folder',
+        hook_index: '2',
+        tab: 'generated'
+      });
+
+      const state = useClipperState();
+      state.jobStatus.value = 'ready';
+      state.folderName.value = 'test_folder';
+      state.jobId.value = 'job-1';
+      state.hooks.value = [hookA, hookB, hookC];
+
+      const readyClips = useState<ReadyClip[]>('readyClips', () => []);
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+
+      await delayMs(150);
+      await flushPromises();
+      await nextTick();
+
+      const hookCBtn = wrapper
+        .findAll('button')
+        .find(btn => btn.text().includes('Hook C'));
+      expect(readyClips.value.map(c => c.clip_id)).toContain('58_80_Hook_C');
+      expect(hookCBtn?.text()).toContain('Ready');
     });
   });
 });

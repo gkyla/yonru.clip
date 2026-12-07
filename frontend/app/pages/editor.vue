@@ -690,9 +690,12 @@ watch(
 );
 
 watch(
-  () => state.jobStatus.value,
-  (newStatus, oldStatus) => {
-    if (newStatus === 'ready' && oldStatus !== 'ready') {
+  [() => state.jobStatus.value, () => state.clipReadyVersion?.value ?? 0],
+  ([newStatus, newClipReadyVersion], [oldStatus, oldClipReadyVersion]) => {
+    const becameReady = newStatus === 'ready' && oldStatus !== 'ready';
+    const hydratedReadyClip =
+      newClipReadyVersion !== oldClipReadyVersion && newClipReadyVersion > 0;
+    if (becameReady || hydratedReadyClip) {
       state.invalidateReadyClipsCache?.();
       void fetchReadyClips({ force: true, silent: true });
     }

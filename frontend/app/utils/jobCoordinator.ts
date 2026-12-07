@@ -666,7 +666,11 @@ export class IngestionJobCoordinator {
 
         consecutiveErrors = 0;
 
-        if (res.status !== lastStatus) {
+        const isReadyClipHydration = Boolean(
+          res.status === 'ready' && res.clip && res.clip.asset_url
+        );
+
+        if (res.status !== lastStatus && !isReadyClipHydration) {
           lastStatus = res.status;
           callbacks.onStatusChange?.(res.status);
         }
@@ -742,7 +746,7 @@ export class IngestionJobCoordinator {
         }
 
         // Clip extraction is ready
-        if (res.status === 'ready' && res.clip && res.clip.asset_url) {
+        if (isReadyClipHydration && res.clip && res.clip.asset_url) {
           const parts = res.clip.asset_url.split('/');
           const clipId = parts.length >= 5 ? (parts[4] ?? null) : null;
           const folder =
@@ -778,10 +782,18 @@ export class IngestionJobCoordinator {
             );
             this.haltPollTimer();
             callbacks.onClipReady?.(bundle);
+            if (res.status !== lastStatus) {
+              lastStatus = res.status;
+              callbacks.onStatusChange?.(res.status);
+            }
             return;
           }
 
           this.haltPollTimer();
+          if (res.status !== lastStatus) {
+            lastStatus = res.status;
+            callbacks.onStatusChange?.(res.status);
+          }
           return;
         }
 
