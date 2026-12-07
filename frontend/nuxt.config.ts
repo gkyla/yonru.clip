@@ -45,6 +45,7 @@ export default defineNuxtConfig({
       exclude: ['../shared/remotion/**/*']
     }
   },
+  devtools: { enabled: false },
   telemetry: false,
   ssr: false,
   runtimeConfig: {
