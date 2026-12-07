@@ -10,6 +10,7 @@ DEFAULT_UI_CSS = "shared/remotion/src/ui-fonts.css"
 DEFAULT_EDITOR_CSS = "shared/remotion/src/editor-fonts.css"
 DEFAULT_REMOTION_CSS = "shared/remotion/src/fonts.css"
 DEFAULT_UI_FONT_IDS = frozenset({"outfit"})
+DEFAULT_FONT_STYLES = frozenset({"normal"})
 API_BASE = "https://gwfh.mranftl.com/api/fonts"
 
 
@@ -66,6 +67,7 @@ class FontManager:
                  editor_css: str = DEFAULT_EDITOR_CSS,
                  remotion_css: str = DEFAULT_REMOTION_CSS,
                  ui_font_ids: frozenset[str] = DEFAULT_UI_FONT_IDS,
+                 allowed_styles: frozenset[str] = DEFAULT_FONT_STYLES,
                  downloader: FontDownloaderClient | None = None):
         self.manifest_path = manifest_path
         self.font_dir = font_dir
@@ -73,6 +75,7 @@ class FontManager:
         self.editor_css = editor_css
         self.remotion_css = remotion_css
         self.ui_font_ids = ui_font_ids
+        self.allowed_styles = frozenset(s.strip().lower() for s in allowed_styles)
         self.downloader = downloader or ProdFontDownloaderClient()
 
     def _compile_font_face(self, font_name: str, style: str, weight: str, rel_path: str) -> str:
@@ -89,6 +92,54 @@ class FontManager:
     def _relative_css_import(from_css: str, target_css: str) -> str:
         rel = os.path.relpath(target_css, os.path.dirname(os.path.abspath(from_css))).replace("\\", "/")
         return rel if rel.startswith(".") else f"./{rel}"
+
+    @staticmethod
+    def _is_strictly_inside(base_dir: str, target_path: str) -> bool:
+        """Return True only when resolved target_path stays strictly inside resolved base_dir."""
+        real_base = os.path.realpath(base_dir)
+        real_target = os.path.realpath(target_path)
+        try:
+            return os.path.commonpath([real_base, real_target]) == real_base and real_target != real_base
+        except ValueError:
+            return False
+
+    def _prune_stale_font_files(self, font_subdir: str, expected_filenames: set[str]) -> None:
+        """Remove stale .woff2 files from a synced font directory when no longer expected."""
+        if not expected_filenames or os.path.islink(font_subdir) or not os.path.isdir(font_subdir):
+            return
+        if not self._is_strictly_inside(self.font_dir, font_subdir):
+            return
+
+        real_subdir = os.path.realpath(font_subdir)
+        try:
+            entries = os.listdir(real_subdir)
+        except OSError:
+            return
+
+        for entry in entries:
+            if not entry.endswith(".woff2") or entry in expected_filenames:
+                continue
+            stale_path = os.path.join(real_subdir, entry)
+            real_parent = os.path.realpath(os.path.dirname(os.path.abspath(stale_path)))
+            try:
+                parent_inside = os.path.commonpath([real_subdir, real_parent]) == real_subdir
+            except ValueError:
+                parent_inside = False
+            if not parent_inside:
+                continue
+
+            if os.path.islink(stale_path):
+                try:
+                    os.unlink(stale_path)
+                except OSError:
+                    pass
+                continue
+
+            if self._is_strictly_inside(real_subdir, stale_path) and os.path.isfile(stale_path):
+                try:
+                    os.unlink(stale_path)
+                except OSError:
+                    pass
 
     def sync(self) -> bool:
         """
@@ -116,25 +167,42 @@ class FontManager:
             if not font_id or not font_name:
                 continue
 
+            font_subdir = os.path.join(self.font_dir, font_id)
+            if os.path.islink(font_subdir) or not self._is_strictly_inside(self.font_dir, font_subdir):
+                print(f"Skipping unsafe font id path: {font_id}")
+                continue
+
             print(f"\nProcessing {font_name} ({font_id})...")
             url = f"{API_BASE}/{font_id}?subsets=latin"
 
             try:
                 data = self.downloader.fetch_json(url)
                 variants = data.get('variants', [])
+                expected_filenames: set[str] = set()
 
                 for variant in variants:
                     weight = variant.get('fontWeight')
-                    style = variant.get('fontStyle')
+                    style = (variant.get('fontStyle') or '').strip().lower()
                     woff2_url = variant.get('woff2')
 
-                    if not woff2_url:
+                    if style not in self.allowed_styles:
+                        continue
+
+                    if not weight or not woff2_url:
                         print(f"No woff2 for {font_id} {weight} {style}")
                         continue
 
                     filename = f"{font_id}-{weight}-{style}.woff2"
-                    dest_path = os.path.join(self.font_dir, font_id, filename)
+                    if os.path.basename(filename) != filename or "/" in filename or "\\" in filename:
+                        print(f"Skipping unsafe font filename: {filename}")
+                        continue
 
+                    dest_path = os.path.join(font_subdir, filename)
+                    if not self._is_strictly_inside(font_subdir, dest_path):
+                        print(f"Skipping unsafe font destination path: {dest_path}")
+                        continue
+
+                    expected_filenames.add(filename)
                     if not os.path.exists(dest_path):
                         self.downloader.download_file(woff2_url, dest_path)
 
@@ -144,6 +212,8 @@ class FontManager:
                         ui_css_content.append(block)
                     else:
                         editor_css_content.append(block)
+
+                self._prune_stale_font_files(font_subdir, expected_filenames)
 
             except Exception as e:
                 print(f"Error processing {font_id}: {e}")

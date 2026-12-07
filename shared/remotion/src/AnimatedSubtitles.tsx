@@ -13,7 +13,6 @@ import {
   type SubtitleChunkIndex
 } from './TimelineFramingIndex';
 import { getFont } from './fonts';
-import './editor-fonts.css';
 
 export interface AnimatedSubtitlesProps {
   words: SubtitleWord[];

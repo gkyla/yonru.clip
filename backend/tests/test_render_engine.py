@@ -1498,6 +1498,170 @@ class TestRenderEngine(unittest.TestCase):
                 self.assertEqual(len(error_events), 1)
                 self.assertIn("bundle boom", error_events[0]["message"])
 
+    def test_bundle_cache_stale_rebuild_cleans_legacy_bundle_artifacts(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            remotion_dir = self._create_temp_remotion_project(tmp_dir)
+            out_dir = os.path.join(tmp_dir, "output")
+            video_src = os.path.join(tmp_dir, "clip_src.mp4")
+            with open(video_src, "wb") as f:
+                f.write(b"VIDEO")
+
+            bundle_dir = os.path.join(remotion_dir, ".bundle")
+            bundle_clean_before_cmd = []
+
+            def fake_run(cmd, cwd, _env, _cancel_event):
+                if "bundle" in cmd:
+                    bundle_clean_before_cmd.append(not os.path.exists(bundle_dir))
+                    os.makedirs(bundle_dir, exist_ok=True)
+                    with open(os.path.join(bundle_dir, "index.html"), "w", encoding="utf-8") as f:
+                        f.write("<html>fresh</html>")
+                return RemotionRunResult(returncode=0)
+
+            remotion_adapter = FakeRemotionAdapter(run_handler=fake_run)
+            coordinator = RenderPipelineCoordinator(
+                output_dir=out_dir,
+                remotion_dir=remotion_dir,
+                media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+                process_adapter=remotion_adapter,
+                hardware_profiler=HardwareProfiler(FakeHardwareMetricsSource()),
+            )
+            comp = RenderComposition(original_video=video_src, crop_center_x=960, clip_duration=2.0, fps=30.0)
+
+            with patch.object(coordinator, "resolve_remotion_command", return_value=["remotion"]):
+                # 1. Cold build creates .bundle/index.html and .bundle.hash
+                self.assertEqual(coordinator.render(comp, "clip1.mp4"), os.path.join(out_dir, "clip1.mp4"))
+
+                # Plant stale legacy files alongside valid index.html
+                stale_files = [
+                    os.path.join(bundle_dir, "bundle.js.map"),
+                    os.path.join(bundle_dir, "stale-italic.woff2"),
+                    os.path.join(bundle_dir, "old-chunk.bundle.js"),
+                ]
+                for stale_path in stale_files:
+                    with open(stale_path, "wb") as f:
+                        f.write(b"stale")
+
+                # 2. Warm hit skips bundling and leaves .bundle/ intact
+                remotion_adapter.calls.clear()
+                self.assertEqual(coordinator.render(comp, "clip2.mp4"), os.path.join(out_dir, "clip2.mp4"))
+                self.assertEqual([c["cmd"] for c in remotion_adapter.calls if "bundle" in c["cmd"]], [])
+                for stale_path in stale_files:
+                    self.assertTrue(os.path.isfile(stale_path))
+
+                # 3. Invalidate remotion.config.ts -> cache miss removes entire stale .bundle/ before rebuild
+                with open(os.path.join(remotion_dir, "remotion.config.ts"), "w", encoding="utf-8") as f:
+                    f.write("export default { devtool: false };\n")
+
+                remotion_adapter.calls.clear()
+                self.assertEqual(coordinator.render(comp, "clip3.mp4"), os.path.join(out_dir, "clip3.mp4"))
+                self.assertEqual(bundle_clean_before_cmd, [True, True])
+                self.assertTrue(os.path.isfile(os.path.join(bundle_dir, "index.html")))
+                self.assertTrue(os.path.isfile(os.path.join(bundle_dir, ".bundle.hash")))
+                for stale_path in stale_files:
+                    self.assertFalse(os.path.exists(stale_path))
+
+    def test_bundle_rebuild_symlink_does_not_delete_external_target_or_hash(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            remotion_dir = self._create_temp_remotion_project(tmp_dir)
+            out_dir = os.path.join(tmp_dir, "output")
+            video_src = os.path.join(tmp_dir, "clip_src.mp4")
+            with open(video_src, "wb") as f:
+                f.write(b"VIDEO")
+
+            external_dir = os.path.join(tmp_dir, "external_secret")
+            os.makedirs(external_dir, exist_ok=True)
+            keep_file = os.path.join(external_dir, "keep.txt")
+            external_index = os.path.join(external_dir, "index.html")
+            external_hash = os.path.join(external_dir, ".bundle.hash")
+            with open(keep_file, "w", encoding="utf-8") as f:
+                f.write("do-not-delete")
+            with open(external_index, "w", encoding="utf-8") as f:
+                f.write("<html>external</html>")
+            with open(external_hash, "w", encoding="utf-8") as f:
+                f.write("external-hash")
+
+            bundle_dir = os.path.join(remotion_dir, ".bundle")
+            os.symlink(external_dir, bundle_dir)
+
+            bundle_clean_before_cmd = []
+
+            def fake_run(cmd, cwd, _env, _cancel_event):
+                if "bundle" in cmd:
+                    bundle_clean_before_cmd.append(not os.path.lexists(bundle_dir))
+                    os.makedirs(bundle_dir, exist_ok=True)
+                    with open(os.path.join(bundle_dir, "index.html"), "w", encoding="utf-8") as f:
+                        f.write("<html>rebuilt</html>")
+                return RemotionRunResult(returncode=0)
+
+            coordinator = RenderPipelineCoordinator(
+                output_dir=out_dir,
+                remotion_dir=remotion_dir,
+                media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+                process_adapter=FakeRemotionAdapter(run_handler=fake_run),
+                hardware_profiler=HardwareProfiler(FakeHardwareMetricsSource()),
+            )
+            comp = RenderComposition(original_video=video_src, crop_center_x=960, clip_duration=2.0, fps=30.0)
+
+            with patch.object(coordinator, "resolve_remotion_command", return_value=["remotion"]):
+                result = coordinator.render(comp, "safe.mp4")
+
+            self.assertEqual(result, os.path.join(out_dir, "safe.mp4"))
+            self.assertEqual(bundle_clean_before_cmd, [True])
+            self.assertFalse(os.path.islink(bundle_dir))
+            self.assertTrue(os.path.isdir(bundle_dir))
+            self.assertTrue(os.path.isfile(os.path.join(bundle_dir, "index.html")))
+            self.assertTrue(os.path.isfile(os.path.join(bundle_dir, ".bundle.hash")))
+            with open(keep_file, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "do-not-delete")
+            with open(external_hash, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "external-hash")
+
+    def test_bundle_rebuild_replaces_regular_file_at_bundle_path(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            remotion_dir = self._create_temp_remotion_project(tmp_dir)
+            out_dir = os.path.join(tmp_dir, "output")
+            video_src = os.path.join(tmp_dir, "clip_src.mp4")
+            with open(video_src, "wb") as f:
+                f.write(b"VIDEO")
+
+            bundle_dir = os.path.join(remotion_dir, ".bundle")
+            with open(bundle_dir, "wb") as f:
+                f.write(b"not-a-directory")
+
+            bundle_clean_before_cmd = []
+
+            def fake_run(cmd, cwd, _env, _cancel_event):
+                if "bundle" in cmd:
+                    bundle_clean_before_cmd.append(not os.path.lexists(bundle_dir))
+                    os.makedirs(bundle_dir, exist_ok=True)
+                    with open(os.path.join(bundle_dir, "index.html"), "w", encoding="utf-8") as f:
+                        f.write("<html>rebuilt</html>")
+                return RemotionRunResult(returncode=0)
+
+            coordinator = RenderPipelineCoordinator(
+                output_dir=out_dir,
+                remotion_dir=remotion_dir,
+                media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+                process_adapter=FakeRemotionAdapter(run_handler=fake_run),
+                hardware_profiler=HardwareProfiler(FakeHardwareMetricsSource()),
+            )
+            comp = RenderComposition(original_video=video_src, crop_center_x=960, clip_duration=2.0, fps=30.0)
+
+            with patch.object(coordinator, "resolve_remotion_command", return_value=["remotion"]):
+                result = coordinator.render(comp, "recovered_file.mp4")
+
+            self.assertEqual(result, os.path.join(out_dir, "recovered_file.mp4"))
+            self.assertEqual(bundle_clean_before_cmd, [True])
+            self.assertTrue(os.path.isdir(bundle_dir))
+            self.assertTrue(os.path.isfile(os.path.join(bundle_dir, "index.html")))
+            self.assertTrue(os.path.isfile(os.path.join(bundle_dir, ".bundle.hash")))
+
     def test_render_streaming_emits_immediate_done_without_sleep(self):
         import tempfile
 
