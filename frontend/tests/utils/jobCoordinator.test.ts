@@ -378,6 +378,116 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       );
     });
 
+    it('emits onClipReady before onStatusChange(ready) after loadSession settles and skips both when stopped mid-load', async () => {
+      let resolveSession!: (val: unknown) => void;
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/job/job-order-1')) {
+          return Promise.resolve({
+            status: 'ready',
+            folder_name: 'folder-order',
+            clip: {
+              asset_url: '/assets/clips/folder-order/clip-order/video.mp4',
+              duration: 15
+            }
+          });
+        }
+        if (url.includes('/api/clip-session/folder-order/clip-order')) {
+          return new Promise(resolve => {
+            resolveSession = resolve;
+          });
+        }
+        return Promise.resolve({ saved_hooks: [] });
+      });
+
+      const callOrder: string[] = [];
+      coordinator.startPolling(
+        'job-order-1',
+        {},
+        {
+          onStatusChange: status => {
+            callOrder.push(`onStatusChange:${status}`);
+          },
+          onClipReady: () => {
+            callOrder.push('onClipReady');
+          }
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(10);
+
+      // While loadSession is still pending, ready must not be emitted prematurely
+      expect(callOrder).toEqual([]);
+
+      resolveSession({
+        status: 'ok',
+        session: {
+          folder_name: 'folder-order',
+          clip_id: 'clip-order',
+          transcript: [],
+          style_settings: {},
+          timeline: [],
+          crop_map: []
+        }
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(callOrder).toEqual(['onClipReady', 'onStatusChange:ready']);
+
+      // Case 2: stopping polling while loadSession is in-flight suppresses both callbacks
+      let resolveAbortedSession!: (val: unknown) => void;
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/job/job-order-2')) {
+          return Promise.resolve({
+            status: 'ready',
+            folder_name: 'folder-order',
+            clip: {
+              asset_url: '/assets/clips/folder-order/clip-order-2/video.mp4',
+              duration: 15
+            }
+          });
+        }
+        if (url.includes('/api/clip-session/folder-order/clip-order-2')) {
+          return new Promise(resolve => {
+            resolveAbortedSession = resolve;
+          });
+        }
+        return Promise.resolve({ saved_hooks: [] });
+      });
+
+      const abortedCalls: string[] = [];
+      coordinator.startPolling(
+        'job-order-2',
+        {},
+        {
+          onStatusChange: status => {
+            abortedCalls.push(`onStatusChange:${status}`);
+          },
+          onClipReady: () => {
+            abortedCalls.push('onClipReady');
+          }
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(abortedCalls).toEqual([]);
+
+      coordinator.stopPolling();
+      resolveAbortedSession({
+        status: 'ok',
+        session: {
+          folder_name: 'folder-order',
+          clip_id: 'clip-order-2',
+          transcript: [],
+          style_settings: {},
+          timeline: [],
+          crop_map: []
+        }
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(abortedCalls).toEqual([]);
+    });
+
     it('startPolling skips loadSession while job status is queued even if clip metadata is present', async () => {
       const requestedUrls: string[] = [];
       mockFetcher.mockImplementation((url: string) => {

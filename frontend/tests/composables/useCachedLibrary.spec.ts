@@ -940,5 +940,113 @@ describe('useCachedLibrary Composable', () => {
       expect(libB.isReadyClipsLoading.value).toBe(false);
       expect(libA.readyClips.value.map(c => c.clip_id)).toEqual(['new_clip']);
     });
+
+    it('preserves fresh readyClips and cache when invalidateReadyClipsCache is followed by refresh across settlement orders', async () => {
+      const library = useCachedLibrary();
+      const cache = getWorkspaceCatalogCache();
+      const clipA = { folder_name: 'f1', clip_id: 'clip_a', theme: 'Clip A' };
+      const clipB = { folder_name: 'f1', clip_id: 'clip_b', theme: 'Clip B' };
+      const clipC = { folder_name: 'f1', clip_id: 'clip_c', theme: 'Clip C' };
+
+      const createDeferred = <T>() => {
+        let resolve!: (value: T) => void;
+        const promise = new Promise<T>(res => {
+          resolve = res;
+        });
+        return { promise, resolve };
+      };
+
+      // Case 1: invalidate + forced silent refresh resolves before fenced initial flight
+      const staleFlight1 = createDeferred<{ clips: unknown[] }>();
+      const freshFlight1 = createDeferred<{ clips: unknown[] }>();
+      const mockFetch = vi
+        .fn()
+        .mockReturnValueOnce(staleFlight1.promise)
+        .mockReturnValueOnce(freshFlight1.promise);
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const p1 = library.fetchReadyClips();
+      library.invalidateReadyClipsCache();
+      const p2 = library.fetchReadyClips({ force: true, silent: true });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      freshFlight1.resolve({ clips: [clipA, clipB, clipC] });
+      await p2;
+
+      staleFlight1.resolve({ clips: [clipA, clipB] });
+      await p1;
+
+      expect(library.readyClips.value.map(c => c.clip_id)).toEqual([
+        'clip_a',
+        'clip_b',
+        'clip_c'
+      ]);
+      expect(library.hasReadyClipsLoaded.value).toBe(true);
+      expect(library.isReadyClipsLoading.value).toBe(false);
+      expect(
+        cache
+          .peek<Array<{ clip_id: string }>>(CATALOG_KEYS.readyClips)
+          ?.map(c => c.clip_id)
+      ).toEqual(['clip_a', 'clip_b', 'clip_c']);
+
+      // Case 2: fenced flight settles first, then forced refresh resolves; plus non-forced post-invalidation call starts fresh flight
+      cache.reset();
+      library.readyClips.value = [];
+      library.hasReadyClipsLoaded.value = false;
+
+      const staleFlight2 = createDeferred<{ clips: unknown[] }>();
+      const freshFlight2 = createDeferred<{ clips: unknown[] }>();
+      mockFetch.mockReset();
+      mockFetch
+        .mockReturnValueOnce(staleFlight2.promise)
+        .mockReturnValueOnce(freshFlight2.promise);
+
+      const p3 = library.fetchReadyClips();
+      library.invalidateReadyClipsCache();
+      const p4 = library.fetchReadyClips({ force: true, silent: true });
+
+      staleFlight2.resolve({ clips: [clipA, clipB] });
+      await p3;
+      expect(library.readyClips.value).toEqual([]);
+      expect(library.hasReadyClipsLoaded.value).toBe(false);
+
+      freshFlight2.resolve({ clips: [clipA, clipB, clipC] });
+      await p4;
+      expect(library.readyClips.value.map(c => c.clip_id)).toEqual([
+        'clip_a',
+        'clip_b',
+        'clip_c'
+      ]);
+      expect(library.hasReadyClipsLoaded.value).toBe(true);
+      expect(library.isReadyClipsLoading.value).toBe(false);
+
+      // Non-forced fetchReadyClips after invalidateReadyClipsCache starts a new flight instead of joining fenced flight
+      cache.reset();
+      library.readyClips.value = [];
+      library.hasReadyClipsLoaded.value = false;
+      const staleFlight3 = createDeferred<{ clips: unknown[] }>();
+      const nonForcedFlight3 = createDeferred<{ clips: unknown[] }>();
+      mockFetch.mockReset();
+      mockFetch
+        .mockReturnValueOnce(staleFlight3.promise)
+        .mockReturnValueOnce(nonForcedFlight3.promise);
+
+      const p5 = library.fetchReadyClips();
+      library.invalidateReadyClipsCache();
+      const p6 = library.fetchReadyClips({ silent: true });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      staleFlight3.resolve({ clips: [clipA] });
+      nonForcedFlight3.resolve({ clips: [clipA, clipB, clipC] });
+      await Promise.all([p5, p6]);
+
+      expect(library.readyClips.value.map(c => c.clip_id)).toEqual([
+        'clip_a',
+        'clip_b',
+        'clip_c'
+      ]);
+      expect(library.hasReadyClipsLoaded.value).toBe(true);
+      expect(library.isReadyClipsLoading.value).toBe(false);
+    });
   });
 });
