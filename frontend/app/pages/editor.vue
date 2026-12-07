@@ -144,7 +144,7 @@ import {
   onDeactivated,
   onUnmounted
 } from 'vue';
-import type { Hook, ReadyClip } from '../types/clipper';
+import type { CachedVideo, Hook, ReadyClip } from '../types/clipper';
 import {
   findMatchingClip as matchClipDomain,
   isHookRendered as checkHookRenderedDomain
@@ -277,6 +277,7 @@ const panelTab = ref<'generated' | 'saved'>(
   (route.query.tab as any) || 'generated'
 );
 const hasBeenMounted = ref(false);
+let isEditorActive = false;
 
 const isRendering = computed(() => state?.renderStatus?.value === 'rendering');
 const isEditorLocked = computed(
@@ -689,6 +690,50 @@ watch(
   }
 );
 
+function recordActiveEditorClip() {
+  if (!isEditorActive) return;
+  const folder = state.folderName.value;
+  const currentClipId = state.clipId.value;
+  if (!folder || !currentClipId || state.jobStatus.value !== 'ready') return;
+
+  const existingLastClip = state.lastAccessedClip?.value;
+  const isSameLastClip = Boolean(
+    existingLastClip &&
+    existingLastClip.folder === folder &&
+    existingLastClip.clip_id === currentClipId
+  );
+  if (!isSameLastClip) {
+    const parentVideo = state.cachedVideos?.value?.find(
+      (v: CachedVideo) => v.folder_name === folder || v.video_id === folder
+    );
+    const resolvedTheme =
+      state.activeHook.value?.theme ||
+      state.activeHook.value?.title ||
+      'Current Clip';
+    const resolvedThumbnail = state.activeHook.value?.thumbnail_url;
+    const resolvedVideoTitle = state.videoTitle?.value || parentVideo?.title;
+
+    state.setLastClip?.(
+      folder,
+      currentClipId,
+      resolvedTheme,
+      resolvedThumbnail,
+      resolvedTheme,
+      resolvedVideoTitle
+    );
+  }
+
+  if (route.query.clip_id !== currentClipId || route.query.folder !== folder) {
+    router.replace({
+      query: {
+        ...route.query,
+        folder,
+        clip_id: currentClipId
+      }
+    });
+  }
+}
+
 watch(
   [() => state.jobStatus.value, () => state.clipReadyVersion?.value ?? 0],
   ([newStatus, newClipReadyVersion], [oldStatus, oldClipReadyVersion]) => {
@@ -698,6 +743,7 @@ watch(
     if (becameReady || hydratedReadyClip) {
       state.invalidateReadyClipsCache?.();
       void fetchReadyClips({ force: true, silent: true });
+      recordActiveEditorClip();
     }
   }
 );
@@ -714,6 +760,9 @@ watch(
 
 async function syncEditorEntryData() {
   const action = await restoreStateFromQuery();
+  if (action === 'already_hydrated') {
+    recordActiveEditorClip();
+  }
   void fetchReadyClips({ silent: true });
   if (state.cachedVideos.value.length === 0) {
     void state.fetchCached();
@@ -730,6 +779,7 @@ async function syncEditorEntryData() {
 }
 
 onMounted(() => {
+  isEditorActive = true;
   console.log('[yonru] Editor mounted (first time)');
   state.isNavigatingToEditor.value = false;
 
@@ -759,6 +809,7 @@ onMounted(() => {
 });
 
 onActivated(() => {
+  isEditorActive = true;
   attachGlobalKeydown();
   if (hasBeenMounted.value) {
     console.log('[yonru] Editor activated (returned from cache)');
@@ -768,6 +819,7 @@ onActivated(() => {
 });
 
 onDeactivated(() => {
+  isEditorActive = false;
   console.log('[yonru] Editor deactivated — stopping background polling');
   if (state?.isPlaying) {
     state.isPlaying.value = false;
@@ -787,6 +839,7 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
+  isEditorActive = false;
   stopTimelineResize();
   detachGlobalKeydown();
   if (restoreQueryWatcher) {

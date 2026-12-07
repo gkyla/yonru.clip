@@ -12,6 +12,7 @@ import {
 import type {
   ClipSessionData,
   CropMapPoint,
+  Hook,
   LastAnalysisRequest,
   PipelineErrorDetail
 } from '../../app/types/clipper';
@@ -1589,6 +1590,132 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       expect(cache.hasFresh(cachedKey)).toBe(false);
     } finally {
       job.stopPolling();
+    }
+  });
+
+  it('retains canonical hook bounds and metadata across applyHydratedClipBundle and extractClip completion', async () => {
+    vi.useFakeTimers();
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const savedHooksState = useState<Hook[]>('savedHooks', () => []);
+    const activeHookState = useState<Hook | null>('activeHook', () => null);
+    const startSafetyBufferState = useState<number>(
+      'startSafetyBuffer',
+      () => 2.0
+    );
+    const jobIdState = useState<string | null>('jobId', () => null);
+    const clipIdState = useState<string | null>('clipId', () => null);
+
+    const canonicalHookC: Hook = {
+      start: 60,
+      end: 80,
+      theme: 'Hook C',
+      virality_score: 88,
+      transcript_quote: ''
+    };
+    hooksState.value = [canonicalHookC];
+    savedHooksState.value = [];
+    activeHookState.value = canonicalHookC;
+    startSafetyBufferState.value = 2.0;
+    jobIdState.value = 'job-canon-1';
+
+    const job = useClipperJob();
+    try {
+      job.applyHydratedClipBundle({
+        folderName: 'test_folder',
+        clipId: '58_80_Hook_C',
+        status: 'ready',
+        transcript: [],
+        styleSettings: {},
+        cropMap: [],
+        timelineTracks: [],
+        thumbnailConfig: null,
+        assetUrl: '/assets/clips/test_folder/58_80_Hook_C/video.mp4',
+        activeHook: {
+          start: 58,
+          end: 80,
+          duration: 22,
+          theme: 'Hook C',
+          transcript_quote: 'Quote C'
+        }
+      });
+
+      expect(activeHookState.value).toMatchObject({
+        start: 60,
+        end: 80,
+        theme: 'Hook C',
+        virality_score: 88,
+        transcript_quote: 'Quote C'
+      });
+
+      // Reset transcript_quote and run extractClip -> polling -> onClipReady
+      activeHookState.value = canonicalHookC;
+      let pollStep = 0;
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/extract-clip')) {
+            return Promise.resolve({
+              job_id: 'job-canon-1',
+              status: 'cutting'
+            });
+          }
+          if (urlStr.includes('/api/job/job-canon-1')) {
+            pollStep += 1;
+            if (pollStep === 1) {
+              return Promise.resolve({
+                status: 'cutting',
+                folder_name: 'test_folder',
+                hooks: [canonicalHookC]
+              });
+            }
+            return Promise.resolve({
+              status: 'ready',
+              folder_name: 'test_folder',
+              hooks: [canonicalHookC],
+              clip: {
+                asset_url: '/assets/clips/test_folder/58_80_Hook_C/video.mp4',
+                duration: 22,
+                start: 58,
+                end: 80,
+                theme: 'Hook C',
+                transcript_quote: 'Quote C'
+              }
+            });
+          }
+          if (urlStr.includes('/api/clip-session/test_folder/58_80_Hook_C')) {
+            return Promise.resolve({
+              status: 'ok',
+              session: {
+                folder_name: 'test_folder',
+                clip_id: '58_80_Hook_C',
+                transcript: [],
+                style_settings: {},
+                timeline: [],
+                crop_map: []
+              }
+            });
+          }
+          return Promise.resolve({ saved_hooks: [] });
+        })
+      );
+
+      await job.extractClip(canonicalHookC);
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(job.jobStatus.value).toBe('ready');
+      expect(clipIdState.value).toBe('58_80_Hook_C');
+      expect(activeHookState.value).toMatchObject({
+        start: 60,
+        end: 80,
+        theme: 'Hook C',
+        virality_score: 88,
+        transcript_quote: 'Quote C'
+      });
+    } finally {
+      job.stopPolling();
+      vi.useRealTimers();
     }
   });
 });

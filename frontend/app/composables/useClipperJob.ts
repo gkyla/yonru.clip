@@ -8,6 +8,7 @@ import {
   normalizeTimelineTracks
 } from '../utils/timelineHelpers';
 import { reconcileTracksWithImageLibrary } from '../utils/imageLayerHelpers';
+import { resolveCanonicalActiveHook } from '../utils/hookClipMatcher';
 import {
   IngestionJobCoordinator,
   type HydratedClipBundle,
@@ -480,8 +481,16 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       hooks.value = bundle.hooks;
     }
 
-    if (bundle.activeHook) {
-      activeHook.value = bundle.activeHook;
+    const resolvedActiveHook = resolveCanonicalActiveHook({
+      incomingHook: bundle.activeHook,
+      currentActiveHook: activeHook.value,
+      clipId: bundle.clipId,
+      hooks: hooks.value,
+      savedHooks: savedHooks.value,
+      safetyBuffer: startSafetyBuffer.value
+    });
+    if (resolvedActiveHook) {
+      activeHook.value = resolvedActiveHook;
     }
 
     if (bundle.history) {

@@ -14,6 +14,289 @@ export interface ClipHookLocation {
   tab: 'generated' | 'saved';
 }
 
+export interface CanonicalActiveHookOptions {
+  incomingHook?: Hook | null;
+  currentActiveHook?: Hook | null;
+  clipId?: string | null;
+  hooks?: Hook[] | null;
+  savedHooks?: Hook[] | null;
+  safetyBuffer?: number;
+}
+
+interface ScoredHookCandidate {
+  hook: Hook;
+  tier: 0 | 1 | 2;
+  dist: number;
+  currentMatchRank: number;
+  matchesTheme: boolean;
+}
+
+function parseNumericBound(value: number | string | undefined): number | null {
+  if (value === undefined) return null;
+  const num = typeof value === 'string' ? parseFloat(value) : value;
+  return Number.isFinite(num) ? num : null;
+}
+
+function normalizeThemeText(theme?: string | null): string {
+  return (theme || '')
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hooksHaveSameBounds(a?: Hook | null, b?: Hook | null): boolean {
+  if (!a || !b) return false;
+  const aStart = parseNumericBound(a.start);
+  const aEnd = parseNumericBound(a.end);
+  const bStart = parseNumericBound(b.start);
+  const bEnd = parseNumericBound(b.end);
+  if (aStart === null || aEnd === null || bStart === null || bEnd === null) {
+    return false;
+  }
+  return Math.abs(aStart - bStart) < 0.1 && Math.abs(aEnd - bEnd) < 0.1;
+}
+
+function themesMatch(aTheme: string, bTheme: string): boolean {
+  if (!aTheme || !bTheme) return false;
+  return aTheme.includes(bTheme) || bTheme.includes(aTheme);
+}
+
+function mergeCanonicalHook(canonical: Hook, incoming?: Hook | null): Hook {
+  const merged: Hook = { ...canonical };
+  if (!merged.transcript_quote && incoming?.transcript_quote) {
+    merged.transcript_quote = incoming.transcript_quote;
+  }
+  if (!merged.thumbnail_url && incoming?.thumbnail_url) {
+    merged.thumbnail_url = incoming.thumbnail_url;
+  }
+  if (!merged.theme && incoming?.theme) {
+    merged.theme = incoming.theme;
+  }
+  return merged;
+}
+
+function parseClipIdMetadata(clipId?: string | null): {
+  start: number | null;
+  end: number | null;
+  theme: string;
+} {
+  if (!clipId) return { start: null, end: null, theme: '' };
+  const parts = clipId.split('_');
+  if (parts.length < 2) return { start: null, end: null, theme: '' };
+  const start = parseNumericBound(parts[0]);
+  const end = parseNumericBound(parts[1]);
+  const theme =
+    parts.length >= 3 ? parts.slice(2).join(' ').replace(/_/g, ' ') : '';
+  return { start, end, theme };
+}
+
+function getCurrentHookMatchRank(
+  candidate: Hook,
+  currentActiveHook?: Hook | null
+): number {
+  if (
+    !currentActiveHook ||
+    !hooksHaveSameBounds(candidate, currentActiveHook)
+  ) {
+    return 0;
+  }
+  if (
+    candidate === currentActiveHook ||
+    (candidate._id &&
+      currentActiveHook._id &&
+      candidate._id === currentActiveHook._id)
+  ) {
+    return 4;
+  }
+  const candTheme = normalizeThemeText(candidate.theme);
+  const curTheme = normalizeThemeText(currentActiveHook.theme);
+  const exactThemeMatch = Boolean(
+    candTheme && curTheme && candTheme === curTheme
+  );
+  const sameIdPresence =
+    Boolean(candidate._id) === Boolean(currentActiveHook._id);
+
+  if (exactThemeMatch && sameIdPresence) return 3;
+  if (exactThemeMatch) return 2;
+  if (sameIdPresence) return 1;
+  return 0.5;
+}
+
+function scoreCanonicalHookCandidate(
+  candidate: Hook,
+  targetStart: number,
+  targetEnd: number,
+  targetTheme: string,
+  safetyBuffer: number,
+  currentActiveHook?: Hook | null
+): ScoredHookCandidate | null {
+  const hStart = parseNumericBound(candidate.start);
+  const hEnd = parseNumericBound(candidate.end);
+  if (hStart === null || hEnd === null) return null;
+
+  const exactDiff = Math.abs(hStart - targetStart) + Math.abs(hEnd - targetEnd);
+  const currentMatchRank = getCurrentHookMatchRank(
+    candidate,
+    currentActiveHook
+  );
+  const matchesTheme = themesMatch(
+    normalizeThemeText(candidate.theme),
+    targetTheme
+  );
+
+  // Tier 0: Exact boundary match
+  if (
+    Math.abs(hStart - targetStart) < 0.1 &&
+    Math.abs(hEnd - targetEnd) < 0.1
+  ) {
+    return {
+      hook: candidate,
+      tier: 0,
+      dist: exactDiff,
+      currentMatchRank,
+      matchesTheme
+    };
+  }
+
+  // Tier 1: Forward safety-buffer projection (canonical hook -> buffered cut bounds)
+  const expectedEnd = Math.ceil(hEnd);
+  const startCandidates = [
+    Math.max(0, Math.floor(hStart - safetyBuffer)),
+    Math.max(0, Math.floor(hStart - 2.0)),
+    Math.max(0, Math.floor(hStart))
+  ];
+  const minStartDiff = Math.min(
+    ...startCandidates.map(s => Math.abs(targetStart - s))
+  );
+  const endDiff = Math.abs(targetEnd - expectedEnd);
+  if (minStartDiff < 1.5 && endDiff < 1.5) {
+    return {
+      hook: candidate,
+      tier: 1,
+      dist: minStartDiff + endDiff,
+      currentMatchRank,
+      matchesTheme
+    };
+  }
+
+  // Tier 2: General proximity match
+  if (exactDiff < 5.0) {
+    return {
+      hook: candidate,
+      tier: 2,
+      dist: exactDiff,
+      currentMatchRank,
+      matchesTheme
+    };
+  }
+
+  return null;
+}
+
+function isBetterHookMatch(
+  candidate: ScoredHookCandidate,
+  currentBest: ScoredHookCandidate | null
+): boolean {
+  if (!currentBest) return true;
+  if (candidate.tier !== currentBest.tier) {
+    return candidate.tier < currentBest.tier;
+  }
+  if (Math.abs(candidate.dist - currentBest.dist) > 0.01) {
+    return candidate.dist < currentBest.dist;
+  }
+  if (candidate.currentMatchRank !== currentBest.currentMatchRank) {
+    return candidate.currentMatchRank > currentBest.currentMatchRank;
+  }
+  if (candidate.matchesTheme !== currentBest.matchesTheme) {
+    return candidate.matchesTheme;
+  }
+  return false;
+}
+
+/**
+ * Reconciles a safety-buffered hydrated hook/clip against canonical generated or saved hooks
+ * so card highlighting and save-state checks preserve original hook timestamps and metadata.
+ */
+export function resolveCanonicalActiveHook(
+  options: CanonicalActiveHookOptions
+): Hook | null {
+  const {
+    incomingHook,
+    currentActiveHook,
+    clipId,
+    hooks,
+    savedHooks,
+    safetyBuffer = 2.0
+  } = options;
+
+  const clipMeta = parseClipIdMetadata(clipId);
+  const incomingStart = parseNumericBound(incomingHook?.start);
+  const incomingEnd = parseNumericBound(incomingHook?.end);
+  const targetStart = incomingStart ?? clipMeta.start;
+  const targetEnd = incomingEnd ?? clipMeta.end;
+
+  if (targetStart === null || targetEnd === null) {
+    return incomingHook ?? null;
+  }
+
+  const targetTheme = normalizeThemeText(incomingHook?.theme || clipMeta.theme);
+  const candidates = [...(hooks ?? []), ...(savedHooks ?? [])];
+
+  let best: ScoredHookCandidate | null = null;
+  for (const candidate of candidates) {
+    const scored = scoreCanonicalHookCandidate(
+      candidate,
+      targetStart,
+      targetEnd,
+      targetTheme,
+      safetyBuffer,
+      currentActiveHook
+    );
+    if (scored && isBetterHookMatch(scored, best)) {
+      best = scored;
+    }
+  }
+
+  if (best) {
+    return mergeCanonicalHook(best.hook, incomingHook);
+  }
+
+  // Only preserve currentActiveHook when hook lists are absent and currentActiveHook projects
+  // forward onto the buffered incoming bounds (never let an unsnapped fallback override a snapped hook).
+  if (incomingHook && currentActiveHook) {
+    const curStart = parseNumericBound(currentActiveHook.start);
+    const curEnd = parseNumericBound(currentActiveHook.end);
+    if (
+      curStart !== null &&
+      curEnd !== null &&
+      curStart >= targetStart - 0.1 &&
+      curEnd <= targetEnd + 1.0
+    ) {
+      const scoredCurrent = scoreCanonicalHookCandidate(
+        currentActiveHook,
+        targetStart,
+        targetEnd,
+        targetTheme,
+        safetyBuffer,
+        currentActiveHook
+      );
+      const curTheme = normalizeThemeText(currentActiveHook.theme);
+      const themeCompatible =
+        !curTheme || !targetTheme || themesMatch(curTheme, targetTheme);
+      if (
+        scoredCurrent &&
+        (scoredCurrent.tier === 0 || scoredCurrent.tier === 1) &&
+        themeCompatible
+      ) {
+        return mergeCanonicalHook(currentActiveHook, incomingHook);
+      }
+    }
+  }
+
+  return incomingHook ?? null;
+}
+
 function findBestMatchingHookIndex(
   list: Hook[] | null | undefined,
   targetStart: number,
@@ -279,4 +562,5 @@ export class HookClipMatcher {
   public static findMatchingClip = findMatchingClip;
   public static isHookRendered = isHookRendered;
   public static resolveClipHookLocation = resolveClipHookLocation;
+  public static resolveCanonicalActiveHook = resolveCanonicalActiveHook;
 }
