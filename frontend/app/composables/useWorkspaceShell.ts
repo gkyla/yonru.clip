@@ -1,7 +1,7 @@
 // Lightweight shell composable for global chrome, home, settings, and prompts views.
 // Keeps editor-only engines (Konva, timeline, safety auditor, subtitle styles, session autosave)
 // out of the global entry bundle and loads them dynamically only on editor entry/actions.
-import { computed } from 'vue';
+import { computed, effectScope } from 'vue';
 import { useAppNotifier } from './useAppNotifier';
 import { useSystemDiagnostics } from './useSystemDiagnostics';
 import { usePromptRepository } from './usePromptRepository';
@@ -83,7 +83,18 @@ export const useWorkspaceShell = () => {
   }
 
   if (!cachedShell) {
-    cachedShell = createWorkspaceShell();
+    const scope = effectScope(true);
+    try {
+      const created = scope.run(() => createWorkspaceShell());
+      if (!created) {
+        scope.stop();
+        throw new Error('Failed to initialize workspace shell state');
+      }
+      cachedShell = created;
+    } catch (err) {
+      scope.stop();
+      throw err;
+    }
   }
   return cachedShell;
 };

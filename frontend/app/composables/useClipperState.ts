@@ -1,4 +1,5 @@
 // Composable for managing the entire clipper state
+import { effectScope } from 'vue';
 import { useSystemDiagnostics } from './useSystemDiagnostics';
 import { useSafetyAuditor } from './useSafetyAuditor';
 import {
@@ -47,7 +48,18 @@ export const useClipperState = () => {
   }
 
   if (!cachedState) {
-    cachedState = createClipperState();
+    const scope = effectScope(true);
+    try {
+      const created = scope.run(() => createClipperState());
+      if (!created) {
+        scope.stop();
+        throw new Error('Failed to initialize clipper state');
+      }
+      cachedState = created;
+    } catch (err) {
+      scope.stop();
+      throw err;
+    }
   }
   return cachedState;
 };

@@ -100,66 +100,67 @@
           No hooks generated yet.
         </div>
         <button
-          v-for="(hook, idx) in state.hooks.value"
-          :key="idx"
+          v-for="card in generatedHookCards"
+          :key="card.key"
           type="button"
-          :disabled="isOverlayVisible || isActiveHook(hook)"
+          :disabled="isOverlayVisible || card.isActive"
           class="w-full text-left p-3 rounded-xl border transition-all text-xs group relative hover:z-30 overflow-visible"
           :class="[
-            isActiveHook(hook)
+            card.isActive
               ? 'border-accent-500/50 bg-surface-dark/50 text-white hook-item-active cursor-default shadow-sm'
               : 'bg-surface-dark/50 border-surface-border hover:border-accent-500/30 hover:bg-surface-card text-slate-300',
             isOverlayVisible ? 'opacity-50 cursor-not-allowed' : ''
           ]"
-          @click="emit('select-hook', hook)"
+          @click="emit('select-hook', card.hook)"
         >
           <!-- Row 1: Header (Identity on left, Metrics & Duration on right) -->
           <div class="flex items-center justify-between gap-2 mb-2">
             <span
               class="font-bold text-[10px] uppercase tracking-wider shrink-0"
-              :class="isActiveHook(hook) ? 'text-accent-500' : 'text-slate-500'"
+              :class="card.isActive ? 'text-accent-500' : 'text-slate-500'"
             >
-              HOOK {{ String(Number(idx) + 1).padStart(2, '0') }}
+              HOOK {{ card.displayIndex }}
             </span>
 
             <div class="flex items-center gap-1.5 shrink-0">
               <!-- Virality Score Badge -->
               <div
-                v-if="hook.virality_score !== undefined"
+                v-if="card.hook.virality_score !== undefined"
                 class="px-1.5 py-0.5 rounded text-[8.5px] font-bold tracking-wider flex items-center gap-0.5 border shrink-0"
                 :class="{
                   'bg-emerald-500/10 text-emerald-400 border-emerald-500/30':
-                    hook.virality_score >= 90,
+                    card.hook.virality_score >= 90,
                   'bg-cyan-500/10 text-cyan-400 border-cyan-500/30':
-                    hook.virality_score >= 75 && hook.virality_score < 90,
+                    card.hook.virality_score >= 75 &&
+                    card.hook.virality_score < 90,
                   'bg-surface-dark/80 text-slate-400 border-surface-border':
-                    hook.virality_score < 75
+                    card.hook.virality_score < 75
                 }"
               >
                 <Icon
                   :name="
-                    hook.virality_score >= 90
+                    card.hook.virality_score >= 90
                       ? 'fluent-emoji-flat:fire'
-                      : hook.virality_score >= 75
+                      : card.hook.virality_score >= 75
                         ? 'emojione-v1:lightning-mood'
                         : 'ri:bar-chart-2-fill'
                   "
                   class="text-[9.5px] mr-0.5"
                 />
-                <span>{{ hook.virality_score }}</span>
+                <span>{{ card.hook.virality_score }}</span>
               </div>
 
               <!-- Duration Chip -->
               <div
                 class="shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-dark/80 border border-surface-border/60 text-[9px] font-mono font-semibold"
                 :class="
-                  isActiveHook(hook)
+                  card.isActive
                     ? 'text-accent-500 border-accent-500/30'
                     : 'text-slate-300'
                 "
               >
                 <Icon name="ri:time-line" class="text-[9.5px] opacity-70" />
-                <span>{{ formatTotalDuration(hook) }}</span>
+                <span>{{ card.durationLabel }}</span>
               </div>
             </div>
           </div>
@@ -167,40 +168,36 @@
           <!-- Row 2: Body (Theme Title & Transcript Quote) -->
           <p
             class="font-bold text-[12px] leading-snug truncate"
-            :class="isActiveHook(hook) ? 'text-white' : 'text-slate-200'"
+            :class="card.isActive ? 'text-white' : 'text-slate-200'"
           >
-            {{ hook.theme || 'Untitled' }}
+            {{ card.hook.theme || 'Untitled' }}
           </p>
           <p
             class="text-[10.5px] mt-1 line-clamp-2 italic text-slate-400 group-hover:text-slate-300 leading-relaxed"
           >
-            "{{
-              (hook.transcript_quote || '').length > 80
-                ? (hook.transcript_quote || '').substring(0, 77) + '...'
-                : hook.transcript_quote || ''
-            }}"
+            "{{ card.quotePreview }}"
           </p>
 
           <!-- Row 3: Footer Meta Bar (Start-End Timestamp Range on left, Ready/Active status on right) -->
           <div
             class="border-t border-surface-border/40 pt-1.5 mt-2 flex items-center justify-between text-[10px] font-mono"
             :class="
-              isActiveHook(hook)
+              card.isActive
                 ? 'border-accent-500/20 text-slate-300'
                 : 'text-slate-400'
             "
           >
             <div class="flex items-center gap-1.5">
               <Icon name="ri:movie-2-line" class="text-[11px] text-slate-500" />
-              <span>{{ state.formatDuration(hook.start) }}</span>
+              <span>{{ state.formatDuration(card.hook.start) }}</span>
               <span class="text-slate-600 font-sans text-[9px]">→</span>
-              <span>{{ state.formatDuration(hook.end) }}</span>
+              <span>{{ state.formatDuration(card.hook.end) }}</span>
             </div>
 
             <!-- Right Status Slot: Active, Ready Badge, or Select Link -->
             <div class="flex items-center gap-1.5 shrink-0">
               <span
-                v-if="isActiveHook(hook)"
+                v-if="card.isActive"
                 class="text-[9px] font-sans font-bold uppercase tracking-wider text-accent-500 flex items-center gap-1"
               >
                 <span
@@ -209,7 +206,7 @@
                 Active
               </span>
               <div
-                v-if="isHookRendered(hook)"
+                v-if="card.isRendered"
                 class="relative group/tooltip flex items-center z-20 shrink-0"
               >
                 <div
@@ -229,7 +226,7 @@
                 </div>
               </div>
               <span
-                v-if="!isActiveHook(hook) && !isHookRendered(hook)"
+                v-if="!card.isActive && !card.isRendered"
                 class="text-[9px] font-sans text-slate-500 group-hover:text-slate-300 flex items-center gap-0.5 transition-colors"
               >
                 Select
@@ -256,66 +253,67 @@
           No saved hooks for this video yet.
         </div>
         <button
-          v-for="(hook, idx) in state.savedHooks.value"
-          :key="hook._id || idx"
+          v-for="card in savedHookCards"
+          :key="card.key"
           type="button"
-          :disabled="isOverlayVisible || isActiveHook(hook)"
+          :disabled="isOverlayVisible || card.isActive"
           class="w-full text-left p-3 rounded-xl border transition-all text-xs group relative hover:z-30 overflow-visible"
           :class="[
-            isActiveHook(hook)
+            card.isActive
               ? 'border-accent-500 bg-surface-dark/50 text-white hook-item-active cursor-default shadow-sm'
               : 'bg-surface-dark/50 border-surface-border hover:border-accent-500/30 hover:bg-surface-card text-slate-300',
             isOverlayVisible ? 'opacity-50 cursor-not-allowed' : ''
           ]"
-          @click="emit('select-hook', hook)"
+          @click="emit('select-hook', card.hook)"
         >
           <!-- Row 1: Header (Identity on left, Metrics & Duration on right) -->
           <div class="flex items-center justify-between gap-2 mb-2">
             <span
               class="font-bold text-[10px] uppercase tracking-wider shrink-0"
-              :class="isActiveHook(hook) ? 'text-accent-500' : 'text-slate-500'"
+              :class="card.isActive ? 'text-accent-500' : 'text-slate-500'"
             >
-              SAVED {{ String(Number(idx) + 1).padStart(2, '0') }}
+              SAVED {{ card.displayIndex }}
             </span>
 
             <div class="flex items-center gap-1.5 shrink-0">
               <!-- Virality Score Badge -->
               <div
-                v-if="hook.virality_score !== undefined"
+                v-if="card.hook.virality_score !== undefined"
                 class="px-1.5 py-0.5 rounded text-[8.5px] font-bold tracking-wider flex items-center gap-0.5 border shrink-0"
                 :class="{
                   'bg-emerald-500/10 text-emerald-400 border-emerald-500/30':
-                    hook.virality_score >= 90,
+                    card.hook.virality_score >= 90,
                   'bg-cyan-500/10 text-cyan-400 border-cyan-500/30':
-                    hook.virality_score >= 75 && hook.virality_score < 90,
+                    card.hook.virality_score >= 75 &&
+                    card.hook.virality_score < 90,
                   'bg-surface-dark/80 text-slate-400 border-surface-border':
-                    hook.virality_score < 75
+                    card.hook.virality_score < 75
                 }"
               >
                 <Icon
                   :name="
-                    hook.virality_score >= 90
+                    card.hook.virality_score >= 90
                       ? 'ri:fire-fill'
-                      : hook.virality_score >= 75
+                      : card.hook.virality_score >= 75
                         ? 'ri:flashlight-fill'
                         : 'ri:bar-chart-2-fill'
                   "
                   class="text-[9.5px]"
                 />
-                <span>{{ hook.virality_score }}</span>
+                <span>{{ card.hook.virality_score }}</span>
               </div>
 
               <!-- Duration Chip -->
               <div
                 class="shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-dark/80 border border-surface-border/60 text-[9px] font-mono font-semibold"
                 :class="
-                  isActiveHook(hook)
+                  card.isActive
                     ? 'text-accent-500 border-accent-500/30'
                     : 'text-slate-400'
                 "
               >
                 <Icon name="ri:time-line" class="text-[9.5px] opacity-70" />
-                <span>{{ formatTotalDuration(hook) }}</span>
+                <span>{{ card.durationLabel }}</span>
               </div>
             </div>
           </div>
@@ -323,40 +321,36 @@
           <!-- Row 2: Body (Theme Title & Transcript Quote) -->
           <p
             class="font-bold text-[12px] leading-snug truncate"
-            :class="isActiveHook(hook) ? 'text-white' : 'text-slate-200'"
+            :class="card.isActive ? 'text-white' : 'text-slate-200'"
           >
-            {{ hook.theme || 'Untitled' }}
+            {{ card.hook.theme || 'Untitled' }}
           </p>
           <p
             class="text-[10.5px] mt-1 line-clamp-2 italic text-slate-400 group-hover:text-slate-300 leading-relaxed"
           >
-            "{{
-              (hook.transcript_quote || '').length > 80
-                ? (hook.transcript_quote || '').substring(0, 77) + '...'
-                : hook.transcript_quote || ''
-            }}"
+            "{{ card.quotePreview }}"
           </p>
 
           <!-- Row 3: Footer Meta Bar (Start-End Timestamp Range on left, Ready/Active status on right) -->
           <div
             class="border-t border-surface-border/40 pt-1.5 mt-2 flex items-center justify-between text-[10px] font-mono"
             :class="
-              isActiveHook(hook)
+              card.isActive
                 ? 'border-accent-500/20 text-slate-300'
                 : 'text-slate-400'
             "
           >
             <div class="flex items-center gap-1.5">
               <Icon name="ri:movie-2-line" class="text-[11px] text-slate-500" />
-              <span>{{ state.formatDuration(hook.start) }}</span>
+              <span>{{ state.formatDuration(card.hook.start) }}</span>
               <span class="text-slate-600 font-sans text-[9px]">→</span>
-              <span>{{ state.formatDuration(hook.end) }}</span>
+              <span>{{ state.formatDuration(card.hook.end) }}</span>
             </div>
 
             <!-- Right Status Slot: Active, Ready Badge, or Select Link -->
             <div class="flex items-center gap-1.5 shrink-0">
               <span
-                v-if="isActiveHook(hook)"
+                v-if="card.isActive"
                 class="text-[9px] font-sans font-bold uppercase tracking-wider text-accent-500 flex items-center gap-1"
               >
                 <span
@@ -365,7 +359,7 @@
                 Active
               </span>
               <div
-                v-if="isHookRendered(hook)"
+                v-if="card.isRendered"
                 class="relative group/tooltip flex items-center z-20 shrink-0"
               >
                 <div
@@ -385,7 +379,7 @@
                 </div>
               </div>
               <span
-                v-if="!isActiveHook(hook) && !isHookRendered(hook)"
+                v-if="!card.isActive && !card.isRendered"
                 class="text-[9px] font-sans text-slate-500 group-hover:text-slate-300 flex items-center gap-0.5 transition-colors"
               >
                 Select
@@ -431,12 +425,50 @@ const panelRoot = ref<HTMLElement | null>(null);
 const hooksContainer = ref<HTMLElement | null>(null);
 let scrollTimer: ReturnType<typeof setTimeout> | null = null;
 
+interface StudioHookCardViewModel {
+  hook: Hook;
+  key: string | number;
+  displayIndex: string;
+  isActive: boolean;
+  isRendered: boolean;
+  durationLabel: string;
+  quotePreview: string;
+}
+
 function formatTotalDuration(hook: { start: number; end: number }): string {
   const diff = Math.max(0, Math.floor(hook.end - hook.start));
   const m = Math.floor(diff / 60);
   const s = diff % 60;
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
+
+function formatQuotePreview(quote?: string): string {
+  const raw = quote || '';
+  return raw.length > 80 ? `${raw.substring(0, 77)}...` : raw;
+}
+
+function buildStudioHookCards(
+  hooksList: Hook[],
+  keyMode: 'index' | 'saved'
+): StudioHookCardViewModel[] {
+  return hooksList.map((hook, idx) => ({
+    hook,
+    key: keyMode === 'saved' ? hook._id || idx : idx,
+    displayIndex: String(idx + 1).padStart(2, '0'),
+    isActive: props.isActiveHook(hook),
+    isRendered: props.isHookRendered(hook),
+    durationLabel: formatTotalDuration(hook),
+    quotePreview: formatQuotePreview(hook.transcript_quote)
+  }));
+}
+
+const generatedHookCards = computed(() =>
+  buildStudioHookCards(state.hooks.value, 'index')
+);
+
+const savedHookCards = computed(() =>
+  buildStudioHookCards(state.savedHooks.value, 'saved')
+);
 
 function clearPendingScrollTimer() {
   if (scrollTimer !== null) {

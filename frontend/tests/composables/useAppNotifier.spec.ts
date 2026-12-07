@@ -1,7 +1,9 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mount } from '@vue/test-utils';
+import { defineComponent, nextTick, reactive } from 'vue';
 import { useAppNotifier } from '../../app/composables/useAppNotifier';
-import { useState } from '#imports';
+import { useNuxtApp, useState } from '#imports';
 
 describe('useAppNotifier Composable', () => {
   beforeEach(() => {
@@ -120,5 +122,63 @@ describe('useAppNotifier Composable', () => {
     // Watcher should auto-clear after 3000ms
     vi.advanceTimersByTime(3000);
     expect(toast.value).toBeNull();
+  });
+
+  it('keeps toast auto-dismiss watcher alive after the first calling component unmounts', async () => {
+    vi.resetModules();
+    const nuxtApp = useNuxtApp();
+    const originalPayloadState = nuxtApp.payload.state;
+    nuxtApp.payload.state = reactive({});
+
+    try {
+      const { useAppNotifier: useIsolatedNotifier } =
+        await import('../../app/composables/useAppNotifier');
+
+      let capturedNotifier!: ReturnType<typeof useIsolatedNotifier>;
+      const TransientBanner = defineComponent({
+        setup() {
+          capturedNotifier = useIsolatedNotifier();
+          return () => null;
+        }
+      });
+
+      const wrapper = mount(TransientBanner);
+      await nextTick();
+      wrapper.unmount();
+
+      capturedNotifier.showToast('Still auto-clears');
+      expect(capturedNotifier.toast.value?.message).toBe('Still auto-clears');
+
+      vi.advanceTimersByTime(3000);
+      expect(capturedNotifier.toast.value).toBeNull();
+    } finally {
+      nuxtApp.payload.state = originalPayloadState;
+    }
+  });
+
+  it('registers only a single toast auto-dismiss timer even when called across multiple composables', async () => {
+    vi.resetModules();
+    const nuxtApp = useNuxtApp();
+    const originalPayloadState = nuxtApp.payload.state;
+    nuxtApp.payload.state = reactive({});
+
+    try {
+      const { useAppNotifier: useIsolatedNotifier } =
+        await import('../../app/composables/useAppNotifier');
+
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const a = useIsolatedNotifier();
+      useIsolatedNotifier();
+      useIsolatedNotifier();
+      setTimeoutSpy.mockClear();
+
+      a.showToast('Single timer');
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(3000);
+      expect(a.toast.value).toBeNull();
+    } finally {
+      nuxtApp.payload.state = originalPayloadState;
+    }
   });
 });

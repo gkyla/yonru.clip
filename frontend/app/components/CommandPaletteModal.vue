@@ -159,7 +159,7 @@
                       :data-item-id="item.id"
                       class="group flex items-center justify-between px-3 py-2 rounded-xl transition-all duration-100 cursor-pointer border relative overflow-hidden"
                       :class="
-                        getItemIndex(item) === palette.selectedIndex.value
+                        item.id === palette.selectedItemId.value
                           ? 'bg-white/[0.08] border-white/15 text-white'
                           : 'border-transparent text-white/70 hover:bg-white/[0.04] hover:text-white'
                       "
@@ -168,9 +168,7 @@
                     >
                       <!-- Active Left Accent Indicator Pill -->
                       <div
-                        v-if="
-                          getItemIndex(item) === palette.selectedIndex.value
-                        "
+                        v-if="item.id === palette.selectedItemId.value"
                         class="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-accent-500"
                       ></div>
 
@@ -237,7 +235,7 @@
                     :data-item-id="item.id"
                     class="group flex items-center justify-between px-3 py-2 rounded-xl transition-all duration-100 cursor-pointer border relative overflow-hidden"
                     :class="
-                      getItemIndex(item) === palette.selectedIndex.value
+                      item.id === palette.selectedItemId.value
                         ? 'bg-white/[0.08] border-white/15 text-white'
                         : 'border-transparent text-white/70 hover:bg-white/[0.04] hover:text-white'
                     "
@@ -246,7 +244,7 @@
                   >
                     <!-- Active Left Accent Indicator Pill -->
                     <div
-                      v-if="getItemIndex(item) === palette.selectedIndex.value"
+                      v-if="item.id === palette.selectedItemId.value"
                       class="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-accent-500"
                     ></div>
 
@@ -386,15 +384,31 @@ const CATEGORY_FILTERS: {
   { id: 'clips', label: 'Clips', icon: 'lucide:clapperboard' }
 ];
 
-function getItemIndex(item: CommandPaletteItem): number {
-  return palette.filteredItems.value.findIndex(i => i.id === item.id);
+function handleMouseEnter(item: CommandPaletteItem) {
+  palette.selectItemById(item.id);
 }
 
-function handleMouseEnter(item: CommandPaletteItem) {
-  const idx = getItemIndex(item);
-  if (idx >= 0) {
-    palette.selectedIndex.value = idx;
+function findItemElementById(
+  container: HTMLElement,
+  itemId: string
+): HTMLElement | null {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    try {
+      const escaped = container.querySelector<HTMLElement>(
+        `[data-item-id="${CSS.escape(itemId)}"]`
+      );
+      if (escaped) return escaped;
+    } catch {
+      // Fall back to direct attribute matching below
+    }
   }
+  const candidates = container.querySelectorAll<HTMLElement>('[data-item-id]');
+  for (const candidate of candidates) {
+    if (candidate.getAttribute('data-item-id') === itemId) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function getCategoryIconColor(category: CommandPaletteCategory): string {
@@ -439,13 +453,11 @@ watch(palette.isOpen, async isOpen => {
   }
 });
 
-watch(palette.selectedIndex, async newIdx => {
+watch(palette.selectedItemId, async activeId => {
   await nextTick();
-  if (!resultsContainerRef.value) return;
-  const activeEl = resultsContainerRef.value.querySelector(
-    `[data-item-id="${palette.filteredItems.value[newIdx]?.id}"]`
-  ) as HTMLElement | null;
-  if (activeEl) {
+  if (!palette.isOpen.value || !activeId || !resultsContainerRef.value) return;
+  const activeEl = findItemElementById(resultsContainerRef.value, activeId);
+  if (activeEl && typeof activeEl.scrollIntoView === 'function') {
     activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 });

@@ -4,6 +4,8 @@ import {
   isHookRendered,
   resolveClipHookLocation,
   resolveCanonicalActiveHook,
+  indexHooksByBounds,
+  findHookByBoundsInIndex,
   HookClipMatcher
 } from '../../app/utils/hookClipMatcher';
 import type { Hook, ReadyClip } from '../../app/types/clipper';
@@ -354,6 +356,156 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       const emptyMatcher = new HookClipMatcher();
       expect(emptyMatcher.findMatchingClip(baseHook)).toBeUndefined();
       expect(emptyMatcher.isHookRendered(baseHook)).toBe(false);
+      expect(emptyMatcher.isActiveHook(baseHook)).toBe(false);
+    });
+
+    it('pre-indexes clips for parity with standalone heuristics and exposes isActiveHook', () => {
+      const matcherClips: ReadyClip[] = [
+        { folder_name: 'other-folder', clip_id: '8_25_wrong_folder' },
+        { folder_name: sampleFolder, clip_id: 'invalid_id' },
+        { folder_name: sampleFolder, clip_id: '7_25_custom_buf' },
+        { folder_name: sampleFolder, clip_id: '12_25_overlap_match' },
+        { folder_name: sampleFolder, clip_id: '50_60_viral_coding_tips_slug' }
+      ];
+      const matcher = new HookClipMatcher({
+        readyClips: matcherClips,
+        folderName: sampleFolder,
+        safetyBuffer: 3.0,
+        jobStatus: 'ready',
+        activeHook: {
+          start: '10.04' as unknown as number,
+          end: 24.95,
+          theme: 'Active'
+        }
+      });
+
+      expect(matcher.findMatchingClip(baseHook)?.clip_id).toBe(
+        '7_25_custom_buf'
+      );
+      expect(
+        matcher.findMatchingClip({
+          start: 100,
+          end: 120,
+          theme: 'Viral Coding Tips!'
+        })?.clip_id
+      ).toBe('50_60_viral_coding_tips_slug');
+      expect(matcher.isHookRendered(baseHook)).toBe(true);
+
+      expect(matcher.isActiveHook(baseHook)).toBe(true);
+      expect(
+        matcher.isActiveHook({
+          start: '9.96' as unknown as number,
+          end: '25.02' as unknown as number,
+          theme: 'String'
+        })
+      ).toBe(true);
+      expect(matcher.isActiveHook({ start: 60, end: 80, theme: 'Other' })).toBe(
+        false
+      );
+      expect(matcher.isActiveHook(null)).toBe(false);
+    });
+
+    it('caches default matches per hook while invalidating when hook fields mutate and isolating overrideBuffer', () => {
+      const clips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '10_21_override' },
+        { folder_name: sampleFolder, clip_id: '18_22_default' }
+      ];
+      const matcher = new HookClipMatcher({
+        readyClips: clips,
+        folderName: sampleFolder,
+        safetyBuffer: 2.0,
+        jobStatus: 'ready'
+      });
+
+      const mutableHook: Hook = {
+        start: 20,
+        end: 22,
+        theme: 'Mutable Hook'
+      };
+
+      expect(matcher.findMatchingClip(mutableHook)?.clip_id).toBe(
+        '18_22_default'
+      );
+      // overrideBuffer=10.0 matches 10_21_override (< 80% overlap, out of 2.0s range) without poisoning default cache
+      expect(matcher.findMatchingClip(mutableHook, 10.0)?.clip_id).toBe(
+        '10_21_override'
+      );
+      expect(matcher.findMatchingClip(mutableHook)?.clip_id).toBe(
+        '18_22_default'
+      );
+
+      // Mutating hook timestamps in place invalidates the entry
+      mutableHook.start = 200;
+      mutableHook.end = 220;
+      expect(matcher.findMatchingClip(mutableHook)).toBeUndefined();
+      expect(matcher.isHookRendered(mutableHook)).toBe(false);
+
+      // Mutating theme in place recomputes normalized theme lookup
+      clips.push({
+        folder_name: sampleFolder,
+        clip_id: '500_520_fresh_theme_slug'
+      });
+      const freshMatcher = new HookClipMatcher({
+        readyClips: clips,
+        folderName: sampleFolder,
+        safetyBuffer: 2.0,
+        jobStatus: 'ready'
+      });
+      expect(freshMatcher.findMatchingClip(mutableHook)).toBeUndefined();
+      mutableHook.theme = 'Fresh Theme Slug';
+      expect(freshMatcher.findMatchingClip(mutableHook)?.clip_id).toBe(
+        '500_520_fresh_theme_slug'
+      );
+    });
+
+    it('supports runtimeOverride on isHookRendered without discarding cached clip matches and indexes bounds across rounded integer boundaries', () => {
+      const clips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '8_25_cached' }
+      ];
+      const matcher = new HookClipMatcher({
+        readyClips: clips,
+        folderName: sampleFolder,
+        safetyBuffer: 2.0
+      });
+
+      expect(
+        matcher.isHookRendered(baseHook, undefined, { jobStatus: 'idle' })
+      ).toBe(true);
+      expect(
+        matcher.isHookRendered(baseHook, undefined, {
+          jobStatus: 'cutting',
+          activeHook: baseHook
+        })
+      ).toBe(false);
+      expect(
+        matcher.isHookRendered(baseHook, undefined, {
+          jobStatus: 'cutting',
+          activeHook: { start: 99, end: 110, theme: 'Other' },
+          clipId: '8_25_cached'
+        })
+      ).toBe(false);
+
+      const savedA: Hook = {
+        _id: 'a',
+        start: 10.49,
+        end: 30,
+        theme: 'Boundary A'
+      };
+      const savedIndex = indexHooksByBounds([savedA]);
+      expect(
+        findHookByBoundsInIndex(savedIndex, {
+          start: 10.55,
+          end: 30,
+          theme: 'Query'
+        })?._id
+      ).toBe('a');
+      expect(
+        findHookByBoundsInIndex(savedIndex, {
+          start: 10.7,
+          end: 30,
+          theme: 'Too Far'
+        })
+      ).toBeUndefined();
     });
   });
 

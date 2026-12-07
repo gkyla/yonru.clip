@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { nextTick } from 'vue';
 import fs from 'node:fs';
 import path from 'node:path';
 import PresetStudioViewport from '../../app/components/editor/PresetStudioViewport.vue';
@@ -715,6 +716,89 @@ describe('PresetStudioViewport Component', () => {
 
       expect(words[3]!.classes()).not.toContain('kinetic-karaoke-word-3');
       expect(words[3]!.classes()).not.toContain('kinetic-sweep-color-3');
+    });
+  });
+
+  describe('R4: Viewport, Tab Visibility & Compositor Gating', () => {
+    afterEach(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible'
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.unstubAllGlobals();
+    });
+
+    it('pauses offscreen and hidden-tab viewports cleanly and supports explicit paused prop', async () => {
+      let observerCb: IntersectionObserverCallback | null = null;
+      const observed: Element[] = [];
+
+      class MockIO implements IntersectionObserver {
+        readonly root = null;
+        readonly rootMargin = '0px';
+        readonly scrollMargin = '0px';
+        readonly thresholds = [0];
+        constructor(cb: IntersectionObserverCallback) {
+          observerCb = cb;
+        }
+        observe(el: Element): void {
+          observed.push(el);
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+        takeRecords(): IntersectionObserverEntry[] {
+          return [];
+        }
+      }
+      vi.stubGlobal('IntersectionObserver', MockIO);
+
+      const wrapper = mount(PresetStudioViewport, {
+        props: { preset: hormoziPreset }
+      });
+      await nextTick();
+
+      expect(wrapper.attributes('data-animation-paused')).toBe('true');
+      expect(wrapper.classes()).toContain('viewport-paused');
+      expect(observed).toHaveLength(1);
+
+      observerCb!(
+        [
+          {
+            target: observed[0]!,
+            isIntersecting: true
+          } as IntersectionObserverEntry
+        ],
+        {} as IntersectionObserver
+      );
+      await nextTick();
+      expect(wrapper.attributes('data-animation-paused')).toBe('false');
+      expect(wrapper.classes()).not.toContain('viewport-paused');
+
+      // Document hidden pauses running viewport even while intersecting
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden'
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await nextTick();
+      expect(wrapper.attributes('data-animation-paused')).toBe('true');
+      expect(wrapper.classes()).toContain('viewport-paused');
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible'
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await nextTick();
+      expect(wrapper.attributes('data-animation-paused')).toBe('false');
+
+      // Explicit paused prop overrides visibility
+      await wrapper.setProps({ paused: true });
+      await nextTick();
+      expect(wrapper.attributes('data-animation-paused')).toBe('true');
+      expect(wrapper.classes()).toContain('viewport-paused');
+
+      wrapper.unmount();
     });
   });
 });

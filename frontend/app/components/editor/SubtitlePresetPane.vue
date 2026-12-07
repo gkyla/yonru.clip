@@ -75,6 +75,7 @@
             <PresetStudioViewport
               :key="currentPreset.id"
               :preset="activeViewportPreset"
+              :paused="viewportPaused"
             />
           </Transition>
         </div>
@@ -296,6 +297,10 @@ const props = defineProps({
   clipperState: {
     type: Object,
     default: null
+  },
+  viewportPaused: {
+    type: Boolean,
+    default: false
   }
 });
 

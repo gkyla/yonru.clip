@@ -36,7 +36,18 @@ export const useCommandPalette = () => {
   }
 
   if (!cachedCommandPalette) {
-    cachedCommandPalette = createCommandPaletteState();
+    const scope = effectScope(true);
+    try {
+      const created = scope.run(() => createCommandPaletteState());
+      if (!created) {
+        scope.stop();
+        throw new Error('Failed to initialize command palette state');
+      }
+      cachedCommandPalette = created;
+    } catch (err) {
+      scope.stop();
+      throw err;
+    }
   }
   return cachedCommandPalette;
 };
@@ -283,14 +294,7 @@ function createCommandPaletteState() {
     }
   };
 
-  if (import.meta.server) {
-    watch(searchQuery, handleSearchQueryChange);
-  } else {
-    const paletteScope = effectScope(true);
-    paletteScope.run(() => {
-      watch(searchQuery, handleSearchQueryChange);
-    });
-  }
+  watch(searchQuery, handleSearchQueryChange);
 
   function formatTime(seconds: number): string {
     if (!seconds || isNaN(seconds) || seconds < 0) return '0:00';
@@ -598,12 +602,14 @@ function createCommandPaletteState() {
 
     // Dynamic custom prompts from state
     if (state.promptsList.value && Array.isArray(state.promptsList.value)) {
+      const seenCustomPromptIds = new Set<string>();
       for (const customP of state.promptsList.value) {
         if (
           customP.id &&
           customP.name &&
-          !items.some(i => i.id === `custom-prompt-${customP.id}`)
+          !seenCustomPromptIds.has(customP.id)
         ) {
+          seenCustomPromptIds.add(customP.id);
           items.push({
             id: `custom-prompt-${customP.id}`,
             title: customP.name,
@@ -773,22 +779,26 @@ function createCommandPaletteState() {
       { key: 'clips', category: 'clips', label: 'Ready Clips', items: [] }
     ];
 
+    const groupByCategory: Record<CommandPaletteCategory, CommandPaletteGroup> =
+      {
+        navigation: groups[0]!,
+        settings: groups[1]!,
+        prompts: groups[2]!,
+        videos: groups[3]!,
+        clips: groups[4]!
+      };
+    const promptsSubgroups = groupByCategory.prompts.subgroups!;
+    const presetSubgroup = promptsSubgroups[0]!;
+    const customSubgroup = promptsSubgroups[1]!;
+
     for (const item of filteredItems.value) {
+      const targetGroup = groupByCategory[item.category];
+      if (!targetGroup) continue;
+      targetGroup.items.push(item);
       if (item.category === 'prompts') {
-        const promptsGroup = groups.find(g => g.key === 'prompts');
-        if (promptsGroup) {
-          promptsGroup.items.push(item);
-          const targetSubgroup =
-            item.subcategory === 'custom'
-              ? promptsGroup.subgroups?.[1]
-              : promptsGroup.subgroups?.[0];
-          targetSubgroup?.items.push(item);
-        }
-      } else {
-        const group = groups.find(g => g.category === item.category);
-        if (group) {
-          group.items.push(item);
-        }
+        const targetSubgroup =
+          item.subcategory === 'custom' ? customSubgroup : presetSubgroup;
+        targetSubgroup.items.push(item);
       }
     }
 
@@ -804,6 +814,25 @@ function createCommandPaletteState() {
       })
       .filter(g => g.items.length > 0);
   });
+
+  const itemIndexById = computed<Map<string, number>>(() => {
+    const indexMap = new Map<string, number>();
+    filteredItems.value.forEach((item, index) => {
+      indexMap.set(item.id, index);
+    });
+    return indexMap;
+  });
+
+  const selectedItemId = computed<string | null>(
+    () => filteredItems.value[selectedIndex.value]?.id ?? null
+  );
+
+  function selectItemById(id: string): void {
+    const idx = itemIndexById.value.get(id);
+    if (idx !== undefined) {
+      selectedIndex.value = idx;
+    }
+  }
 
   function selectNext() {
     const total = filteredItems.value.length;
@@ -834,6 +863,8 @@ function createCommandPaletteState() {
     isOpen,
     searchQuery,
     selectedIndex,
+    selectedItemId,
+    itemIndexById,
     activeCategoryFilter,
     allItems,
     filteredItems,
@@ -846,6 +877,7 @@ function createCommandPaletteState() {
     toggle,
     selectNext,
     selectPrev,
+    selectItemById,
     executeItem,
     executeSelected
   };

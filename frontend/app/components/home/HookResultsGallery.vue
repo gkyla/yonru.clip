@@ -127,301 +127,24 @@
         </div>
 
         <!-- Consolidated Hook Cards -->
-        <div
-          v-for="(hook, idx) in displayedHooks"
-          :key="hook._id || idx"
-          class="bg-surface-panel border border-surface-border rounded-2xl cursor-pointer group transition-all hover:bg-surface-card relative shadow-xl flex flex-col overflow-visible hover:z-30"
-          :class="
-            activeTab === 'saved'
-              ? 'hover:border-amber-400/50'
-              : 'hover:border-accent-500/50'
-          "
-          @click="onHookCardClick(hook)"
-          @mouseenter="
-            hoveredHookIndex =
-              activeTab === 'saved' ? Number(idx) + 1000 : Number(idx)
-          "
-          @mouseleave="hoveredHookIndex = null"
-        >
-          <div
-            class="absolute inset-0 bg-gradient-to-br opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none rounded-2xl z-0"
-            :class="
-              activeTab === 'saved'
-                ? 'from-amber-400/0 to-amber-400/5'
-                : 'from-accent-500/0 to-accent-500/5'
-            "
-          ></div>
-
-          <!-- Video Preview Area -->
-          <div
-            class="w-full aspect-video bg-black relative rounded-t-2xl shrink-0 border-b border-surface-border z-10"
-          >
-            <div
-              class="absolute inset-0 overflow-hidden rounded-t-2xl"
-              style="
-                backface-visibility: hidden;
-                transform: translate3d(0, 0, 0);
-                -webkit-backface-visibility: hidden;
-                -webkit-transform: translate3d(0, 0, 0);
-              "
-            >
-              <Icon
-                name="ri:film-line"
-                class="absolute inset-0 m-auto text-slate-700 text-3xl opacity-50 group-hover:opacity-20 transition-opacity"
-              />
-              <img
-                v-if="hook.thumbnail_url"
-                :src="API_BASE + hook.thumbnail_url"
-                class="absolute inset-0 w-full h-full object-cover z-10 select-none pointer-events-none transition-transform duration-500 group-hover:scale-105"
-                alt="Hook thumbnail"
-              />
-              <video
-                v-else-if="cardPreviewVideoUrl"
-                :src="
-                  cardPreviewVideoUrl +
-                  '#t=' +
-                  Math.max(0, hook.start - state.startSafetyBuffer.value)
-                "
-                muted
-                preload="metadata"
-                class="absolute inset-0 w-full h-full object-cover z-10 focus:outline-none select-none pointer-events-none transition-transform duration-500 group-hover:scale-105"
-                style="
-                  backface-visibility: hidden;
-                  transform: translate3d(0, 0, 0);
-                  -webkit-backface-visibility: hidden;
-                  -webkit-transform: translate3d(0, 0, 0);
-                "
-                @mouseenter="
-                  e => {
-                    const p = (e.target as HTMLVideoElement).play();
-                    if (p !== undefined) p.catch(() => {});
-                  }
-                "
-                @mouseleave="
-                  e => {
-                    (e.target as HTMLVideoElement).pause();
-                    (e.target as HTMLVideoElement).currentTime = Math.max(
-                      0,
-                      hook.start - state.startSafetyBuffer.value
-                    );
-                  }
-                "
-                @timeupdate="
-                  e => {
-                    if (
-                      selectedModalHook === null &&
-                      (e.target as HTMLVideoElement).currentTime >= hook.end
-                    )
-                      (e.target as HTMLVideoElement).currentTime = Math.max(
-                        0,
-                        hook.start - state.startSafetyBuffer.value
-                      );
-                  }
-                "
-              ></video>
-
-              <!-- Play Icon Overlay on Hover -->
-              <div
-                class="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all duration-300 z-20 pointer-events-none"
-              >
-                <div
-                  class="w-12 h-12 rounded-full bg-black/60 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-2xl scale-90 group-hover:scale-100 transition-transform"
-                  :class="
-                    activeTab === 'saved' ? 'text-amber-400' : 'text-accent-500'
-                  "
-                >
-                  <Icon
-                    name="ri:play-circle-fill"
-                    class="text-3xl"
-                    :class="
-                      activeTab === 'saved'
-                        ? 'text-amber-400'
-                        : 'text-accent-500'
-                    "
-                  />
-                </div>
-              </div>
-            </div>
-
-            <!-- Top-Left Media Badge (Unified Hook Score Pill) -->
-            <div
-              class="absolute top-2.5 left-2.5 z-40 flex items-center gap-1.5 pointer-events-auto"
-            >
-              <div
-                class="flex items-center bg-black border border-white/10 rounded-lg p-0.5 shadow-lg select-none"
-              >
-                <span
-                  class="px-2 py-0.5 text-[9px] font-mono font-black tracking-widest"
-                  :class="
-                    activeTab === 'saved' ? 'text-amber-400' : 'text-accent-500'
-                  "
-                >
-                  {{
-                    (activeTab === 'saved' ? 'SAVED ' : 'HOOK ') +
-                    String(Number(idx) + 1).padStart(2, '0')
-                  }}
-                </span>
-
-                <!-- Virality Score Sub-Pill -->
-                <div
-                  v-if="hook.virality_score !== undefined"
-                  class="relative group/viral flex items-center"
-                >
-                  <div
-                    class="px-1.5 py-0.5 rounded text-[9px] font-black tracking-wider flex items-center gap-1 cursor-help transition-all"
-                    :class="{
-                      'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shadow-[0_0_8px_rgba(16,185,129,0.2)]':
-                        hook.virality_score >= 90,
-                      'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 shadow-[0_0_8px_rgba(6,182,212,0.2)]':
-                        hook.virality_score >= 75 && hook.virality_score < 90,
-                      'bg-slate-700/50 text-slate-300 border border-slate-600/40':
-                        hook.virality_score < 75
-                    }"
-                  >
-                    <Icon
-                      :name="
-                        hook.virality_score >= 90
-                          ? 'ri:fire-fill'
-                          : hook.virality_score >= 75
-                            ? 'ri:flashlight-fill'
-                            : 'ri:bar-chart-2-fill'
-                      "
-                      class="text-[10px]"
-                    />
-                    <span>{{ hook.virality_score }}</span>
-                  </div>
-
-                  <!-- Virality Explanation Tooltip -->
-                  <div
-                    v-if="hook.virality_reason"
-                    class="absolute top-full left-0 mt-2 w-72 bg-[#171a21] border border-surface-border text-[11px] text-slate-200 p-3.5 rounded-xl shadow-[0_10px_40px_rgba(0,0,0,0.8)] opacity-0 pointer-events-none group-hover/viral:opacity-100 group-hover/viral:pointer-events-auto transition-all duration-200 -translate-y-1 group-hover/viral:translate-y-0 z-50 font-medium normal-case tracking-normal text-left"
-                  >
-                    <div
-                      class="absolute bottom-full left-4 -mb-[1px] border-4 border-transparent border-b-[#171a21]"
-                    ></div>
-                    <div
-                      class="text-[10px] font-bold text-accent-500 uppercase tracking-widest mb-1 flex items-center gap-1"
-                    >
-                      <Icon name="ri:sparkling-fill" class="text-xs" />
-                      Virality Breakdown ({{ hook.virality_score }}/100)
-                    </div>
-                    <div class="text-slate-300 leading-snug">
-                      {{ hook.virality_reason }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Top-Right Media Badge (Ready Indicator & Bookmark Action) -->
-            <div
-              class="absolute top-2.5 right-2.5 z-40 flex items-center gap-2 pointer-events-auto"
-            >
-              <!-- Ambient Ready Indicator -->
-              <div
-                v-if="isHookRendered(hook)"
-                class="relative group/tooltip flex items-center"
-              >
-                <div
-                  class="px-2 py-1 bg-black border border-emerald-500/30 rounded-lg text-emerald-400 text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 cursor-help shadow-lg"
-                >
-                  <span
-                    class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"
-                  ></span>
-                  <span>Ready</span>
-                </div>
-                <div
-                  class="absolute top-full right-0 mt-2 w-56 bg-slate-900 border border-emerald-500/30 text-[10px] text-slate-200 p-2.5 rounded-xl shadow-[0_10px_40px_rgba(0,0,0,0.8)] opacity-0 pointer-events-none group-hover/tooltip:opacity-100 group-hover/tooltip:pointer-events-auto transition-all -translate-y-1 group-hover/tooltip:translate-y-0 z-50 font-medium normal-case tracking-normal text-center"
-                >
-                  <div
-                    class="absolute bottom-full right-4 -mb-[1px] border-4 border-transparent border-b-slate-900"
-                  ></div>
-                  This clip has already been cut and transcribed, ready for
-                  editing!
-                </div>
-              </div>
-
-              <!-- Bookmark Toggle Button -->
-              <button
-                aria-label="Bookmark Hook"
-                class="w-7 h-7 rounded-lg bg-black border border-white/10 hover:border-amber-400/40 flex items-center justify-center transition-all hover:scale-105 active:scale-95 shadow-lg cursor-pointer"
-                :class="
-                  isHookSaved(hook)
-                    ? 'text-amber-400 border-amber-400/30'
-                    : 'text-slate-400 hover:text-amber-300'
-                "
-                @click.stop="toggleSaveHook(hook)"
-              >
-                <Icon
-                  :name="
-                    isHookSaved(hook) ? 'ri:bookmark-fill' : 'ri:bookmark-line'
-                  "
-                  class="text-sm"
-                />
-              </button>
-            </div>
-
-            <!-- Bottom-Right Duration Badge -->
-            <div
-              class="absolute bottom-2.5 right-2.5 bg-black px-2 py-0.5 rounded-md text-[10px] text-white font-mono font-bold tracking-widest backdrop-blur-md z-20 border border-white/10 shadow-lg"
-            >
-              {{ formatHookDuration(hook.start, hook.end) }}
-            </div>
-          </div>
-
-          <!-- Streamlined Editorial Card Body -->
-          <div class="p-4 flex-1 flex flex-col relative z-10">
-            <h4
-              class="text-white font-bold mb-2 text-base leading-snug transition-colors line-clamp-2 min-h-[2.75rem] cursor-text select-text"
-              :class="
-                activeTab === 'saved'
-                  ? 'group-hover:text-amber-400'
-                  : 'group-hover:text-accent-500'
-              "
-            >
-              {{ hook.theme || 'Untitled Hook' }}
-            </h4>
-
-            <div class="py-0.5 my-1 transition-colors flex-1">
-              <p
-                class="text-slate-400 text-xs line-clamp-2 italic leading-relaxed cursor-text select-text"
-              >
-                "{{
-                  hook.transcript_quote ||
-                  'No transcript quote available for this hook.'
-                }}"
-              </p>
-            </div>
-
-            <div
-              class="mt-3 pt-3 border-t border-surface-border/40 flex items-center justify-between text-[11px]"
-            >
-              <span
-                class="text-slate-400 font-mono font-semibold text-[11px] flex items-center gap-1.5"
-              >
-                <Icon name="ri:time-line" class="text-xs text-slate-500" />
-                {{ state.formatDuration(hook.start) }}
-                <span class="text-slate-600">→</span>
-                {{ state.formatDuration(hook.end) }}
-              </span>
-
-              <div
-                class="text-[10px] font-black uppercase tracking-widest transition-colors flex items-center gap-1"
-                :class="
-                  activeTab === 'saved'
-                    ? 'text-slate-400 group-hover:text-amber-400'
-                    : 'text-slate-400 group-hover:text-accent-500'
-                "
-              >
-                <span>Preview Segment</span>
-                <Icon
-                  name="ri:arrow-right-line"
-                  class="text-xs group-hover:translate-x-0.5 transition-transform"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
+        <HookResultCard
+          v-for="card in displayedHookCards"
+          :key="card.key"
+          :hook="card.hook"
+          :index="card.index"
+          :active-tab="activeTab"
+          :api-base="API_BASE"
+          :preview-video-url="cardPreviewVideoUrl"
+          :effective-start="card.effectiveStart"
+          :duration-label="card.durationLabel"
+          :formatted-start="card.formattedStart"
+          :formatted-end="card.formattedEnd"
+          :is-rendered="card.isRendered"
+          :is-saved="card.isSaved"
+          :preview-disabled="isModalOpen"
+          @select="onHookCardClick"
+          @toggle-bookmark="toggleSaveHook"
+        />
       </div>
     </Transition>
 
@@ -445,9 +168,11 @@
 import { ref, computed, watch } from 'vue';
 import type { Hook, ReadyClip } from '../../types/clipper';
 import CinematicHookPreviewModal from './CinematicHookPreviewModal.vue';
+import HookResultCard from './HookResultCard.vue';
 import {
-  findMatchingClip as matchClipDomain,
-  isHookRendered as checkHookRenderedDomain
+  HookClipMatcher,
+  findHookByBoundsInIndex,
+  indexHooksByBounds
 } from '../../utils/hookClipMatcher';
 
 const props = defineProps<{
@@ -464,7 +189,6 @@ const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const activeTab = ref<'generated' | 'saved'>('generated');
-const hoveredHookIndex = ref<number | null>(null);
 const selectedModalHook = ref<Hook | null>(null);
 
 const isModalOpen = computed({
@@ -549,39 +273,50 @@ function formatHookDuration(start: number, end: number) {
   return s === 0 ? `(${m}m)` : `(${m}m ${s}s)`;
 }
 
-function isHookSaved(hook: Hook) {
-  return state.savedHooks.value.some(
-    (h: Hook) =>
-      Math.abs(h.start - hook.start) < 0.1 && Math.abs(h.end - hook.end) < 0.1
-  );
+const hookClipMatcher = computed(
+  () =>
+    new HookClipMatcher({
+      readyClips: props.readyClips,
+      folderName: state.folderName.value,
+      safetyBuffer: state.startSafetyBuffer?.value ?? 2.0
+    })
+);
+
+const savedHookIndex = computed(() =>
+  indexHooksByBounds(state.savedHooks.value)
+);
+
+function findSavedHookMatch(hook: Hook): Hook | undefined {
+  return findHookByBoundsInIndex(savedHookIndex.value, hook);
 }
+
+const displayedHookCards = computed(() => {
+  const matcher = hookClipMatcher.value;
+  const runtime = {
+    jobStatus: state.jobStatus.value,
+    activeHook: state.activeHook.value,
+    clipId: state.clipId.value
+  };
+  const buffer = state.startSafetyBuffer?.value ?? 2.0;
+  return displayedHooks.value.map((hook: Hook, index: number) => ({
+    hook,
+    key: hook._id || hook.id || `${index}-${hook.start}-${hook.end}`,
+    index,
+    isRendered: matcher.isHookRendered(hook, undefined, runtime),
+    isSaved: findSavedHookMatch(hook) !== undefined,
+    effectiveStart: Math.max(0, Number(hook.start) - buffer),
+    durationLabel: formatHookDuration(hook.start, hook.end),
+    formattedStart: state.formatDuration(hook.start),
+    formattedEnd: state.formatDuration(hook.end)
+  }));
+});
 
 function findMatchingClip(hook: Hook | null): ReadyClip | undefined {
-  return matchClipDomain(
-    hook,
-    props.readyClips,
-    state.folderName.value,
-    state.startSafetyBuffer?.value ?? 2.0
-  );
-}
-
-function isHookRendered(hook: Hook | null): boolean {
-  return checkHookRenderedDomain(
-    hook,
-    props.readyClips,
-    state.folderName.value,
-    state.jobStatus.value,
-    state.activeHook.value,
-    state.clipId.value,
-    state.startSafetyBuffer?.value ?? 2.0
-  );
+  return hookClipMatcher.value.findMatchingClip(hook);
 }
 
 async function toggleSaveHook(hook: Hook) {
-  const existing = state.savedHooks.value.find(
-    (h: Hook) =>
-      Math.abs(h.start - hook.start) < 0.1 && Math.abs(h.end - hook.end) < 0.1
-  );
+  const existing = findSavedHookMatch(hook);
   if (existing?._id) {
     await state.deleteSavedHook(existing._id);
   } else {
@@ -594,10 +329,7 @@ async function onModalSaveHook(hook: Hook) {
 }
 
 async function onModalRemoveSavedHook(hook: Hook) {
-  const existing = state.savedHooks.value.find(
-    (h: Hook) =>
-      Math.abs(h.start - hook.start) < 0.1 && Math.abs(h.end - hook.end) < 0.1
-  );
+  const existing = findSavedHookMatch(hook);
   if (existing?._id) await state.deleteSavedHook(existing._id);
 }
 

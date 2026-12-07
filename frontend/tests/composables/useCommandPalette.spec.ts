@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { nextTick, ref } from 'vue';
+import { mount } from '@vue/test-utils';
+import { defineComponent, nextTick, ref } from 'vue';
 import { useCommandPalette } from '~/composables/useCommandPalette';
 import type { CachedVideo, Hook, PromptTemplate } from '~/types/clipper';
 import {
@@ -545,5 +546,58 @@ describe('useCommandPalette Composable', () => {
     expect(palette.paletteCachedVideos.value.map(v => v.video_id)).toEqual([
       'vid-recovered'
     ]);
+  });
+
+  it('exposes selectedItemId, itemIndexById map, and selectItemById for O(1) active lookup', () => {
+    const palette = useCommandPalette();
+    palette.open();
+
+    const items = palette.filteredItems.value;
+    expect(items.length).toBeGreaterThan(2);
+    expect(palette.selectedItemId.value).toBe(items[0]?.id ?? null);
+
+    items.forEach((item, index) => {
+      expect(palette.itemIndexById.value.get(item.id)).toBe(index);
+    });
+
+    const targetItem = items[items.length - 1]!;
+    palette.selectItemById(targetItem.id);
+    expect(palette.selectedIndex.value).toBe(items.length - 1);
+    expect(palette.selectedItemId.value).toBe(targetItem.id);
+
+    // Unknown ID is ignored cleanly
+    palette.selectItemById('non-existent-id');
+    expect(palette.selectedIndex.value).toBe(items.length - 1);
+  });
+
+  it('keeps reactive hook/video computeds alive after the first calling component unmounts', async () => {
+    vi.resetModules();
+    const { useCommandPalette: useIsolatedPalette } =
+      await import('~/composables/useCommandPalette');
+
+    let palette!: ReturnType<typeof useIsolatedPalette>;
+    const TransientCaller = defineComponent({
+      setup() {
+        palette = useIsolatedPalette();
+        return () => null;
+      }
+    });
+
+    const wrapper = mount(TransientCaller);
+    await nextTick();
+    wrapper.unmount();
+
+    mockHooks.value = [
+      {
+        start: 5,
+        end: 25,
+        theme: 'Survives Unmount Hook'
+      }
+    ];
+    await nextTick();
+
+    expect(
+      palette.filteredItems.value.some(i => i.title === 'Survives Unmount Hook')
+    ).toBe(true);
   });
 });
