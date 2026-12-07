@@ -4,9 +4,15 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { nextTick, reactive, watch } from 'vue';
 import { useState } from '#app';
 import editor from '../../app/pages/editor.vue';
+import HomeSidebar from '../../app/components/HomeSidebar.vue';
 import { useClipperState } from '../../app/composables/useClipperState';
 import { resetWorkspaceCatalogCache } from '../../app/utils/workspaceCatalogCache';
-import type { Hook, ReadyClip, TimelineTrack } from '../../app/types/clipper';
+import type {
+  Hook,
+  LastAccessedClip,
+  ReadyClip,
+  TimelineTrack
+} from '../../app/types/clipper';
 
 enableAutoUnmount(afterEach);
 
@@ -1995,6 +2001,316 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
         .find(btn => btn.text().includes('Hook C'));
       expect(readyClips.value.map(c => c.clip_id)).toContain('58_80_Hook_C');
       expect(hookCBtn?.text()).toContain('Ready');
+    });
+
+    it('keeps newly rendered Hook C marked Active after cut -> transcribe -> ready on Generated tab', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      localStorage.clear();
+      state.cachedVideos.value = [
+        {
+          video_id: 'vid-1',
+          title: 'Source Video',
+          duration: 120,
+          folder_name: 'test_folder'
+        }
+      ];
+      state.lastAccessedVideoId.value = 'vid-1';
+      state.lastAccessedClip.value = {
+        folder: 'test_folder',
+        clip_id: '8_25_Hook_A',
+        title: 'Hook A',
+        theme: 'Hook A',
+        video_title: 'Source Video',
+        thumbnail_url: '/assets/clips/test_folder/8_25_Hook_A/thumbnail.jpg'
+      } as LastAccessedClip;
+      localStorage.setItem(
+        'yonru_last_clip',
+        JSON.stringify(state.lastAccessedClip.value)
+      );
+
+      const isOverlayVisible = useState<boolean>(
+        'isOverlayVisible',
+        () => false
+      );
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      const stopVideoWatch = watch(
+        () => state.videoUrl.value,
+        url => {
+          if (url) {
+            state.isMediaLoading.value = true;
+          }
+        }
+      );
+
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        await nextTick();
+
+        const findHookBtn = (label: string) =>
+          wrapper.findAll('button').find(btn => btn.text().includes(label));
+
+        await findHookBtn('Hook C')!.trigger('click');
+        await vi.advanceTimersByTimeAsync(50);
+        await flushPromises();
+        await nextTick();
+
+        for (let i = 0; i < 3; i++) {
+          await vi.advanceTimersByTimeAsync(2000);
+          await flushPromises();
+          await nextTick();
+        }
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        await nextTick();
+
+        expect(state.jobStatus.value).toBe('ready');
+
+        state.isMediaLoading.value = false;
+        await vi.advanceTimersByTimeAsync(900);
+        await flushPromises();
+        await nextTick();
+
+        expect(isOverlayVisible.value).toBe(false);
+
+        const hookABtn = findHookBtn('Hook A');
+        const hookBBtn = findHookBtn('Hook B');
+        const hookCBtn = findHookBtn('Hook C');
+
+        expect(hookCBtn?.classes()).toContain('hook-item-active');
+        expect(hookCBtn?.text()).toContain('Active');
+        expect(hookCBtn?.text()).toContain('Ready');
+        expect(hookABtn?.classes()).not.toContain('hook-item-active');
+        expect(hookABtn?.text()).not.toContain('Active');
+        expect(hookBBtn?.classes()).not.toContain('hook-item-active');
+        expect(hookBBtn?.text()).not.toContain('Active');
+        expect(state.activeHook.value?.start).toBe(60);
+        expect(state.activeHook.value?.end).toBe(80);
+      } finally {
+        stopVideoWatch();
+        vi.useRealTimers();
+      }
+    });
+
+    it('updates lastAccessedClip so going Home and clicking Sidebar Workspace card resumes newly rendered Hook C', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      localStorage.clear();
+      state.cachedVideos.value = [
+        {
+          video_id: 'vid-1',
+          title: 'Source Video',
+          duration: 120,
+          folder_name: 'test_folder'
+        }
+      ];
+      state.lastAccessedVideoId.value = 'vid-1';
+      state.lastAccessedClip.value = {
+        folder: 'test_folder',
+        clip_id: '8_25_Hook_A',
+        title: 'Hook A',
+        theme: 'Hook A',
+        video_title: 'Source Video',
+        thumbnail_url: '/assets/clips/test_folder/8_25_Hook_A/thumbnail.jpg'
+      } as LastAccessedClip;
+      localStorage.setItem(
+        'yonru_last_clip',
+        JSON.stringify(state.lastAccessedClip.value)
+      );
+
+      const isOverlayVisible = useState<boolean>(
+        'isOverlayVisible',
+        () => false
+      );
+      const editorWrapper = mountEditorWithRealHooksAndOverlay();
+      const stopVideoWatch = watch(
+        () => state.videoUrl.value,
+        url => {
+          if (url) {
+            state.isMediaLoading.value = true;
+          }
+        }
+      );
+
+      try {
+        try {
+          await vi.advanceTimersByTimeAsync(100);
+          await flushPromises();
+          await nextTick();
+
+          const findHookBtn = (label: string) =>
+            editorWrapper
+              .findAll('button')
+              .find(btn => btn.text().includes(label));
+
+          await findHookBtn('Hook C')!.trigger('click');
+          await vi.advanceTimersByTimeAsync(50);
+          await flushPromises();
+          await nextTick();
+
+          for (let i = 0; i < 3; i++) {
+            await vi.advanceTimersByTimeAsync(2000);
+            await flushPromises();
+            await nextTick();
+          }
+          await vi.advanceTimersByTimeAsync(100);
+          await flushPromises();
+          await nextTick();
+
+          state.isMediaLoading.value = false;
+          await vi.advanceTimersByTimeAsync(900);
+          await flushPromises();
+          await nextTick();
+
+          expect(isOverlayVisible.value).toBe(false);
+          expect(state.lastAccessedClip.value?.clip_id).toBe('58_80_Hook_C');
+          expect(state.lastAccessedClip.value?.theme).toBe('Hook C');
+          expect(localStorage.getItem('yonru_last_clip')).toContain(
+            '58_80_Hook_C'
+          );
+          expect(mockRouteQuery.clip_id).toBe('58_80_Hook_C');
+        } finally {
+          stopVideoWatch();
+        }
+
+        vi.useRealTimers();
+        editorWrapper.unmount();
+        state.clearHydratedSession();
+        state.activeHook.value = null;
+        await flushPromises();
+        await nextTick();
+
+        const sidebarWrapper = mount(HomeSidebar, {
+          props: {
+            activeView: 'home',
+            cachedVideos: state.cachedVideos.value,
+            isProcessing: false,
+            lastVideo: state.lastAccessedVideo.value,
+            lastClip: state.lastAccessedClip.value,
+            API_BASE: 'http://localhost:8000',
+            defaultCollapsed: false,
+            isFloating: false
+          },
+          global: {
+            stubs: {
+              NuxtLink: true,
+              Icon: true,
+              NuxtIcon: true
+            }
+          }
+        });
+
+        await flushPromises();
+        await nextTick();
+
+        const workspaceBtn = sidebarWrapper.find(
+          '[data-testid="workspace-clip-button"]'
+        );
+        expect(workspaceBtn.exists()).toBe(true);
+        expect(workspaceBtn.text()).toContain('Hook C');
+        expect(workspaceBtn.text()).not.toContain('Hook A');
+
+        await workspaceBtn.trigger('click');
+        await delayMs(80);
+        await flushPromises();
+        await nextTick();
+
+        expect(loadReadyClipCalls).toContain('58_80_Hook_C');
+        expect(loadReadyClipCalls).not.toContain('8_25_Hook_A');
+        expect(mockRouter.push).toHaveBeenCalledWith(
+          expect.objectContaining({
+            path: '/editor',
+            query: expect.objectContaining({
+              clip_id: '58_80_Hook_C',
+              hook_index: 2,
+              tab: 'generated'
+            })
+          })
+        );
+
+        const pushedArg = mockRouter.push.mock.calls.at(-1)?.[0] as
+          { query?: Record<string, unknown> } | undefined;
+        if (pushedArg?.query) {
+          for (const key of Object.keys(mockRouteQuery)) {
+            Reflect.deleteProperty(mockRouteQuery, key);
+          }
+          for (const [k, v] of Object.entries(pushedArg.query)) {
+            if (v !== undefined && v !== null) {
+              mockRouteQuery[k] = String(v);
+            }
+          }
+        }
+
+        sidebarWrapper.unmount();
+        const editorWrapper2 = mountEditorWithRealHooksAndOverlay();
+        await delayMs(80);
+        await flushPromises();
+        await nextTick();
+
+        const hookCBtn2 = editorWrapper2
+          .findAll('button')
+          .find(btn => btn.text().includes('Hook C'));
+        expect(hookCBtn2?.classes()).toContain('hook-item-active');
+        expect(hookCBtn2?.text()).toContain('Active');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not overwrite lastAccessedClip if background extraction completes after leaving the editor', async () => {
+      vi.useFakeTimers();
+      const state = useClipperState();
+      localStorage.clear();
+      state.lastAccessedClip.value = {
+        folder: 'test_folder',
+        clip_id: '8_25_Hook_A',
+        title: 'Hook A',
+        theme: 'Hook A',
+        video_title: 'Source Video',
+        thumbnail_url: '/assets/clips/test_folder/8_25_Hook_A/thumbnail.jpg'
+      } as LastAccessedClip;
+      localStorage.setItem(
+        'yonru_last_clip',
+        JSON.stringify(state.lastAccessedClip.value)
+      );
+
+      const wrapper = mountEditorWithRealHooksAndOverlay();
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        await nextTick();
+
+        const hookCBtn = wrapper
+          .findAll('button')
+          .find(btn => btn.text().includes('Hook C'));
+        await hookCBtn!.trigger('click');
+        await vi.advanceTimersByTimeAsync(50);
+        await flushPromises();
+        await nextTick();
+
+        expect(state.jobStatus.value).toBe('cutting');
+
+        // User leaves editor while background extraction is still running
+        wrapper.unmount();
+
+        for (let i = 0; i < 3; i++) {
+          await vi.advanceTimersByTimeAsync(2000);
+          await flushPromises();
+          await nextTick();
+        }
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        await nextTick();
+
+        expect(state.jobStatus.value).toBe('ready');
+        expect(state.lastAccessedClip.value?.clip_id).toBe('8_25_Hook_A');
+        expect(localStorage.getItem('yonru_last_clip')).toContain(
+          '8_25_Hook_A'
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

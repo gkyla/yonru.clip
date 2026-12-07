@@ -3,6 +3,7 @@ import {
   findMatchingClip,
   isHookRendered,
   resolveClipHookLocation,
+  resolveCanonicalActiveHook,
   HookClipMatcher
 } from '../../app/utils/hookClipMatcher';
 import type { Hook, ReadyClip } from '../../app/types/clipper';
@@ -394,6 +395,230 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
         hookIndex: 0,
         tab: 'generated'
       });
+    });
+  });
+
+  describe('resolveCanonicalActiveHook', () => {
+    it('resolves safety-buffered incoming hook to canonical generated hook while backfilling missing quote', () => {
+      const canonicalGen: Hook = {
+        start: 60,
+        end: 80,
+        theme: 'Hook C',
+        virality_score: 88,
+        transcript_quote: ''
+      };
+      const incoming: Hook = {
+        start: 58,
+        end: 80,
+        duration: 22,
+        theme: 'Hook C',
+        transcript_quote: 'Quote C'
+      };
+
+      const resolved = resolveCanonicalActiveHook({
+        incomingHook: incoming,
+        clipId: '58_80_Hook_C',
+        hooks: [baseHook, canonicalGen],
+        savedHooks: [],
+        safetyBuffer: 2.0
+      });
+
+      expect(resolved).toEqual({
+        start: 60,
+        end: 80,
+        theme: 'Hook C',
+        virality_score: 88,
+        transcript_quote: 'Quote C'
+      });
+    });
+
+    it('resolves safety-buffered incoming hook to canonical saved hook with fractional bounds', () => {
+      const canonicalSaved: Hook = {
+        _id: 's1',
+        start: 60.4,
+        end: 80.3,
+        theme: 'Saved Hook C',
+        virality_score: 91,
+        transcript_quote: 'Original Saved Quote'
+      };
+      const incoming: Hook = {
+        start: 58,
+        end: 81,
+        duration: 23,
+        theme: 'Saved Hook C',
+        transcript_quote: 'Cut Transcript Quote'
+      };
+
+      const resolved = resolveCanonicalActiveHook({
+        incomingHook: incoming,
+        clipId: '58_81_Saved_Hook_C',
+        hooks: [baseHook],
+        savedHooks: [canonicalSaved],
+        safetyBuffer: 2.0
+      });
+
+      expect(resolved).toEqual(canonicalSaved);
+      expect(HookClipMatcher.resolveCanonicalActiveHook).toBe(
+        resolveCanonicalActiveHook
+      );
+    });
+
+    it('handles custom safetyBuffer and zero buffer with fractional bounds', () => {
+      const genHook: Hook = {
+        start: 60,
+        end: 80,
+        theme: 'Custom Buffer Hook'
+      };
+      const resolvedCustom = resolveCanonicalActiveHook({
+        incomingHook: {
+          start: 55,
+          end: 80,
+          theme: 'Custom Buffer Hook'
+        },
+        clipId: '55_80_Custom_Buffer_Hook',
+        hooks: [genHook],
+        savedHooks: [],
+        safetyBuffer: 5.0
+      });
+      expect(resolvedCustom).toMatchObject({ start: 60, end: 80 });
+
+      const fractionalSaved: Hook = {
+        _id: 's-frac',
+        start: 60.4,
+        end: 80.3,
+        theme: 'Fractional Hook'
+      };
+      const resolvedZeroBuffer = resolveCanonicalActiveHook({
+        incomingHook: {
+          start: 60,
+          end: 81,
+          theme: 'Fractional Hook'
+        },
+        clipId: '60_81_Fractional_Hook',
+        hooks: [],
+        savedHooks: [fractionalSaved],
+        safetyBuffer: 0
+      });
+      expect(resolvedZeroBuffer).toMatchObject({
+        _id: 's-frac',
+        start: 60.4,
+        end: 80.3
+      });
+    });
+
+    it('uses currentActiveHook as tie-breaker when generated and saved hooks share near-identical bounds', () => {
+      const genHook: Hook = {
+        start: 10,
+        end: 25,
+        theme: 'Generated Copy'
+      };
+      const savedHook: Hook = {
+        _id: 's-tie',
+        start: 10,
+        end: 25,
+        theme: 'Saved Copy'
+      };
+
+      const resolved = resolveCanonicalActiveHook({
+        incomingHook: { start: 8, end: 25, theme: 'Clip' },
+        currentActiveHook: savedHook,
+        clipId: '8_25_Clip',
+        hooks: [genHook],
+        savedHooks: [savedHook],
+        safetyBuffer: 2.0
+      });
+
+      expect(resolved).toMatchObject({
+        _id: 's-tie',
+        theme: 'Saved Copy',
+        start: 10,
+        end: 25
+      });
+    });
+
+    it('falls back to forward-projected currentActiveHook when hook lists are empty, without overriding snapped incomingHook', () => {
+      const selectedHook: Hook = {
+        start: 60,
+        end: 80,
+        theme: 'Hook C',
+        virality_score: 84
+      };
+      const bufferedIncoming: Hook = {
+        start: 58,
+        end: 80,
+        duration: 22,
+        theme: 'Hook C',
+        transcript_quote: 'Quote C'
+      };
+
+      const resolvedFromBuffered = resolveCanonicalActiveHook({
+        incomingHook: bufferedIncoming,
+        currentActiveHook: selectedHook,
+        clipId: '58_80_Hook_C',
+        hooks: [],
+        savedHooks: [],
+        safetyBuffer: 2.0
+      });
+      expect(resolvedFromBuffered).toEqual({
+        start: 60,
+        end: 80,
+        theme: 'Hook C',
+        virality_score: 84,
+        transcript_quote: 'Quote C'
+      });
+
+      const unsnappedFallback: Hook = {
+        start: 58,
+        end: 80,
+        theme: 'Hook C'
+      };
+      const snappedIncoming: Hook = {
+        start: 60,
+        end: 80,
+        theme: 'Hook C',
+        transcript_quote: 'Quote C'
+      };
+
+      const resolvedFromSnapped = resolveCanonicalActiveHook({
+        incomingHook: snappedIncoming,
+        currentActiveHook: unsnappedFallback,
+        clipId: '58_80_Hook_C',
+        hooks: [],
+        savedHooks: [],
+        safetyBuffer: 2.0
+      });
+      expect(resolvedFromSnapped).toEqual(snappedIncoming);
+    });
+
+    it('returns incomingHook for standalone clips and null when neither incomingHook nor clipId matches', () => {
+      const standaloneIncoming: Hook = {
+        start: 100,
+        end: 120,
+        theme: 'Standalone Clip',
+        transcript_quote: 'Solo Quote'
+      };
+
+      expect(
+        resolveCanonicalActiveHook({
+          incomingHook: standaloneIncoming,
+          currentActiveHook: baseHook,
+          clipId: '100_120_Standalone_Clip',
+          hooks: [baseHook],
+          savedHooks: [],
+          safetyBuffer: 2.0
+        })
+      ).toEqual(standaloneIncoming);
+
+      expect(
+        resolveCanonicalActiveHook({
+          incomingHook: undefined,
+          currentActiveHook: baseHook,
+          clipId: '100_120_Unknown_Clip',
+          hooks: [baseHook],
+          savedHooks: [],
+          safetyBuffer: 2.0
+        })
+      ).toBeNull();
     });
   });
 });
