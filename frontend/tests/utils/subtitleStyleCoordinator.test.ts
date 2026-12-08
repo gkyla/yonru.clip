@@ -4,7 +4,10 @@ import {
   DEFAULT_SUBTITLE_STYLES,
   getOuterStrokeShadow
 } from '../../app/utils/subtitleStyleCoordinator';
-import { SUBTITLE_PRESETS } from '../../app/constants/subtitlePresets';
+import {
+  SUBTITLE_PRESETS,
+  type SubtitlePreset
+} from '../../app/constants/subtitlePresets';
 
 describe('SubtitleStyleCoordinator Domain Engine', () => {
   it('initializes with canonical default style settings', () => {
@@ -218,6 +221,31 @@ describe('SubtitleStyleCoordinator Domain Engine', () => {
     } as any);
     expect(merged).not.toHaveProperty('cropMap');
     expect(merged).not.toHaveProperty('volume');
+  });
+
+  it('preserves subtitleAnimation "none" across merge, applyPreset, extractRemotionProps, and extractRenderPayload', () => {
+    const merged = SubtitleStyleCoordinator.merge(DEFAULT_SUBTITLE_STYLES, {
+      subtitleAnimation: 'none'
+    });
+    expect(merged.subtitleAnimation).toBe('none');
+
+    const remotionBundle = SubtitleStyleCoordinator.extractRemotionProps({
+      subtitleAnimation: 'none'
+    });
+    expect(remotionBundle.subtitleStyle.animation).toBe('none');
+
+    const renderPayload = SubtitleStyleCoordinator.extractRenderPayload({
+      subtitleAnimation: 'none'
+    });
+    expect(renderPayload.subtitle_animation).toBe('none');
+
+    const coordinator = new SubtitleStyleCoordinator();
+    const customNonePreset: SubtitlePreset = {
+      ...SUBTITLE_PRESETS[0]!,
+      animation: 'none'
+    };
+    const updated = coordinator.applyPreset(customNonePreset);
+    expect(updated.subtitleAnimation).toBe('none');
   });
 
   describe('getOuterStrokeShadow calculation & projection', () => {

@@ -239,7 +239,10 @@
         <button
           v-for="anim in animations"
           :key="anim.id"
-          class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] transition-all flex flex-col items-center gap-0.5 hover:bg-surface-card cursor-pointer"
+          type="button"
+          :aria-pressed="state?.subtitleAnimation?.value === anim.id"
+          :aria-label="`${anim.label} animation`"
+          class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] transition-all flex flex-col items-center gap-0.5 hover:bg-surface-card cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-500"
           :class="
             state?.subtitleAnimation?.value === anim.id
               ? 'border-accent-500 text-accent-500 bg-accent-500/5 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)] font-bold'
@@ -247,7 +250,7 @@
           "
           @click="state.subtitleAnimation.value = anim.id"
         >
-          <Icon :name="anim.icon" class="text-xs" />
+          <Icon :name="anim.icon" class="text-xs" aria-hidden="true" />
           <span class="font-bold tracking-wider uppercase text-[8px]">{{
             anim.label
           }}</span>
@@ -414,6 +417,7 @@ const isCustomPreset = computed(() => {
 });
 
 const animations = [
+  { id: 'none', label: 'None', icon: 'ri:forbid-2-line' },
   { id: 'pop', label: 'Pop', icon: 'ri:magic-line' },
   { id: 'slide-up', label: 'Slide', icon: 'ri:arrow-up-line' },
   { id: 'fade', label: 'Fade', icon: 'ri:contrast-drop-line' },

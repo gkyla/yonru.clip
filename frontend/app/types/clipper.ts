@@ -1,5 +1,5 @@
-import type { ImageCropRect } from '@yonru/remotion';
-export type { ImageCropRect };
+import type { AnimationType, ImageCropRect } from '@yonru/remotion';
+export type { AnimationType, ImageCropRect };
 
 export type HookIntentPreset =
   'auto' | 'humor' | 'educational' | 'storytelling' | 'debate';

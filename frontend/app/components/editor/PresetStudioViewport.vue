@@ -123,6 +123,9 @@ const rootStyle = computed(() => {
 });
 
 const animationMode = computed(() => {
+  if (props.preset.animation === 'none') {
+    return 'none';
+  }
   if (
     props.preset.animation === 'karaoke' ||
     props.preset.animation === 'typewriter'
@@ -146,6 +149,7 @@ const animationClass = computed(() => {
       return 'kinetic-karaoke';
     case 'typewriter':
       return 'kinetic-typewriter';
+    case 'none':
     default:
       return '';
   }

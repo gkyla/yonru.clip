@@ -60,6 +60,19 @@ function createMockState() {
   };
 }
 
+function applyHormoziDefaults(state: ReturnType<typeof createMockState>) {
+  state.font.value = 'Montserrat';
+  state.fontSize.value = 50;
+  state.subtitleFontWeight.value = 900;
+  state.subtitleTextColor.value = '#FFFFFF';
+  state.subtitleHighlightColor.value = '#CFFF50';
+  state.subtitleAnimation.value = 'pop';
+  state.subtitleHighlightMode.value = 'color';
+  state.subtitleBackground.value = 'none';
+  state.subtitleStrokeWidth.value = 0;
+  state.subtitleTextTransform.value = 'uppercase';
+}
+
 describe('SidebarSettings Extracted Panes', () => {
   let mockState: ReturnType<typeof createMockState>;
 
@@ -123,16 +136,7 @@ describe('SidebarSettings Extracted Panes', () => {
     });
 
     it('does not render (custom) badge when active styling matches preset defaults', async () => {
-      mockState.font.value = 'Montserrat';
-      mockState.fontSize.value = 50;
-      mockState.subtitleFontWeight.value = 900;
-      mockState.subtitleTextColor.value = '#FFFFFF';
-      mockState.subtitleHighlightColor.value = '#CFFF50';
-      mockState.subtitleAnimation.value = 'pop';
-      mockState.subtitleHighlightMode.value = 'color';
-      mockState.subtitleBackground.value = 'none';
-      mockState.subtitleStrokeWidth.value = 0;
-      mockState.subtitleTextTransform.value = 'uppercase';
+      applyHormoziDefaults(mockState);
 
       const wrapper = mount(SubtitlePresetPane, {
         props: { state: mockState },
@@ -144,16 +148,7 @@ describe('SidebarSettings Extracted Panes', () => {
     });
 
     it('renders (custom) badge and updates sub-info when highlight color or animation is customized', async () => {
-      mockState.font.value = 'Montserrat';
-      mockState.fontSize.value = 50;
-      mockState.subtitleFontWeight.value = 900;
-      mockState.subtitleTextColor.value = '#FFFFFF';
-      mockState.subtitleHighlightColor.value = '#CFFF50';
-      mockState.subtitleAnimation.value = 'pop';
-      mockState.subtitleHighlightMode.value = 'color';
-      mockState.subtitleBackground.value = 'none';
-      mockState.subtitleStrokeWidth.value = 0;
-      mockState.subtitleTextTransform.value = 'uppercase';
+      applyHormoziDefaults(mockState);
 
       const wrapper = mount(SubtitlePresetPane, {
         props: { state: mockState },
@@ -197,16 +192,7 @@ describe('SidebarSettings Extracted Panes', () => {
     });
 
     it('updates text casing in PresetStudioViewport and triggers (custom) when subtitleTextTransform changes', async () => {
-      mockState.font.value = 'Montserrat';
-      mockState.fontSize.value = 50;
-      mockState.subtitleFontWeight.value = 900;
-      mockState.subtitleTextColor.value = '#FFFFFF';
-      mockState.subtitleHighlightColor.value = '#CFFF50';
-      mockState.subtitleAnimation.value = 'pop';
-      mockState.subtitleHighlightMode.value = 'color';
-      mockState.subtitleBackground.value = 'none';
-      mockState.subtitleStrokeWidth.value = 0;
-      mockState.subtitleTextTransform.value = 'uppercase';
+      applyHormoziDefaults(mockState);
 
       const wrapper = mount(SubtitlePresetPane, {
         props: { state: mockState },
@@ -233,6 +219,50 @@ describe('SidebarSettings Extracted Panes', () => {
       expect(wrapper.find('.preset-studio-viewport').text()).toContain(
         'That was crazy'
       );
+    });
+
+    it('renders None as the first Animation option and updates Custom Subtitle Style metadata and Preset Studio Viewport when selected', async () => {
+      applyHormoziDefaults(mockState);
+
+      const wrapper = mount(SubtitlePresetPane, {
+        props: { state: mockState },
+        global: { stubs: { Icon: true, NuxtIcon: true } }
+      });
+
+      const animHeading = wrapper
+        .findAll('h2')
+        .find(h => h.text().trim() === 'Animation');
+      expect(animHeading?.exists()).toBe(true);
+
+      const animSection = wrapper
+        .findAll('div')
+        .find(d => d.element === animHeading!.element.parentElement);
+      expect(animSection?.exists()).toBe(true);
+
+      const animationButtons = animSection!.findAll('button');
+      expect(animationButtons.length).toBe(7);
+      expect(animationButtons[0]!.text().trim()).toBe('None');
+      expect(animationButtons[1]!.text().trim()).toBe('Pop');
+      expect(
+        animationButtons[0]!.find('[name="ri:forbid-2-line"]').exists()
+      ).toBe(true);
+      expect(animationButtons[0]!.attributes('aria-label')).toBe(
+        'None animation'
+      );
+      expect(animationButtons[0]!.attributes('aria-pressed')).toBe('false');
+
+      await animationButtons[0]!.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(mockState.subtitleAnimation.value).toBe('none');
+      expect(animationButtons[0]!.attributes('aria-pressed')).toBe('true');
+      expect(mockState.subtitleHighlightMode.value).toBe('color');
+      expect(wrapper.text()).toContain('(custom)');
+      expect(wrapper.text()).toContain('Montserrat • none');
+
+      const viewport = wrapper.find('.preset-studio-viewport');
+      expect(viewport.attributes('data-animation')).toBe('none');
+      expect(viewport.attributes('data-animation-mode')).toBe('none');
     });
   });
 
