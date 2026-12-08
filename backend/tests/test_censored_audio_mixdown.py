@@ -263,9 +263,129 @@ def test_real_ffmpeg_censored_audio_rms_and_jump_cut_timing_parity(tmp_path):
     rms_bleep_looped_tail, _, _ = _wav_interval_rms(str(bleep_out), 2.30, 2.55)
     rms_seg2_after, _, _ = _wav_interval_rms(str(bleep_out), 2.70, 2.95)
 
-    # Gap is silent; normalize=0 preserves exact 1.0 bleep gain both before & after loop boundary
+    # Gap is silent; proportional bleep scaling matches the active segment volume (0.5)
     assert rms_gap < 0.002
     assert 0.24 < rms_seg2_clean < 0.32
-    assert abs(rms_bleep_head - source_bleep_rms) < 0.02
-    assert abs(rms_bleep_looped_tail - source_bleep_rms) < 0.02
+    assert abs(rms_bleep_head - (source_bleep_rms * 0.5)) < 0.02
+    assert abs(rms_bleep_looped_tail - (source_bleep_rms * 0.5)) < 0.02
     assert 0.24 < rms_seg2_after < 0.32
+
+
+def test_coalesce_video_segments_splits_on_volume_difference_and_silences_muted():
+    from core.media_transcoder import build_censored_audio_mix_plan, coalesce_video_segments
+
+    has_raw, differing = coalesce_video_segments(
+        [
+            {"id": "v1", "start": 0.0, "duration": 1.5, "mediaStart": 0.0, "volume": 0.8},
+            {"id": "v2", "start": 1.5, "duration": 1.5, "mediaStart": 1.5, "volume": 0.25},
+        ],
+        fps=30.0,
+    )
+    assert has_raw is True
+    assert len(differing) == 2
+    assert differing[0] == pytest.approx((0.0, 1.5, 0.0, 0.8))
+    assert differing[1] == pytest.approx((1.5, 1.5, 1.5, 0.25))
+
+    _, matching = coalesce_video_segments(
+        [
+            {"id": "v1", "start": 0.0, "duration": 1.5, "mediaStart": 0.0, "volume": 0.8},
+            {"id": "v2", "start": 1.5, "duration": 1.5, "mediaStart": 1.5, "volume": 0.8},
+        ],
+        fps=30.0,
+    )
+    assert len(matching) == 1
+    assert matching[0] == pytest.approx((0.0, 3.0, 0.0, 0.8))
+
+    muted_plan = build_censored_audio_mix_plan(
+        video_path="/tmp/source.mp4",
+        total_duration_sec=3.0,
+        fps=30.0,
+        base_volume=1.0,
+        censored_segments=[{"start": 0.5, "duration": 0.5}],
+        timeline_video_items=[{"id": "v1", "start": 0.0, "duration": 3.0, "mediaStart": 0.0, "volume": 0.9}],
+        bleep_path="/tmp/bleep.wav",
+        has_source_audio=True,
+        video_track_muted=True,
+    )
+    assert muted_plan.mode == "silent"
+
+    zero_seg_plan = build_censored_audio_mix_plan(
+        video_path="/tmp/source.mp4",
+        total_duration_sec=2.0,
+        fps=30.0,
+        base_volume=1.0,
+        censored_segments=[{"start": 0.5, "duration": 0.5}],
+        timeline_video_items=[{"id": "v1", "start": 0.0, "duration": 2.0, "mediaStart": 0.0, "volume": 0.0}],
+        bleep_path="/tmp/bleep.wav",
+        has_source_audio=True,
+    )
+    assert zero_seg_plan.mode == "silent"
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg binary required for RMS parity test")
+def test_real_ffmpeg_per_segment_volume_and_proportional_bleep_scaling(tmp_path):
+    from core.media_transcoder import MediaTranscoder
+
+    source_mp4 = tmp_path / "tone_seg.mp4"
+    bleep_wav = tmp_path / "bleep_seg.wav"
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-nostdin",
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:d=4:r=30",
+            "-f", "lavfi", "-i", "aevalsrc=0.8*sin(2*PI*440*t)|0.8*sin(2*PI*440*t):s=48000:d=4",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "192k",
+            str(source_mp4),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-nostdin",
+            "-f", "lavfi", "-i", "aevalsrc=0.6*sin(2*PI*1200*t)|0.6*sin(2*PI*1200*t):s=48000:d=0.25",
+            "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+            str(bleep_wav),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    source_speech_rms = 0.8 / math.sqrt(2.0)
+    source_bleep_rms, _, _ = _wav_interval_rms(str(bleep_wav), 0.02, 0.23)
+
+    out_wav = tmp_path / "per_segment_mix.wav"
+    transcoder = MediaTranscoder()
+    res = transcoder.render_censored_audio_track(
+        str(source_mp4),
+        str(out_wav),
+        total_duration_sec=4.0,
+        fps=30.0,
+        base_volume=1.0,
+        censored_segments=[
+            {"start": 0.4, "duration": 0.3},   # inside seg 1 (0.8)
+            {"start": 1.3, "duration": 0.4},   # spans 0.8 -> 0.25 boundary at 1.5s
+            {"start": 3.6, "duration": 0.3},   # inside seg 3 (0.0 -> silent)
+        ],
+        timeline_video_items=[
+            {"id": "s1", "start": 0.0, "duration": 1.5, "mediaStart": 0.0, "volume": 0.8},
+            {"id": "s2", "start": 1.5, "duration": 2.0, "mediaStart": 1.5, "volume": 0.25},
+            {"id": "s3", "start": 3.5, "duration": 0.5, "mediaStart": 3.5, "volume": 0.0},
+        ],
+        bleep_path=str(bleep_wav),
+    )
+    assert res.mode == "premixed"
+
+    rms_seg1_speech, _, _ = _wav_interval_rms(str(out_wav), 0.05, 0.35)
+    rms_seg1_bleep, _, _ = _wav_interval_rms(str(out_wav), 0.45, 0.65)
+    rms_span_left, _, _ = _wav_interval_rms(str(out_wav), 1.34, 1.46)
+    rms_span_right, _, _ = _wav_interval_rms(str(out_wav), 1.54, 1.66)
+    rms_seg2_speech, _, _ = _wav_interval_rms(str(out_wav), 2.0, 3.0)
+    rms_seg3_bleep, _, _ = _wav_interval_rms(str(out_wav), 3.65, 3.85)
+
+    assert abs(rms_seg1_speech - (source_speech_rms * 0.8)) < 0.04
+    assert abs(rms_seg1_bleep - (source_bleep_rms * 0.8)) < 0.03
+    assert abs(rms_span_left - (source_bleep_rms * 0.8)) < 0.03
+    assert abs(rms_span_right - (source_bleep_rms * 0.25)) < 0.025
+    assert abs(rms_seg2_speech - (source_speech_rms * 0.25)) < 0.03
+    assert rms_seg3_bleep < 0.002

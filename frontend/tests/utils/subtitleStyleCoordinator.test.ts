@@ -203,17 +203,21 @@ describe('SubtitleStyleCoordinator Domain Engine', () => {
     expect(payload.video_layout).toBe('vertical');
   });
 
-  it('omits clip-specific cropMap from DEFAULT_SUBTITLE_STYLES and merge output (ADR-0008)', () => {
+  it('omits clip-specific cropMap and retired global volume from DEFAULT_SUBTITLE_STYLES and merge output (ADR-0008, ADR-0041)', () => {
     expect(DEFAULT_SUBTITLE_STYLES).not.toHaveProperty('cropMap');
+    expect(DEFAULT_SUBTITLE_STYLES).not.toHaveProperty('volume');
 
     const coordinator = new SubtitleStyleCoordinator({ font: 'Inter' });
     expect(coordinator.getSettings()).not.toHaveProperty('cropMap');
+    expect(coordinator.getSettings()).not.toHaveProperty('volume');
 
     const merged = SubtitleStyleCoordinator.merge(DEFAULT_SUBTITLE_STYLES, {
       font: 'Outfit',
-      cropMap: [{ time: 0, x: 500 }]
+      cropMap: [{ time: 0, x: 500 }],
+      volume: 0.4
     } as any);
     expect(merged).not.toHaveProperty('cropMap');
+    expect(merged).not.toHaveProperty('volume');
   });
 
   describe('getOuterStrokeShadow calculation & projection', () => {

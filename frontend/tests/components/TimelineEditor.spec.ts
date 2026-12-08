@@ -38,7 +38,6 @@ const mockState = {
   canUndo: ref(false),
   canRedo: ref(false),
   isSavingHistory: ref(false),
-  volume: ref(1),
   videoLayout: ref('portrait'),
   selectedTimelineItem: ref<any>(null),
   outputUrl: ref<string | null>(null),
@@ -820,7 +819,10 @@ describe('TimelineEditor Component', () => {
         false
       );
 
-      // 3. Mute and Hide toggles work and items on muted/hidden tracks visually dim
+      // 3. Mute and Hide toggles work (including Main Video) and Audio/Overlay items on muted/hidden tracks dim while Main Video stays bright
+      await wrapper.find('[data-testid="toggle-mute-video"]').trigger('click');
+      expect(mockState.toggleTrackMute).toHaveBeenCalledWith('video');
+
       await wrapper.find('[data-testid="toggle-mute-audio"]').trigger('click');
       expect(mockState.toggleTrackMute).toHaveBeenCalledWith('audio');
 
@@ -1589,6 +1591,131 @@ describe('TimelineEditor Component', () => {
         mockState.timelineTracks.value = prevTracks;
         mockState.selectedTimelineItem.value = prevSelected;
         mockIsPlaying.value = false;
+      }
+    });
+
+    it('removes toolbar volume controls, supports Main Video header Mute without dimming lane, and renders modified-only bar volume badges', async () => {
+      const prevTracks = mockState.timelineTracks.value;
+      mockState.toggleTrackMute.mockClear();
+
+      mockState.timelineTracks.value = [
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: [{ id: 't1', content: 'Title', start: 0, duration: 2 }]
+        },
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          muted: false,
+          items: [
+            {
+              id: 'v-full',
+              name: 'Main Video',
+              start: 0,
+              duration: 4,
+              volume: 1
+            },
+            {
+              id: 'v-mid',
+              name: 'Main Video',
+              start: 4,
+              duration: 4,
+              volume: 0.65
+            },
+            {
+              id: 'v-zero',
+              name: 'Main Video',
+              start: 8,
+              duration: 4,
+              volume: 0
+            }
+          ]
+        },
+        {
+          id: 'audio',
+          name: 'Audio 1',
+          type: 'audio',
+          muted: true,
+          items: [
+            { id: 'a-full', name: 'bgm.mp3', start: 0, duration: 4 },
+            { id: 'a-mid', name: 'sfx.wav', start: 5, duration: 3, volume: 0.4 }
+          ]
+        }
+      ];
+
+      try {
+        const wrapper = mount(TimelineEditor, {
+          global: {
+            stubs: {
+              Icon: true,
+              NuxtIcon: true,
+              Teleport: true,
+              Transition: true,
+              TimelinePropertiesInspector: true
+            }
+          }
+        });
+
+        // 1. Toolbar has NO volume range slider
+        expect(wrapper.find('input[type="range"]').exists()).toBe(false);
+
+        // 2. Main Video has toggle-mute-video, NO delete-track-video
+        const muteVideoBtn = wrapper.find('[data-testid="toggle-mute-video"]');
+        expect(muteVideoBtn.exists()).toBe(true);
+        expect(muteVideoBtn.attributes('aria-pressed')).toBe('false');
+        expect(
+          wrapper.find('[data-testid="delete-track-video"]').exists()
+        ).toBe(false);
+
+        await muteVideoBtn.trigger('click');
+        expect(mockState.toggleTrackMute).toHaveBeenCalledWith('video');
+
+        // 3. Modified-only badges: v-full (100%) and a-full (default 100%) have none; v-mid (65%) and a-mid (40%) show %; v-zero shows muted icon
+        const vFullEl = wrapper.find('[data-testid="timeline-item-v-full"]');
+        const vMidEl = wrapper.find('[data-testid="timeline-item-v-mid"]');
+        const vZeroEl = wrapper.find('[data-testid="timeline-item-v-zero"]');
+        const aFullEl = wrapper.find('[data-testid="timeline-item-a-full"]');
+        const aMidEl = wrapper.find('[data-testid="timeline-item-a-mid"]');
+
+        expect(vFullEl.find('[data-testid="item-volume-badge"]').exists()).toBe(
+          false
+        );
+        expect(
+          vFullEl.find('[data-testid="item-volume-muted-badge"]').exists()
+        ).toBe(false);
+        expect(vMidEl.find('[data-testid="item-volume-badge"]').text()).toBe(
+          '65%'
+        );
+        expect(
+          vZeroEl.find('[data-testid="item-volume-muted-badge"]').exists()
+        ).toBe(true);
+        expect(aFullEl.find('[data-testid="item-volume-badge"]').exists()).toBe(
+          false
+        );
+        expect(aMidEl.find('[data-testid="item-volume-badge"]').text()).toBe(
+          '40%'
+        );
+        // Audio track is muted so its bars dim with opacity-45
+        expect(aFullEl.classes()).toContain('opacity-45');
+
+        // 4. Muting Main Video keeps video bars at full brightness (no opacity-45) and shows muted icon badge
+        mockState.timelineTracks.value[1]!.muted = true;
+        await wrapper.vm.$nextTick();
+
+        expect(
+          wrapper
+            .find('[data-testid="toggle-mute-video"]')
+            .attributes('aria-pressed')
+        ).toBe('true');
+        expect(vFullEl.classes()).not.toContain('opacity-45');
+        expect(
+          vFullEl.find('[data-testid="item-volume-muted-badge"]').exists()
+        ).toBe(true);
+      } finally {
+        mockState.timelineTracks.value = prevTracks;
       }
     });
   });

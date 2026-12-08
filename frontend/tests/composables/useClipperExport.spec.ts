@@ -12,12 +12,17 @@ describe('useClipperExport — Deep Render Pipeline', () => {
     hookIndex: 0,
     outputName: 'Test Viral Clip',
     fps: 30,
-    volume: 0.8,
     videoLayout: 'vertical',
     cropMode: 'face_tracking',
     cropPercentX: 50,
     timelineTracks: [
-      { id: 'video', name: 'Main Video', type: 'video', items: [] }
+      {
+        id: 'video',
+        name: 'Main Video',
+        type: 'video',
+        muted: false,
+        items: [{ id: 'v1', start: 0, duration: 5, volume: 0.7 }]
+      }
     ],
     transcript: [{ start: 0, duration: 2.5, text: 'Amazing hook' }],
     cover: {
@@ -127,7 +132,8 @@ describe('useClipperExport — Deep Render Pipeline', () => {
     expect(capturedRenderBody.job_id).toBe('test-job-123');
     expect(capturedRenderBody.output_name).toBe('Test Viral Clip');
     expect(capturedRenderBody.fps).toBe(30);
-    expect(capturedRenderBody.volume).toBe(0.8);
+    expect(capturedRenderBody).not.toHaveProperty('volume');
+    expect(capturedRenderBody.timeline_tracks[0].items[0].volume).toBe(0.7);
     expect(capturedRenderBody.face_tracking).toBe(true);
     expect(capturedRenderBody.transcript).toEqual([
       { start: 0, duration: 2.5, text: 'Amazing hook' }

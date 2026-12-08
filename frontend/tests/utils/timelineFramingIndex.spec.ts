@@ -234,6 +234,44 @@ describe('TimelineFramingIndex module', () => {
       expect(resolveTimelineMediaTime(135, segs, 30)).toBeCloseTo(4.0, 6);
       expect(resolveTimelineMediaTime(180, segs, 30)).toBeCloseTo(11.0, 6);
     });
+
+    it('resolves per-segment volume across coalesced split boundaries and invalidates cached index when volume mutates in place', () => {
+      const splitSegs = [
+        { id: 's1', start: 0, duration: 2, mediaStart: 0, volume: 0.8 },
+        { id: 's2', start: 2, duration: 2, mediaStart: 2, volume: 0.25 },
+        { id: 's3', start: 5, duration: 2, mediaStart: 5 }
+      ];
+
+      const idx = getOrCreateTimelineSegmentIndex(splitSegs, 30);
+      // s1 + s2 remain coalesced for single-decoder smoothness even with different volumes
+      expect(idx.coalesced).toHaveLength(2);
+      expect(idx.resolveUniformVolume(1)).toBeNull();
+
+      // Frame lookups resolve each underlying segment volume accurately
+      expect(idx.resolveVolumeAtFrame(15, 1)).toBeCloseTo(0.8, 6);
+      expect(idx.resolveVolumeAtFrame(59, 1)).toBeCloseTo(0.8, 6);
+      expect(idx.resolveVolumeAtFrame(60, 1)).toBeCloseTo(0.25, 6);
+      expect(idx.resolveVolumeAtFrame(119, 1)).toBeCloseTo(0.25, 6);
+      // Gap returns 0; s3 omits volume so defaults to 1
+      expect(idx.resolveVolumeAtFrame(130, 1)).toBe(0);
+      expect(idx.resolveVolumeAtFrame(150, 1)).toBe(1);
+
+      // In-place volume edit on same array reference invalidates WeakMap cache
+      splitSegs[1]!.volume = 0.05;
+      const updatedIdx = getOrCreateTimelineSegmentIndex(splitSegs, 30);
+      expect(updatedIdx).not.toBe(idx);
+      expect(updatedIdx.resolveVolumeAtFrame(75, 1)).toBeCloseTo(0.05, 6);
+
+      // Uniform non-gapped track returns shared scalar
+      const uniform = createTimelineSegmentIndex(
+        [
+          { id: 'u1', start: 0, duration: 2, mediaStart: 0, volume: 0.6 },
+          { id: 'u2', start: 2, duration: 2, mediaStart: 2, volume: 0.6 }
+        ],
+        30
+      );
+      expect(uniform.resolveUniformVolume(1)).toBeCloseTo(0.6, 6);
+    });
   });
 
   describe('CropMapIndex', () => {

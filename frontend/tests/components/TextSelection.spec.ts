@@ -74,7 +74,6 @@ const mockState = {
   timelineDuration: ref(60),
   videoLayout: ref('vertical'),
   contentAudit: ref({ flaggedSegments: [] }),
-  volume: ref(1),
   canUndo: ref(false),
   canRedo: ref(false),
   undo: vi.fn(),

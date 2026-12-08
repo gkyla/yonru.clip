@@ -151,6 +151,7 @@ export interface TimelineTrackItem {
   crop?: ImageCropRect;
   src?: string | ArrayBuffer | null;
   type?: TimelineTrackType;
+  volume?: number;
 }
 
 export interface TimelineTrack {
@@ -245,7 +246,6 @@ export interface SubtitleStyleSettings {
   subtitleBackground?: string;
   subtitleBackgroundOpacity?: number;
   subtitleWordSpacing?: number;
-  volume?: number;
   subtitlePreset?: string;
   subtitlesEnabled?: boolean;
 }

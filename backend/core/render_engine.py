@@ -24,7 +24,7 @@ from core.media_library import (
     reconcile_image_layer,
     resolve_default_static_audio_dir,
 )
-from core.media_transcoder import normalize_censored_segments
+from core.media_transcoder import clamp_unit_volume, normalize_censored_segments
 from core.tool_runtime_resolver import (
     ToolRuntimeResolver,
     resolve_remotion_command as _resolve_remotion_command,
@@ -765,7 +765,8 @@ class RenderComposition:
         )
         self.clip_duration = kwargs.get("clip_duration")
         self.subtitle_style = kwargs.get("subtitle_style")
-        self.volume = kwargs.get("volume", 0.5)
+        self.volume = clamp_unit_volume(kwargs.get("volume"), 1.0)
+        self.main_video_muted = bool(kwargs.get("main_video_muted", False))
         self.fps = kwargs.get("fps", 30.0)
         self.thumbnail_config = kwargs.get("thumbnail_config")
         self.source_width = kwargs.get("source_width", 1920)
@@ -1167,15 +1168,20 @@ class StagedRenderContext:
         base_public_dir: str,
         cover_duration: float,
         timeline_video_items: List[Any],
+        main_video_muted: bool,
         active_library: WorkspaceMediaLibrary,
         staged_cache: Dict[Tuple[str, str], str],
         used_names: Set[str],
-    ) -> Tuple[Optional[str], Optional[str], Any]:
+    ) -> Tuple[Optional[str], Optional[str], Any, bool]:
         """
         Pre-mix Word-Level Audio Censorship and bleeps into a single WAV for headless Remotion
         when censored_segments are active and a transcoder is available, falling back cleanly otherwise.
         """
+        if main_video_muted:
+            return None, None, 0.0, True
+
         effective_volume = self.comp.volume
+        effective_muted = False
         normalized_censored = normalize_censored_segments(self.comp.censored_segments)
         premixed_main_audio_src: Optional[str] = None
         staged_bleep_src: Optional[str] = None
@@ -1216,7 +1222,7 @@ class StagedRenderContext:
                 premix_dest = os.path.abspath(os.path.join(base_public_dir, premix_name))
                 if os.path.commonpath([base_public_dir, premix_dest]) == base_public_dir:
                     used_names.add(premix_name)
-                    base_vol = float(self.comp.volume if self.comp.volume is not None else 0.5)
+                    base_vol = float(self.comp.volume if self.comp.volume is not None else 1.0)
                     mix_result = self.media_transcoder.render_censored_audio_track(
                         self.comp.original_video,
                         premix_dest,
@@ -1227,6 +1233,7 @@ class StagedRenderContext:
                         timeline_video_items=timeline_video_items,
                         bleep_path=bleep_path,
                         bleep_data_uri=bleep_data_uri,
+                        video_track_muted=main_video_muted,
                     )
                     if mix_result.mode == "premixed" and mix_result.output_path:
                         self.staged_audio_paths.append(premix_dest)
@@ -1237,6 +1244,7 @@ class StagedRenderContext:
                         premixed_main_audio_src = None
                         staged_bleep_src = None
                         effective_volume = 0.0
+                        effective_muted = True
                         use_fallback_bleep = False
                     else:
                         print(
@@ -1254,7 +1262,7 @@ class StagedRenderContext:
                 used_names,
             )
 
-        return premixed_main_audio_src, staged_bleep_src, effective_volume
+        return premixed_main_audio_src, staged_bleep_src, effective_volume, effective_muted
 
     def __enter__(self):
         self.staged_audio_paths = []
@@ -1294,12 +1302,17 @@ class StagedRenderContext:
                     _stage_file(cover_src, self.thumbnail_image_path)
 
             timeline_video_items = self.comp.timeline_video_items
-            if timeline_video_items is None and self.comp.timeline_tracks:
+            main_video_muted = bool(getattr(self.comp, "main_video_muted", False))
+            if self.comp.timeline_tracks:
                 video_track = next(
                     (t for t in self.comp.timeline_tracks if _resolve_track_type(t) == "video"),
                     None,
                 )
-                timeline_video_items = video_track.get("items", []) if video_track else []
+                if video_track:
+                    if timeline_video_items is None:
+                        timeline_video_items = video_track.get("items", [])
+                    if video_track.get("muted"):
+                        main_video_muted = True
             timeline_video_items = timeline_video_items or []
 
             self.frames, cover_duration = self.comp.compute_total_frames()
@@ -1311,14 +1324,17 @@ class StagedRenderContext:
                 for item in (self.comp.timeline_audio_items or [])
             ]
 
-            premixed_main_audio_src, staged_bleep_src, effective_volume = self._prepare_censored_audio(
-                safe_out_filename=safe_out_filename,
-                base_public_dir=base_public_dir,
-                cover_duration=cover_duration,
-                timeline_video_items=timeline_video_items,
-                active_library=active_library,
-                staged_cache=staged_cache,
-                used_names=used_names,
+            premixed_main_audio_src, staged_bleep_src, effective_volume, effective_main_video_muted = (
+                self._prepare_censored_audio(
+                    safe_out_filename=safe_out_filename,
+                    base_public_dir=base_public_dir,
+                    cover_duration=cover_duration,
+                    timeline_video_items=timeline_video_items,
+                    main_video_muted=main_video_muted,
+                    active_library=active_library,
+                    staged_cache=staged_cache,
+                    used_names=used_names,
+                )
             )
 
             staged_image_items = [
@@ -1350,6 +1366,7 @@ class StagedRenderContext:
                 "censoredSegments": self.comp.censored_segments or [],
                 "bleepAudioSrc": staged_bleep_src,
                 "volume": effective_volume,
+                "mainVideoMuted": effective_main_video_muted,
                 "fps": self.comp.fps,
                 "coverEnabled": cover_image_name is not None,
                 "coverDuration": cover_duration,
@@ -1574,6 +1591,7 @@ class RenderEngine(ABC):
         timeline_image_tracks: List[List[Dict[str, Any]]] = []
         timeline_audio: List[Dict[str, Any]] = []
         timeline_video: List[Dict[str, Any]] = []
+        main_video_muted = False
 
         if req.timeline_tracks:
             for track in req.timeline_tracks:
@@ -1590,6 +1608,7 @@ class RenderEngine(ABC):
                         timeline_audio.extend(items)
                 elif resolved_type == "video":
                     timeline_video = items
+                    main_video_muted = bool(track.get("muted"))
 
         # Flatten visible overlay tracks bottom-to-top so upper tracks paint above lower tracks
         for text_items in reversed(timeline_text_tracks):
@@ -1799,7 +1818,8 @@ class RenderEngine(ABC):
                 "backgroundOpacity": req.subtitle_background_opacity,
                 "wordSpacing": req.subtitle_word_spacing
             },
-            volume=req.volume,
+            volume=getattr(req, "volume", None),
+            main_video_muted=main_video_muted,
             fps=fps,
             thumbnail_config=thumbnail_config,
             source_width=source_width,

@@ -287,7 +287,6 @@ describe('DirectPlayerBridge Unit Tests', () => {
         timelineTracks: ref<any[]>([]),
         coverEnabled: ref(false),
         coverDuration: ref(1),
-        volume: ref(0.8),
         fullTranscript: ref<any[]>([]),
         subtitleMode: ref('word'),
         subtitleSyncOffset: ref(0),

@@ -1783,3 +1783,119 @@ def test_inspect_clip_and_discard_invalid_transcript():
         assert no_theme.theme == ""
         assert no_theme.has_valid_bounds is True
 
+
+def test_retire_global_volume_strips_default_and_saved_style_settings():
+    """Verify global volume is retired from canonical defaults, saves, and legacy default_style_settings.json."""
+    from core.clip_session_store import CANONICAL_DEFAULT_STYLE_SETTINGS
+
+    assert "volume" not in CANONICAL_DEFAULT_STYLE_SETTINGS
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+
+        # 1. Healing a clip writes neither default nor clip volume
+        store.ensure_clip_defaults("vid_v", "0_10_hook")
+        with open(os.path.join(temp_dir, "default_style_settings.json"), "r", encoding="utf-8") as f:
+            healed_default = json.load(f)
+        assert "volume" not in healed_default
+
+        clip_dir = store.resolve_clip_dir("vid_v", "0_10_hook")
+        with open(os.path.join(clip_dir, "style_settings.json"), "r", encoding="utf-8") as f:
+            healed_clip = json.load(f)
+        assert "volume" not in healed_clip
+
+        # 2. Explicitly saving volume in default_style_settings or clip style_settings strips it
+        assert store.save_default_style_settings({"font": "Inter", "volume": 0.4})
+        with open(os.path.join(temp_dir, "default_style_settings.json"), "r", encoding="utf-8") as f:
+            assert json.load(f) == {"font": "Inter"}
+
+        store.save_clip_session("vid_v", "0_10_hook", {"style_settings": {"font": "Outfit", "volume": 0.25}})
+        with open(os.path.join(clip_dir, "style_settings.json"), "r", encoding="utf-8") as f:
+            assert json.load(f) == {"font": "Outfit"}
+
+        # 3. Reading a polluted default_style_settings.json with volume strips and rewrites atomically
+        default_path = os.path.join(temp_dir, "default_style_settings.json")
+        with open(default_path, "w", encoding="utf-8") as f:
+            json.dump({"font": "Poppins", "volume": 0.5}, f)
+
+        loaded_defaults = store.get_default_style_settings()
+        assert loaded_defaults == {"font": "Poppins"}
+        with open(default_path, "r", encoding="utf-8") as f:
+            assert json.load(f) == {"font": "Poppins"}
+
+
+def test_get_clip_session_migrates_legacy_volume_to_timeline_once():
+    """Verify legacy style_settings.volume stamps timeline video segments once and strips style files on disk."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        clip_dir = os.path.join(clips_dir, "vid_legacy_vol", "0_12_clip")
+        os.makedirs(clip_dir, exist_ok=True)
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+
+        default_path = os.path.join(temp_dir, "default_style_settings.json")
+        with open(default_path, "w", encoding="utf-8") as f:
+            json.dump({"font": "Montserrat", "volume": 0.5}, f)
+
+        clip_style_path = os.path.join(clip_dir, "style_settings.json")
+        with open(clip_style_path, "w", encoding="utf-8") as f:
+            json.dump({"fontSize": 56, "volume": 0.35}, f)
+
+        timeline_path = os.path.join(clip_dir, "timeline.json")
+        with open(timeline_path, "w", encoding="utf-8") as f:
+            json.dump([
+                {
+                    "id": "video",
+                    "name": "Main Video",
+                    "type": "video",
+                    "items": [
+                        {"id": "v1", "start": 0.0, "duration": 3.0},
+                        {"id": "v2", "start": 3.0, "duration": 2.0, "volume": 0.8},
+                    ],
+                },
+                {
+                    "id": "audio",
+                    "name": "Audio 1",
+                    "type": "audio",
+                    "items": [{"id": "a1", "start": 0.0, "duration": 2.0}],
+                },
+            ], f)
+
+        session = store.get_clip_session("vid_legacy_vol", "0_12_clip", ensure_crop_map=False)
+
+        assert "volume" not in session["style_settings"]
+        assert session["style_settings"]["fontSize"] == 56
+
+        video_items = session["timeline"][0]["items"]
+        assert video_items[0]["volume"] == 0.35
+        assert video_items[1]["volume"] == 0.8
+        assert "volume" not in session["timeline"][1]["items"][0]
+
+        with open(clip_style_path, "r", encoding="utf-8") as f:
+            assert json.load(f) == {"fontSize": 56}
+        with open(default_path, "r", encoding="utf-8") as f:
+            assert json.load(f) == {"font": "Montserrat"}
+        with open(timeline_path, "r", encoding="utf-8") as f:
+            persisted_timeline = json.load(f)
+        assert persisted_timeline[0]["items"][0]["volume"] == 0.35
+        assert persisted_timeline[0]["items"][1]["volume"] == 0.8
+
+
+def test_get_clip_session_empty_timeline_strips_legacy_volume_cleanly():
+    """Verify legacy clips with empty timeline.json strip volume without synthesizing timeline items."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        clip_dir = os.path.join(clips_dir, "vid_unopened", "0_10_clip")
+        os.makedirs(clip_dir, exist_ok=True)
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+
+        clip_style_path = os.path.join(clip_dir, "style_settings.json")
+        with open(clip_style_path, "w", encoding="utf-8") as f:
+            json.dump({"fontSize": 50, "volume": 0.5}, f)
+
+        session = store.get_clip_session("vid_unopened", "0_10_clip", ensure_crop_map=False)
+        assert "volume" not in session["style_settings"]
+        assert session["timeline"] == []
+        with open(clip_style_path, "r", encoding="utf-8") as f:
+            assert json.load(f) == {"fontSize": 50}
+

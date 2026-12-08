@@ -535,7 +535,7 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
     unbind();
   });
 
-  it('auto-saves framing and audio refs (cropMode, cropPercentX, splitZoomTop, splitOffsetXTop, volume) and respects isSavingLocked', async () => {
+  it('auto-saves framing refs (cropMode, cropPercentX, splitZoomTop, splitOffsetXTop) and respects isSavingLocked', async () => {
     vi.useFakeTimers();
     const saveStyleSpy = vi.fn();
     const isSavingLocked = ref(false);
@@ -543,7 +543,6 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
     const cropPercentX = ref(50);
     const splitZoomTop = ref(1.0);
     const splitOffsetXTop = ref(0);
-    const volume = ref(0.5);
 
     const unbind = WorkspacePersistenceCoordinator.bindReactivity({
       editorSession: {
@@ -559,8 +558,7 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
         cropMode,
         cropPercentX,
         splitZoomTop,
-        splitOffsetXTop,
-        volume
+        splitOffsetXTop
       }
     });
 
@@ -571,14 +569,12 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
     cropPercentX.value = 65;
     splitZoomTop.value = 1.4;
     splitOffsetXTop.value = 12;
-    volume.value = 0.8;
     await vi.advanceTimersByTimeAsync(800);
     expect(saveStyleSpy).toHaveBeenCalledTimes(2);
 
     // Locked hydration mutations must not schedule style saves
     isSavingLocked.value = true;
     cropMode.value = 'face_tracking';
-    volume.value = 0.4;
     await vi.advanceTimersByTimeAsync(1000);
     expect(saveStyleSpy).toHaveBeenCalledTimes(2);
 

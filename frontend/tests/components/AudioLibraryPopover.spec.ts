@@ -51,7 +51,6 @@ const mockState = {
   canUndo: ref(false),
   canRedo: ref(false),
   isSavingHistory: ref(false),
-  volume: ref(1),
   videoLayout: ref('portrait'),
   selectedTimelineItem: ref<TimelineTrackItem | null>(null),
   outputUrl: ref<string | null>(null),

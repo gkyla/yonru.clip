@@ -50,7 +50,6 @@ function makeSession() {
     ]),
     coverEnabled: ref(false),
     coverDuration: ref(2),
-    volume: ref(0.8),
     fullTranscript: ref<any[]>([{ start: 0, end: 1, text: 'hello world' }]),
     subtitleMode: ref('word'),
     subtitleSyncOffset: ref(0),
@@ -167,7 +166,8 @@ describe('Preview Projection', () => {
       expect(props.videoPath).toBe(
         'http://localhost:8765/assets/clip.mp4?t=1234'
       );
-      expect(props.volume).toBe(0.8);
+      expect(props).not.toHaveProperty('volume');
+      expect(props.mainVideoMuted).toBe(false);
       expect(props.cropX).toBe(960);
       expect(props.fps).toBe(30);
       expect(props.durationInFrames).toBe(600);
@@ -196,7 +196,9 @@ describe('Preview Projection', () => {
 
       session.font.value = 'Inter';
       session.fontSize.value = 64;
-      session.volume.value = 0.3;
+      session.timelineTracks.value = session.timelineTracks.value.map(t =>
+        t.id === 'video' ? { ...t, muted: true } : t
+      );
       await nextTick();
       expect(updates()).toHaveLength(0);
 
@@ -205,7 +207,7 @@ describe('Preview Projection', () => {
       const props = lastPayload();
       expect(props.subtitleStyle.fontFamily).toBe('Inter');
       expect(props.subtitleStyle.fontSize).toBe(64);
-      expect(props.volume).toBe(0.3);
+      expect(props.mainVideoMuted).toBe(true);
       expect(props).not.toHaveProperty('videoPath');
       expect(props).not.toHaveProperty('words');
       expect(props).not.toHaveProperty('cropMap');
@@ -763,12 +765,14 @@ describe('Preview Projection', () => {
       create();
       bridge.calls = [];
 
-      session.volume.value = 0.1;
+      session.timelineTracks.value = session.timelineTracks.value.map(t =>
+        t.id === 'video' ? { ...t, muted: true } : t
+      );
       await nextTick();
       bridge.emitMessage({ type: 'IFRAME_READY' });
 
       expect(updates()).toHaveLength(1);
-      expect(lastPayload().volume).toBe(0.1);
+      expect(lastPayload().mainVideoMuted).toBe(true);
       expect(seeks()).toEqual([{ type: 'seek', frame: 0 }]);
       expect(session.isMediaLoading.value).toBe(false);
     });
@@ -888,11 +892,13 @@ describe('Preview Projection', () => {
 
       bridge.calls = [];
 
-      // Unrelated edit (volume) must NOT re-emit unchanged timelineImageItems (even with nested crop objects)
-      session.volume.value = 0.5;
+      // Unrelated edit (Main Video mute toggle) must NOT re-emit unchanged timelineImageItems (even with nested crop objects)
+      session.timelineTracks.value = session.timelineTracks.value.map(t =>
+        t.id === 'video' ? { ...t, muted: true } : t
+      );
       await settle();
       expect(updates()).toHaveLength(1);
-      expect(lastPayload()).toEqual({ volume: 0.5 });
+      expect(lastPayload()).toEqual({ mainVideoMuted: true });
 
       bridge.calls = [];
 

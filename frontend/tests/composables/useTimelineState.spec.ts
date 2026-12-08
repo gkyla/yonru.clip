@@ -478,4 +478,44 @@ describe('useTimelineState Multi-Track Behavior', () => {
       audio: 'audio'
     });
   });
+
+  it('allows toggling Main Video mute with undo/redo and defaults new video/audio items to 100% volume', () => {
+    const timeline = useTimelineState();
+
+    expect(timeline.toggleTrackMute('video')).toBe(true);
+    expect(
+      timeline.timelineTracks.value.find(t => t.type === 'video')?.muted
+    ).toBe(true);
+
+    timeline.undo();
+    expect(
+      timeline.timelineTracks.value.find(t => t.type === 'video')?.muted
+    ).toBeFalsy();
+
+    timeline.redo();
+    expect(
+      timeline.timelineTracks.value.find(t => t.type === 'video')?.muted
+    ).toBe(true);
+
+    timeline.addTimelineItem('audio', {
+      id: 'a-default-vol',
+      name: 'sfx.wav',
+      start: 0,
+      duration: 2
+    });
+    const addedAudio = timeline.timelineTracks.value
+      .find(t => t.id === 'audio')
+      ?.items.find(i => i.id === 'a-default-vol');
+    expect(addedAudio?.volume).toBe(1);
+
+    timeline.addTimelineItem(
+      'video',
+      { id: 'v-default-vol', start: 0, duration: 5 },
+      { forceTrack: true }
+    );
+    const addedVideo = timeline.timelineTracks.value
+      .find(t => t.id === 'video')
+      ?.items.find(i => i.id === 'v-default-vol');
+    expect(addedVideo?.volume).toBe(1);
+  });
 });

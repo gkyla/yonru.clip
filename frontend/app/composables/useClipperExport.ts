@@ -106,7 +106,6 @@ export const useClipperExport = () => {
       hook_index: spec.hookIndex ?? 0,
       output_name: spec.outputName,
       fps: spec.fps ?? 30,
-      volume: spec.volume ?? 0.5,
       video_layout: spec.videoLayout ?? 'vertical',
       landscape_background: spec.landscapeBackground ?? 'black',
       landscape_blur_radius: spec.landscapeBlurRadius ?? 25,

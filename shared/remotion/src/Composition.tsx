@@ -13,6 +13,7 @@ import {
 import { AnimatedSubtitles } from './AnimatedSubtitles';
 import { CompositorEngine } from './CompositorEngine';
 import {
+  clampUnitVolume,
   computeCroppedImageStyles,
   createCensoredAudioIndex,
   createSubtitleChunkIndex,
@@ -445,7 +446,8 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   timelineImageItems = [],
   timelineAudioItems = [],
   timelineVideoItems = [],
-  volume = 0.5,
+  volume = 1,
+  mainVideoMuted = false,
   hideSubtitles = false,
   coverEnabled,
   coverDuration,
@@ -477,7 +479,7 @@ export const YonruClip: React.FC<YonruClipProps> = ({
     : 0;
 
   // Automated Micro-Envelope (15ms zero-crossing) & Frame-Locked Volume Ducking
-  const baseVolume = volume;
+  const fallbackMainVolume = clampUnitVolume(volume, 1);
 
   const isUrl =
     videoPath &&
@@ -504,13 +506,42 @@ export const YonruClip: React.FC<YonruClipProps> = ({
     () => createCensoredAudioIndex(censoredSegments, fps),
     [censoredSegments, fps]
   );
-  const mainVideoVolume = useMemo(
-    () =>
-      usePremixedMainAudio || baseVolume <= 0
+  const mainVideoVolume = useMemo<number | ((mainVideoFrame: number) => number)>(() => {
+    if (usePremixedMainAudio || mainVideoMuted) {
+      return 0;
+    }
+    if (!segmentIndex.hasRawItems) {
+      return fallbackMainVolume <= 0
         ? 0
-        : censoredAudioIndex.createSegmentVolume(baseVolume, 0),
-    [usePremixedMainAudio, censoredAudioIndex, baseVolume]
-  );
+        : censoredAudioIndex.createSegmentVolume(fallbackMainVolume, 0);
+    }
+    const uniformVol = segmentIndex.resolveUniformVolume(fallbackMainVolume);
+    if (uniformVol === 0) {
+      return 0;
+    }
+    if (uniformVol !== null && censoredAudioIndex.isEmpty) {
+      return uniformVol;
+    }
+    return (mainVideoFrame: number) => {
+      const segVol = segmentIndex.resolveVolumeAtFrame(
+        mainVideoFrame,
+        fallbackMainVolume
+      );
+      if (segVol <= 0) return 0;
+      if (censoredAudioIndex.isEmpty) return segVol;
+      return censoredAudioIndex.resolveVolumeAtTime(
+        Math.max(0, mainVideoFrame) / fps,
+        segVol
+      );
+    };
+  }, [
+    usePremixedMainAudio,
+    mainVideoMuted,
+    segmentIndex,
+    censoredAudioIndex,
+    fallbackMainVolume,
+    fps
+  ]);
 
   const framingIndex = useMemo(
     () =>
@@ -659,17 +690,56 @@ export const YonruClip: React.FC<YonruClipProps> = ({
         {usePremixedMainAudio ? (
           <Audio src={resolvedPremixedMainAudioSrc} volume={1} />
         ) : (
+          !mainVideoMuted &&
           resolvedBleepAudioSrc &&
-          censoredAudioIndex.bleepWindows.map((win, idx) => (
-            <Sequence
-              key={`bleep-${idx}-${win.startFrame}`}
-              from={win.startFrame}
-              durationInFrames={win.durationFrames}
-              name={`Bleep-${idx}`}
-            >
-              <Audio src={resolvedBleepAudioSrc} loop volume={1} />
-            </Sequence>
-          ))
+          censoredAudioIndex.bleepWindows.map((win, idx) => {
+            if (!segmentIndex.hasRawItems) {
+              if (fallbackMainVolume <= 0) return null;
+              return (
+                <Sequence
+                  key={`bleep-${idx}-${win.startFrame}`}
+                  from={win.startFrame}
+                  durationInFrames={win.durationFrames}
+                  name={`Bleep-${idx}`}
+                >
+                  <Audio
+                    src={resolvedBleepAudioSrc}
+                    loop
+                    volume={fallbackMainVolume}
+                  />
+                </Sequence>
+              );
+            }
+            const endFrame = win.startFrame + win.durationFrames;
+            let hasAudibleFrame = false;
+            for (let f = win.startFrame; f < endFrame; f++) {
+              if (segmentIndex.resolveVolumeAtFrame(f, fallbackMainVolume) > 0) {
+                hasAudibleFrame = true;
+                break;
+              }
+            }
+            if (!hasAudibleFrame) return null;
+            return (
+              <Sequence
+                key={`bleep-${idx}-${win.startFrame}`}
+                from={win.startFrame}
+                durationInFrames={win.durationFrames}
+                name={`Bleep-${idx}`}
+              >
+                <Audio
+                  src={resolvedBleepAudioSrc}
+                  loop
+                  volume={(localFrame: number) =>
+                    segmentIndex.resolveVolumeAtFrame(
+                      win.startFrame +
+                        (Number.isFinite(localFrame) ? localFrame : 0),
+                      fallbackMainVolume
+                    )
+                  }
+                />
+              </Sequence>
+            );
+          })
         )}
       </Sequence>
 
@@ -685,7 +755,7 @@ export const YonruClip: React.FC<YonruClipProps> = ({
           >
             <Audio
               src={resolvedAudioSrc}
-              volume={item.volume ?? 1}
+              volume={clampUnitVolume(item.volume, 1)}
               startFrom={Math.round((item.mediaStart || 0) * fps)}
             />
           </Sequence>

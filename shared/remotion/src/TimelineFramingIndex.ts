@@ -10,6 +10,18 @@ export interface TimelineVideoSegmentBounds {
   start: number;
   duration: number;
   mediaStart?: number;
+  volume?: number;
+}
+
+export function clampUnitVolume(value: unknown, fallback: number = 1): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback)
+      ? Math.max(0, Math.min(1, fallback))
+      : 1;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return safeFallback;
+  }
+  return Math.max(0, Math.min(1, value));
 }
 
 export interface SegmentFrameWindow {
@@ -183,6 +195,7 @@ export class TimelineSegmentIndex<
   readonly fps: number;
   readonly hasRawItems: boolean;
   readonly sortedSegments: readonly T[];
+  readonly sortedWindows: readonly SegmentFrameWindow[];
   readonly coalesced: readonly T[];
   readonly windows: readonly IndexedVideoSegment<T>[];
   readonly needsRetention: boolean;
@@ -194,6 +207,7 @@ export class TimelineSegmentIndex<
   private readonly mediaSortedSegments: readonly T[];
   private readonly hasOverlappingMediaWindows: boolean;
   private cursor = 0;
+  private volCursor = 0;
   private activeSecCursor = 0;
   private playbackSecCursor = 0;
   private mediaSecCursor = 0;
@@ -206,6 +220,9 @@ export class TimelineSegmentIndex<
 
     const sortedSegments = sortValidVideoSegments(items);
     this.sortedSegments = sortedSegments;
+    this.sortedWindows = sortedSegments.map(seg =>
+      getSegmentFrameWindow(seg, this.fps)
+    );
 
     let secOverlapping = false;
     let prevSecEnd = -Infinity;
@@ -266,6 +283,128 @@ export class TimelineSegmentIndex<
     this.windows = windows;
     this.hasOverlappingWindows = overlapping;
     this.needsRetention = windows.length > 1;
+  }
+
+  private sortedWindowContainsFrame(idx: number, frame: number): boolean {
+    const win = this.sortedWindows[idx];
+    return Boolean(
+      win &&
+      win.durationFrames > 0 &&
+      frame >= win.startFrame &&
+      frame < win.endFrame
+    );
+  }
+
+  /**
+   * Resolve per-segment audio volume at a MainVideo frame without breaking single-decoder
+   * coalescing across contiguous split boundaries. Blank gaps return 0.
+   */
+  resolveVolumeAtFrame(
+    mainVideoFrame: number,
+    fallbackVolume: number = 1
+  ): number {
+    const safeFallback = clampUnitVolume(fallbackVolume, 1);
+    if (!this.hasRawItems) {
+      return safeFallback;
+    }
+    const len = this.sortedSegments.length;
+    if (len === 0 || !Number.isFinite(mainVideoFrame) || mainVideoFrame < 0) {
+      return 0;
+    }
+    const frame = Math.floor(mainVideoFrame);
+    let matchedIdx = -1;
+
+    if (this.hasOverlappingSecWindows) {
+      for (let i = 0; i < len; i++) {
+        if (this.sortedWindowContainsFrame(i, frame)) {
+          matchedIdx = i;
+          break;
+        }
+      }
+    } else {
+      const c = this.volCursor;
+      if (c >= 0 && c < len) {
+        if (this.sortedWindowContainsFrame(c, frame)) {
+          matchedIdx = c;
+        } else if (
+          c + 1 < len &&
+          this.sortedWindowContainsFrame(c + 1, frame)
+        ) {
+          this.volCursor = c + 1;
+          matchedIdx = c + 1;
+        } else if (c - 1 >= 0 && this.sortedWindowContainsFrame(c - 1, frame)) {
+          this.volCursor = c - 1;
+          matchedIdx = c - 1;
+        }
+      }
+
+      if (matchedIdx === -1) {
+        const firstWin = this.sortedWindows[0];
+        if (!firstWin || frame < firstWin.startFrame) {
+          this.volCursor = 0;
+          return 0;
+        }
+        let lo = 0;
+        let hi = len - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >>> 1;
+          const win = this.sortedWindows[mid];
+          if (win && win.startFrame <= frame) {
+            lo = mid;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        this.volCursor = lo;
+        if (this.sortedWindowContainsFrame(lo, frame)) {
+          matchedIdx = lo;
+        } else {
+          return 0;
+        }
+      }
+    }
+
+    if (matchedIdx < 0) return 0;
+    return clampUnitVolume(
+      this.sortedSegments[matchedIdx]?.volume,
+      safeFallback
+    );
+  }
+
+  /**
+   * Return a single shared scalar volume if all segments have identical non-zero volume with no
+   * leading/middle gaps, 0 when every segment is silent, or null when per-frame lookup is needed.
+   */
+  resolveUniformVolume(fallbackVolume: number = 1): number | null {
+    const safeFallback = clampUnitVolume(fallbackVolume, 1);
+    if (!this.hasRawItems) {
+      return safeFallback;
+    }
+    if (this.sortedSegments.length === 0) {
+      return 0;
+    }
+    const firstVol = clampUnitVolume(
+      this.sortedSegments[0]?.volume,
+      safeFallback
+    );
+    let allZero = firstVol <= 0;
+    let sameVolume = true;
+    for (let i = 1; i < this.sortedSegments.length; i++) {
+      const vol = clampUnitVolume(this.sortedSegments[i]?.volume, safeFallback);
+      if (vol > 0) allZero = false;
+      if (Math.abs(vol - firstVol) > 1e-6) {
+        sameVolume = false;
+      }
+    }
+    if (allZero) return 0;
+    if (
+      sameVolume &&
+      this.windows.length === 1 &&
+      this.windows[0]!.window.startFrame === 0
+    ) {
+      return firstVol;
+    }
+    return null;
   }
 
   private windowContainsFrame(idx: number, frame: number): boolean {
@@ -725,13 +864,14 @@ function encodeBound(value: unknown): number {
 function captureSegmentBounds(
   items: readonly TimelineVideoSegmentBounds[]
 ): number[] {
-  const bounds = new Array<number>(items.length * 3);
+  const bounds = new Array<number>(items.length * 4);
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    const base = i * 3;
+    const base = i * 4;
     bounds[base] = encodeBound(item?.start);
     bounds[base + 1] = encodeBound(item?.duration);
     bounds[base + 2] = encodeBound(item?.mediaStart);
+    bounds[base + 3] = encodeBound(item?.volume);
   }
   return bounds;
 }
@@ -749,14 +889,15 @@ function segmentBoundsMatch(
   items: readonly TimelineVideoSegmentBounds[]
 ): boolean {
   const len = items.length;
-  if (bounds.length !== len * 3) return false;
-  for (let i = 0, base = 0; i < len; i++, base += 3) {
+  if (bounds.length !== len * 4) return false;
+  for (let i = 0, base = 0; i < len; i++, base += 4) {
     const item = items[i];
     if (
       !item ||
       !boundMatches(bounds[base], item.start) ||
       !boundMatches(bounds[base + 1], item.duration) ||
-      !boundMatches(bounds[base + 2], item.mediaStart)
+      !boundMatches(bounds[base + 2], item.mediaStart) ||
+      !boundMatches(bounds[base + 3], item.volume)
     ) {
       return false;
     }

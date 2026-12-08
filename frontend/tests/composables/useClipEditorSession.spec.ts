@@ -44,7 +44,7 @@ describe('useClipEditorSession Composable', () => {
       expect(session.cropMode).toBeDefined();
       expect(session.cropMap).toBeDefined();
       expect(session.videoFps).toBeDefined();
-      expect(session.volume).toBeDefined();
+      expect('volume' in session).toBe(false);
       expect(session.subtitlesEnabled).toBeDefined();
       expect(session.autoAdaptiveSubtitles).toBeDefined();
     });
@@ -728,20 +728,19 @@ describe('useClipEditorSession Composable', () => {
       });
 
       session.videoFps.value = 60;
-      session.volume.value = 0.8;
       session.fullTranscript.value = [
         { start: 0, duration: 4, text: 'Spec transcript' }
       ];
 
       const spec = session.buildRenderSpec(2, 'My Final Clip');
 
+      expect(spec).not.toHaveProperty('volume');
       expect(spec).toEqual(
         expect.objectContaining({
           jobId: 'render-job-42',
           hookIndex: 2,
           outputName: 'My Final Clip',
           fps: 60,
-          volume: 0.8,
           videoLayout: 'landscape',
           cropMode: 'face_tracking',
           cropPercentX: 45,
@@ -1375,7 +1374,6 @@ describe('useClipEditorSession Composable', () => {
         jobId: 'job-sse-done',
         hookIndex: 0,
         fps: 30,
-        volume: 0.5,
         videoLayout: 'vertical',
         cropMode: 'face_tracking',
         cropPercentX: 50,

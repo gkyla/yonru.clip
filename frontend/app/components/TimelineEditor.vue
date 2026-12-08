@@ -162,29 +162,6 @@
             <Icon name="ri:add-line" class="text-xs" />
           </button>
         </div>
-        <div class="flex items-center gap-2 bg-white/5 rounded px-2 py-1">
-          <button
-            class="text-slate-500 hover:text-white"
-            @click="state.volume.value = state.volume.value === 0 ? 0.5 : 0"
-          >
-            <Icon
-              :name="
-                state.volume.value === 0
-                  ? 'ri:volume-mute-line'
-                  : 'ri:volume-up-line'
-              "
-              class="text-xs"
-            />
-          </button>
-          <input
-            v-model.number="state.volume.value"
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            class="w-16 accent-red-500 h-0.5 bg-white/10 rounded appearance-none cursor-pointer"
-          />
-        </div>
       </div>
     </div>
 
@@ -303,19 +280,15 @@
             >
               {{ track.name }}
             </span>
-            <div
-              v-if="!isVideoTrack(track)"
-              class="flex items-center gap-0.5 shrink-0"
-              @click.stop
-            >
+            <div class="flex items-center gap-0.5 shrink-0" @click.stop>
               <button
-                v-if="isAudioTrack(track)"
+                v-if="isAudioTrack(track) || isVideoTrack(track)"
                 type="button"
                 :data-testid="'toggle-mute-' + track.id"
                 :aria-label="(track.muted ? 'Unmute ' : 'Mute ') + track.name"
                 :aria-pressed="Boolean(track.muted)"
                 :title="track.muted ? 'Unmute Track' : 'Mute Track'"
-                class="p-1 rounded transition-colors"
+                class="p-1 rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 :class="
                   track.muted
                     ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
@@ -328,6 +301,7 @@
                     track.muted ? 'ri:volume-mute-line' : 'ri:volume-up-line'
                   "
                   class="text-[11px]"
+                  aria-hidden="true"
                 />
               </button>
               <button
@@ -354,6 +328,7 @@
                 />
               </button>
               <button
+                v-if="!isVideoTrack(track)"
                 type="button"
                 :data-testid="'delete-track-' + track.id"
                 :disabled="!isTrackDeletable(track.id)"
@@ -453,10 +428,13 @@
             <div
               v-for="item in track.items"
               :key="item.id"
+              :data-testid="'timeline-item-' + item.id"
               class="absolute top-[4px] rounded-[3px] cursor-move flex items-center px-2 gap-1.5 overflow-hidden border-l-[3px] transition-opacity duration-200"
               :class="[
                 itemClasses(track.type, item),
-                track.muted || track.hidden ? 'opacity-45' : ''
+                (!isVideoTrack(track) && track.muted) || track.hidden
+                  ? 'opacity-45'
+                  : ''
               ]"
               :style="itemStyle(track, item)"
               @mousedown.stop="startMove($event, track.id, item)"
@@ -483,9 +461,44 @@
                 resolveTrackType(track) ||
                 track.type
               }}</span>
-              <span class="text-[7px] mono opacity-60 ml-auto shrink-0"
-                >{{ item.duration.toFixed(1) }}s</span
-              >
+              <div class="ml-auto shrink-0 flex items-center gap-1">
+                <template v-if="isVideoTrack(track) || isAudioTrack(track)">
+                  <span
+                    v-if="
+                      (isVideoTrack(track) && track.muted) ||
+                      getItemVolumePercent(item) === 0
+                    "
+                    data-testid="item-volume-muted-badge"
+                    :title="
+                      isVideoTrack(track) && track.muted
+                        ? 'Track Muted'
+                        : 'Muted (0%)'
+                    "
+                    class="inline-flex items-center px-1 py-[0.5px] rounded-[2px] whitespace-nowrap shrink-0"
+                    :class="
+                      isVideoTrack(track) && track.muted
+                        ? 'bg-amber-500/20 border border-amber-400/35 text-amber-300'
+                        : 'bg-black/45 border border-white/15 text-slate-300'
+                    "
+                  >
+                    <Icon
+                      name="ri:volume-mute-line"
+                      class="text-[9px]"
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <span
+                    v-else-if="getItemVolumePercent(item) < 100"
+                    data-testid="item-volume-badge"
+                    class="text-[7px] font-mono tabular-nums whitespace-nowrap shrink-0 px-1 py-[0.5px] rounded-[2px] bg-black/45 border border-white/15 text-slate-200"
+                  >
+                    {{ getItemVolumePercent(item) }}%
+                  </span>
+                </template>
+                <span class="text-[7px] mono opacity-60 shrink-0"
+                  >{{ item.duration.toFixed(1) }}s</span
+                >
+              </div>
               <!-- Flagged bleep markers anchored to each Main Video segment block -->
               <template
                 v-if="isVideoTrack(track) && flaggedSegments.length > 0"
@@ -640,6 +653,7 @@ import {
   projectCensoredSegmentsForVideoItem,
   resolveTranscriptBaseOffset,
   canDeleteTimelineTrack,
+  clampMediaVolume,
   hasTrackIntervalOverlap,
   isAudioTrack,
   isImageTrack,
@@ -979,6 +993,10 @@ function itemStyle(track: TimelineTrack, item: TimelineTrackItem) {
     background: styleCfg.itemBg,
     borderLeftColor: styleCfg.itemBorder
   };
+}
+
+function getItemVolumePercent(item: TimelineTrackItem): number {
+  return Math.round(clampMediaVolume(item.volume, 1) * 100);
 }
 
 // --- Zoom ---

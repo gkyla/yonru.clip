@@ -5,6 +5,7 @@ import {
   calculateTimelineDuration,
   calculateVideoTime,
   canDeleteTimelineTrack,
+  clampMediaVolume,
   createDefaultTimelineTracks,
   deleteTimelineTrack,
   fromGlobalTimelineStart,
@@ -26,6 +27,7 @@ import type {
   TimelineTrack,
   TimelineTrackItem,
   TimelineTrackRevisions,
+  TimelineTrackType,
   TranscriptSegment,
   HistorySnapshot
 } from '../types/clipper';
@@ -398,7 +400,7 @@ export const useTimelineState = () => {
 
   function toggleTrackFlag(
     trackId: string,
-    expectedTypes: ReadonlyArray<'audio' | 'text' | 'image'>,
+    expectedTypes: ReadonlyArray<TimelineTrackType>,
     flag: 'muted' | 'hidden'
   ): boolean {
     const track = timelineTracks.value.find(t => t.id === trackId);
@@ -420,7 +422,7 @@ export const useTimelineState = () => {
   }
 
   function toggleTrackMute(trackId: string): boolean {
-    return toggleTrackFlag(trackId, ['audio'], 'muted');
+    return toggleTrackFlag(trackId, ['audio', 'video'], 'muted');
   }
 
   function toggleTrackVisibility(trackId: string): boolean {
@@ -526,6 +528,10 @@ export const useTimelineState = () => {
     }
 
     const baseContent = trackType === 'text' ? { content: '' } : {};
+    const baseVolumeOverride =
+      trackType === 'audio' || trackType === 'video'
+        ? { volume: clampMediaVolume(item.volume, 1) }
+        : {};
 
     const newItem: TimelineTrackItem = {
       id: Math.random().toString(36).substr(2, 9),
@@ -533,6 +539,7 @@ export const useTimelineState = () => {
       ...baseContent,
       ...styleOverrides,
       ...item,
+      ...baseVolumeOverride,
       start: startSec,
       mediaStart: item.mediaStart ?? 0,
       duration: durationSec

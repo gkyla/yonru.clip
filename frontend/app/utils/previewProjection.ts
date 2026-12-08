@@ -41,7 +41,6 @@ export type PreviewSessionSource = Pick<
   | 'timelineTracks'
   | 'coverEnabled'
   | 'coverDuration'
-  | 'volume'
   | 'fullTranscript'
   | 'subtitleMode'
   | 'subtitleSyncOffset'
@@ -669,11 +668,17 @@ export function createPreviewProjection(
     }
   };
 
-  const volume: Slice = {
-    sources: [() => session.volume.value],
+  const mainVideoMute: Slice = {
+    sources: [
+      () => Boolean(findVideoTrack(session.timelineTracks.value)?.muted)
+    ],
     invalidation: 'none',
     build() {
-      return { volume: session.volume.value };
+      return {
+        mainVideoMuted: Boolean(
+          findVideoTrack(session.timelineTracks.value)?.muted
+        )
+      };
     }
   };
 
@@ -687,7 +692,7 @@ export function createPreviewProjection(
     style,
     framing,
     censorship,
-    volume
+    mainVideoMute
   ];
 
   // --- flush & seek ---

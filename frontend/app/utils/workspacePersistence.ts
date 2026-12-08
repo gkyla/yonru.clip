@@ -126,7 +126,6 @@ export interface DomainSubtitleStyleReactivityContext {
   splitOffsetYTop?: Ref<number>;
   splitOffsetXBottom?: Ref<number>;
   splitOffsetYBottom?: Ref<number>;
-  volume?: Ref<number>;
 }
 
 export interface WorkspaceReactivityContext {
@@ -208,7 +207,6 @@ export interface WorkspaceReactivityContext {
   splitOffsetYTop?: Ref<number>;
   splitOffsetXBottom?: Ref<number>;
   splitOffsetYBottom?: Ref<number>;
-  volume?: Ref<number>;
   saveStyleSettings?: () => Promise<void> | void;
   saveClipSession?: () => Promise<unknown> | void;
   saveTranscript?: (isSilent?: boolean) => Promise<void> | void;
@@ -358,8 +356,7 @@ export class WorkspacePersistenceCoordinator {
       splitOffsetXBottom:
         ctx.subtitleStyle?.splitOffsetXBottom ?? ctx.splitOffsetXBottom,
       splitOffsetYBottom:
-        ctx.subtitleStyle?.splitOffsetYBottom ?? ctx.splitOffsetYBottom,
-      volume: ctx.subtitleStyle?.volume ?? ctx.volume
+        ctx.subtitleStyle?.splitOffsetYBottom ?? ctx.splitOffsetYBottom
     };
 
     if (auditor?.loadBlacklistFromStorage) {
@@ -587,8 +584,7 @@ export class WorkspacePersistenceCoordinator {
           subtitleStyle.splitOffsetXTop,
           subtitleStyle.splitOffsetYTop,
           subtitleStyle.splitOffsetXBottom,
-          subtitleStyle.splitOffsetYBottom,
-          subtitleStyle.volume
+          subtitleStyle.splitOffsetYBottom
         ].filter(Boolean) as Array<Ref<any>>;
 
         if (watchedStyleRefs.length > 0) {
