@@ -327,6 +327,12 @@
                     />
                   </div>
                 </div>
+                <TimelineQuickEndButtons
+                  :targets="quickEndTargets"
+                  accent="emerald"
+                  rounded="xl"
+                  @apply="applyQuickEndDuration"
+                />
               </div>
             </div>
 
@@ -1068,6 +1074,11 @@
                   />
                 </div>
               </div>
+              <TimelineQuickEndButtons
+                :targets="quickEndTargets"
+                accent="cyan"
+                @apply="applyQuickEndDuration"
+              />
             </div>
 
             <!-- Position & Size Section -->
@@ -1364,6 +1375,11 @@
                   />
                 </div>
               </div>
+              <TimelineQuickEndButtons
+                :targets="quickEndTargets"
+                :accent="isAudioItem ? 'emerald' : 'blue'"
+                @apply="applyQuickEndDuration"
+              />
             </div>
 
             <!-- Volume Section -->
@@ -1565,6 +1581,12 @@
                         />
                       </div>
                     </div>
+                    <TimelineQuickEndButtons
+                      :targets="quickEndTargets"
+                      accent="emerald"
+                      rounded="xl"
+                      @apply="applyQuickEndDuration"
+                    />
 
                     <!-- Alignment Buttons -->
                     <div v-if="!isAudioItem && activeItem.align !== undefined">
@@ -2184,6 +2206,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { computeCroppedImageStyles } from '@yonru/remotion/TimelineFramingIndex';
 import * as clipperStateModule from '../../composables/useClipperState';
+import TimelineQuickEndButtons from './TimelineQuickEndButtons.vue';
 import {
   clampMediaVolume,
   findTrackByItemId,
@@ -2193,7 +2216,11 @@ import {
   isImageTrack,
   isTextTrack,
   isVideoTrack,
+  resolveAudioSourceDuration,
   resolveCoverOffsetSec,
+  resolveEffectiveTimelineDuration,
+  resolveTimelineItemQuickEndTargets,
+  roundTimelineMs,
   toGlobalTimelineStart
 } from '../../utils/timelineHelpers';
 import {
@@ -2210,6 +2237,7 @@ import {
 } from '../../utils/imageLayerHelpers';
 import type { TimelineGestureHandle } from '../../utils/timelineMutationEngine';
 import type {
+  QuickEndTargetsResult,
   TimelineTrack,
   TimelineTrackItem,
   TimelineTrackType
@@ -2781,6 +2809,91 @@ const displayEnd = computed(() => {
   const dur = Number(activeItem.value?.duration ?? 0) || 0;
   return Math.round((displayStart.value + dur) * 1000) / 1000;
 });
+
+const EMPTY_QUICK_END_TARGETS: QuickEndTargetsResult = {
+  toNext: {
+    enabled: false,
+    targetDuration: null,
+    displayTargetEnd: null,
+    tooltip: 'No active timeline item'
+  },
+  toEnd: {
+    enabled: false,
+    targetDuration: null,
+    displayTargetEnd: null,
+    tooltip: 'No active timeline item'
+  }
+};
+
+const resolvedVideoDuration = computed(() => {
+  const raw = Number(state?.videoDuration?.value ?? 0);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+});
+
+const resolvedTimelineDuration = computed(() =>
+  resolveEffectiveTimelineDuration(
+    state?.timelineDuration?.value,
+    state?.timelineTracks?.value,
+    coverOffsetSec.value,
+    resolvedVideoDuration.value
+  )
+);
+
+const hasRequestedAudioLibrary = ref(false);
+
+watch(
+  () => isAudioItem.value && Boolean(activeItem.value),
+  activeAudio => {
+    if (!activeAudio || hasRequestedAudioLibrary.value) return;
+    const lib = state?.audioLibrary?.value;
+    if (Array.isArray(lib) && lib.length > 0) {
+      hasRequestedAudioLibrary.value = true;
+      return;
+    }
+    if (typeof state?.fetchAudioLibrary === 'function') {
+      hasRequestedAudioLibrary.value = true;
+      void Promise.resolve(state.fetchAudioLibrary()).catch(() => {});
+    }
+  },
+  { immediate: true }
+);
+
+const resolvedSourceDuration = computed<number | null>(() => {
+  if (!activeItem.value) return null;
+  if (isVideoItem.value) {
+    return resolvedVideoDuration.value > 0 ? resolvedVideoDuration.value : null;
+  }
+  if (isAudioItem.value) {
+    const lib = Array.isArray(state?.audioLibrary?.value)
+      ? state.audioLibrary.value
+      : [];
+    return resolveAudioSourceDuration(activeItem.value, lib);
+  }
+  return null;
+});
+
+const quickEndTargets = computed<QuickEndTargetsResult>(() => {
+  const item = activeItem.value;
+  if (!item) return EMPTY_QUICK_END_TARGETS;
+  return resolveTimelineItemQuickEndTargets({
+    item,
+    track: activeTrack.value ?? null,
+    isAudio: isAudioItem.value,
+    timelineDuration: resolvedTimelineDuration.value,
+    coverOffsetSec: coverOffsetSec.value,
+    sourceDuration: resolvedSourceDuration.value
+  });
+});
+
+function applyQuickEndDuration(nextDuration: number) {
+  const item = activeItem.value;
+  if (!item || !Number.isFinite(nextDuration) || nextDuration < 0.1) return;
+  const rounded = roundTimelineMs(nextDuration);
+  const curStart = Number(item.start ?? 0) || 0;
+  if (wouldOverlapSibling(curStart, rounded)) return;
+  commitHistory();
+  patchActiveItem({ duration: rounded });
+}
 
 const lastNonZeroVolumeByItemId = new Map<string, number>();
 

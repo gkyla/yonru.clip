@@ -553,3 +553,24 @@ export interface ClipSessionActivationTarget {
   folderName?: string | null;
   clipId?: string | null;
 }
+
+export interface QuickEndTargetOption {
+  enabled: boolean;
+  targetDuration: number | null;
+  displayTargetEnd: number | null;
+  tooltip: string;
+}
+
+export interface QuickEndTargetsResult {
+  toNext: QuickEndTargetOption;
+  toEnd: QuickEndTargetOption;
+}
+
+export interface QuickEndTargetParams {
+  item: Pick<TimelineTrackItem, 'id' | 'start' | 'duration' | 'mediaStart'>;
+  track?: Pick<TimelineTrack, 'items'> | null;
+  isAudio: boolean;
+  timelineDuration: number;
+  coverOffsetSec: number;
+  sourceDuration?: number | null;
+}

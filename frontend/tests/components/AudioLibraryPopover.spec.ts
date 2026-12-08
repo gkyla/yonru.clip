@@ -216,6 +216,7 @@ describe('AudioLibraryPopover & TimelineEditor Audio Button Integration', () => 
     await flushPromises();
 
     expect(mockAddTimelineItem).toHaveBeenCalledWith('audio', {
+      assetId: sampleItems[0]!.id,
       name: 'whoosh_intro.mp3',
       src: sampleItems[0]!.src,
       duration: 2.4
@@ -284,6 +285,7 @@ describe('AudioLibraryPopover & TimelineEditor Audio Button Integration', () => 
       'replace'
     );
     expect(mockAddTimelineItem).toHaveBeenCalledWith('audio', {
+      assetId: replacedItem.id,
       name: 'whoosh_intro.mp3',
       src: replacedItem.src,
       duration: 3.9

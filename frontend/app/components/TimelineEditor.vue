@@ -1345,6 +1345,7 @@ function closeAudioLibrary() {
 function insertAudioFromLibrary(item: AudioLibraryItem) {
   state.commitToHistory();
   state.addTimelineItem('audio', {
+    assetId: item.id,
     name: item.name,
     src: item.src,
     duration: item.duration
