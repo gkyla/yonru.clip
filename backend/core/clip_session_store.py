@@ -85,8 +85,7 @@ CANONICAL_DEFAULT_STYLE_SETTINGS: Dict[str, Any] = {
     "subtitleTextTransform": "uppercase",
     "subtitleBackground": "none",
     "subtitleBackgroundOpacity": 0.7,
-    "subtitleWordSpacing": 0,
-    "volume": 0.5
+    "subtitleWordSpacing": 0
 }
 
 CANONICAL_DEFAULT_COVER_CONFIG: Dict[str, Any] = {
@@ -238,12 +237,57 @@ class ClipSessionStore:
 
     @staticmethod
     def _sanitize_style_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
-        """Strip clip-specific cropMap keyframes from style settings (ADR-0008)."""
+        """Strip clip-specific cropMap keyframes and retired global volume from style settings (ADR-0008, ADR-0041)."""
         return {
             key: value
             for key, value in settings.items()
-            if key not in ("cropMap", "crop_map")
+            if key not in ("cropMap", "crop_map", "volume")
         }
+
+    @staticmethod
+    def _normalize_legacy_volume(raw_value: Any) -> Optional[float]:
+        """Parse a finite non-boolean numeric volume into clamped [0.0, 1.0], or return None."""
+        if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+            return None
+        val = float(raw_value)
+        if not math.isfinite(val):
+            return None
+        return round(max(0.0, min(1.0, val)), 4)
+
+    @staticmethod
+    def _migrate_legacy_volume_to_timeline(
+        tracks: List[Any], legacy_volume: float
+    ) -> Tuple[List[Any], bool]:
+        """Stamp legacy style volume once onto video segments lacking an explicit volume."""
+        if not isinstance(tracks, list):
+            return tracks, False
+        changed = False
+        updated_tracks: List[Any] = []
+        for track in tracks:
+            if not isinstance(track, dict):
+                updated_tracks.append(track)
+                continue
+            track_type = track.get("type") or track.get("id")
+            if track_type != "video" or not isinstance(track.get("items"), list):
+                updated_tracks.append(track)
+                continue
+            track_changed = False
+            new_items: List[Any] = []
+            for item in track["items"]:
+                if (
+                    isinstance(item, dict)
+                    and ClipSessionStore._normalize_legacy_volume(item.get("volume")) is None
+                ):
+                    new_items.append({**item, "volume": legacy_volume})
+                    track_changed = True
+                else:
+                    new_items.append(item)
+            if track_changed:
+                changed = True
+                updated_tracks.append({**track, "items": new_items})
+            else:
+                updated_tracks.append(track)
+        return updated_tracks, changed
 
     @staticmethod
     def _dump_json_to_stream(file_obj: Any, target_path: str, data: Any) -> None:
@@ -478,25 +522,39 @@ class ClipSessionStore:
 
         # 2. Cascaded style settings: CANONICAL <- default_style_settings.json <- clip style_settings.json
         style_settings: Dict[str, Any] = dict(CANONICAL_DEFAULT_STYLE_SETTINGS)
-        default_style = self._read_json(
-            os.path.join(self.output_dir, "default_style_settings.json"), dict, None
-        )
+        default_style_path = os.path.join(self.output_dir, "default_style_settings.json")
+        default_style = self._read_json(default_style_path, dict, None)
+        has_legacy_default_volume = isinstance(default_style, dict) and "volume" in default_style
         if default_style:
             style_settings.update(default_style)
-        clip_style = self._read_json(
-            os.path.join(clip_dir, "style_settings.json"), dict, None
+        clip_style_path = os.path.join(clip_dir, "style_settings.json")
+        clip_style = self._read_json(clip_style_path, dict, None)
+        has_legacy_clip_volume = isinstance(clip_style, dict) and "volume" in clip_style
+        legacy_volume = (
+            self._normalize_legacy_volume(clip_style.get("volume"))
+            if has_legacy_clip_volume and isinstance(clip_style, dict)
+            else None
         )
         if clip_style:
             style_settings.update(clip_style)
         style_settings = self._sanitize_style_settings(style_settings)
 
-        # 3. Timeline (auto-extract legacy inline data:audio/... URIs if present)
+        # 3. Timeline (auto-extract legacy inline data:audio/... URIs and migrate legacy volume once)
         timeline_path = os.path.join(clip_dir, "timeline.json")
         timeline: List[Any] = self._read_json(timeline_path, list, [])
         timeline, timeline_migrated = self._extract_inline_audio_in_tracks(timeline)
+        if legacy_volume is not None and timeline:
+            timeline, vol_migrated = self._migrate_legacy_volume_to_timeline(timeline, legacy_volume)
+            if vol_migrated:
+                timeline_migrated = True
         if timeline_migrated:
             self._atomic_write_json(timeline_path, timeline)
             self._record_manifest_refs_from_obj(timeline_path, timeline)
+
+        if has_legacy_clip_volume and isinstance(clip_style, dict):
+            self._atomic_write_json(clip_style_path, self._sanitize_style_settings(clip_style))
+        if has_legacy_default_volume and isinstance(default_style, dict):
+            self._atomic_write_json(default_style_path, self._sanitize_style_settings(default_style))
 
         # 4. History (auto-extract legacy inline data:audio/... URIs if present)
         history_path = os.path.join(clip_dir, "history.json")
@@ -1397,14 +1455,20 @@ class ClipSessionStore:
     # ── Global Default Style Settings ───────────────────────────────
 
     def get_default_style_settings(self) -> Dict[str, Any]:
-        """Retrieves global default style settings."""
+        """Retrieves global default style settings, stripping retired legacy keys."""
         default_style_path = os.path.join(self.output_dir, "default_style_settings.json")
         if os.path.exists(default_style_path):
             try:
                 with open(default_style_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     if isinstance(data, dict):
-                        return self._sanitize_style_settings(data)
+                        cleaned = self._sanitize_style_settings(data)
+                        if "volume" in data:
+                            try:
+                                self._atomic_write_json(default_style_path, cleaned)
+                            except Exception:
+                                pass
+                        return cleaned
             except Exception:
                 pass
         return dict(CANONICAL_DEFAULT_STYLE_SETTINGS)

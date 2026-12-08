@@ -1,4 +1,5 @@
 import {
+  clampUnitVolume,
   getOrCreateCropMapIndex,
   getOrCreateTimelineSegmentIndex
 } from '@yonru/remotion/TimelineFramingIndex';
@@ -32,6 +33,11 @@ export function resolveCoverOffsetSec(
   coverDuration?: number
 ): number {
   return coverEnabled ? Math.max(0, Number(coverDuration) || 0) : 0;
+}
+
+/** Clamp an item volume scalar to [0, 1] rounded to 1% steps, falling back to fallback (default 1). */
+export function clampMediaVolume(value: unknown, fallback: number = 1): number {
+  return Math.round(clampUnitVolume(value, fallback) * 100) / 100;
 }
 
 export function resolveTrackType(track: TrackRef): TimelineTrackType | null {
@@ -156,12 +162,16 @@ export function normalizeTimelineTracks(
     const id = raw.id || type;
 
     if (type === 'video') {
-      videoTracks.push({
+      const normalizedVideo: TimelineTrack = {
         id,
         name: raw.name || 'Main Video',
         type: 'video',
         items
-      });
+      };
+      if (raw.muted !== undefined) {
+        normalizedVideo.muted = Boolean(raw.muted);
+      }
+      videoTracks.push(normalizedVideo);
     } else if (type === 'text') {
       textTracks.push(
         normalizeLayerTrack(raw, 'text', textTracks.length, items, id)

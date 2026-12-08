@@ -201,7 +201,6 @@ export const useClipEditorSession = (
   const hooks = useState<Hook[]>('hooks', () => []);
   const activeHook = useState<Hook | null>('activeHook', () => null);
   const videoFps = useState<number>('videoFps', () => 30);
-  const volume = subtitleStyle?.volume ?? useState<number>('volume', () => 0.5);
   const cropMode =
     subtitleStyle?.cropMode ??
     useState<string>('cropMode', () => 'face_tracking');
@@ -704,7 +703,6 @@ export const useClipEditorSession = (
       hookIndex,
       outputName,
       fps: videoFps.value,
-      volume: volume.value,
       videoLayout: subtitleStyle.videoLayout.value,
       cropMode: subtitleStyle.cropMode.value,
       cropPercentX: subtitleStyle.cropPercentX.value,
@@ -801,7 +799,6 @@ export const useClipEditorSession = (
     hooks,
     activeHook,
     videoFps,
-    volume,
     cropMode,
     cropMap,
     subtitlesEnabled,

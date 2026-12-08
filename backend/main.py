@@ -227,7 +227,7 @@ class RenderRequest(BaseModel):
     subtitle_word_spacing: int = 0
     subtitles_enabled: bool = True
     # Render Controls
-    volume: float = 0.5
+    volume: Optional[float] = None
     fps: float = 30.0
     transcript: Optional[list] = None
     output_name: Optional[str] = None
@@ -251,7 +251,7 @@ class LoadReadyClipRequest(BaseModel):
     folder_name: str
     clip_id: str
     whisper_model: Optional[str] = None
-    volume: float = 0.5
+    volume: Optional[float] = None
     fps: float = 30.0
     transcript: Optional[list] = None
     # Cover Slide (Intro)

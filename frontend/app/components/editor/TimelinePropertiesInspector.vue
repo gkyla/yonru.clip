@@ -1365,6 +1365,98 @@
                 </div>
               </div>
             </div>
+
+            <!-- Volume Section -->
+            <div
+              data-testid="media-volume-section"
+              class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <label
+                  :for="mediaVolumeInputId"
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Icon
+                    :name="
+                      mediaVolumePercent === 0
+                        ? 'ri:volume-mute-line'
+                        : 'ri:volume-up-line'
+                    "
+                    class="text-xs"
+                    :class="isAudioItem ? 'text-emerald-400' : 'text-blue-400'"
+                    aria-hidden="true"
+                  />
+                  Volume
+                </label>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span
+                    v-if="isActiveTrackMuted"
+                    data-testid="media-track-muted-badge"
+                    role="status"
+                    class="text-[9px] font-bold uppercase tracking-wider whitespace-nowrap px-1.5 py-0.5 border border-amber-400/35 bg-amber-500/15 text-amber-300"
+                    >Track Muted</span
+                  >
+                  <span
+                    data-testid="media-volume-readout"
+                    class="text-[10px] font-mono font-bold tabular-nums whitespace-nowrap px-1.5 py-0.5 border"
+                    :class="
+                      isAudioItem
+                        ? 'text-emerald-300 bg-emerald-500/10 border-emerald-400/25'
+                        : 'text-blue-300 bg-blue-500/10 border-blue-400/25'
+                    "
+                    >{{ mediaVolumePercent }}%</span
+                  >
+                </div>
+              </div>
+              <div class="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  data-testid="media-volume-mute-btn"
+                  :aria-label="
+                    mediaVolumePercent === 0
+                      ? 'Unmute item volume'
+                      : 'Mute item volume'
+                  "
+                  :aria-pressed="mediaVolumePercent === 0"
+                  :title="mediaVolumePercent === 0 ? 'Unmute' : 'Mute'"
+                  class="w-7 h-7 shrink-0 flex items-center justify-center border border-white/15 bg-black/50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2"
+                  :class="[
+                    mediaVolumePercent === 0
+                      ? 'text-amber-300 border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10',
+                    isAudioItem
+                      ? 'focus-visible:ring-emerald-400'
+                      : 'focus-visible:ring-blue-400'
+                  ]"
+                  @click="toggleMediaItemMute"
+                >
+                  <Icon
+                    :name="
+                      mediaVolumePercent === 0
+                        ? 'ri:volume-mute-line'
+                        : 'ri:volume-up-line'
+                    "
+                    class="text-xs"
+                    aria-hidden="true"
+                  />
+                </button>
+                <input
+                  :id="mediaVolumeInputId"
+                  v-model.number="mediaVolumeSliderPercent"
+                  data-testid="media-prop-volume"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  :aria-valuetext="mediaVolumeAriaValueText"
+                  class="media-volume-slider flex-1"
+                  :style="mediaVolumeSliderStyle"
+                  @pointerdown="commitHistory"
+                  @mousedown="commitHistory"
+                  @focusin="commitHistory"
+                />
+              </div>
+            </div>
           </template>
 
           <!-- ========================================================= -->
@@ -2093,6 +2185,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { computeCroppedImageStyles } from '@yonru/remotion/TimelineFramingIndex';
 import * as clipperStateModule from '../../composables/useClipperState';
 import {
+  clampMediaVolume,
   findTrackByItemId,
   fromGlobalTimelineStart,
   hasTrackIntervalOverlap,
@@ -2689,6 +2782,75 @@ const displayEnd = computed(() => {
   return Math.round((displayStart.value + dur) * 1000) / 1000;
 });
 
+const lastNonZeroVolumeByItemId = new Map<string, number>();
+
+const isActiveTrackMuted = computed(() => Boolean(activeTrack.value?.muted));
+
+const mediaVolumeInputId = computed(() =>
+  isAudioItem.value ? 'audio-prop-volume' : 'video-prop-volume'
+);
+
+const mediaVolumeValue = computed(() =>
+  clampMediaVolume(activeItem.value?.volume, 1)
+);
+
+const mediaVolumePercent = computed(() =>
+  Math.round(mediaVolumeValue.value * 100)
+);
+
+const mediaVolumeAriaValueText = computed(() => {
+  const pct = mediaVolumePercent.value;
+  if (pct === 0) {
+    return isActiveTrackMuted.value ? '0% (Muted, Track muted)' : '0% (Muted)';
+  }
+  return isActiveTrackMuted.value ? `${pct}% (Track muted)` : `${pct}%`;
+});
+
+const mediaVolumeSliderStyle = computed<Record<string, string>>(() => {
+  const accentColor = isAudioItem.value ? '#34d399' : '#60a5fa';
+  return {
+    '--slider-fill-color': accentColor,
+    '--slider-thumb-color': accentColor,
+    '--slider-track-color': 'rgba(255, 255, 255, 0.38)',
+    '--slider-progress': `${mediaVolumePercent.value}%`
+  };
+});
+
+const mediaVolumeSliderPercent = computed({
+  get: () => mediaVolumePercent.value,
+  set: (val: number) => {
+    const item = activeItem.value;
+    const num = Number(val);
+    if (!item || !Number.isFinite(num)) return;
+    const clampedPct = Math.max(0, Math.min(100, Math.round(num)));
+    const nextVolume = clampedPct / 100;
+    if (nextVolume > 0 && item.id) {
+      lastNonZeroVolumeByItemId.set(item.id, nextVolume);
+    }
+    patchActiveItem({ volume: nextVolume });
+  }
+});
+
+function toggleMediaItemMute() {
+  const item = activeItem.value;
+  if (!item) return;
+  commitHistory();
+  const currentVol = mediaVolumeValue.value;
+  if (currentVol > 0) {
+    if (item.id) {
+      lastNonZeroVolumeByItemId.set(item.id, currentVol);
+    }
+    patchActiveItem({ volume: 0 });
+  } else {
+    const remembered = item.id
+      ? lastNonZeroVolumeByItemId.get(item.id)
+      : undefined;
+    const restored =
+      remembered !== undefined && remembered > 0 ? remembered : 1;
+    patchActiveItem({ volume: restored });
+  }
+}
+
 const currentVideoLayout = computed(() => {
   if (props.videoLayout !== undefined) {
     return props.videoLayout;
@@ -2896,3 +3058,75 @@ function deleteItem() {
   }
 }
 </script>
+
+<style scoped>
+.media-volume-slider {
+  --slider-track-size: 0.375rem;
+  --slider-thumb-size: 0.875rem;
+  --slider-track-radius: 999px;
+  --slider-thumb-radius: 50%;
+  --slider-track-color: rgba(255, 255, 255, 0.38);
+  --slider-fill-color: #60a5fa;
+  --slider-thumb-color: var(--slider-fill-color);
+  --slider-direction: to right;
+  appearance: none;
+  -webkit-appearance: none;
+  inline-size: 100%;
+  block-size: 2rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.media-volume-slider:focus-visible {
+  outline: 2px solid var(--slider-fill-color);
+  outline-offset: 2px;
+}
+
+.media-volume-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--slider-fill-color) var(--slider-progress, 100%),
+    var(--slider-track-color) var(--slider-progress, 100%)
+  );
+}
+
+.media-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc(
+    (var(--slider-track-size) - var(--slider-thumb-size)) / 2
+  );
+  border: 0;
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+}
+
+.media-volume-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-track-color);
+}
+
+.media-volume-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-fill-color);
+}
+
+.media-volume-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 0;
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+}
+</style>

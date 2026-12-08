@@ -920,5 +920,27 @@ describe('Timeline Helpers TDD', () => {
         ripple.updatedTracks.find(t => t.id === 'image')?.items[0]?.start
       ).toBe(0);
     });
+
+    it('preserves muted on Main Video tracks in normalizeTimelineTracks and inherits volume across splitTimelineItem', () => {
+      const normalized = normalizeTimelineTracks([
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          muted: true,
+          items: [
+            { id: 'v1', start: 0, duration: 10, mediaStart: 0, volume: 0.65 }
+          ]
+        }
+      ]);
+      const videoTrack = findVideoTrack(normalized);
+      expect(videoTrack?.muted).toBe(true);
+      expect(videoTrack?.items[0]?.volume).toBe(0.65);
+
+      const split = splitTimelineItem(videoTrack!.items[0]!, 4);
+      expect(split).not.toBeNull();
+      expect(split!.firstItem.volume).toBe(0.65);
+      expect(split!.secondItem.volume).toBe(0.65);
+    });
   });
 });

@@ -1625,4 +1625,144 @@ describe('Compositor Engine Deepening (Candidate #02)', () => {
       getContextSpy.mockRestore();
     }
   });
+
+  it('resolves per-segment Main Video volume across coalesced splits, enforces mainVideoMuted, scales/silences live bleeps, and clamps audio items', () => {
+    const { getContextSpy } = createCanvasContextTracker();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const perSegmentProps: YonruClipProps = {
+      videoPath: 'http://localhost/clip.mp4',
+      words: [],
+      cropX: 960,
+      position: 'bottom',
+      fps: 30,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      hideSubtitles: true,
+      censoredSegments: [
+        { start: 0.5, duration: 0.4 }, // inside s1 (volume 0.8) -> frames 15..27
+        { start: 2.5, duration: 0.4 }, // inside s2 (volume 0.25) -> frames 75..87
+        { start: 4.5, duration: 0.4 } // inside s3 (volume 0) -> omitted/silent
+      ],
+      bleepAudioSrc: '/audio/bleep.wav',
+      timelineVideoItems: [
+        { id: 's1', start: 0, duration: 2, mediaStart: 0, volume: 0.8 },
+        { id: 's2', start: 2, duration: 2, mediaStart: 2, volume: 0.25 },
+        { id: 's3', start: 4, duration: 2, mediaStart: 4, volume: 0 }
+      ],
+      timelineAudioItems: [
+        {
+          id: 'aud-over',
+          name: 'over.mp3',
+          src: 'audio_clip_over.mp3',
+          start: 0,
+          duration: 5,
+          volume: 1.5
+        },
+        {
+          id: 'aud-default',
+          name: 'default.mp3',
+          src: 'audio_clip_def.mp3',
+          start: 0,
+          duration: 5
+        }
+      ]
+    };
+
+    try {
+      EnvState.isRendering = false;
+
+      // 1. Frame 5 (uncensored s1 -> 0.8) & clamped audio layers
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 5 },
+            React.createElement(YonruClip, perSegmentProps)
+          )
+        );
+      });
+      const previewMedia = container.querySelector(
+        '[data-remotion-video="true"]'
+      ) as HTMLElement | null;
+      expect(previewMedia?.getAttribute('data-resolved-volume')).toBe('0.8');
+
+      const overAudio = container
+        .querySelector('[data-sequence-name="Audio-over.mp3"]')
+        ?.querySelector('audio[data-remotion-audio="true"]');
+      const defAudio = container
+        .querySelector('[data-sequence-name="Audio-default.mp3"]')
+        ?.querySelector('audio[data-remotion-audio="true"]');
+      expect(overAudio?.getAttribute('data-volume')).toBe('1');
+      expect(defAudio?.getAttribute('data-volume')).toBe('1');
+
+      // 2. Frame 65 (uncensored s2 after coalesced split -> 0.25)
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 65 },
+            React.createElement(YonruClip, perSegmentProps)
+          )
+        );
+      });
+      expect(previewMedia?.getAttribute('data-resolved-volume')).toBe('0.25');
+
+      // 3. Live bleep in s2 (frame 80) scales proportionally to 0.25
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 80 },
+            React.createElement(YonruClip, perSegmentProps)
+          )
+        );
+      });
+      const s2BleepAudio = container
+        .querySelector('[data-sequence-name="Bleep-1"]')
+        ?.querySelector('audio[data-remotion-audio="true"]');
+      expect(s2BleepAudio?.getAttribute('data-volume')).toBe('0.25');
+
+      // 4. Live bleep in s3 (volume: 0, frame 140) is omitted
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 140 },
+            React.createElement(YonruClip, perSegmentProps)
+          )
+        );
+      });
+      expect(
+        container.querySelector('[data-sequence-name="Bleep-2"]')
+      ).toBeNull();
+
+      // 5. mainVideoMuted: true zeroes video volume and omits all live bleeps, leaving Audio tracks active
+      act(() => {
+        root.render(
+          React.createElement(
+            FrameContext.Provider,
+            { value: 80 },
+            React.createElement(YonruClip, {
+              ...perSegmentProps,
+              mainVideoMuted: true
+            })
+          )
+        );
+      });
+      expect(previewMedia?.getAttribute('data-resolved-volume')).toBe('0');
+      expect(
+        container.querySelectorAll('[data-sequence-name^="Bleep-"]').length
+      ).toBe(0);
+      expect(
+        container.querySelector('[data-sequence-name="Audio-default.mp3"]')
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      getContextSpy.mockRestore();
+    }
+  });
 });

@@ -65,11 +65,11 @@ The scrollable canvas displaying one or more **Timeline Tracks** (**Text Tracks*
 _Avoid_: Scroll track, timeline window, seek pane
 
 **Timeline Track**:
-A horizontal lane within the **Timeline Viewport** organized vertically around a single **Main Video** track: one or more **Text Tracks** stacked at the top for **Timeline Text Layers**, one or more **Image Tracks** directly between **Text Tracks** and **Main Video** for **Timeline Image Layers** (with upper tracks rendering in front of lower ones, and all Image Tracks rendering beneath Subtitles and **Timeline Text Layers**), the **Main Video** track for **Timeline Video Segments**, and one or more **Audio Tracks** below it for **Timeline Audio Layers**.
+A horizontal lane within the **Timeline Viewport** organized vertically around a single **Main Video** track: one or more **Text Tracks** stacked at the top for **Timeline Text Layers**, one or more **Image Tracks** directly between **Text Tracks** and **Main Video** for **Timeline Image Layers** (with upper tracks rendering in front of lower ones, and all Image Tracks rendering beneath Subtitles and **Timeline Text Layers**), the **Main Video** track for **Timeline Video Segments**, and one or more **Audio Tracks** below it for **Timeline Audio Layers**. Both **Main Video** and **Audio Tracks** support non-destructive track-level muting (`muted`): muting **Main Video** silences speech audio and censorship bleeps while keeping footage rendered at full visual brightness, and muting an **Audio Track** silences its **Timeline Audio Layers**.
 _Avoid_: Timeline line, garis timeline, timeline row, track lane
 
 **Timeline Properties Inspector**:
-The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; image preview (including full-size inspection), timing, canvas position, proportional size, rotation, non-destructive crop, and opacity for **Timeline Image Layers**; timing intervals (`start`, `duration`) for **Timeline Video Segments**; and dedicated audio identity and timing controls for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
+The focused contextual floating panel in Studio Editor displaying and editing selected track item properties: typography, colors, animations, and custom vs linked global styles for **Timeline Text Layers**; image preview (including full-size inspection), timing, canvas position, proportional size, rotation, non-destructive crop, and opacity for **Timeline Image Layers**; timing intervals (`start`, `duration`) and per-item volume (`0%–100%`) with mute toggle for **Timeline Video Segments**; and dedicated audio identity, timing, and per-item volume (`0%–100%`) with mute toggle for **Timeline Audio Layers**, completely decoupled from horizontal canvas scrubbing and playback.
 _Avoid_: Item modal, style popup, properties dialog, track inspector
 
 **Playhead**:
@@ -77,11 +77,11 @@ The visual marker and time-tracking line indicating the exact frame/second curre
 _Avoid_: Time bar, scrub line, cursor indicator
 
 **Timeline Video Segment**:
-An individual cut or trimmed slice of a Ready Clip positioned on the **Main Video** **Timeline Track** within the **Timeline Viewport**, mapping an edited timeline start interval (`start`, `duration`) to a corresponding source clip media offset (`mediaStart`) used to index pre-computed Face Tracking & Auto-Reframe keyframes.
+An individual cut or trimmed slice of a Ready Clip positioned on the **Main Video** **Timeline Track** within the **Timeline Viewport**, mapping an edited timeline start interval (`start`, `duration`), source clip media offset (`mediaStart`) used to index pre-computed Face Tracking & Auto-Reframe keyframes, and per-segment audio level (`volume`, `0.0–1.0`, defaulting to `1.0` and inherited across splits).
 _Avoid_: Video block, timeline chunk, split item, clip piece
 
 **Timeline Audio Layer**:
-An independent audio element (sound effect, background music, or custom intro audio in supported audio formats such as MP3, WAV, OGG, AAC, M4A, FLAC) positioned within the **Timeline Viewport** on an **Audio Track**, anchored to absolute global timeline seconds starting from the initial frame of the Cover Slide (`0.0s`) through video playback, persisting its absolute ruler timestamp across Cover Slide duration and toggle adjustments. Video container formats (such as MP4) are strictly disallowed on Audio Tracks.
+An independent audio element (sound effect, background music, or custom intro audio in supported audio formats such as MP3, WAV, OGG, AAC, M4A, FLAC) positioned within the **Timeline Viewport** on an **Audio Track**, with per-item audio level (`volume`, `0.0–1.0`, defaulting to `1.0`), anchored to absolute global timeline seconds starting from the initial frame of the Cover Slide (`0.0s`) through video playback, persisting its absolute ruler timestamp across Cover Slide duration and toggle adjustments. Video container formats (such as MP4) are strictly disallowed on Audio Tracks.
 _Avoid_: Audio clip, audio piece, intro sound, track item
 
 **Timeline Text Layer**:
@@ -197,7 +197,7 @@ The unified single-decoder canvas presentation architecture that renders both in
 _Avoid_: Dual player mode, render switch, canvas exporter, dual offthread viewports
 
 **Preview Projection**:
-The live, incremental subset of a Clip Session projected onto the editor preview player—comprising active video segments, audio layers, and **Timeline Image Layers**, subtitle words and styling, framing keyframes, censorship boundaries, and cover timing while excluding text overlays rendered directly on the interactive editor canvas.
+The live, incremental subset of a Clip Session projected onto the editor preview player—comprising active video segments, audio layers, and **Timeline Image Layers**, per-item video/audio volumes and **Main Video** mute state, subtitle words and styling, framing keyframes, censorship boundaries, and cover timing while excluding text overlays rendered directly on the interactive editor canvas.
 _Avoid_: Playback snapshot, Remotion bridge, playback coordinator, preview sync
 
 **Render Composition**:

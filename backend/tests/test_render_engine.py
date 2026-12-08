@@ -2765,3 +2765,78 @@ def test_staged_render_context_premix_silent_skip_and_fallbacks(tmp_path):
             props = json.load(f)
         assert "premixedMainAudioSrc" not in props
         assert props["bleepAudioSrc"] == "bleep_fallback_demo.mp4_bleep.wav"
+
+
+def test_compile_and_stage_muted_main_video_and_default_unit_volume(tmp_path):
+    import main as backend_main
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"VIDEO")
+    out_dir = tmp_path / "out"
+    pub_dir = tmp_path / "pub"
+    pub_dir.mkdir(parents=True)
+    static_audio_dir = tmp_path / "static_audio"
+    static_audio_dir.mkdir()
+    (static_audio_dir / "bleep.wav").write_bytes(b"BLEEP_WAV")
+
+    req = backend_main.RenderRequest(
+        job_id="job_muted_video",
+        fps=30.0,
+        hook_index=0,
+        transcript=[],
+        audio_bleep_enabled=True,
+        audio_bleep_source="custom",
+        custom_bleep_file=None,
+        censored_segments=[{"start": 0.5, "duration": 0.4}],
+        timeline_tracks=[
+            {
+                "id": "video",
+                "name": "Main Video",
+                "type": "video",
+                "muted": True,
+                "items": [{"id": "v1", "start": 0.0, "duration": 3.0, "volume": 0.65}],
+            },
+            {
+                "id": "audio",
+                "name": "Audio 1",
+                "type": "audio",
+                "muted": False,
+                "items": [],
+            },
+        ],
+    )
+
+    mock_job = {
+        "clip_path": str(video),
+        "video_info": {"file_path": str(video), "duration": 3.0, "fps": 30.0},
+        "hooks": [],
+    }
+
+    engine = FakeRenderEngine()
+    comp = engine.compile_composition(mock_job, req)
+    assert comp.volume == 1.0
+    assert comp.main_video_muted is True
+    assert comp.timeline_video_items is not None
+    assert len(comp.timeline_video_items) == 1
+    assert comp.timeline_video_items[0]["volume"] == 0.65
+
+    adapter = FakeMediaAdapter()
+    transcoder = MediaTranscoder(adapter=adapter)
+    with StagedRenderContext(
+        comp,
+        out_filename="muted_video_demo.mp4",
+        output_dir=str(out_dir),
+        public_dir=str(pub_dir),
+        static_audio_dir=str(static_audio_dir),
+        media_transcoder=transcoder,
+    ) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            props = json.load(f)
+        assert props["mainVideoMuted"] is True
+        assert props["volume"] == 0.0
+        assert props["bleepAudioSrc"] is None
+        assert "premixedMainAudioSrc" not in props
+        assert len(props["timelineVideoItems"]) == 1
+        assert [c for c in adapter.calls if c[0] == "run_ffmpeg"] == []

@@ -464,6 +464,11 @@ describe('TimelinePropertiesInspector Component', () => {
           '[data-testid="media-timing-section"]'
         );
         expect(timingSection.exists()).toBe(true);
+
+        const volumeSection = wrapper.find(
+          '[data-testid="media-volume-section"]'
+        );
+        expect(volumeSection.exists()).toBe(true);
         expect(timingSection.classes()).toEqual(
           expect.arrayContaining([
             'border',
@@ -1469,6 +1474,148 @@ describe('TimelinePropertiesInspector Component', () => {
 
         await colorInput.trigger('change');
         expect(persistenceRevision.value).toBe(startPersistRev + 1);
+      } finally {
+        mockClipperState.value = null;
+      }
+    });
+
+    it('renders Volume controls below Timing for Audio and Main Video with mute memory, Track Muted notice, and gesture-coalesced Undo/Redo', async () => {
+      const videoItem: TimelineTrackItem = reactive({
+        id: 'vid-vol-1',
+        type: 'video',
+        name: 'Main Video',
+        start: 0,
+        duration: 6,
+        volume: 0.65
+      });
+      const timelineTracks = ref<TimelineTrack[]>([
+        { id: 'text', name: 'Text 1', type: 'text', items: [] },
+        { id: 'image', name: 'Image 1', type: 'image', items: [] },
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          muted: true,
+          items: [videoItem]
+        },
+        { id: 'audio', name: 'Audio 1', type: 'audio', items: [] }
+      ]);
+      const selectedTimelineItem = ref<TimelineTrackItem | null>(videoItem);
+      const trackRevisions = ref(createInitialTrackRevisions());
+      const persistenceRevision = ref(0);
+      const engine = createTimelineMutationEngine({
+        timelineTracks,
+        selectedTimelineItem,
+        trackRevisions,
+        persistenceRevision,
+        canvasGestureActive: ref(false),
+        isDraggingTimelineItem: ref(false),
+        activeGestures: ref([]),
+        nextGestureId: ref(0)
+      });
+      const commitSpy = vi.fn();
+
+      mockClipperState.value = {
+        timelineTracks,
+        selectedTimelineItem,
+        beginTimelineGesture: engine.beginGesture,
+        patchTimelineItem: engine.patchItem,
+        commitTimelineGesture: engine.commitGesture,
+        cancelTimelineGesture: engine.cancelGesture,
+        commitToHistory: commitSpy
+      } as unknown as typeof mockClipperState.value;
+
+      try {
+        const wrapper = mount(TimelinePropertiesInspector, {
+          props: {
+            trackId: 'video'
+          },
+          global: globalMountOptions
+        });
+
+        const volumeSection = wrapper.find(
+          '[data-testid="media-volume-section"]'
+        );
+        expect(volumeSection.exists()).toBe(true);
+        expect(
+          volumeSection.find('[data-testid="media-volume-readout"]').text()
+        ).toBe('65%');
+        expect(
+          volumeSection.find('[data-testid="media-track-muted-badge"]').text()
+        ).toBe('Track Muted');
+
+        const slider = volumeSection.find(
+          'input[data-testid="media-prop-volume"]'
+        );
+        expect(slider.attributes('min')).toBe('0');
+        expect(slider.attributes('max')).toBe('100');
+        expect(slider.attributes('step')).toBe('1');
+        expect(slider.attributes('aria-valuetext')).toContain('65%');
+        expect(slider.attributes('aria-valuetext')).toContain('Track muted');
+
+        // Scrubbing slider coalesces persistence updates via ADR-0040 gesture seam
+        const startRev = trackRevisions.value.video;
+        const startPersist = persistenceRevision.value;
+        await slider.trigger('pointerdown');
+        for (const pct of ['55', '45', '35']) {
+          (slider.element as HTMLInputElement).value = pct;
+          await slider.trigger('input');
+        }
+        expect(videoItem.volume).toBe(0.35);
+        expect(trackRevisions.value.video).toBe(startRev + 3);
+        expect(persistenceRevision.value).toBe(startPersist);
+
+        await slider.trigger('pointerup');
+        expect(persistenceRevision.value).toBe(startPersist + 1);
+
+        // Mute toggle remembers last non-zero level (0.35 -> 0 -> 0.35)
+        const muteBtn = volumeSection.find(
+          'button[data-testid="media-volume-mute-btn"]'
+        );
+        await muteBtn.trigger('click');
+        expect(videoItem.volume).toBe(0);
+        expect(
+          volumeSection.find('[data-testid="media-volume-readout"]').text()
+        ).toBe('0%');
+        expect(muteBtn.attributes('aria-pressed')).toBe('true');
+
+        await muteBtn.trigger('click');
+        expect(videoItem.volume).toBe(0.35);
+        expect(
+          volumeSection.find('[data-testid="media-volume-readout"]').text()
+        ).toBe('35%');
+        expect(muteBtn.attributes('aria-pressed')).toBe('false');
+        expect(commitSpy).toHaveBeenCalled();
+
+        // Typography check stays compliant
+        expect(wrapper.html()).not.toMatch(legacyClassPattern);
+
+        // Item starting at 0 unmutes back to 100%
+        const silentAudio: TimelineTrackItem = reactive({
+          id: 'aud-zero',
+          type: 'audio',
+          name: 'silent.mp3',
+          start: 0,
+          duration: 3,
+          volume: 0
+        });
+        timelineTracks.value[3]!.items.push(silentAudio);
+        selectedTimelineItem.value = silentAudio;
+        await wrapper.vm.$nextTick();
+
+        expect(
+          wrapper.find('[data-testid="media-track-muted-badge"]').exists()
+        ).toBe(false);
+        expect(
+          wrapper.find('[data-testid="media-volume-readout"]').text()
+        ).toBe('0%');
+        await wrapper
+          .find('button[data-testid="media-volume-mute-btn"]')
+          .trigger('click');
+        expect(silentAudio.volume).toBe(1);
+        expect(
+          wrapper.find('[data-testid="media-volume-readout"]').text()
+        ).toBe('100%');
       } finally {
         mockClipperState.value = null;
       }

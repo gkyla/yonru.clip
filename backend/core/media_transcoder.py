@@ -206,6 +206,14 @@ def _is_finite_number(val: Any) -> TypeGuard[Union[int, float]]:
     return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
 
 
+def clamp_unit_volume(val: Any, default: float = 1.0) -> float:
+    """Normalize a numeric volume scalar into clamped [0.0, 1.0], falling back to default."""
+    safe_default = round(max(0.0, min(1.0, float(default))), 6) if _is_finite_number(default) else 1.0
+    if not _is_finite_number(val):
+        return safe_default
+    return round(max(0.0, min(1.0, float(val))), 6)
+
+
 def normalize_censored_segments(
     segments: Optional[Sequence[Dict[str, Any]]],
 ) -> List[Tuple[float, float]]:
@@ -252,20 +260,23 @@ def coalesce_video_segments(
     timeline_video_items: Optional[Sequence[Dict[str, Any]]],
     fps: float,
     contiguity_epsilon: float = 0.005,
-) -> Tuple[bool, List[Tuple[float, float, float]]]:
+    default_volume: float = 1.0,
+) -> Tuple[bool, List[Tuple[float, float, float, float]]]:
     """
-    Coalesce contiguous Timeline Video Segments and snap windows to frames matching
-    TimelineFramingIndex.coalesceContiguousVideoSegments and TimelineSegmentIndex.
+    Coalesce contiguous Timeline Video Segments with matching volume and snap windows to frames
+    matching TimelineFramingIndex semantics while preserving per-segment volume boundaries.
     """
     has_raw_items = bool(timeline_video_items)
     if not timeline_video_items:
         return False, []
 
+    safe_default_vol = clamp_unit_volume(default_volume, 1.0)
     valid = [
         {
             "start": float(item["start"]),
             "duration": float(item["duration"]),
             "mediaStart": float(item["mediaStart"]) if _is_finite_number(item.get("mediaStart")) else 0.0,
+            "volume": clamp_unit_volume(item.get("volume"), safe_default_vol),
         }
         for item in timeline_video_items
         if isinstance(item, dict)
@@ -284,6 +295,7 @@ def coalesce_video_segments(
         if (
             abs(nxt["start"] - prev_timeline_end) <= contiguity_epsilon
             and abs(nxt["mediaStart"] - prev_media_end) <= contiguity_epsilon
+            and abs(nxt["volume"] - prev["volume"]) <= 1e-6
         ):
             merged_end = max(prev_timeline_end, nxt["start"] + nxt["duration"])
             prev["duration"] = merged_end - prev["start"]
@@ -291,7 +303,7 @@ def coalesce_video_segments(
             coalesced.append(dict(nxt))
 
     safe_fps = fps if _is_finite_positive_number(fps) else 30.0
-    snapped: List[Tuple[float, float, float]] = []
+    snapped: List[Tuple[float, float, float, float]] = []
     for seg in coalesced:
         start_frame = round(seg["start"] * safe_fps)
         end_frame = round((seg["start"] + seg["duration"]) * safe_fps)
@@ -309,6 +321,7 @@ def coalesce_video_segments(
                 start_frame / safe_fps,
                 duration_frames / safe_fps,
                 max(0, media_start_frame) / safe_fps,
+                seg["volume"],
             )
         )
     return True, snapped
@@ -336,9 +349,9 @@ def _append_delayed_slices(
     source_chain: str,
     split_prefix: str,
     out_prefix: str,
-    slices: Sequence[Tuple[float, float, float]],
+    slices: Sequence[Tuple[float, float, float, float]],
 ) -> List[str]:
-    """Emit split + trim + sample-accurate adelay filter chains for `(out_start, dur, trim_start)` slices."""
+    """Emit split + trim + per-slice gain + sample-accurate adelay filter chains."""
     if len(slices) == 1:
         filters.append(f"{source_chain}[{split_prefix}0]")
     else:
@@ -346,19 +359,56 @@ def _append_delayed_slices(
         filters.append(f"{source_chain},asplit={len(slices)}{split_labels}")
 
     pads: List[str] = []
-    for idx, (out_start, seg_dur, trim_start) in enumerate(slices):
+    for idx, (out_start, seg_dur, trim_start, gain) in enumerate(slices):
         start_samples = round(out_start * PREMIX_SAMPLE_RATE)
         delay_clause = f",adelay={start_samples}S|{start_samples}S" if start_samples > 0 else ""
+        gain_clause = f",volume={gain:.6f}" if abs(gain - 1.0) > 1e-6 else ""
         trim_clause = (
             f"atrim=start={trim_start:.6f}:duration={seg_dur:.6f}"
             if trim_start > 0.0
             else f"atrim=0:{seg_dur:.6f}"
         )
         filters.append(
-            f"[{split_prefix}{idx}]{trim_clause},asetpts=PTS-STARTPTS{delay_clause}[{out_prefix}{idx}]"
+            f"[{split_prefix}{idx}]{trim_clause},asetpts=PTS-STARTPTS{gain_clause}{delay_clause}[{out_prefix}{idx}]"
         )
         pads.append(f"[{out_prefix}{idx}]")
     return pads
+
+
+def _build_scaled_bleep_slices(
+    bleep_windows: Sequence[Tuple[float, float]],
+    video_segments: Sequence[Tuple[float, float, float, float]],
+    *,
+    has_raw_video: bool,
+    fallback_volume: float,
+) -> List[Tuple[float, float, float, float]]:
+    """Scale each bleep window proportionally to its active video segment(s), omitting 0%-volume spans."""
+    if not has_raw_video:
+        if fallback_volume <= 0.0:
+            return []
+        return [(w_start, w_dur, 0.0, fallback_volume) for w_start, w_dur in bleep_windows]
+
+    slices: List[Tuple[float, float, float, float]] = []
+    for w_start, w_dur in bleep_windows:
+        w_end = w_start + w_dur
+        covered_until = w_start
+        for v_start, v_dur, _, v_vol in video_segments:
+            v_end = v_start + v_dur
+            ov_start = max(w_start, v_start, covered_until)
+            ov_end = min(w_end, v_end)
+            ov_dur = ov_end - ov_start
+            if ov_dur <= 1e-6:
+                continue
+            covered_until = ov_end
+            if v_vol <= 0.0:
+                continue
+            slices.append((
+                round(ov_start, 6),
+                round(ov_dur, 6),
+                round(max(0.0, ov_start - w_start), 6),
+                v_vol,
+            ))
+    return slices
 
 
 def build_censored_audio_mix_plan(
@@ -366,19 +416,21 @@ def build_censored_audio_mix_plan(
     video_path: str,
     total_duration_sec: float,
     fps: float,
-    base_volume: float,
+    base_volume: float = 1.0,
     censored_segments: Sequence[Dict[str, Any]],
     timeline_video_items: Optional[Sequence[Dict[str, Any]]] = None,
     bleep_path: Optional[str] = None,
     has_source_audio: bool = True,
+    video_track_muted: bool = False,
 ) -> CensoredAudioMixPlan:
     """
     Build a deterministic single-pass FFmpeg filtergraph plan combining jump-cut
-    MainVideo audio, 15ms-faded censorship ducking, and sample-locked looped bleeps.
+    MainVideo audio, per-segment volume levels, 15ms-faded censorship ducking,
+    and proportionally scaled sample-locked looped bleeps.
     """
     safe_total_dur = max(0.01, float(total_duration_sec) if _is_finite_positive_number(total_duration_sec) else 0.01)
     safe_fps = float(fps) if _is_finite_positive_number(fps) else 30.0
-    safe_base_vol = max(0.0, float(base_volume) if _is_finite_number(base_volume) else 0.5)
+    safe_base_vol = clamp_unit_volume(base_volume, 1.0)
 
     merged_segments = normalize_censored_segments(censored_segments)
     bleep_windows: List[Tuple[float, float]] = []
@@ -395,21 +447,44 @@ def build_censored_audio_mix_plan(
             win_dur = max(1.0 / safe_fps, safe_total_dur - win_start)
         bleep_windows.append((round(win_start, 6), round(win_dur, 6)))
 
-    has_raw_video, raw_video_segments = coalesce_video_segments(timeline_video_items, safe_fps)
-    video_segments: List[Tuple[float, float, float]] = []
-    for t_start, seg_dur, m_start in raw_video_segments:
+    if video_track_muted:
+        return CensoredAudioMixPlan(
+            mode="silent",
+            input_args=(),
+            filter_script="",
+            output_map="",
+            merged_segments=tuple(merged_segments),
+            bleep_windows=tuple(bleep_windows),
+        )
+
+    has_raw_video, raw_video_segments = coalesce_video_segments(
+        timeline_video_items, safe_fps, default_volume=safe_base_vol
+    )
+    video_segments: List[Tuple[float, float, float, float]] = []
+    for t_start, seg_dur, m_start, seg_vol in raw_video_segments:
         if t_start >= safe_total_dur:
             continue
         clipped_dur = min(seg_dur, safe_total_dur - t_start)
         if clipped_dur > 0.0:
-            video_segments.append((round(t_start, 6), round(clipped_dur, 6), round(m_start, 6)))
+            video_segments.append((round(t_start, 6), round(clipped_dur, 6), round(m_start, 6), seg_vol))
+
+    audible_video_segments = [seg for seg in video_segments if seg[3] > 0.0]
+    bleep_slices = (
+        _build_scaled_bleep_slices(
+            bleep_windows,
+            video_segments,
+            has_raw_video=has_raw_video,
+            fallback_volume=safe_base_vol,
+        )
+        if bleep_path and len(bleep_windows) > 0
+        else []
+    )
 
     include_main_audio = bool(
         has_source_audio
-        and safe_base_vol > 0.0
-        and not (has_raw_video and len(video_segments) == 0)
+        and (len(audible_video_segments) > 0 if has_raw_video else safe_base_vol > 0.0)
     )
-    include_bleeps = bool(bleep_path and len(bleep_windows) > 0)
+    include_bleeps = bool(bleep_path and len(bleep_slices) > 0)
 
     if not include_main_audio and not include_bleeps:
         return CensoredAudioMixPlan(
@@ -431,6 +506,8 @@ def build_censored_audio_mix_plan(
                 f"[0:a]aformat=sample_fmts=fltp:sample_rates={PREMIX_SAMPLE_RATE}:channel_layouts=stereo,"
                 f"apad=whole_dur={safe_total_dur:.6f},atrim=0:{safe_total_dur:.6f},asetpts=PTS-STARTPTS[main_assembled]"
             )
+            vol_prefix = f"{safe_base_vol:.6f}*"
+            flat_vol = f"{safe_base_vol:.6f}"
         else:
             filters.append(
                 f"anullsrc=channel_layout=stereo:sample_rate={PREMIX_SAMPLE_RATE},"
@@ -443,12 +520,14 @@ def build_censored_audio_mix_plan(
                 ),
                 split_prefix="ms",
                 out_prefix="v",
-                slices=video_segments,
+                slices=audible_video_segments,
             )
             filters.append(
                 f"[bed]{''.join(seg_pads)}amix=inputs={len(seg_pads) + 1}:"
                 f"duration=first:dropout_transition=0:normalize=0[main_assembled]"
             )
+            vol_prefix = ""
+            flat_vol = "1.000000"
 
         if merged_segments:
             terms: List[str] = []
@@ -462,9 +541,9 @@ def build_censored_audio_mix_plan(
                         f"if(between(t,{seg_start:.6f},{seg_end:.6f}),"
                         f"min(1,min((t-{seg_start:.6f})/{fade:.6f},({seg_end:.6f}-t)/{fade:.6f})),0)"
                     )
-            vol_expr = f"{safe_base_vol:.6f}*(1-min(1,({_sum_balanced(terms)})))"
+            vol_expr = f"{vol_prefix}(1-min(1,({_sum_balanced(terms)})))"
         else:
-            vol_expr = f"{safe_base_vol:.6f}"
+            vol_expr = flat_vol
 
         filters.append(
             f"[main_assembled]asetnsamples=n={PREMIX_FRAME_SAMPLES},"
@@ -484,7 +563,7 @@ def build_censored_audio_mix_plan(
             ),
             split_prefix="bs",
             out_prefix="b",
-            slices=[(w_start, w_dur, 0.0) for w_start, w_dur in bleep_windows],
+            slices=bleep_slices,
         )
 
         if include_main_audio:
@@ -1402,12 +1481,13 @@ class MediaTranscoder:
         *,
         total_duration_sec: float,
         fps: float = 30.0,
-        base_volume: float = 0.5,
+        base_volume: float = 1.0,
         censored_segments: Sequence[Dict[str, Any]],
         timeline_video_items: Optional[Sequence[Dict[str, Any]]] = None,
         bleep_path: Optional[str] = None,
         bleep_data_uri: Optional[str] = None,
         has_source_audio: Optional[bool] = None,
+        video_track_muted: bool = False,
     ) -> CensoredAudioMixResult:
         """
         Render MainVideo audio + 15ms censorship envelopes + looped bleeps into one
@@ -1445,6 +1525,7 @@ class MediaTranscoder:
                     timeline_video_items=timeline_video_items,
                     bleep_path=effective_bleep_path,
                     has_source_audio=source_has_audio,
+                    video_track_muted=video_track_muted,
                 )
                 if plan.mode == "silent":
                     return CensoredAudioMixResult(mode="silent")

@@ -48,6 +48,26 @@ export interface TimelineImageOverlayItem {
   crop?: ImageCropRect;
 }
 
+export interface TimelineVideoSegmentItem {
+  id?: string;
+  name?: string;
+  start: number;
+  duration: number;
+  mediaStart?: number;
+  volume?: number;
+}
+
+export interface TimelineAudioLayerItem {
+  id: string;
+  assetId?: string;
+  name?: string;
+  src?: string;
+  start: number;
+  duration: number;
+  mediaStart?: number;
+  volume?: number;
+}
+
 export interface ThumbnailTextOverlay {
   id: string;
   text: string;
@@ -111,9 +131,10 @@ export interface YonruClipProps {
   subtitleStyle?: SubtitleStyle;
   timelineTextItems?: any[];
   timelineImageItems?: TimelineImageOverlayItem[];
-  timelineAudioItems?: any[];
-  timelineVideoItems?: any[];
+  timelineAudioItems?: TimelineAudioLayerItem[];
+  timelineVideoItems?: TimelineVideoSegmentItem[];
   volume?: number;
+  mainVideoMuted?: boolean;
   fps?: number;
   sourceWidth?: number;
   sourceHeight?: number;

@@ -44,7 +44,6 @@ const mockState = {
   canUndo: ref(false),
   canRedo: ref(false),
   isSavingHistory: ref(false),
-  volume: ref(1),
   saveTimelineTracks: mockSaveTimelineTracks,
   isDraggingTimelineItem: ref(false),
   showToast: vi.fn(),

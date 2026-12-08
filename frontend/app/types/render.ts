@@ -22,7 +22,6 @@ export interface RenderSpec {
   jobId: string;
   hookIndex?: number;
   outputName?: string;
-  volume?: number;
   fps?: number;
   videoLayout?: 'vertical' | 'landscape';
   landscapeBackground?: 'black' | 'blur';

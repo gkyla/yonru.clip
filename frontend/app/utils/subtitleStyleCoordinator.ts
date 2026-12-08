@@ -91,7 +91,6 @@ export const DEFAULT_SUBTITLE_STYLES: SubtitleStyleSettings = {
   subtitleBackground: 'none',
   subtitleBackgroundOpacity: 0.7,
   subtitleWordSpacing: 0,
-  volume: 0.5,
   subtitlePreset: 'bold-podcast',
   subtitlesEnabled: true
 };
@@ -231,10 +230,6 @@ export class SubtitleStyleCoordinator {
         overrides.subtitleWordSpacing !== undefined
           ? overrides.subtitleWordSpacing
           : (base.subtitleWordSpacing ?? 0),
-      volume:
-        overrides.volume !== undefined
-          ? overrides.volume
-          : (base.volume ?? 0.5),
       subtitlePreset:
         overrides.subtitlePreset ?? base.subtitlePreset ?? 'bold-podcast',
       subtitlesEnabled:

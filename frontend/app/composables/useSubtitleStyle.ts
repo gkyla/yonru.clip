@@ -152,10 +152,6 @@ export const useSubtitleStyle = () => {
     'subtitleWordSpacing',
     () => DEFAULT_SUBTITLE_STYLES.subtitleWordSpacing ?? 0
   );
-  const volume = useState<number>(
-    'volume',
-    () => DEFAULT_SUBTITLE_STYLES.volume ?? 0.5
-  );
   const subtitlePreset = useState<string>(
     'subtitlePreset',
     () => DEFAULT_SUBTITLE_STYLES.subtitlePreset ?? 'bold-podcast'
@@ -200,7 +196,6 @@ export const useSubtitleStyle = () => {
       subtitleBackground: subtitleBackground.value,
       subtitleBackgroundOpacity: subtitleBackgroundOpacity.value,
       subtitleWordSpacing: subtitleWordSpacing.value,
-      volume: volume.value,
       subtitlePreset: selectedPreset.value,
       subtitlesEnabled: subtitlesEnabled.value
     };
@@ -270,7 +265,6 @@ export const useSubtitleStyle = () => {
       subtitleBackgroundOpacity.value = merged.subtitleBackgroundOpacity;
     if (merged.subtitleWordSpacing !== undefined)
       subtitleWordSpacing.value = merged.subtitleWordSpacing;
-    if (merged.volume !== undefined) volume.value = merged.volume;
     if (merged.subtitlePreset !== undefined)
       selectedPreset.value = merged.subtitlePreset;
     if (merged.subtitlesEnabled !== undefined)
@@ -366,7 +360,6 @@ export const useSubtitleStyle = () => {
     subtitleBackground,
     subtitleBackgroundOpacity,
     subtitleWordSpacing,
-    volume,
     subtitlePreset,
     selectedPreset,
     subtitlesEnabled,

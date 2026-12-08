@@ -230,7 +230,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     () => 0.7
   );
   const subtitleWordSpacing = useState<number>('subtitleWordSpacing', () => 0);
-  const volume = useState<number>('volume', () => 0.5);
   const subtitlePreset = useState<string>(
     'subtitlePreset',
     () => 'bold-podcast'
@@ -309,7 +308,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       subtitleBackgroundOpacity.value = styles.subtitleBackgroundOpacity;
     if (styles.subtitleWordSpacing !== undefined)
       subtitleWordSpacing.value = styles.subtitleWordSpacing;
-    if (styles.volume !== undefined) volume.value = styles.volume;
     if (styles.subtitlePreset) subtitlePreset.value = styles.subtitlePreset;
     if (styles.subtitlesEnabled !== undefined)
       subtitlesEnabled.value = styles.subtitlesEnabled;
@@ -401,7 +399,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       name: 'Main Video',
       start: 0,
       mediaStart: 0,
-      duration
+      duration,
+      volume: 1
     });
 
     if (Array.isArray(bundle.timelineTracks)) {
