@@ -29,7 +29,9 @@ import {
   hasTrackIntervalOverlap,
   insertItemWithAutoRoute,
   moveTimelineItemToTrack,
-  hasSplitFramingInCropMap
+  hasSplitFramingInCropMap,
+  resolveAudioSourceDuration,
+  resolveTimelineItemQuickEndTargets
 } from '../../app/utils/timelineHelpers';
 
 describe('Timeline Helpers TDD', () => {
@@ -941,6 +943,330 @@ describe('Timeline Helpers TDD', () => {
       expect(split).not.toBeNull();
       expect(split!.firstItem.volume).toBe(0.65);
       expect(split!.secondItem.volume).toBe(0.65);
+    });
+  });
+
+  describe('Quick End-Timing Fit Targets', () => {
+    it('targets earliest same-track next sibling in video-relative coordinates with Cover Slide offset and blocks To End', () => {
+      const targetItem = { id: 't1', start: 2, duration: 3 };
+      const track = {
+        items: [
+          { id: 't0', start: 0, duration: 1.5 },
+          targetItem,
+          { id: 't2', start: 10, duration: 4 },
+          { id: 't3', start: 16, duration: 2 }
+        ]
+      };
+
+      const res = resolveTimelineItemQuickEndTargets({
+        item: targetItem,
+        track,
+        isAudio: false,
+        timelineDuration: 23,
+        coverOffsetSec: 3
+      });
+
+      expect(res.toNext).toEqual({
+        enabled: true,
+        targetDuration: 8,
+        displayTargetEnd: 13,
+        tooltip: 'Extend end to next item on this track (13.0s)'
+      });
+      expect(res.toEnd).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'Blocked by a later item on this track'
+      });
+    });
+
+    it('extends non-audio layer to timelineDuration minus Cover Slide offset and disables To End when already at timeline end', () => {
+      const imageItem = { id: 'img-1', start: 4, duration: 5 };
+      const extendRes = resolveTimelineItemQuickEndTargets({
+        item: imageItem,
+        track: { items: [{ id: 'img-0', start: 0, duration: 3 }, imageItem] },
+        isAudio: false,
+        timelineDuration: 23,
+        coverOffsetSec: 3
+      });
+
+      expect(extendRes.toNext).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'No later item on this track'
+      });
+      expect(extendRes.toEnd).toEqual({
+        enabled: true,
+        targetDuration: 16,
+        displayTargetEnd: 23,
+        tooltip: 'Extend end to timeline end (23.0s)'
+      });
+
+      const atEndRes = resolveTimelineItemQuickEndTargets({
+        item: { id: 'img-1', start: 4, duration: 16 },
+        track: { items: [{ id: 'img-1', start: 4, duration: 16 }] },
+        isAudio: false,
+        timelineDuration: 23,
+        coverOffsetSec: 3
+      });
+
+      expect(atEndRes.toEnd).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'Already at timeline end'
+      });
+    });
+
+    it('uses global timeline coordinates for Audio, trims overhanging Audio to timelineDuration, and enforces start/0.1s bounds', () => {
+      // Extends in global timeline coordinates (ignores Cover Slide offset)
+      const shortAudio = { id: 'aud-1', start: 2, duration: 8 };
+      const extendAudio = resolveTimelineItemQuickEndTargets({
+        item: shortAudio,
+        track: { items: [shortAudio] },
+        isAudio: true,
+        timelineDuration: 23,
+        coverOffsetSec: 3
+      });
+      expect(extendAudio.toEnd).toEqual({
+        enabled: true,
+        targetDuration: 21,
+        displayTargetEnd: 23,
+        tooltip: 'Extend end to timeline end (23.0s)'
+      });
+
+      // Trims overhanging Audio back to timelineDuration
+      const overhangAudio = { id: 'aud-2', start: 2, duration: 28 };
+      const trimAudio = resolveTimelineItemQuickEndTargets({
+        item: overhangAudio,
+        track: { items: [overhangAudio] },
+        isAudio: true,
+        timelineDuration: 23,
+        coverOffsetSec: 3
+      });
+      expect(trimAudio.toEnd).toEqual({
+        enabled: true,
+        targetDuration: 21,
+        displayTargetEnd: 23,
+        tooltip: 'Trim end to timeline end (23.0s)'
+      });
+
+      // Disabled when starting at or after timeline end
+      const pastAudio = { id: 'aud-3', start: 24, duration: 5 };
+      const pastRes = resolveTimelineItemQuickEndTargets({
+        item: pastAudio,
+        track: { items: [pastAudio] },
+        isAudio: true,
+        timelineDuration: 23,
+        coverOffsetSec: 3
+      });
+      expect(pastRes.toEnd).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'Starts at or after timeline end'
+      });
+
+      // Disabled when less than 0.1s remains before timeline end
+      const tinyGapAudio = { id: 'aud-4', start: 22.95, duration: 0.5 };
+      const tinyGapRes = resolveTimelineItemQuickEndTargets({
+        item: tinyGapAudio,
+        track: { items: [tinyGapAudio] },
+        isAudio: true,
+        timelineDuration: 23,
+        coverOffsetSec: 3
+      });
+      expect(tinyGapRes.toEnd).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'Less than 0.1s remaining before timeline end'
+      });
+    });
+
+    it('caps Video and Audio targets to remaining source media length, allows partial extend, and leaves null sourceDuration uncapped', () => {
+      const videoSeg = { id: 'v1', start: 2, duration: 3, mediaStart: 4 };
+      const cappedToNext = resolveTimelineItemQuickEndTargets({
+        item: videoSeg,
+        track: { items: [videoSeg, { id: 'v2', start: 15, duration: 5 }] },
+        isAudio: false,
+        timelineDuration: 23,
+        coverOffsetSec: 3,
+        sourceDuration: 10
+      });
+
+      expect(cappedToNext.toNext).toEqual({
+        enabled: true,
+        targetDuration: 6,
+        displayTargetEnd: 11,
+        tooltip:
+          'Extend end to source media limit (11.0s; next item starts at 18.0s)'
+      });
+
+      const cappedToEnd = resolveTimelineItemQuickEndTargets({
+        item: videoSeg,
+        track: { items: [videoSeg] },
+        isAudio: false,
+        timelineDuration: 23,
+        coverOffsetSec: 3,
+        sourceDuration: 10
+      });
+
+      expect(cappedToEnd.toEnd).toEqual({
+        enabled: true,
+        targetDuration: 6,
+        displayTargetEnd: 11,
+        tooltip:
+          'Extend end to source media limit (11.0s; timeline ends at 23.0s)'
+      });
+
+      const atLimit = resolveTimelineItemQuickEndTargets({
+        item: { id: 'v1', start: 2, duration: 6, mediaStart: 4 },
+        track: { items: [{ id: 'v1', start: 2, duration: 6, mediaStart: 4 }] },
+        isAudio: false,
+        timelineDuration: 23,
+        coverOffsetSec: 3,
+        sourceDuration: 10
+      });
+
+      expect(atLimit.toEnd).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'At source media limit'
+      });
+
+      const uncappedAudio = resolveTimelineItemQuickEndTargets({
+        item: { id: 'a1', start: 1, duration: 4 },
+        track: { items: [{ id: 'a1', start: 1, duration: 4 }] },
+        isAudio: true,
+        timelineDuration: 20,
+        coverOffsetSec: 2,
+        sourceDuration: null
+      });
+
+      expect(uncappedAudio.toEnd).toEqual({
+        enabled: true,
+        targetDuration: 19,
+        displayTargetEnd: 20,
+        tooltip: 'Extend end to timeline end (20.0s)'
+      });
+    });
+
+    it('resolves Audio Library source duration by assetId or normalized pathname without query/origin noise', () => {
+      const library = [
+        {
+          id: 'lib-bgm-1',
+          name: 'bgm.mp3',
+          filename: 'bgm.mp3',
+          url: '/assets/audio_library/bgm.mp3',
+          src: 'http://localhost:8000/assets/audio_library/bgm.mp3?t=1700000001',
+          duration: 18.5,
+          size: 1024
+        }
+      ];
+
+      expect(
+        resolveAudioSourceDuration(
+          { assetId: 'lib-bgm-1', src: 'http://stale.example/other.mp3' },
+          library
+        )
+      ).toBe(18.5);
+
+      expect(
+        resolveAudioSourceDuration(
+          { src: '/assets/audio_library/bgm.mp3?t=1699999999#frag' },
+          library
+        )
+      ).toBe(18.5);
+
+      expect(
+        resolveAudioSourceDuration(
+          { src: 'https://api.example.com/assets/audio_library/bgm.mp3?t=42' },
+          library
+        )
+      ).toBe(18.5);
+
+      expect(
+        resolveAudioSourceDuration(
+          { src: 'data:audio/mp3;base64,AAAA' },
+          library
+        )
+      ).toBeNull();
+
+      expect(
+        resolveAudioSourceDuration(
+          { src: 'blob:http://localhost:3000/1234' },
+          library
+        )
+      ).toBeNull();
+
+      expect(
+        resolveAudioSourceDuration(
+          { src: 'http://localhost:8000/assets/audio_library/missing.mp3' },
+          library
+        )
+      ).toBeNull();
+    });
+
+    it('enforces edge guards for adjacent siblings, sub-0.1s gaps, millisecond rounding, and missing timelineDuration', () => {
+      const meetingItem = { id: 't1', start: 1.2344, duration: 2.0 };
+      const nextSibling = { id: 't2', start: 3.2344, duration: 2.0 };
+      const meetingRes = resolveTimelineItemQuickEndTargets({
+        item: meetingItem,
+        track: { items: [meetingItem, nextSibling] },
+        isAudio: false,
+        timelineDuration: 15,
+        coverOffsetSec: 0
+      });
+      expect(meetingRes.toNext).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'Already meets next item on this track'
+      });
+
+      const closeRes = resolveTimelineItemQuickEndTargets({
+        item: { id: 't1', start: 5.0, duration: 0.1 },
+        track: {
+          items: [
+            { id: 't1', start: 5.0, duration: 0.1 },
+            { id: 't2', start: 5.05, duration: 1.0 }
+          ]
+        },
+        isAudio: false,
+        timelineDuration: 15,
+        coverOffsetSec: 0
+      });
+      expect(closeRes.toNext).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'Next item is too close (minimum duration 0.1s)'
+      });
+
+      const fractionalRes = resolveTimelineItemQuickEndTargets({
+        item: { id: 't1', start: 1.1254, duration: 1.0 },
+        track: {
+          items: [
+            { id: 't1', start: 1.1254, duration: 1.0 },
+            { id: 't2', start: 4.5678, duration: 1.0 }
+          ]
+        },
+        isAudio: false,
+        timelineDuration: 0,
+        coverOffsetSec: 0
+      });
+      expect(fractionalRes.toNext.enabled).toBe(true);
+      expect(fractionalRes.toNext.targetDuration).toBe(3.443);
+      expect(fractionalRes.toNext.displayTargetEnd).toBe(4.568);
+      expect(fractionalRes.toEnd).toEqual({
+        enabled: false,
+        targetDuration: null,
+        displayTargetEnd: null,
+        tooltip: 'Timeline duration unavailable'
+      });
     });
   });
 });

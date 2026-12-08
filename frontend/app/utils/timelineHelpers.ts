@@ -4,7 +4,11 @@ import {
   getOrCreateTimelineSegmentIndex
 } from '@yonru/remotion/TimelineFramingIndex';
 import type {
+  AudioLibraryItem,
   CropMapPoint,
+  QuickEndTargetOption,
+  QuickEndTargetParams,
+  QuickEndTargetsResult,
   TimelineTrack,
   TimelineTrackItem,
   TimelineTrackType,
@@ -887,6 +891,15 @@ export function isTimelineItemActiveAtTime(
   return relTime >= start && relTime < start + duration;
 }
 
+function isTimelineDurationTrack(track: TimelineTrack): boolean {
+  // Audio layers MUST NEVER extend the timeline duration past the video clip
+  // Hidden overlay tracks are excluded from preview/render output and duration
+  return (
+    !isAudioTrack(track) &&
+    !((isTextTrack(track) || isImageTrack(track)) && track.hidden)
+  );
+}
+
 export function calculateTimelineDuration(
   tracks: TimelineTrack[],
   thumbnailEnabled: boolean,
@@ -898,13 +911,7 @@ export function calculateTimelineDuration(
   const offset = thumbnailEnabled ? thumbnailDuration : 0;
 
   tracks.forEach(track => {
-    // Audio layers MUST NEVER extend the timeline duration past the video clip
-    // Hidden overlay tracks are excluded from preview/render output and duration
-    if (
-      isAudioTrack(track) ||
-      ((isTextTrack(track) || isImageTrack(track)) && track.hidden)
-    )
-      return;
+    if (!isTimelineDurationTrack(track)) return;
 
     if (track.items && track.items.length > 0) hasItems = true;
     track.items.forEach(item => {
@@ -917,6 +924,37 @@ export function calculateTimelineDuration(
     return maxGlobal > 0 ? maxGlobal : 1 + offset;
   }
   return (videoDuration > 0 ? videoDuration : 60) + offset;
+}
+
+export function resolveEffectiveTimelineDuration(
+  explicitDuration: number | null | undefined,
+  tracks: ReadonlyArray<TimelineTrack> | null | undefined,
+  coverOffsetSec: number,
+  videoDuration: number
+): number {
+  if (
+    typeof explicitDuration === 'number' &&
+    Number.isFinite(explicitDuration) &&
+    explicitDuration > 0
+  ) {
+    return explicitDuration;
+  }
+  const safeVideo =
+    Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : 0;
+  if (Array.isArray(tracks)) {
+    const hasVisibleNonAudioItem = tracks.some(
+      track => isTimelineDurationTrack(track) && track.items.length > 0
+    );
+    if (hasVisibleNonAudioItem || safeVideo > 0) {
+      return calculateTimelineDuration(
+        [...tracks],
+        coverOffsetSec > 0,
+        coverOffsetSec,
+        safeVideo
+      );
+    }
+  }
+  return 0;
 }
 
 export function calculateVideoTime(
@@ -1535,4 +1573,271 @@ export function calculateRulerTicks(
     ticks.push({ pos, major: isMajor, label });
   }
   return ticks;
+}
+
+const QUICK_END_MIN_DURATION = 0.1;
+const QUICK_END_EPSILON = 0.001;
+
+type QuickEndKind = 'next' | 'end';
+
+const QUICK_END_COPY: Record<
+  QuickEndKind,
+  {
+    targetNoun: string;
+    tooShort: string;
+    alreadyAtTarget: string;
+    uncappedPrefix: string;
+  }
+> = {
+  next: {
+    targetNoun: 'next item on this track',
+    tooShort: 'Next item is too close (minimum duration 0.1s)',
+    alreadyAtTarget: 'Already meets next item on this track',
+    uncappedPrefix: 'next item starts at'
+  },
+  end: {
+    targetNoun: 'timeline end',
+    tooShort: 'Less than 0.1s remaining before timeline end',
+    alreadyAtTarget: 'Already at timeline end',
+    uncappedPrefix: 'timeline ends at'
+  }
+};
+
+function normalizeAssetPathname(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('data:') || lower.startsWith('blob:')) {
+    return '';
+  }
+  const withoutHash = trimmed.split('#')[0] ?? '';
+  const withoutQuery = withoutHash.split('?')[0] ?? '';
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    try {
+      return new URL(withoutQuery).pathname;
+    } catch {
+      return withoutQuery;
+    }
+  }
+  return withoutQuery;
+}
+
+export function resolveAudioSourceDuration(
+  item: Pick<TimelineTrackItem, 'assetId' | 'src'> | null | undefined,
+  audioLibrary: ReadonlyArray<AudioLibraryItem> | null | undefined
+): number | null {
+  if (!item || !audioLibrary || audioLibrary.length === 0) {
+    return null;
+  }
+
+  if (typeof item.assetId === 'string' && item.assetId.trim().length > 0) {
+    const byId = audioLibrary.find(entry => entry.id === item.assetId);
+    if (byId && Number.isFinite(byId.duration) && byId.duration > 0) {
+      return byId.duration;
+    }
+  }
+
+  if (typeof item.src === 'string' && item.src.trim().length > 0) {
+    const normalizedItemSrc = normalizeAssetPathname(item.src);
+    if (normalizedItemSrc) {
+      const bySrc = audioLibrary.find(entry => {
+        const entrySrc =
+          typeof entry.src === 'string'
+            ? normalizeAssetPathname(entry.src)
+            : '';
+        const entryUrl =
+          typeof entry.url === 'string'
+            ? normalizeAssetPathname(entry.url)
+            : '';
+        return (
+          (entrySrc.length > 0 && entrySrc === normalizedItemSrc) ||
+          (entryUrl.length > 0 && entryUrl === normalizedItemSrc)
+        );
+      });
+      if (bySrc && Number.isFinite(bySrc.duration) && bySrc.duration > 0) {
+        return bySrc.duration;
+      }
+    }
+  }
+
+  return null;
+}
+
+export function roundTimelineMs(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function formatSec(value: number): string {
+  return `${value.toFixed(1)}s`;
+}
+
+function disabledQuickEndOption(tooltip: string): QuickEndTargetOption {
+  return {
+    enabled: false,
+    targetDuration: null,
+    displayTargetEnd: null,
+    tooltip
+  };
+}
+
+interface FinalizeQuickEndContext {
+  kind: QuickEndKind;
+  rawTargetDuration: number;
+  currentDuration: number;
+  itemStart: number;
+  coverOffset: number;
+  maxSourceDuration: number | null;
+  trackItems:
+    | ReadonlyArray<Pick<TimelineTrackItem, 'id' | 'start' | 'duration'>>
+    | undefined;
+  itemId: string;
+}
+
+function finalizeQuickEndOption(
+  ctx: FinalizeQuickEndContext
+): QuickEndTargetOption {
+  const {
+    kind,
+    rawTargetDuration,
+    currentDuration,
+    itemStart,
+    coverOffset,
+    maxSourceDuration,
+    trackItems,
+    itemId
+  } = ctx;
+  const copy = QUICK_END_COPY[kind];
+
+  if (rawTargetDuration < QUICK_END_MIN_DURATION) {
+    return disabledQuickEndOption(copy.tooShort);
+  }
+
+  const isCappedBySource =
+    maxSourceDuration !== null &&
+    maxSourceDuration < rawTargetDuration - QUICK_END_EPSILON;
+  const finalDuration =
+    isCappedBySource && maxSourceDuration !== null
+      ? maxSourceDuration
+      : rawTargetDuration;
+
+  if (
+    isCappedBySource &&
+    (finalDuration < QUICK_END_MIN_DURATION ||
+      (finalDuration <= currentDuration + QUICK_END_EPSILON &&
+        rawTargetDuration > currentDuration + QUICK_END_EPSILON))
+  ) {
+    return disabledQuickEndOption('At source media limit');
+  }
+
+  if (Math.abs(finalDuration - currentDuration) <= QUICK_END_EPSILON) {
+    return disabledQuickEndOption(
+      isCappedBySource ? 'At source media limit' : copy.alreadyAtTarget
+    );
+  }
+
+  if (
+    trackItems &&
+    hasTrackIntervalOverlap(trackItems, itemStart, finalDuration, itemId)
+  ) {
+    return disabledQuickEndOption('Blocked by another item on this track');
+  }
+
+  const displayTargetEnd = roundTimelineMs(
+    itemStart + coverOffset + finalDuration
+  );
+  const rawDisplayEnd = roundTimelineMs(
+    itemStart + coverOffset + rawTargetDuration
+  );
+  const verb = finalDuration < currentDuration ? 'Trim' : 'Extend';
+  const tooltip = isCappedBySource
+    ? `${verb} end to source media limit (${formatSec(displayTargetEnd)}; ${copy.uncappedPrefix} ${formatSec(rawDisplayEnd)})`
+    : `${verb} end to ${copy.targetNoun} (${formatSec(displayTargetEnd)})`;
+
+  return {
+    enabled: true,
+    targetDuration: finalDuration,
+    displayTargetEnd,
+    tooltip
+  };
+}
+
+export function resolveTimelineItemQuickEndTargets(
+  params: QuickEndTargetParams
+): QuickEndTargetsResult {
+  const {
+    item,
+    track,
+    isAudio,
+    timelineDuration,
+    coverOffsetSec,
+    sourceDuration
+  } = params;
+  const itemStart = roundTimelineMs(Math.max(0, Number(item.start) || 0));
+  const currentDuration = roundTimelineMs(
+    Math.max(0, Number(item.duration) || 0)
+  );
+  const coverOffset = isAudio ? 0 : Math.max(0, Number(coverOffsetSec) || 0);
+  const mediaStart = Math.max(0, Number(item.mediaStart ?? 0) || 0);
+  const maxSourceDuration =
+    typeof sourceDuration === 'number' &&
+    Number.isFinite(sourceDuration) &&
+    sourceDuration > 0
+      ? roundTimelineMs(Math.max(0, sourceDuration - mediaStart))
+      : null;
+
+  let nextSiblingStart: number | null = null;
+  for (const other of track?.items ?? []) {
+    if (other.id === item.id) continue;
+    const otherStart = Number(other.start);
+    if (
+      !Number.isFinite(otherStart) ||
+      otherStart <= itemStart + QUICK_END_EPSILON
+    ) {
+      continue;
+    }
+    if (nextSiblingStart === null || otherStart < nextSiblingStart) {
+      nextSiblingStart = otherStart;
+    }
+  }
+
+  const toNext =
+    nextSiblingStart === null
+      ? disabledQuickEndOption('No later item on this track')
+      : finalizeQuickEndOption({
+          kind: 'next',
+          rawTargetDuration: roundTimelineMs(nextSiblingStart - itemStart),
+          currentDuration,
+          itemStart,
+          coverOffset,
+          maxSourceDuration,
+          trackItems: track?.items,
+          itemId: item.id
+        });
+
+  let toEnd = disabledQuickEndOption('Timeline duration unavailable');
+  if (Number.isFinite(timelineDuration) && timelineDuration > 0) {
+    if (nextSiblingStart !== null) {
+      toEnd = disabledQuickEndOption('Blocked by a later item on this track');
+    } else {
+      const trackTimelineEnd = isAudio
+        ? roundTimelineMs(Math.max(0, timelineDuration))
+        : roundTimelineMs(Math.max(0, timelineDuration - coverOffset));
+      if (itemStart >= trackTimelineEnd - QUICK_END_EPSILON) {
+        toEnd = disabledQuickEndOption('Starts at or after timeline end');
+      } else {
+        toEnd = finalizeQuickEndOption({
+          kind: 'end',
+          rawTargetDuration: roundTimelineMs(trackTimelineEnd - itemStart),
+          currentDuration,
+          itemStart,
+          coverOffset,
+          maxSourceDuration,
+          trackItems: track?.items,
+          itemId: item.id
+        });
+      }
+    }
+  }
+
+  return { toNext, toEnd };
 }

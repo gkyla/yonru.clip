@@ -6,7 +6,12 @@ import {
   createInitialTrackRevisions,
   createTimelineMutationEngine
 } from '../../app/utils/timelineMutationEngine';
-import type { TimelineTrack, TimelineTrackItem } from '../../app/types/clipper';
+import type {
+  AudioLibraryItem,
+  TimelineTrack,
+  TimelineTrackItem,
+  TimelineTrackType
+} from '../../app/types/clipper';
 
 const mockClipperState = vi.hoisted(() => ({
   value: null as {
@@ -479,7 +484,14 @@ describe('TimelinePropertiesInspector Component', () => {
           ])
         );
         expect(timingSection.classes()).not.toContain('rounded-xl');
-        expect(timingSection.findAll('button')).toHaveLength(0);
+        const timingButtons = timingSection.findAll('button');
+        expect(timingButtons).toHaveLength(2);
+        expect(timingButtons[0]?.attributes('data-testid')).toBe(
+          'timing-fit-next-btn'
+        );
+        expect(timingButtons[1]?.attributes('data-testid')).toBe(
+          'timing-fit-end-btn'
+        );
         expect(timingSection.html()).not.toContain('ri:arrow-down-s-line');
         expect(timingSection.html()).not.toContain('grid-rows-');
 
@@ -948,7 +960,14 @@ describe('TimelinePropertiesInspector Component', () => {
         ])
       );
       expect(timingSection.classes()).not.toContain('rounded-xl');
-      expect(timingSection.findAll('button')).toHaveLength(0);
+      const timingButtons = timingSection.findAll('button');
+      expect(timingButtons).toHaveLength(2);
+      expect(timingButtons[0]?.attributes('data-testid')).toBe(
+        'timing-fit-next-btn'
+      );
+      expect(timingButtons[1]?.attributes('data-testid')).toBe(
+        'timing-fit-end-btn'
+      );
       expect(timingSection.html()).not.toContain('ri:arrow-down-s-line');
       expect(timingSection.html()).not.toContain('grid-rows-');
 
@@ -1083,7 +1102,14 @@ describe('TimelinePropertiesInspector Component', () => {
       );
       expect(timingSection.exists()).toBe(true);
       expect(timingSection.classes()).not.toContain('rounded-xl');
-      expect(timingSection.findAll('button')).toHaveLength(0);
+      const timingButtons = timingSection.findAll('button');
+      expect(timingButtons).toHaveLength(2);
+      expect(timingButtons[0]?.attributes('data-testid')).toBe(
+        'timing-fit-next-btn'
+      );
+      expect(timingButtons[1]?.attributes('data-testid')).toBe(
+        'timing-fit-end-btn'
+      );
 
       const timeIcon = timingSection.find('.text-xs[aria-hidden="true"]');
       expect(timeIcon.exists()).toBe(true);
@@ -1618,6 +1644,388 @@ describe('TimelinePropertiesInspector Component', () => {
         ).toBe('100%');
       } finally {
         mockClipperState.value = null;
+      }
+    });
+
+    interface QuickEndFixtureOptions {
+      trackType: TimelineTrackType;
+      tracks: {
+        text?: TimelineTrackItem[];
+        image?: TimelineTrackItem[];
+        video?: TimelineTrackItem[];
+        audio?: TimelineTrackItem[];
+      };
+      selectedItem: TimelineTrackItem;
+      timelineDuration: number;
+      videoDuration: number;
+      coverEnabled?: boolean;
+      coverDuration?: number;
+      audioLibrary?: ReturnType<typeof ref<AudioLibraryItem[]>>;
+      fetchAudioLibrary?: ReturnType<typeof vi.fn>;
+    }
+
+    function mountQuickEndInspector(opts: QuickEndFixtureOptions) {
+      const timelineTracks = ref<TimelineTrack[]>([
+        {
+          id: 'text',
+          name: 'Text 1',
+          type: 'text',
+          items: opts.tracks.text ?? []
+        },
+        {
+          id: 'image',
+          name: 'Image 1',
+          type: 'image',
+          items: opts.tracks.image ?? []
+        },
+        {
+          id: 'video',
+          name: 'Main Video',
+          type: 'video',
+          items: opts.tracks.video ?? []
+        },
+        {
+          id: 'audio',
+          name: 'Audio 1',
+          type: 'audio',
+          items: opts.tracks.audio ?? []
+        }
+      ]);
+      const selectedTimelineItem = ref<TimelineTrackItem | null>(
+        opts.selectedItem
+      );
+      const trackRevisions = ref(createInitialTrackRevisions());
+      const persistenceRevision = ref(0);
+      const engine = createTimelineMutationEngine({
+        timelineTracks,
+        selectedTimelineItem,
+        trackRevisions,
+        persistenceRevision,
+        canvasGestureActive: ref(false),
+        isDraggingTimelineItem: ref(false),
+        activeGestures: ref([]),
+        nextGestureId: ref(0)
+      });
+      const commitSpy = vi.fn();
+
+      mockClipperState.value = {
+        timelineTracks,
+        selectedTimelineItem,
+        timelineDuration: ref(opts.timelineDuration),
+        videoDuration: ref(opts.videoDuration),
+        coverEnabled: ref(opts.coverEnabled ?? false),
+        coverDuration: ref(opts.coverDuration ?? 0),
+        audioLibrary: opts.audioLibrary,
+        fetchAudioLibrary: opts.fetchAudioLibrary,
+        beginTimelineGesture: engine.beginGesture,
+        patchTimelineItem: engine.patchItem,
+        commitTimelineGesture: engine.commitGesture,
+        cancelTimelineGesture: engine.cancelGesture,
+        commitToHistory: commitSpy
+      } as unknown as typeof mockClipperState.value;
+
+      const wrapper = mount(TimelinePropertiesInspector, {
+        props: {
+          trackId: opts.trackType
+        },
+        global: globalMountOptions
+      });
+
+      return {
+        wrapper,
+        timelineTracks,
+        selectedTimelineItem,
+        trackRevisions,
+        persistenceRevision,
+        commitSpy,
+        cleanup: () => {
+          mockClipperState.value = null;
+        }
+      };
+    }
+
+    it('renders To Next Item / To End quick-fit controls for Text layer with Cover Slide offset, disables blocked To End, and routes clicks through patchTimelineItem', async () => {
+      const textItem: TimelineTrackItem = reactive({
+        id: 'txt-fit-1',
+        type: 'text',
+        content: 'First Title',
+        start: 2,
+        duration: 3
+      });
+      const nextSibling: TimelineTrackItem = reactive({
+        id: 'txt-fit-2',
+        type: 'text',
+        content: 'Second Title',
+        start: 10,
+        duration: 5
+      });
+
+      const ctx = mountQuickEndInspector({
+        trackType: 'text',
+        tracks: { text: [textItem, nextSibling] },
+        selectedItem: textItem,
+        timelineDuration: 23,
+        videoDuration: 20,
+        coverEnabled: true,
+        coverDuration: 3
+      });
+
+      try {
+        const toNextBtn = ctx.wrapper.find(
+          '[data-testid="timing-fit-next-btn"]'
+        );
+        const toEndBtn = ctx.wrapper.find('[data-testid="timing-fit-end-btn"]');
+        expect(toNextBtn.exists()).toBe(true);
+        expect(toEndBtn.exists()).toBe(true);
+        expect(toNextBtn.text()).toContain('To Next Item');
+        expect(toEndBtn.text()).toContain('To End');
+
+        // Cover Slide offset 3.0s + next relative start 10.0s = 13.0s global target end
+        expect(toNextBtn.attributes('aria-disabled')).toBe('false');
+        expect(toNextBtn.classes()).toContain('rounded-xl');
+        expect(toNextBtn.classes()).toContain('hover:text-emerald-300');
+        expect(
+          toNextBtn.find('[data-testid="timing-fit-next-value"]').text()
+        ).toBe('13.0s');
+        expect(toNextBtn.attributes('title')).toContain('13.0s');
+
+        // To End is blocked by nextSibling and remains focusable via aria-disabled
+        expect(toEndBtn.attributes('aria-disabled')).toBe('true');
+        expect(toEndBtn.attributes('disabled')).toBeUndefined();
+        expect(toEndBtn.classes()).toContain('cursor-not-allowed');
+        expect(toEndBtn.attributes('title')).toBe(
+          'Blocked by a later item on this track'
+        );
+        expect(toEndBtn.attributes('aria-description')).toBe(
+          'Blocked by a later item on this track'
+        );
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').exists()
+        ).toBe(false);
+
+        // Clicking disabled To End is a no-op with zero history commits
+        await toEndBtn.trigger('click');
+        expect(textItem.duration).toBe(3);
+        expect(ctx.commitSpy).not.toHaveBeenCalled();
+
+        // Clicking To Next commits history once and routes mutation through engine
+        const revBefore = ctx.trackRevisions.value.text;
+        const persistBefore = ctx.persistenceRevision.value;
+        await toNextBtn.trigger('click');
+
+        expect(ctx.commitSpy).toHaveBeenCalledTimes(1);
+        expect(textItem.duration).toBe(8);
+        expect(ctx.trackRevisions.value.text).toBe(revBefore + 1);
+        expect(ctx.persistenceRevision.value).toBe(persistBefore + 1);
+        expect(toNextBtn.attributes('aria-disabled')).toBe('true');
+        expect(toNextBtn.attributes('title')).toBe(
+          'Already meets next item on this track'
+        );
+        expect(ctx.wrapper.html()).not.toMatch(legacyClassPattern);
+      } finally {
+        ctx.cleanup();
+      }
+    });
+
+    it('renders cyan quick-fit controls for Image layer and extends to timeline end with live range update', async () => {
+      const imageItem: TimelineTrackItem = reactive({
+        id: 'img-fit-1',
+        type: 'image',
+        name: 'overlay.png',
+        src: 'http://localhost:8000/assets/image_library/overlay.png',
+        start: 2,
+        duration: 4,
+        x: 100,
+        y: 100,
+        width: 400,
+        height: 400,
+        naturalWidth: 800,
+        naturalHeight: 800
+      });
+
+      const ctx = mountQuickEndInspector({
+        trackType: 'image',
+        tracks: {
+          image: [imageItem],
+          video: [{ id: 'vid-1', start: 0, duration: 15, mediaStart: 0 }]
+        },
+        selectedItem: imageItem,
+        timelineDuration: 15,
+        videoDuration: 15
+      });
+
+      try {
+        const toNextBtn = ctx.wrapper.find(
+          '[data-testid="timing-fit-next-btn"]'
+        );
+        const toEndBtn = ctx.wrapper.find('[data-testid="timing-fit-end-btn"]');
+
+        expect(toNextBtn.attributes('aria-disabled')).toBe('true');
+        expect(toEndBtn.attributes('aria-disabled')).toBe('false');
+        expect(toEndBtn.classes()).toContain('hover:text-cyan-300');
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').classes()
+        ).toContain('text-cyan-300');
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').text()
+        ).toBe('15.0s');
+
+        await toEndBtn.trigger('click');
+
+        expect(ctx.commitSpy).toHaveBeenCalledTimes(1);
+        expect(imageItem.duration).toBe(13);
+        expect(ctx.wrapper.text()).toContain('2.0s to 15.0s');
+        expect(toEndBtn.attributes('aria-disabled')).toBe('true');
+        expect(toEndBtn.attributes('title')).toBe('Already at timeline end');
+        expect(ctx.wrapper.html()).not.toMatch(legacyClassPattern);
+      } finally {
+        ctx.cleanup();
+      }
+    });
+
+    it('renders blue quick-fit controls for Main Video segment, caps partial extend at videoDuration - mediaStart, and disables at source limit', async () => {
+      const videoItem: TimelineTrackItem = reactive({
+        id: 'vid-fit-1',
+        type: 'video',
+        name: 'Main Video',
+        start: 1,
+        duration: 3,
+        mediaStart: 4
+      });
+
+      // videoDuration = 10s, mediaStart = 4s -> max playable = 6s (end at 1.0 + 6.0 = 7.0s)
+      const ctx = mountQuickEndInspector({
+        trackType: 'video',
+        tracks: {
+          text: [{ id: 'txt-long', start: 0, duration: 20 }],
+          video: [videoItem]
+        },
+        selectedItem: videoItem,
+        timelineDuration: 20,
+        videoDuration: 10
+      });
+
+      try {
+        const toEndBtn = ctx.wrapper.find('[data-testid="timing-fit-end-btn"]');
+        expect(toEndBtn.attributes('aria-disabled')).toBe('false');
+        expect(toEndBtn.classes()).toContain('hover:text-blue-300');
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').classes()
+        ).toContain('text-blue-300');
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').text()
+        ).toBe('7.0s');
+        expect(toEndBtn.attributes('title')).toBe(
+          'Extend end to source media limit (7.0s; timeline ends at 20.0s)'
+        );
+        expect(toEndBtn.attributes('aria-description')).toBe(
+          'Extend end to source media limit (7.0s; timeline ends at 20.0s)'
+        );
+
+        await toEndBtn.trigger('click');
+
+        expect(ctx.commitSpy).toHaveBeenCalledTimes(1);
+        expect(videoItem.duration).toBe(6);
+        expect(toEndBtn.attributes('aria-disabled')).toBe('true');
+        expect(toEndBtn.attributes('title')).toBe('At source media limit');
+        expect(ctx.wrapper.html()).not.toMatch(legacyClassPattern);
+      } finally {
+        ctx.cleanup();
+      }
+    });
+
+    it('lazily fetches Audio Library once, caps Audio extend by normalized src duration, and trims overhanging Audio back to timelineDuration', async () => {
+      const audioItem: TimelineTrackItem = reactive({
+        id: 'aud-fit-1',
+        type: 'audio',
+        name: 'bgm.mp3',
+        src: '/assets/audio_library/bgm.mp3?t=1700000111',
+        start: 1,
+        duration: 4
+      });
+      const audioLibrary = ref<AudioLibraryItem[]>([]);
+      const fetchAudioLibrarySpy = vi.fn(async () => {
+        audioLibrary.value = [
+          {
+            id: 'lib-aud-1',
+            name: 'bgm.mp3',
+            filename: 'bgm.mp3',
+            url: '/assets/audio_library/bgm.mp3',
+            src: 'http://localhost:8000/assets/audio_library/bgm.mp3?t=1700000999',
+            duration: 9,
+            size: 2048
+          }
+        ];
+      });
+
+      const ctx = mountQuickEndInspector({
+        trackType: 'audio',
+        tracks: {
+          video: [{ id: 'vid-1', start: 0, duration: 15, mediaStart: 0 }],
+          audio: [audioItem]
+        },
+        selectedItem: audioItem,
+        timelineDuration: 18,
+        videoDuration: 15,
+        coverEnabled: true,
+        coverDuration: 3,
+        audioLibrary,
+        fetchAudioLibrary: fetchAudioLibrarySpy
+      });
+
+      try {
+        await Promise.resolve();
+        await ctx.wrapper.vm.$nextTick();
+
+        expect(fetchAudioLibrarySpy).toHaveBeenCalledTimes(1);
+
+        const toEndBtn = ctx.wrapper.find('[data-testid="timing-fit-end-btn"]');
+        expect(toEndBtn.classes()).toContain('hover:text-emerald-300');
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').classes()
+        ).toContain('text-emerald-300');
+        // Global start 1.0s + source duration 9.0s = 10.0s capped end
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').text()
+        ).toBe('10.0s');
+
+        await toEndBtn.trigger('click');
+        expect(audioItem.duration).toBe(9);
+        expect(toEndBtn.attributes('aria-disabled')).toBe('true');
+
+        // Switch to another overhanging audio item whose asset isn't in library (uncapped trim to 18.0s)
+        const overhangAudio: TimelineTrackItem = reactive({
+          id: 'aud-fit-overhang',
+          type: 'audio',
+          name: 'custom-sfx.mp3',
+          src: 'data:audio/mp3;base64,SUQz',
+          start: 11,
+          duration: 25
+        });
+        ctx.timelineTracks.value[3]!.items.push(overhangAudio);
+        ctx.selectedTimelineItem.value = overhangAudio;
+        await ctx.wrapper.vm.$nextTick();
+
+        // fetchAudioLibrary was already requested once
+        expect(fetchAudioLibrarySpy).toHaveBeenCalledTimes(1);
+
+        const toNextBtn = ctx.wrapper.find(
+          '[data-testid="timing-fit-next-btn"]'
+        );
+        expect(toNextBtn.attributes('aria-disabled')).toBe('true');
+        expect(toEndBtn.attributes('aria-disabled')).toBe('false');
+        expect(
+          toEndBtn.find('[data-testid="timing-fit-end-value"]').text()
+        ).toBe('18.0s');
+        expect(toEndBtn.attributes('title')).toBe(
+          'Trim end to timeline end (18.0s)'
+        );
+
+        await toEndBtn.trigger('click');
+        expect(overhangAudio.duration).toBe(7);
+        expect(ctx.wrapper.html()).not.toMatch(legacyClassPattern);
+      } finally {
+        ctx.cleanup();
       }
     });
   });
