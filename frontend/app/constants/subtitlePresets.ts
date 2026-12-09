@@ -1,3 +1,5 @@
+import type { AnimationType } from '../types/clipper';
+
 export interface SubtitlePreset {
   id: string;
   name: string;
@@ -8,7 +10,7 @@ export interface SubtitlePreset {
   fontWeight: number;
   color: string;
   highlightColor: string;
-  animation: 'pop' | 'slide-up' | 'fade' | 'bounce' | 'typewriter' | 'karaoke';
+  animation: AnimationType;
   highlightMode: 'color' | 'scale' | 'underline' | 'box' | 'none';
   background: 'none' | 'box' | 'blur';
   strokeWidth: number;

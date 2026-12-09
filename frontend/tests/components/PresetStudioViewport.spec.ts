@@ -319,6 +319,83 @@ describe('PresetStudioViewport Component', () => {
         expect(wrapper.findAll('[data-viewport-word]').length).toBe(3);
       }
     });
+
+    it.each(['color', 'scale', 'box', 'underline'] as const)(
+      'renders stationary words with data-animation-mode="none" while keeping Kinetic Word Sweep active for highlightMode "%s"',
+      highlightMode => {
+        const wrapper = mount(PresetStudioViewport, {
+          props: {
+            preset: {
+              ...hormoziPreset,
+              animation: 'none',
+              highlightMode
+            }
+          }
+        });
+
+        expect(wrapper.attributes('data-animation')).toBe('none');
+        expect(wrapper.attributes('data-animation-mode')).toBe('none');
+        expect(wrapper.attributes('data-highlight-mode')).toBe(highlightMode);
+
+        const textWrapper = wrapper.find('.viewport-text-wrapper');
+        expect(
+          textWrapper.classes().some(cls => cls.startsWith('kinetic-'))
+        ).toBe(false);
+
+        const words = wrapper.findAll('[data-viewport-word]');
+        expect(words.length).toBe(3);
+        for (let i = 0; i < 3; i++) {
+          const word = words[i]!;
+          expect(word.attributes('data-highlight-active')).toBe('true');
+
+          if (highlightMode === 'underline') {
+            const underlineBar = word.find('.viewport-underline-bar');
+            expect(underlineBar.exists()).toBe(true);
+            expect(underlineBar.classes()).toContain(
+              `kinetic-sweep-underline-${i}`
+            );
+          } else {
+            if (highlightMode === 'box') {
+              expect(word.classes()).toContain('viewport-word-box');
+            }
+            expect(word.classes()).toContain(
+              `kinetic-sweep-${highlightMode}-${i}`
+            );
+          }
+        }
+      }
+    );
+
+    it('renders completely static words with zero kinetic classes when both animation and highlightMode are none', () => {
+      const wrapper = mount(PresetStudioViewport, {
+        props: {
+          preset: {
+            ...hormoziPreset,
+            animation: 'none',
+            highlightMode: 'none'
+          }
+        }
+      });
+
+      expect(wrapper.attributes('data-animation')).toBe('none');
+      expect(wrapper.attributes('data-animation-mode')).toBe('none');
+      expect(wrapper.attributes('data-highlight-mode')).toBe('none');
+
+      const textWrapper = wrapper.find('.viewport-text-wrapper');
+      expect(
+        textWrapper.classes().some(cls => cls.startsWith('kinetic-'))
+      ).toBe(false);
+
+      const words = wrapper.findAll('[data-viewport-word]');
+      expect(words.length).toBe(3);
+      for (const word of words) {
+        expect(word.attributes('data-highlight-active')).toBeUndefined();
+        expect(word.classes().some(cls => cls.startsWith('kinetic-'))).toBe(
+          false
+        );
+        expect(word.find('.viewport-underline-bar').exists()).toBe(false);
+      }
+    });
   });
 
   describe('R1: Minimal Glass Preset (clean-vlog) Parity', () => {

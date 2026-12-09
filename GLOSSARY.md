@@ -145,12 +145,20 @@ The millisecond adjustment applied to subtitle timestamps to synchronize caption
 _Avoid_: Audio delay, subtitle delay, speech lag
 
 **Subtitle Style Preset**:
-A preconfigured collection of typography, color palette, highlight animation, stroke, and background treatments applied to subtitles for visual branding. Applying a preset is strictly isolated to these aesthetic properties and preserves Canvas Layout, Camera Framing, Subtitle Pacing, Subtitle Position, and Timing Offsets intact.
+A preconfigured collection of typography, color palette, Subtitle Animation, Subtitle Highlight Mode, stroke, and background treatments applied to subtitles for visual branding. Applying a preset is strictly isolated to these aesthetic properties and preserves Canvas Layout, Camera Framing, Subtitle Pacing, Subtitle Position, and Timing Offsets intact.
 _Avoid_: Template, subtitle theme, font style, caption design
 
 **Custom Subtitle Style**:
-A Subtitle Style Preset whose aesthetic properties (such as typography, color palette, highlight animation, or stroke treatments) have been modified by the creator away from the preset's canonical definition. It is designated with a (Custom) indicator and immediately applied to the Preset Studio Viewport until reset by selecting a preset.
+A Subtitle Style Preset whose aesthetic properties (such as typography, color palette, Subtitle Animation, Subtitle Highlight Mode, or stroke treatments) have been modified by the creator away from the preset's canonical definition. It is designated with a (Custom) indicator and immediately applied to the Preset Studio Viewport until reset by selecting a preset.
 _Avoid_: User preset, modified theme, custom template, dirty preset
+
+**Subtitle Animation**:
+The chunk-level entrance and exit motion applied to a subtitle group on screen (`None`, `Pop`, `Slide`, `Fade`, `Bounce`, `Type`, or `Karaoke`). Choosing `None` renders stationary subtitles with no chunk motion while leaving Subtitle Highlight Mode independent.
+_Avoid_: Highlight animation, text effect, word transition, caption motion
+
+**Subtitle Highlight Mode**:
+The per-word active-speech emphasis applied to the currently spoken word (`Color Swap`, `Scale Pulse`, `Underline`, `Box Highlight`, or `None`), operating independently of Subtitle Animation.
+_Avoid_: Highlight animation, karaoke effect, active word style, emphasis animation
 
 **Subtitle Visibility Toggle**:
 The clip-level presentation control that enables creators to show or hide visual subtitles in both the Studio Editor preview and final rendered media without mutating or deleting underlying transcript timing or audio censorship boundaries.
@@ -177,7 +185,7 @@ Transient visual alignment axes and safe zone boundary lines rendered dynamicall
 _Avoid_: Static grid, magnet lines, drag ruler, alignment mesh
 
 **Preset Studio Viewport**:
-The cinematic live preview canvas within the active subtitle preset card and Preset Studio Modal that renders real-time typography, kinetic motion simulations (pop, bounce, karaoke, typewriter, slide-up, fade), highlight effects, stroke, and background treatments against a dark studio backdrop simulating actual video output.
+The cinematic live preview canvas within the active subtitle preset card and Preset Studio Modal that renders real-time typography, Subtitle Animation simulations (none, pop, bounce, karaoke, typewriter, slide-up, fade), Subtitle Highlight Mode effects, stroke, and background treatments against a dark studio backdrop simulating actual video output.
 _Avoid_: Preview box, font tester, text demo
 
 **Kinetic Word Sweep**:
