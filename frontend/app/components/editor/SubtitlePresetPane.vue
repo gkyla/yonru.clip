@@ -259,12 +259,7 @@
     </div>
 
     <!-- Highlight Mode -->
-    <div
-      v-if="
-        state?.subtitleMode?.value !== 'word' ||
-        state?.subtitleAnimation?.value === 'karaoke'
-      "
-    >
+    <div v-if="!isSingleWordSubtitleMode(state?.subtitleMode?.value)">
       <h2
         class="text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-2 flex items-center justify-between"
       >
@@ -295,6 +290,7 @@ import { computed, useAttrs } from 'vue';
 import PresetStudioViewport from './PresetStudioViewport.vue';
 import { useClipperState } from '../../composables/useClipperState';
 import { SUBTITLE_PRESETS } from '../../constants/subtitlePresets';
+import { isSingleWordSubtitleMode } from '../../utils/subtitleStyleCoordinator';
 
 const props = defineProps({
   clipperState: {

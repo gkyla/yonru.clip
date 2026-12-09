@@ -1207,5 +1207,31 @@ describe('Preview Projection', () => {
       expect(tracksFilterCalls).toBe(0);
       expect(updates()).toHaveLength(0);
     });
+
+    it('non-destructively suppresses highlightMode when switching 3_words -> word (even for karaoke) and restores it when switching back', async () => {
+      session.subtitleMode.value = '3_words';
+      session.subtitleHighlightMode.value = 'color';
+      session.subtitleAnimation.value = 'pop';
+      create();
+      expect(lastPayload().subtitleStyle.highlightMode).toBe('color');
+
+      bridge.calls = [];
+      session.subtitleMode.value = 'word';
+      await settle();
+      expect(lastPayload().subtitleStyle.highlightMode).toBe('none');
+      expect(session.subtitleHighlightMode.value).toBe('color');
+
+      // Also remains suppressed under karaoke animation while in 1-word pacing
+      bridge.calls = [];
+      session.subtitleAnimation.value = 'karaoke';
+      await settle();
+      expect(lastPayload().subtitleStyle.highlightMode).toBe('none');
+
+      // Restores preserved highlightMode when returning to 3_words
+      bridge.calls = [];
+      session.subtitleMode.value = '3_words';
+      await settle();
+      expect(lastPayload().subtitleStyle.highlightMode).toBe('color');
+    });
   });
 });

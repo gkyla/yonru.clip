@@ -322,7 +322,10 @@ export class SubtitleStyleCoordinator {
         strokeWidth: settings.subtitleStrokeWidth ?? 0,
         textTransform: settings.subtitleTextTransform || 'uppercase',
         animation: settings.subtitleAnimation || 'pop',
-        highlightMode: settings.subtitleHighlightMode || 'color',
+        highlightMode: resolveEffectiveHighlightMode(
+          settings.subtitleMode,
+          settings.subtitleHighlightMode
+        ),
         background: settings.subtitleBackground || 'none',
         backgroundOpacity: settings.subtitleBackgroundOpacity ?? 0.7,
         wordSpacing: settings.subtitleWordSpacing ?? 0
@@ -333,6 +336,7 @@ export class SubtitleStyleCoordinator {
   public static extractRenderPayload(
     settings: Partial<SubtitleStyleSettings>
   ): BackendRenderStylePayload {
+    const subtitleMode = settings.subtitleMode || 'word';
     return {
       video_layout: settings.videoLayout || 'vertical',
       landscape_background: settings.landscapeBackground || 'black',
@@ -344,9 +348,12 @@ export class SubtitleStyleCoordinator {
       font: settings.font || 'Montserrat',
       font_size: settings.fontSize ?? 50,
       subtitle_sync_offset: settings.subtitleSyncOffset ?? 150,
-      subtitle_mode: settings.subtitleMode || 'word',
+      subtitle_mode: subtitleMode,
       subtitle_animation: settings.subtitleAnimation || 'pop',
-      subtitle_highlight_mode: settings.subtitleHighlightMode || 'color',
+      subtitle_highlight_mode: resolveEffectiveHighlightMode(
+        subtitleMode,
+        settings.subtitleHighlightMode
+      ),
       subtitle_highlight_color: settings.subtitleHighlightColor || '#CFFF50',
       subtitle_text_color: settings.subtitleTextColor || '#FFFFFF',
       subtitle_stroke_color: settings.subtitleStrokeColor || '#000000',
@@ -359,6 +366,29 @@ export class SubtitleStyleCoordinator {
       subtitles_enabled: settings.subtitlesEnabled ?? true
     };
   }
+}
+
+/**
+ * Returns true when subtitle pacing displays one word per chunk.
+ */
+export function isSingleWordSubtitleMode(
+  subtitleMode?: string | null
+): boolean {
+  return subtitleMode === 'word' || subtitleMode === '1_word';
+}
+
+/**
+ * Resolves the effective highlight mode, non-destructively suppressing highlights
+ * when single-word pacing is active.
+ */
+export function resolveEffectiveHighlightMode(
+  subtitleMode?: string | null,
+  highlightMode?: string | null
+): string {
+  if (isSingleWordSubtitleMode(subtitleMode)) {
+    return 'none';
+  }
+  return highlightMode || 'color';
 }
 
 /**

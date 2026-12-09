@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   SubtitleStyleCoordinator,
   DEFAULT_SUBTITLE_STYLES,
-  getOuterStrokeShadow
+  getOuterStrokeShadow,
+  resolveEffectiveHighlightMode
 } from '../../app/utils/subtitleStyleCoordinator';
+import type { SubtitleStyleSettings } from '../../app/types/clipper';
 import {
   SUBTITLE_PRESETS,
   type SubtitlePreset
@@ -125,6 +127,7 @@ describe('SubtitleStyleCoordinator Domain Engine', () => {
     const coordinator = new SubtitleStyleCoordinator({
       font: 'Bebas Neue',
       fontSize: 70,
+      subtitleMode: '3_words',
       subtitlePosition: 'bottom',
       subtitleOffset: 40,
       subtitleTextColor: '#FFFFFF',
@@ -246,6 +249,58 @@ describe('SubtitleStyleCoordinator Domain Engine', () => {
     };
     const updated = coordinator.applyPreset(customNonePreset);
     expect(updated.subtitleAnimation).toBe('none');
+  });
+
+  it('suppresses highlightMode non-destructively when subtitleMode is 1-word pacing across animations including karaoke', () => {
+    for (const mode of ['word', '1_word'] as const) {
+      for (const highlightMode of [
+        'color',
+        'scale',
+        'box',
+        'underline'
+      ] as const) {
+        expect(resolveEffectiveHighlightMode(mode, highlightMode)).toBe('none');
+        for (const animation of ['pop', 'karaoke'] as const) {
+          const subtitleMode = mode as SubtitleStyleSettings['subtitleMode'];
+          const bundle = SubtitleStyleCoordinator.extractRemotionProps({
+            subtitleMode,
+            subtitleHighlightMode: highlightMode,
+            subtitleAnimation: animation
+          });
+          expect(bundle.subtitleStyle.highlightMode).toBe('none');
+
+          const payload = SubtitleStyleCoordinator.extractRenderPayload({
+            subtitleMode,
+            subtitleHighlightMode: highlightMode,
+            subtitleAnimation: animation
+          });
+          expect(payload.subtitle_highlight_mode).toBe('none');
+        }
+      }
+    }
+
+    const coordinator = new SubtitleStyleCoordinator({
+      subtitleMode: '3_words',
+      subtitleHighlightMode: 'color',
+      subtitleAnimation: 'karaoke'
+    });
+    expect(coordinator.toRemotionProps().subtitleStyle.highlightMode).toBe(
+      'color'
+    );
+    expect(coordinator.toRenderPayload().subtitle_highlight_mode).toBe('color');
+
+    coordinator.update({ subtitleMode: 'word' });
+    expect(coordinator.getSettings().subtitleHighlightMode).toBe('color');
+    expect(coordinator.toRemotionProps().subtitleStyle.highlightMode).toBe(
+      'none'
+    );
+    expect(coordinator.toRenderPayload().subtitle_highlight_mode).toBe('none');
+
+    coordinator.update({ subtitleMode: '4_words' });
+    expect(coordinator.toRemotionProps().subtitleStyle.highlightMode).toBe(
+      'color'
+    );
+    expect(coordinator.toRenderPayload().subtitle_highlight_mode).toBe('color');
   });
 
   describe('getOuterStrokeShadow calculation & projection', () => {
