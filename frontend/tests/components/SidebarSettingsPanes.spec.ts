@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, type VueWrapper } from '@vue/test-utils';
 import { computed, ref } from 'vue';
 import {
   clampSplitOffset,
@@ -409,6 +409,151 @@ describe('SidebarSettings Extracted Panes', () => {
   });
 
   describe('CanvasLayoutPane', () => {
+    function getSectionButtons(wrapper: VueWrapper, headingText: string) {
+      const heading = wrapper
+        .findAll('h2')
+        .find(h => h.text().trim() === headingText);
+      expect(heading?.exists()).toBe(true);
+      const section = wrapper
+        .findAll('div')
+        .find(d => d.element === heading!.element.parentElement);
+      expect(section?.exists()).toBe(true);
+      return section!.findAll('button');
+    }
+
+    it('renders Video Layout Mode as 2-row stacked tiles with updated icons and aria-pressed state', async () => {
+      const wrapper = mount(CanvasLayoutPane, {
+        props: { state: mockState },
+        global: { stubs: { Icon: true, NuxtIcon: true } }
+      });
+
+      const layoutButtons = getSectionButtons(wrapper, 'Video Layout Mode');
+      expect(layoutButtons.length).toBe(2);
+
+      const verticalBtn = layoutButtons[0]!;
+      const landscapeBtn = layoutButtons[1]!;
+
+      expect(verticalBtn.text().trim()).toBe('Vertical (9:16)');
+      expect(verticalBtn.attributes('type')).toBe('button');
+      expect(verticalBtn.attributes('aria-pressed')).toBe('true');
+      expect(verticalBtn.classes()).toContain('flex-col');
+      expect(verticalBtn.classes()).toContain('focus-visible:outline');
+      expect(verticalBtn.classes()).toContain('motion-reduce:transition-none');
+      expect(verticalBtn.classes()).toContain('active:bg-accent-500/15');
+      expect(verticalBtn.classes()).toContain('disabled:cursor-not-allowed');
+
+      const verticalIcon = verticalBtn.find('[name="ri:smartphone-line"]');
+      expect(verticalIcon.exists()).toBe(true);
+      expect(verticalIcon.attributes('aria-hidden')).toBe('true');
+
+      expect(landscapeBtn.text().trim()).toBe('Landscape (Fit)');
+      expect(landscapeBtn.attributes('type')).toBe('button');
+      expect(landscapeBtn.attributes('aria-pressed')).toBe('false');
+      expect(landscapeBtn.classes()).toContain('flex-col');
+      expect(landscapeBtn.classes()).toContain('active:bg-surface-panel');
+
+      const landscapeIcon = landscapeBtn.find('[name="ri:tv-2-line"]');
+      expect(landscapeIcon.exists()).toBe(true);
+      expect(landscapeIcon.attributes('aria-hidden')).toBe('true');
+
+      await landscapeBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(mockState.videoLayout.value).toBe('landscape');
+      expect(verticalBtn.attributes('aria-pressed')).toBe('false');
+      expect(landscapeBtn.attributes('aria-pressed')).toBe('true');
+    });
+
+    it('renders Crop Mode as 2-row stacked tiles with body-scan and expand-left-right icons', async () => {
+      mockState.videoLayout.value = 'vertical';
+      mockState.cropMode.value = 'face_tracking';
+
+      const wrapper = mount(CanvasLayoutPane, {
+        props: { state: mockState },
+        global: { stubs: { Icon: true, NuxtIcon: true } }
+      });
+
+      const cropButtons = getSectionButtons(wrapper, 'Crop Mode');
+      expect(cropButtons.length).toBe(2);
+
+      const faceTrackBtn = cropButtons[0]!;
+      const manualPanBtn = cropButtons[1]!;
+
+      expect(faceTrackBtn.text().trim()).toBe('Face Track');
+      expect(faceTrackBtn.attributes('type')).toBe('button');
+      expect(faceTrackBtn.attributes('aria-pressed')).toBe('true');
+      expect(faceTrackBtn.classes()).toContain('flex-col');
+
+      const faceTrackIcon = faceTrackBtn.find('[name="ri:body-scan-line"]');
+      expect(faceTrackIcon.exists()).toBe(true);
+      expect(faceTrackIcon.attributes('aria-hidden')).toBe('true');
+
+      expect(manualPanBtn.text().trim()).toBe('Manual Pan');
+      expect(manualPanBtn.attributes('type')).toBe('button');
+      expect(manualPanBtn.attributes('aria-pressed')).toBe('false');
+      expect(manualPanBtn.classes()).toContain('flex-col');
+
+      const manualPanIcon = manualPanBtn.find(
+        '[name="ri:expand-left-right-line"]'
+      );
+      expect(manualPanIcon.exists()).toBe(true);
+      expect(manualPanIcon.attributes('aria-hidden')).toBe('true');
+
+      await manualPanBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(mockState.cropMode.value).toBe('manual');
+      expect(faceTrackBtn.attributes('aria-pressed')).toBe('false');
+      expect(manualPanBtn.attributes('aria-pressed')).toBe('true');
+
+      await faceTrackBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(mockState.cropMode.value).toBe('face_tracking');
+      expect(faceTrackBtn.attributes('aria-pressed')).toBe('true');
+    });
+
+    it('renders Background Treatment as 2-row stacked tiles with square-fill and mist icons in landscape mode', async () => {
+      mockState.videoLayout.value = 'landscape';
+      mockState.landscapeBackground.value = 'black';
+
+      const wrapper = mount(CanvasLayoutPane, {
+        props: { state: mockState },
+        global: { stubs: { Icon: true, NuxtIcon: true } }
+      });
+
+      const bgButtons = getSectionButtons(wrapper, 'Background Treatment');
+      expect(bgButtons.length).toBe(2);
+
+      const solidBlackBtn = bgButtons[0]!;
+      const blurredVideoBtn = bgButtons[1]!;
+
+      expect(solidBlackBtn.text().trim()).toBe('Solid Black');
+      expect(solidBlackBtn.attributes('type')).toBe('button');
+      expect(solidBlackBtn.attributes('aria-pressed')).toBe('true');
+      expect(solidBlackBtn.classes()).toContain('flex-col');
+
+      const solidBlackIcon = solidBlackBtn.find('[name="ri:square-fill"]');
+      expect(solidBlackIcon.exists()).toBe(true);
+      expect(solidBlackIcon.attributes('aria-hidden')).toBe('true');
+
+      expect(blurredVideoBtn.text().trim()).toBe('Blurred Video');
+      expect(blurredVideoBtn.attributes('type')).toBe('button');
+      expect(blurredVideoBtn.attributes('aria-pressed')).toBe('false');
+      expect(blurredVideoBtn.classes()).toContain('flex-col');
+
+      const blurredVideoIcon = blurredVideoBtn.find('[name="ri:mist-line"]');
+      expect(blurredVideoIcon.exists()).toBe(true);
+      expect(blurredVideoIcon.attributes('aria-hidden')).toBe('true');
+
+      await blurredVideoBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(mockState.landscapeBackground.value).toBe('blur');
+      expect(solidBlackBtn.attributes('aria-pressed')).toBe('false');
+      expect(blurredVideoBtn.attributes('aria-pressed')).toBe('true');
+    });
+
     it('switches videoLayout between vertical and landscape', async () => {
       const wrapper = mount(CanvasLayoutPane, {
         props: { state: mockState },

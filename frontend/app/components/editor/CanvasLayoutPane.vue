@@ -10,32 +10,21 @@
       </h2>
       <div class="grid grid-cols-2 gap-1.5">
         <button
-          class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1 hover:bg-surface-card cursor-pointer"
-          :class="
-            (state.videoLayout?.value || 'vertical') === 'vertical'
-              ? 'border-accent-500 text-accent-500 bg-accent-500/5 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)]'
-              : 'text-slate-400 hover:border-accent-500/40 hover:text-white'
+          v-for="option in VIDEO_LAYOUT_OPTIONS"
+          :key="option.id"
+          type="button"
+          :aria-pressed="
+            isModeOptionActive('videoLayout', option.id, 'vertical')
           "
-          @click="
-            state.videoLayout ? (state.videoLayout.value = 'vertical') : null
-          "
+          :class="getModeTileClasses('videoLayout', option.id, 'vertical')"
+          @click="selectModeOption('videoLayout', option.id)"
         >
-          <Icon name="ri:smartphone-line" class="text-xs shrink-0" />
-          <span>Vertical (9:16)</span>
-        </button>
-        <button
-          class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1 hover:bg-surface-card cursor-pointer"
-          :class="
-            state.videoLayout?.value === 'landscape'
-              ? 'border-accent-500 text-accent-500 bg-accent-500/5 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)]'
-              : 'text-slate-400 hover:border-accent-500/40 hover:text-white'
-          "
-          @click="
-            state.videoLayout ? (state.videoLayout.value = 'landscape') : null
-          "
-        >
-          <Icon name="ri:landscape-line" class="text-xs shrink-0" />
-          <span>Landscape (Fit)</span>
+          <Icon
+            :name="option.icon"
+            aria-hidden="true"
+            class="text-base shrink-0"
+          />
+          <span>{{ option.label }}</span>
         </button>
       </div>
     </div>
@@ -58,36 +47,23 @@
           </h2>
           <div class="grid grid-cols-2 gap-1.5">
             <button
-              class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1 hover:bg-surface-card cursor-pointer"
+              v-for="option in LANDSCAPE_BACKGROUND_OPTIONS"
+              :key="option.id"
+              type="button"
+              :aria-pressed="
+                isModeOptionActive('landscapeBackground', option.id, 'black')
+              "
               :class="
-                (state.landscapeBackground?.value || 'black') === 'black'
-                  ? 'border-accent-500 text-accent-500 bg-accent-500/5 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)]'
-                  : 'text-slate-400 hover:border-accent-500/40 hover:text-white'
+                getModeTileClasses('landscapeBackground', option.id, 'black')
               "
-              @click="
-                state.landscapeBackground
-                  ? (state.landscapeBackground.value = 'black')
-                  : null
-              "
+              @click="selectModeOption('landscapeBackground', option.id)"
             >
-              <Icon name="ri:contrast-drop-line" class="text-xs shrink-0" />
-              <span>Solid Black</span>
-            </button>
-            <button
-              class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1 hover:bg-surface-card cursor-pointer"
-              :class="
-                state.landscapeBackground?.value === 'blur'
-                  ? 'border-accent-500 text-accent-500 bg-accent-500/5 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)]'
-                  : 'text-slate-400 hover:border-accent-500/40 hover:text-white'
-              "
-              @click="
-                state.landscapeBackground
-                  ? (state.landscapeBackground.value = 'blur')
-                  : null
-              "
-            >
-              <Icon name="ri:blur-off-line" class="text-xs shrink-0" />
-              <span>Blurred Video</span>
+              <Icon
+                :name="option.icon"
+                aria-hidden="true"
+                class="text-base shrink-0"
+              />
+              <span>{{ option.label }}</span>
             </button>
           </div>
         </div>
@@ -163,28 +139,19 @@
           </h2>
           <div class="grid grid-cols-2 gap-1.5">
             <button
-              class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1 hover:bg-surface-card cursor-pointer"
-              :class="
-                state.cropMode?.value === 'face_tracking'
-                  ? 'border-accent-500 text-accent-500 bg-accent-500/5 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)]'
-                  : 'text-slate-400 hover:border-accent-500/40 hover:text-white'
-              "
-              @click="state.cropMode.value = 'face_tracking'"
+              v-for="option in CROP_MODE_OPTIONS"
+              :key="option.id"
+              type="button"
+              :aria-pressed="isModeOptionActive('cropMode', option.id)"
+              :class="getModeTileClasses('cropMode', option.id)"
+              @click="selectModeOption('cropMode', option.id)"
             >
-              <Icon name="ri:scan-line" class="text-xs shrink-0" />
-              <span>Face Track</span>
-            </button>
-            <button
-              class="bg-surface-dark/50 border border-surface-border rounded-lg p-1.5 text-center text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1 hover:bg-surface-card cursor-pointer"
-              :class="
-                state.cropMode?.value === 'manual'
-                  ? 'border-accent-500 text-accent-500 bg-accent-500/5 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)]'
-                  : 'text-slate-400 hover:border-accent-500/40 hover:text-white'
-              "
-              @click="state.cropMode.value = 'manual'"
-            >
-              <Icon name="ri:drag-move-2-line" class="text-xs shrink-0" />
-              <span>Manual Pan</span>
+              <Icon
+                :name="option.icon"
+                aria-hidden="true"
+                class="text-base shrink-0"
+              />
+              <span>{{ option.label }}</span>
             </button>
           </div>
         </div>
@@ -544,6 +511,46 @@ const state = props.clipperState || attrs.state || defaultState;
 const activeSafeZone = state?.activeSafeZone;
 const safeZoneOpacity = state?.safeZoneOpacity;
 const safeZoneColor = state?.safeZoneColor;
+
+const MODE_TILE_BASE_CLASS =
+  'border rounded-lg py-2 px-1.5 min-h-[44px] text-center text-[9px] font-bold uppercase tracking-wider leading-tight transition-all motion-reduce:transition-none flex flex-col items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-1';
+
+const MODE_TILE_ACTIVE_CLASS =
+  'border-accent-500 text-accent-500 bg-accent-500/5 hover:bg-accent-500/10 active:bg-accent-500/15 active:border-accent-400 shadow-[inset_0_0_8px_rgba(255,215,0,0.1)]';
+
+const MODE_TILE_INACTIVE_CLASS =
+  'bg-surface-dark/50 border-surface-border text-slate-400 hover:bg-surface-card hover:border-accent-500/40 hover:text-white active:bg-surface-panel active:text-white active:border-white/30';
+
+const VIDEO_LAYOUT_OPTIONS = [
+  { id: 'vertical', label: 'Vertical (9:16)', icon: 'ri:smartphone-line' },
+  { id: 'landscape', label: 'Landscape (Fit)', icon: 'ri:tv-2-line' }
+];
+
+const CROP_MODE_OPTIONS = [
+  { id: 'face_tracking', label: 'Face Track', icon: 'ri:body-scan-line' },
+  { id: 'manual', label: 'Manual Pan', icon: 'ri:expand-left-right-line' }
+];
+
+const LANDSCAPE_BACKGROUND_OPTIONS = [
+  { id: 'black', label: 'Solid Black', icon: 'ri:square-fill' },
+  { id: 'blur', label: 'Blurred Video', icon: 'ri:mist-line' }
+];
+
+function isModeOptionActive(stateKey, optionId, fallbackId = null) {
+  return (state?.[stateKey]?.value || fallbackId) === optionId;
+}
+
+function getModeTileClasses(stateKey, optionId, fallbackId = null) {
+  return isModeOptionActive(stateKey, optionId, fallbackId)
+    ? [MODE_TILE_BASE_CLASS, MODE_TILE_ACTIVE_CLASS]
+    : [MODE_TILE_BASE_CLASS, MODE_TILE_INACTIVE_CLASS];
+}
+
+function selectModeOption(stateKey, optionId) {
+  if (state?.[stateKey]) {
+    state[stateKey].value = optionId;
+  }
+}
 
 const isCurrentSplit = computed(() => {
   if (!state?.cropMap?.value || state.cropMap.value.length === 0) return false;

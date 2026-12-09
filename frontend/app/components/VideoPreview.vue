@@ -557,9 +557,10 @@
           <Icon
             :name="
               state.cropMode.value === 'face_tracking'
-                ? 'ri:scan-line'
-                : 'ri:drag-move-2-line'
+                ? 'ri:body-scan-line'
+                : 'ri:expand-left-right-line'
             "
+            aria-hidden="true"
             class="text-accent-500 text-[34px]"
           />
           <span

@@ -2090,6 +2090,49 @@ describe('VideoPreview Component', () => {
     ).toBe(false);
   });
 
+  it('syncs on-canvas framing status pill icons with Crop Mode tiles', async () => {
+    const state = useClipperState();
+    state.videoUrl.value = 'http://localhost:8000/sample.mp4';
+    state.videoLayout.value = 'vertical';
+    state.cropMode.value = 'face_tracking';
+    state.cropMap.value = [{ time: 0, x: 960, mode: 'single' }];
+    state.currentTime.value = 1;
+
+    const wrapper = mount(VideoPreview, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtIcon: true,
+          ClientOnly: { template: '<div><slot /></div>' },
+          RemotionPlayer: true,
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
+        }
+      }
+    });
+
+    const faceTrackIcon = wrapper.find('[name="ri:body-scan-line"]');
+    expect(faceTrackIcon.exists()).toBe(true);
+    expect(faceTrackIcon.attributes('aria-hidden')).toBe('true');
+    expect(wrapper.text()).toContain('FACE TRACKING');
+
+    state.cropMode.value = 'manual';
+    state.cropPercentX.value = 42;
+    await nextTick();
+
+    const manualPanIcon = wrapper.find('[name="ri:expand-left-right-line"]');
+    expect(manualPanIcon.exists()).toBe(true);
+    expect(manualPanIcon.attributes('aria-hidden')).toBe('true');
+    expect(wrapper.text()).toContain('MANUAL PAN');
+
+    wrapper.unmount();
+  });
+
   it('makes Konva overlay stage click-through, supports wheel zoom, and auto-exits cleanly on KeepAlive deactivation', async () => {
     const state = useClipperState();
     state.videoUrl.value = 'http://localhost:8000/sample.mp4';

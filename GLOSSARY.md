@@ -173,8 +173,16 @@ The word grouping density configuration (1 Word, 3 Words, or 4 Words) dictating 
 _Avoid_: Display mode, word density, text chunks, caption flow
 
 **Default Style Settings**:
-The persisted global user preference configuring the baseline layout mode (Vertical 9:16), auto-reframing crop mode (Face Track), and subtitle typography applied to newly extracted or initialized clips.
+The persisted global user preference configuring the baseline **Video Layout Mode** (Vertical (9:16)), **Crop Mode** (Face Track), and subtitle typography applied to newly extracted or initialized clips.
 _Avoid_: Global template, root config, editor defaults, initial layout preset
+
+**Video Layout Mode**:
+The clip-level framing presentation mode within the 9:16 vertical canvas: **Vertical (9:16)** fills the portrait frame via **Crop Mode**, while **Landscape (Fit)** presents horizontal footage letterboxed inside the 9:16 canvas with **Landscape Background Treatment**.
+_Avoid_: Aspect ratio toggle, canvas orientation, output format
+
+**Crop Mode**:
+The vertical framing strategy active when **Video Layout Mode** is set to **Vertical (9:16)**, choosing between **Face Track** (automated **Face Tracking & Auto-Reframe**) and **Manual Pan** (a creator-fixed horizontal crop position across the source frame).
+_Avoid_: Pan mode, camera tracking switch, reframe toggle
 
 **Landscape Background Treatment**:
 The visual presentation applied to the letterbox padding zones above and below horizontal footage when presented in the vertical 9:16 canvas, offering Solid Black or Blurred Video Fill with adjustable blur radius and dimming overlay.
