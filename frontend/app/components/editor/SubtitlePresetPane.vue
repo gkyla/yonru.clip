@@ -423,10 +423,10 @@ const animations = [
 ];
 
 const highlights = [
+  { id: 'none', label: 'None' },
   { id: 'color', label: 'Color Swap' },
   { id: 'scale', label: 'Scale Pulse' },
   { id: 'underline', label: 'Underline' },
-  { id: 'box', label: 'Box Highlight' },
-  { id: 'none', label: 'None' }
+  { id: 'box', label: 'Box Highlight' }
 ];
 </script>
