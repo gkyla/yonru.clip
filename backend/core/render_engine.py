@@ -1786,6 +1786,14 @@ class RenderEngine(ABC):
                 else:
                     bleep_audio_src = "/audio/bleep.wav"
 
+        effective_subtitle_mode = getattr(req, "subtitle_mode", None) or "word"
+        # Non-destructively suppress active-word highlights when 1-word pacing is active.
+        effective_highlight_mode = (
+            "none"
+            if effective_subtitle_mode in ("word", "1_word")
+            else req.subtitle_highlight_mode
+        )
+
         return RenderComposition(
             original_video=video_path,
             crop_center_x=crop_x or 960,
@@ -1813,7 +1821,7 @@ class RenderEngine(ABC):
                 "strokeWidth": req.subtitle_stroke_width,
                 "textTransform": req.subtitle_text_transform,
                 "animation": req.subtitle_animation,
-                "highlightMode": req.subtitle_highlight_mode,
+                "highlightMode": effective_highlight_mode,
                 "background": req.subtitle_background,
                 "backgroundOpacity": req.subtitle_background_opacity,
                 "wordSpacing": req.subtitle_word_spacing

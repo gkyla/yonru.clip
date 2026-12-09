@@ -234,6 +234,42 @@ describe('SidebarSettings Extracted Panes', () => {
         'That was crazy'
       );
     });
+
+    it('hides Highlight Mode on 1 Word pacing (including karaoke) without overwriting subtitleHighlightMode and restores it on 3 Words', async () => {
+      mockState.subtitleMode.value = '3_words';
+      mockState.subtitleHighlightMode.value = 'color';
+      mockState.subtitleAnimation.value = 'karaoke';
+
+      const wrapper = mount(SubtitlePresetPane, {
+        props: { state: mockState },
+        global: { stubs: { Icon: true, NuxtIcon: true } }
+      });
+
+      expect(wrapper.text()).toContain('Highlight Mode');
+
+      const oneWordBtn = wrapper
+        .findAll('button')
+        .find(b => b.text().trim() === '1 Word');
+      expect(oneWordBtn?.exists()).toBe(true);
+      await oneWordBtn!.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(mockState.subtitleMode.value).toBe('word');
+      expect(mockState.subtitleHighlightMode.value).toBe('color');
+      expect(wrapper.text()).not.toContain('Highlight Mode');
+
+      const threeWordsBtn = wrapper
+        .findAll('button')
+        .find(b => b.text().trim() === '3 Words');
+      await threeWordsBtn!.trigger('click');
+      await wrapper.vm.$nextTick();
+
+      expect(wrapper.text()).toContain('Highlight Mode');
+      const colorSwapBtn = wrapper
+        .findAll('button')
+        .find(b => b.text().trim() === 'Color Swap');
+      expect(colorSwapBtn?.classes()).toContain('border-accent-500');
+    });
   });
 
   describe('TypographyTimingPane', () => {

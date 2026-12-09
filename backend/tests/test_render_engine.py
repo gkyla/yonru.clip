@@ -2840,3 +2840,48 @@ def test_compile_and_stage_muted_main_video_and_default_unit_volume(tmp_path):
         assert "premixedMainAudioSrc" not in props
         assert len(props["timelineVideoItems"]) == 1
         assert [c for c in adapter.calls if c[0] == "run_ffmpeg"] == []
+
+
+def test_compile_composition_suppresses_highlight_mode_for_single_word_pacing():
+    import main as backend_main
+
+    mock_job = {
+        "clip_path": "temp_assets/sources/video.mp4",
+        "video_info": {
+            "file_path": "temp_assets/sources/video.mp4",
+            "duration": 3.0,
+            "fps": 30.0,
+        },
+        "hooks": [],
+    }
+    engine = FakeRenderEngine()
+
+    with patch("os.path.exists", return_value=True):
+        for mode in ("word", "1_word"):
+            for animation in ("pop", "karaoke"):
+                req = backend_main.RenderRequest(
+                    job_id="test_suppress_hl",
+                    subtitle_mode=mode,
+                    subtitle_animation=animation,
+                    subtitle_highlight_mode="color",
+                    transcript=[
+                        {"start": 0.0, "duration": 1.5, "text": "Hello world today"}
+                    ],
+                )
+                comp = engine.compile_composition(mock_job, req)
+                assert comp.subtitle_style is not None
+                assert comp.subtitle_style["highlightMode"] == "none"
+
+        for mode in ("3_words", "4_words"):
+            req = backend_main.RenderRequest(
+                job_id="test_keep_hl",
+                subtitle_mode=mode,
+                subtitle_animation="pop",
+                subtitle_highlight_mode="color",
+                transcript=[
+                    {"start": 0.0, "duration": 1.5, "text": "Hello world today"}
+                ],
+            )
+            comp = engine.compile_composition(mock_job, req)
+            assert comp.subtitle_style is not None
+            assert comp.subtitle_style["highlightMode"] == "color"
