@@ -137,6 +137,7 @@ describe('TimelinePropertiesInspector Component', () => {
       expect.arrayContaining(['text-slate-400', 'focus-visible:ring-2'])
     );
     expect(closeBtn.classes()).not.toContain('text-slate-600');
+    expect(closeBtn.classes()).not.toContain('rounded-lg');
 
     // Close button stays the rightmost button in the header
     const headerBtns = wrapper.findAll('div.border-b button');
@@ -270,19 +271,71 @@ describe('TimelinePropertiesInspector Component', () => {
         global: globalMountOptions
       });
 
-      // Modern header shows text snippet
+      // Uniform 500px shell with rounded-2xl and compact p-3 body
+      const shell = wrapper.find('div.fixed');
+      expect(shell.classes()).toContain('w-[500px]');
+      expect(shell.classes()).toContain('rounded-2xl');
+      expect(shell.classes()).not.toContain('w-[460px]');
+
+      const body = wrapper.find('div.custom-scrollbar');
+      expect(body.classes()).toContain('p-3');
+      expect(body.classes()).not.toContain('p-4');
+
+      // Modern header shows fixed violet identity dot and text snippet
+      const headerBar = wrapper.find('div.border-b');
+      const violetDot = headerBar.find('div.bg-violet-400.rounded-full');
+      expect(violetDot.exists()).toBe(true);
+      expect(violetDot.classes()).toEqual(
+        expect.arrayContaining(['w-2.5', 'h-2.5', 'shrink-0'])
+      );
+      expect(violetDot.attributes('style')).toBeUndefined();
       expect(wrapper.text()).toContain('Text');
       expect(wrapper.text()).toContain('"Cover Style Text"');
 
-      // Four segmented mini tabs
-      expect(wrapper.text()).toContain('Text');
-      expect(wrapper.text()).toContain('Style');
-      expect(wrapper.text()).toContain('Box');
-      expect(wrapper.text()).toContain('Layout');
+      // Sharp LINKED/CUSTOM button in header
+      const linkBtn = headerBar
+        .findAll('button')
+        .find(b => b.text().includes('LINKED'));
+      expect(linkBtn).toBeDefined();
+      expect(linkBtn!.attributes('type')).toBe('button');
+      expect(linkBtn!.attributes('aria-pressed')).toBe('true');
+      expect(linkBtn!.classes()).not.toContain('rounded-lg');
 
-      // Default active tab is 'text'
+      // Four sharp segmented violet tabs with accessible roles
+      const tabList = wrapper.find('[data-testid="text-inspector-tabs"]');
+      expect(tabList.exists()).toBe(true);
+      expect(tabList.attributes('role')).toBe('tablist');
+      expect(tabList.classes()).not.toContain('rounded-xl');
+
+      const tabButtons = wrapper.findAll('[role="tab"]');
+      expect(tabButtons).toHaveLength(4);
+      expect(tabButtons.map(b => b.text().trim())).toEqual([
+        'Text',
+        'Style',
+        'Box',
+        'Layout'
+      ]);
+      expect(tabButtons[0]!.attributes('aria-selected')).toBe('true');
+      expect(tabButtons[0]!.attributes('tabindex')).toBe('0');
+      expect(tabButtons[0]!.classes()).toEqual(
+        expect.arrayContaining([
+          'bg-violet-500/20',
+          'text-violet-200',
+          'border-violet-400/50',
+          'font-extrabold'
+        ])
+      );
+      expect(tabButtons[0]!.classes()).not.toContain('after:border-b-2');
+      expect(tabButtons[0]!.classes()).not.toContain('after:border-violet-400');
+      expect(tabButtons[0]!.classes()).not.toContain('rounded-lg');
+      expect(tabButtons[0]!.classes()).not.toContain('rounded-xl');
+      expect(tabButtons[1]!.attributes('aria-selected')).toBe('false');
+      expect(tabButtons[1]!.attributes('tabindex')).toBe('-1');
+
+      // Default active tab is 'text' with Content and Timing cards
       expect(wrapper.text()).toContain('Capitalization');
-      expect(wrapper.text()).toContain('Timeline Timing');
+      expect(wrapper.text()).toContain('Timing');
+      expect(wrapper.text()).not.toContain('Timeline Timing');
       expect(wrapper.find('textarea').element.value).toBe('Cover Style Text');
     });
 
@@ -314,23 +367,62 @@ describe('TimelinePropertiesInspector Component', () => {
       });
 
       // Tab navigation buttons
-      const tabButtons = wrapper.findAll('div.flex.bg-white\\/5 button');
+      const tabButtons = wrapper.findAll('[role="tab"]');
       expect(tabButtons.length).toBe(4);
+
+      // Keyboard roving navigation (ArrowRight -> End -> Home -> ArrowLeft)
+      await tabButtons[0]?.trigger('keydown', { key: 'ArrowRight' });
+      expect(tabButtons[1]?.attributes('aria-selected')).toBe('true');
+      await tabButtons[1]?.trigger('keydown', { key: 'End' });
+      expect(tabButtons[3]?.attributes('aria-selected')).toBe('true');
+      await tabButtons[3]?.trigger('keydown', { key: 'Home' });
+      expect(tabButtons[0]?.attributes('aria-selected')).toBe('true');
+      await tabButtons[0]?.trigger('keydown', { key: 'ArrowLeft' });
+      expect(tabButtons[3]?.attributes('aria-selected')).toBe('true');
 
       // Switch to Style tab (index 1)
       await tabButtons[1]?.trigger('click');
+      expect(wrapper.text()).toContain('Typography');
       expect(wrapper.text()).toContain('Font Family');
+      expect(wrapper.text()).toContain('Color & Fill');
       expect(wrapper.text()).toContain('Text Color');
-      expect(wrapper.text()).toContain('Enable Outline');
-      expect(wrapper.text()).toContain('Enable Shadow');
+      expect(wrapper.text()).toContain('Outline');
+      expect(wrapper.text()).toContain('Shadow');
+
+      const outlineToggle = wrapper.find('[data-testid="text-outline-toggle"]');
+      expect(outlineToggle.exists()).toBe(true);
+      expect(outlineToggle.text().trim()).toBe('OFF');
+      expect(outlineToggle.attributes('aria-pressed')).toBe('false');
+      await outlineToggle.trigger('click');
+      expect(outlineToggle.text().trim()).toBe('ON');
+      expect(outlineToggle.attributes('aria-pressed')).toBe('true');
+      expect(wrapper.text()).toContain('Outline Color');
+
+      const shadowToggle = wrapper.find('[data-testid="text-shadow-toggle"]');
+      expect(shadowToggle.exists()).toBe(true);
+      expect(shadowToggle.text().trim()).toBe('OFF');
+      expect(shadowToggle.attributes('aria-pressed')).toBe('false');
+      await shadowToggle.trigger('click');
+      expect(shadowToggle.text().trim()).toBe('ON');
+      expect(shadowToggle.attributes('aria-pressed')).toBe('true');
+      expect(wrapper.text()).toContain('Shadow Color');
 
       // Switch to Box tab (index 2)
       await tabButtons[2]?.trigger('click');
-      expect(wrapper.text()).toContain('Enable Background Box');
+      expect(wrapper.text()).toContain('Background Box');
+      const boxToggle = wrapper.find('[data-testid="text-box-toggle"]');
+      expect(boxToggle.exists()).toBe(true);
+      expect(boxToggle.text().trim()).toBe('OFF');
+      expect(boxToggle.attributes('aria-pressed')).toBe('false');
+      await boxToggle.trigger('click');
+      expect(boxToggle.text().trim()).toBe('ON');
+      expect(boxToggle.attributes('aria-pressed')).toBe('true');
+      expect(wrapper.text()).toContain('Box Color');
 
       // Switch to Layout tab (index 3)
       await tabButtons[3]?.trigger('click');
       expect(wrapper.text()).toContain('Text Alignment');
+      expect(wrapper.text()).toContain('Canvas Position');
       expect(wrapper.text()).toContain(
         'Drag overlay in video canvas to position'
       );
@@ -1217,11 +1309,14 @@ describe('TimelinePropertiesInspector Component', () => {
       );
       expect(snippetSpan!.classes()).not.toContain('italic');
 
-      // LINKED/CUSTOM pill uses text-[9px]
+      // LINKED/CUSTOM sharp button uses text-[9px] and aria-pressed
       const linkBtn = wrapper
         .findAll('button')
         .find(b => b.text().includes('LINKED'));
       expect(linkBtn).toBeDefined();
+      expect(linkBtn!.attributes('type')).toBe('button');
+      expect(linkBtn!.attributes('aria-pressed')).toBe('true');
+      expect(linkBtn!.classes()).not.toContain('rounded-lg');
       expect(linkBtn!.classes()).toEqual(
         expect.arrayContaining([
           'text-[9px]',
@@ -1231,8 +1326,55 @@ describe('TimelinePropertiesInspector Component', () => {
         ])
       );
 
-      // Timing range readout & emerald badges use text-[10px] font-mono tabular-nums
-      const rangeSpan = wrapper
+      // Boxed Content & Timing cards (flat single-level, sharp corners)
+      const contentSection = wrapper.find(
+        '[data-testid="text-content-section"]'
+      );
+      expect(contentSection.exists()).toBe(true);
+      expect(contentSection.classes()).toEqual(
+        expect.arrayContaining([
+          'border',
+          'border-white/10',
+          'bg-black/25',
+          'p-3'
+        ])
+      );
+      expect(contentSection.classes()).not.toContain('rounded-xl');
+
+      const textarea = wrapper.find('#text-prop-content');
+      expect(textarea.exists()).toBe(true);
+      expect(textarea.classes()).toEqual(
+        expect.arrayContaining([
+          'bg-black/50',
+          'border-white/15',
+          'focus-visible:outline-none',
+          'focus-visible:border-violet-400'
+        ])
+      );
+      expect(textarea.classes()).not.toContain('focus-visible:outline-1');
+      expect(textarea.classes()).not.toContain('rounded-xl');
+
+      const capButtons = contentSection.findAll('button');
+      expect(capButtons).toHaveLength(4);
+      for (const btn of capButtons) {
+        expect(btn.classes()).not.toContain('rounded-lg');
+      }
+
+      const timingSection = wrapper.find('[data-testid="text-timing-section"]');
+      expect(timingSection.exists()).toBe(true);
+      expect(timingSection.classes()).toEqual(
+        expect.arrayContaining([
+          'border',
+          'border-white/10',
+          'bg-black/25',
+          'p-3',
+          'space-y-2'
+        ])
+      );
+      expect(timingSection.classes()).not.toContain('rounded-xl');
+
+      // Timing range readout matches Image/Main Video/Audio (no duplicate badges)
+      const rangeSpan = timingSection
         .findAll('span')
         .find(s => s.text().includes('0.0s to'));
       expect(rangeSpan).toBeDefined();
@@ -1244,24 +1386,21 @@ describe('TimelinePropertiesInspector Component', () => {
           'text-slate-300'
         ])
       );
+      expect(
+        timingSection.findAll('span').find(s => s.text() === '0.0s')
+      ).toBeUndefined();
 
-      const startBadge = wrapper.findAll('span').find(s => s.text() === '0.0s');
-      expect(startBadge).toBeDefined();
-      expect(startBadge!.classes()).toEqual(
-        expect.arrayContaining([
-          'text-[10px]',
-          'font-mono',
-          'font-bold',
-          'tabular-nums'
-        ])
+      const startLabel = timingSection.find('label[for="text-prop-start"]');
+      const durationLabel = timingSection.find(
+        'label[for="text-prop-duration"]'
       );
+      expect(startLabel.text()).toBe('Start (s)');
+      expect(durationLabel.text()).toBe('Duration (s)');
 
-      // Text tab labels & number inputs
+      // Text tab labels & sharp violet-focused number inputs
       for (const label of wrapper.findAll('label')) {
         const expectedColor =
-          label.text() === 'Timeline Timing'
-            ? 'text-slate-300'
-            : 'text-slate-400';
+          label.text() === 'Content' ? 'text-slate-300' : 'text-slate-400';
         expect(label.classes()).toEqual(
           expect.arrayContaining([
             'text-[9px]',
@@ -1278,27 +1417,123 @@ describe('TimelinePropertiesInspector Component', () => {
             'text-xs',
             'text-white',
             'font-mono',
-            'tabular-nums'
+            'tabular-nums',
+            'bg-black/50',
+            'border-white/15',
+            'focus-visible:outline-none',
+            'focus-visible:border-violet-400'
           ])
         );
+        expect(input.classes()).not.toContain('focus-visible:outline-1');
+        expect(input.classes()).not.toContain('rounded-xl');
       }
       expect(wrapper.html()).not.toMatch(legacyClassPattern);
 
-      // Check Style, Box, and Layout tabs for zero legacy classes
-      const tabButtons = wrapper.findAll('div.flex.bg-white\\/5 button');
+      // Check Style, Box, and Layout tabs for sharp boxed cards, violet filled sliders, and zero legacy classes
+      const tabButtons = wrapper.findAll('[role="tab"]');
       await tabButtons[1]!.trigger('click');
+      for (const cardId of [
+        'text-typography-section',
+        'text-color-section',
+        'text-outline-section',
+        'text-shadow-section'
+      ]) {
+        const card = wrapper.find(`[data-testid="${cardId}"]`);
+        expect(card.exists()).toBe(true);
+        expect(card.classes()).toEqual(
+          expect.arrayContaining([
+            'border',
+            'border-white/10',
+            'bg-black/25',
+            'p-3'
+          ])
+        );
+        expect(card.classes()).not.toContain('rounded-xl');
+      }
+      const styleSliders = wrapper.findAll('input[type="range"]');
+      expect(styleSliders).toHaveLength(8);
+      for (const slider of styleSliders) {
+        expect(slider.classes()).toContain('inspector-range-slider');
+        expect(slider.attributes('style')).toContain(
+          '--slider-fill-color: #a78bfa'
+        );
+        expect(slider.attributes('style')).toContain('--slider-progress:');
+        expect(slider.attributes('aria-valuetext')).toBeTruthy();
+      }
+      const styleChips = wrapper
+        .find('[data-testid="text-typography-section"]')
+        .findAll('span.font-mono');
+      expect(styleChips.length).toBeGreaterThan(0);
+      for (const chip of styleChips) {
+        expect(chip.classes()).toEqual(
+          expect.arrayContaining([
+            'text-[10px]',
+            'font-mono',
+            'font-bold',
+            'tabular-nums',
+            'text-violet-300',
+            'bg-violet-500/10',
+            'border-violet-400/25'
+          ])
+        );
+        expect(chip.classes()).not.toContain('rounded');
+      }
       expect(wrapper.html()).not.toMatch(legacyClassPattern);
 
       await tabButtons[2]!.trigger('click');
+      const boxCard = wrapper.find('[data-testid="text-box-section"]');
+      expect(boxCard.exists()).toBe(true);
+      expect(boxCard.classes()).toEqual(
+        expect.arrayContaining([
+          'border',
+          'border-white/10',
+          'bg-black/25',
+          'p-3'
+        ])
+      );
+      expect(
+        boxCard
+          .find('[data-testid="text-box-toggle"]')
+          .attributes('aria-pressed')
+      ).toBe('true');
+      const boxSliders = boxCard.findAll('input[type="range"]');
+      expect(boxSliders).toHaveLength(2);
+      for (const slider of boxSliders) {
+        expect(slider.classes()).toContain('inspector-range-slider');
+        expect(slider.attributes('style')).toContain(
+          '--slider-fill-color: #a78bfa'
+        );
+        expect(slider.attributes('aria-valuetext')).toBeTruthy();
+      }
       expect(wrapper.html()).not.toMatch(legacyClassPattern);
 
       await tabButtons[3]!.trigger('click');
-      const coordsSpan = wrapper
+      const alignCard = wrapper.find('[data-testid="text-alignment-section"]');
+      const positionCard = wrapper.find(
+        '[data-testid="text-position-section"]'
+      );
+      expect(alignCard.exists()).toBe(true);
+      expect(positionCard.exists()).toBe(true);
+      const centerAlignBtn = alignCard
+        .findAll('button')
+        .find(b => b.text().toLowerCase().includes('center'));
+      expect(centerAlignBtn).toBeDefined();
+      expect(centerAlignBtn!.attributes('aria-pressed')).toBe('true');
+      expect(centerAlignBtn!.classes()).toEqual(
+        expect.arrayContaining([
+          'bg-violet-500/20',
+          'text-violet-200',
+          'border-violet-400/50'
+        ])
+      );
+      expect(centerAlignBtn!.classes()).not.toContain('rounded-lg');
+
+      const coordsSpan = positionCard
         .findAll('span')
         .find(s => s.text() === '(X: 540, Y: 960)');
       expect(coordsSpan).toBeDefined();
       expect(coordsSpan!.classes()).toEqual(
-        expect.arrayContaining(['font-mono', 'tabular-nums'])
+        expect.arrayContaining(['font-mono', 'tabular-nums', 'text-violet-300'])
       );
       expect(wrapper.html()).not.toMatch(legacyClassPattern);
 
@@ -1317,10 +1552,41 @@ describe('TimelinePropertiesInspector Component', () => {
         .find('[data-testid="inspector-delete-btn"]');
       expect(headerDeleteBtn.exists()).toBe(true);
       expect(headerDeleteBtn.attributes('aria-label')).toBe('Delete Text');
+      expect(headerDeleteBtn.classes()).not.toContain('rounded-lg');
 
       const footer = wrapper.find('[data-testid="inspector-footer"]');
       expect(footer.exists()).toBe(true);
-      expect(footer.text()).toContain('Save as Default Style');
+      expect(footer.classes()).toContain('p-3');
+      const saveDefaultBtn = footer.find(
+        '[data-testid="inspector-save-default-btn"]'
+      );
+      expect(saveDefaultBtn.exists()).toBe(true);
+      expect(saveDefaultBtn.text()).toContain('Save as Default Style');
+      expect(saveDefaultBtn.classes()).toEqual(
+        expect.arrayContaining([
+          'bg-violet-500/15',
+          'text-violet-300',
+          'border-violet-400/40'
+        ])
+      );
+      expect(saveDefaultBtn.classes()).not.toContain('rounded-lg');
+      expect(saveDefaultBtn.classes()).not.toContain('bg-red-600/15');
+
+      textItem.linkToGlobal = false;
+      await wrapper.vm.$nextTick();
+      const resetGlobalBtn = footer.find(
+        '[data-testid="inspector-reset-global-btn"]'
+      );
+      expect(resetGlobalBtn.exists()).toBe(true);
+      expect(resetGlobalBtn.classes()).toEqual(
+        expect.arrayContaining([
+          'bg-white/5',
+          'border-white/15',
+          'text-slate-200'
+        ])
+      );
+      expect(resetGlobalBtn.classes()).not.toContain('rounded-lg');
+
       expect(footer.find('[data-testid="inspector-delete-btn"]').exists()).toBe(
         false
       );
@@ -1383,7 +1649,7 @@ describe('TimelinePropertiesInspector Component', () => {
         });
 
         // Switch to Style tab where fontSize range slider lives
-        const tabButtons = wrapper.findAll('div.flex.bg-white\\/5 button');
+        const tabButtons = wrapper.findAll('[role="tab"]');
         await tabButtons[1]!.trigger('click');
 
         const sizeSlider = wrapper.find('input[type="range"]');
@@ -1406,13 +1672,9 @@ describe('TimelinePropertiesInspector Component', () => {
 
         // Discrete toggle button bumps persistence immediately once
         const beforeTogglePersist = persistenceRevision.value;
-        const outlineBtn = wrapper
-          .findAll('button')
-          .find(
-            b => b.classes().includes('w-10') && b.classes().includes('h-5')
-          );
-        expect(outlineBtn).toBeDefined();
-        await outlineBtn!.trigger('click');
+        const outlineBtn = wrapper.find('[data-testid="text-outline-toggle"]');
+        expect(outlineBtn.exists()).toBe(true);
+        await outlineBtn.trigger('click');
         expect(textItem.showStroke).toBe(true);
         expect(persistenceRevision.value).toBe(beforeTogglePersist + 1);
       } finally {
@@ -1476,7 +1738,7 @@ describe('TimelinePropertiesInspector Component', () => {
           global: globalMountOptions
         });
 
-        const tabButtons = wrapper.findAll('div.flex.bg-white\\/5 button');
+        const tabButtons = wrapper.findAll('[role="tab"]');
         await tabButtons[1]!.trigger('click');
 
         const colorInput = wrapper.find('input[type="color"]');
@@ -1573,6 +1835,7 @@ describe('TimelinePropertiesInspector Component', () => {
         const slider = volumeSection.find(
           'input[data-testid="media-prop-volume"]'
         );
+        expect(slider.classes()).toContain('inspector-range-slider');
         expect(slider.attributes('min')).toBe('0');
         expect(slider.attributes('max')).toBe('100');
         expect(slider.attributes('step')).toBe('1');
@@ -1782,11 +2045,17 @@ describe('TimelinePropertiesInspector Component', () => {
 
         // Cover Slide offset 3.0s + next relative start 10.0s = 13.0s global target end
         expect(toNextBtn.attributes('aria-disabled')).toBe('false');
-        expect(toNextBtn.classes()).toContain('rounded-xl');
-        expect(toNextBtn.classes()).toContain('hover:text-emerald-300');
+        expect(toNextBtn.classes()).not.toContain('rounded-xl');
+        expect(toNextBtn.classes()).toContain('hover:text-violet-300');
+        expect(toNextBtn.classes()).toContain(
+          'focus-visible:outline-violet-400'
+        );
         expect(
           toNextBtn.find('[data-testid="timing-fit-next-value"]').text()
         ).toBe('13.0s');
+        expect(
+          toNextBtn.find('[data-testid="timing-fit-next-value"]').classes()
+        ).toContain('text-violet-300');
         expect(toNextBtn.attributes('title')).toContain('13.0s');
 
         // To End is blocked by nextSibling and remains focusable via aria-disabled

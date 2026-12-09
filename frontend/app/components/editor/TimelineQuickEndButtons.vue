@@ -39,7 +39,7 @@ import type {
   QuickEndTargetsResult
 } from '../../types/clipper';
 
-type QuickEndAccent = 'emerald' | 'cyan' | 'blue';
+type QuickEndAccent = 'emerald' | 'cyan' | 'blue' | 'violet';
 type QuickEndRounded = 'none' | 'xl';
 
 interface Props {
@@ -69,23 +69,35 @@ const ROUNDED_CLASS_MAP: Record<QuickEndRounded, string> = {
   xl: 'rounded-xl'
 };
 
-const FOCUS_CLASS_MAP: Record<QuickEndAccent, string> = {
-  emerald: 'focus-visible:outline-emerald-400',
-  cyan: 'focus-visible:outline-cyan-400',
-  blue: 'focus-visible:outline-blue-400'
-};
+interface QuickEndAccentStyle {
+  focus: string;
+  hover: string;
+  value: string;
+}
 
-const HOVER_CLASS_MAP: Record<QuickEndAccent, string> = {
-  emerald:
-    'hover:bg-emerald-500/15 hover:border-emerald-400/50 hover:text-emerald-300',
-  cyan: 'hover:bg-cyan-500/15 hover:border-cyan-400/50 hover:text-cyan-300',
-  blue: 'hover:bg-blue-500/15 hover:border-blue-400/50 hover:text-blue-300'
-};
-
-const VALUE_COLOR_CLASS_MAP: Record<QuickEndAccent, string> = {
-  emerald: 'text-emerald-300',
-  cyan: 'text-cyan-300',
-  blue: 'text-blue-300'
+const ACCENT_STYLES: Record<QuickEndAccent, QuickEndAccentStyle> = {
+  emerald: {
+    focus: 'focus-visible:outline-emerald-400',
+    hover:
+      'hover:bg-emerald-500/15 hover:border-emerald-400/50 hover:text-emerald-300',
+    value: 'text-emerald-300'
+  },
+  cyan: {
+    focus: 'focus-visible:outline-cyan-400',
+    hover: 'hover:bg-cyan-500/15 hover:border-cyan-400/50 hover:text-cyan-300',
+    value: 'text-cyan-300'
+  },
+  blue: {
+    focus: 'focus-visible:outline-blue-400',
+    hover: 'hover:bg-blue-500/15 hover:border-blue-400/50 hover:text-blue-300',
+    value: 'text-blue-300'
+  },
+  violet: {
+    focus: 'focus-visible:outline-violet-400',
+    hover:
+      'hover:bg-violet-500/15 hover:border-violet-400/50 hover:text-violet-300',
+    value: 'text-violet-300'
+  }
 };
 
 const buttons = computed<QuickEndButtonItem[]>(() => [
@@ -107,20 +119,21 @@ const buttons = computed<QuickEndButtonItem[]>(() => [
 
 const valueClass = computed(() => [
   'text-[10px] font-mono tabular-nums whitespace-nowrap',
-  VALUE_COLOR_CLASS_MAP[props.accent]
+  ACCENT_STYLES[props.accent].value
 ]);
 
 function buttonClass(enabled: boolean): string[] {
+  const accentStyle = ACCENT_STYLES[props.accent];
   const base = [
     'w-full min-h-[30px] px-2.5 py-1.5 border flex items-center justify-between gap-1.5 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1',
     ROUNDED_CLASS_MAP[props.rounded],
-    FOCUS_CLASS_MAP[props.accent]
+    accentStyle.focus
   ];
 
   if (enabled) {
     base.push(
       'bg-white/5 border-white/15 text-slate-200 cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100',
-      HOVER_CLASS_MAP[props.accent]
+      accentStyle.hover
     );
   } else {
     base.push(

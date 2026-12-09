@@ -10,7 +10,7 @@
     >
       <div
         v-if="activeItem"
-        class="fixed top-[50px] right-6 bottom-[243px] w-[460px] bg-[#111113]/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl z-[60] flex flex-col overflow-hidden select-none"
+        class="fixed top-[50px] right-6 bottom-[243px] w-[500px] max-w-[calc(100vw-3rem)] bg-[#111113]/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl z-[60] flex flex-col overflow-hidden select-none"
         @pointerdown.capture="beginInspectorGestureIfNeeded($event.target)"
         @mousedown.capture="beginInspectorGestureIfNeeded($event.target)"
         @pointerup="handleInspectorPointerRelease"
@@ -22,21 +22,18 @@
         <div
           class="px-5 py-3.5 border-b border-white/5 flex items-center justify-between bg-white/[0.02] relative z-20"
         >
-          <!-- Modern Header for Text Track Item (Cover Slide style) -->
+          <!-- Modern Header for Text Track Item -->
           <div
             v-if="isTextTrackItem"
             class="flex items-center gap-2 min-w-0 pr-2"
           >
-            <div
-              class="w-3 h-3 rounded-full shrink-0 border border-white/20 shadow-sm"
-              :style="{ backgroundColor: activeItem.color || '#ffffff' }"
-            ></div>
+            <div class="w-2.5 h-2.5 rounded-full bg-violet-400 shrink-0"></div>
             <span class="text-xs font-extrabold text-white tracking-wide"
               >Text</span
             >
             <span
               v-if="activeItem.content"
-              class="text-[10px] text-slate-300 truncate max-w-[140px]"
+              class="text-[10px] text-slate-300 truncate max-w-[180px]"
             >
               "{{ activeItem.content }}"
             </span>
@@ -114,24 +111,27 @@
               class="relative group"
             >
               <button
-                class="flex items-center gap-1.5 px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider rounded-lg border transition-all duration-300 cursor-pointer"
+                type="button"
+                :aria-pressed="isLinkedToGlobal"
+                class="flex items-center gap-1.5 px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider border transition-colors cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
                 :class="
                   isLinkedToGlobal
-                    ? 'bg-violet-500/15 text-violet-300 border-violet-500/30 hover:bg-violet-500/25'
-                    : 'border-white/10 text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                    ? 'bg-violet-500/15 text-violet-300 border-violet-400/40 hover:bg-violet-500/25'
+                    : 'bg-white/5 border-white/15 text-slate-300 hover:text-white hover:bg-white/10'
                 "
                 @click="toggleGlobalLink()"
               >
                 <Icon
                   :name="isLinkedToGlobal ? 'ri:link' : 'ri:link-unlink'"
                   class="text-[10px]"
+                  aria-hidden="true"
                 />
                 {{ isLinkedToGlobal ? 'LINKED' : 'CUSTOM' }}
               </button>
 
               <!-- Tooltip -->
               <div
-                class="absolute right-0 top-full mt-2 w-56 bg-slate-950 border border-white/10 rounded-lg p-2.5 shadow-2xl text-[10px] text-slate-300 normal-case leading-normal pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 z-[70] origin-top-right backdrop-blur-md"
+                class="absolute right-0 top-full mt-2 w-56 bg-slate-950 border border-white/10 p-2.5 shadow-2xl text-[10px] text-slate-300 normal-case leading-normal pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-200 z-[70] origin-top-right backdrop-blur-md"
               >
                 <div v-if="isLinkedToGlobal">
                   <span class="font-bold text-violet-400 block mb-0.5"
@@ -154,7 +154,7 @@
             <button
               type="button"
               data-testid="inspector-delete-btn"
-              class="text-slate-400 hover:text-red-400 p-1 rounded-lg hover:bg-red-500/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
+              class="text-slate-400 hover:text-red-400 p-1 hover:bg-red-500/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
               :title="deleteActionLabel"
               :aria-label="deleteActionLabel"
               @click="deleteItem"
@@ -171,7 +171,7 @@
             <!-- Close Button -->
             <button
               type="button"
-              class="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+              class="text-slate-400 hover:text-white p-1 hover:bg-white/5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
               title="Close"
               aria-label="Close"
               @click="closePanel"
@@ -182,32 +182,38 @@
         </div>
 
         <!-- Scrollable Body Content -->
-        <div class="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar">
+        <div class="flex-1 overflow-y-auto p-3 space-y-3 custom-scrollbar">
           <!-- ========================================================= -->
-          <!-- MODE A: TIMELINE TEXT TRACK (Segmented Mini Tabs UI)      -->
+          <!-- MODE A: TIMELINE TEXT TRACK (Boxed Sharp Tabs UI)         -->
           <!-- ========================================================= -->
           <template v-if="isTextTrackItem">
-            <!-- Segmented Mini Tabs Navigation -->
+            <!-- Segmented Tabs Navigation -->
             <div
-              class="flex bg-white/5 rounded-xl p-0.5 gap-0.5 border border-white/5 select-none"
+              role="tablist"
+              aria-label="Text layer properties"
+              data-testid="text-inspector-tabs"
+              class="grid grid-cols-4 border border-white/10 bg-black/30 p-1 gap-1 select-none"
             >
               <button
-                v-for="t in [
-                  { id: 'text', icon: 'ri:text-wrap', label: 'Text' },
-                  { id: 'style', icon: 'ri:font-size-2', label: 'Style' },
-                  { id: 'box', icon: 'ri:square-line', label: 'Box' },
-                  { id: 'layout', icon: 'ri:drag-move-2-line', label: 'Layout' }
-                ]"
+                v-for="(t, index) in TEXT_INSPECTOR_TABS"
+                :id="`text-tab-${t.id}`"
                 :key="t.id"
-                class="flex-1 py-1.5 text-[9px] font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 border focus:outline-none cursor-pointer"
+                :ref="el => setTextTabButtonRef(index, el)"
+                type="button"
+                role="tab"
+                :data-testid="`text-tab-${t.id}`"
+                :aria-selected="activeTab === t.id"
+                :tabindex="activeTab === t.id ? 0 : -1"
+                class="py-1.5 px-2 text-[9px] font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-1.5 border cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
                 :class="
                   activeTab === t.id
-                    ? 'bg-emerald-500/20 text-emerald-400 font-extrabold border-emerald-500/30 shadow-sm'
+                    ? 'bg-violet-500/20 text-violet-200 border-violet-400/50 font-extrabold'
                     : 'border-transparent text-slate-400 hover:text-white hover:bg-white/5'
                 "
-                @click="activeTab = t.id as any"
+                @click="activeTab = t.id"
+                @keydown="handleTextTabKeydown($event, index)"
               >
-                <Icon :name="t.icon" class="text-xs" />
+                <Icon :name="t.icon" class="text-xs" aria-hidden="true" />
                 <span>{{ t.label }}</span>
               </button>
             </div>
@@ -215,65 +221,84 @@
             <!-- TAB 1: TEXT TAB -->
             <div
               v-if="activeTab === 'text'"
-              class="space-y-3 animate-in fade-in duration-150 w-full"
+              role="tabpanel"
+              aria-labelledby="text-tab-text"
+              class="space-y-3 w-full"
             >
-              <div>
-                <label
-                  class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
-                  >Content</label
-                >
-                <textarea
-                  v-model="itemContent"
-                  rows="4"
-                  class="w-full bg-black/40 border border-white/10 rounded-xl p-2.5 text-white text-xs focus:outline-none focus:border-emerald-500/50 resize-none transition-all placeholder:text-slate-600"
-                  placeholder="Type text content here..."
-                  @mousedown="commitHistory"
-                  @focusin="commitHistory"
-                ></textarea>
-              </div>
-
-              <div class="space-y-1">
-                <label
-                  class="block text-[9px] font-bold uppercase tracking-wider text-slate-400"
-                  >Capitalization</label
-                >
-                <div class="grid grid-cols-4 gap-1 w-full">
-                  <button
-                    v-for="t in [
-                      'uppercase',
-                      'lowercase',
-                      'capitalize',
-                      'none'
-                    ]"
-                    :key="t"
-                    class="py-1.5 rounded-lg text-[9px] font-bold transition-colors border flex items-center justify-center focus:outline-none active:scale-95 cursor-pointer"
-                    :class="
-                      activeItem.textTransform === t
-                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400 font-extrabold shadow-sm'
-                        : 'bg-white/5 border-transparent text-slate-400 hover:text-white hover:bg-white/10'
-                    "
-                    @click="applyTextTransform(t)"
+              <!-- Content & Capitalization Card -->
+              <div
+                data-testid="text-content-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+              >
+                <div>
+                  <label
+                    for="text-prop-content"
+                    class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 mb-1.5 cursor-pointer"
                   >
-                    {{
-                      t === 'none'
-                        ? 'None'
-                        : t === 'uppercase'
-                          ? 'AA'
-                          : t === 'lowercase'
-                            ? 'aa'
-                            : 'Aa'
-                    }}
-                  </button>
+                    <Icon
+                      name="ri:text-wrap"
+                      class="text-xs text-violet-400"
+                      aria-hidden="true"
+                    />
+                    Content
+                  </label>
+                  <textarea
+                    id="text-prop-content"
+                    v-model="itemContent"
+                    rows="4"
+                    class="w-full bg-black/50 border border-white/15 p-2.5 text-white text-xs focus-visible:outline-none focus-visible:border-violet-400 resize-none transition-colors placeholder:text-slate-400"
+                    placeholder="Type text content here..."
+                    @mousedown="commitHistory"
+                    @focusin="commitHistory"
+                  ></textarea>
+                </div>
+
+                <div class="space-y-1.5">
+                  <span
+                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                  >
+                    Capitalization
+                  </span>
+                  <div class="grid grid-cols-4 gap-1.5 w-full">
+                    <button
+                      v-for="t in TEXT_TRANSFORM_OPTIONS"
+                      :key="t.value"
+                      type="button"
+                      :aria-pressed="
+                        (activeItem.textTransform ?? 'none') === t.value
+                      "
+                      :aria-label="`${t.label} (${t.title})`"
+                      :title="t.title"
+                      class="py-1.5 text-[9px] font-bold transition-colors border flex items-center justify-center focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400 active:scale-[0.98] motion-reduce:active:scale-100 cursor-pointer"
+                      :class="
+                        (activeItem.textTransform ?? 'none') === t.value
+                          ? 'bg-violet-500/20 border-violet-400/50 text-violet-200 font-extrabold'
+                          : 'bg-white/5 border-white/15 text-slate-300 hover:text-white hover:bg-white/10'
+                      "
+                      @click="applyTextTransform(t.value)"
+                    >
+                      {{ t.label }}
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              <!-- Timing: Start & Duration -->
-              <div class="pt-3 border-t border-white/5 space-y-3">
+              <!-- Timing Card (matches Image / Main Video / Audio) -->
+              <div
+                data-testid="text-timing-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2"
+              >
                 <div class="flex items-center justify-between">
-                  <label
-                    class="block text-[9px] font-bold uppercase tracking-wider text-slate-300"
-                    >Timeline Timing</label
+                  <span
+                    class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                   >
+                    <Icon
+                      name="ri:time-line"
+                      class="text-violet-400 text-xs"
+                      aria-hidden="true"
+                    />
+                    Timing
+                  </span>
                   <span
                     class="text-[10px] font-mono tabular-nums text-slate-300"
                   >
@@ -283,45 +308,37 @@
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                   <div>
-                    <div class="flex justify-between items-center mb-1">
-                      <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
-                        >Start</label
-                      >
-                      <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
-                      >
-                        {{ displayStart.toFixed(1) }}s
-                      </span>
-                    </div>
+                    <label
+                      for="text-prop-start"
+                      class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                    >
+                      Start (s)
+                    </label>
                     <input
+                      id="text-prop-start"
                       v-model.number="displayStart"
                       type="number"
                       :min="isAudioItem ? 0 : coverOffsetSec"
                       step="0.1"
-                      class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                      class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                       @mousedown="commitHistory"
                       @focusin="commitHistory"
                     />
                   </div>
                   <div>
-                    <div class="flex justify-between items-center mb-1">
-                      <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
-                        >Duration</label
-                      >
-                      <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
-                      >
-                        {{ Number(activeItem.duration ?? 3).toFixed(1) }}s
-                      </span>
-                    </div>
+                    <label
+                      for="text-prop-duration"
+                      class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                    >
+                      Duration (s)
+                    </label>
                     <input
+                      id="text-prop-duration"
                       v-model.number="displayDuration"
                       type="number"
                       min="0.1"
                       step="0.1"
-                      class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                      class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                       @mousedown="commitHistory"
                       @focusin="commitHistory"
                     />
@@ -329,8 +346,7 @@
                 </div>
                 <TimelineQuickEndButtons
                   :targets="quickEndTargets"
-                  accent="emerald"
-                  rounded="xl"
+                  accent="violet"
                   @apply="applyQuickEndDuration"
                 />
               </div>
@@ -339,20 +355,26 @@
             <!-- TAB 2: STYLE TAB -->
             <div
               v-else-if="activeTab === 'style'"
-              class="space-y-3.5 animate-in fade-in duration-150 w-full"
+              role="tabpanel"
+              aria-labelledby="text-tab-style"
+              class="space-y-3 w-full"
               @mousedown="handleStyleInteraction"
               @focusin="handleStyleInteraction"
               @input="handleStyleInteraction"
               @change="handleStyleInteraction"
             >
-              <!-- 1. TYPOGRAPHY GROUP -->
-              <div class="space-y-2.5">
+              <!-- 1. TYPOGRAPHY CARD -->
+              <div
+                data-testid="text-typography-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+              >
                 <span
                   class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                 >
                   <Icon
                     name="ri:font-size-2"
-                    class="text-xs text-emerald-400"
+                    class="text-xs text-violet-400"
+                    aria-hidden="true"
                   />
                   Typography
                 </span>
@@ -360,13 +382,15 @@
                 <!-- Font Family -->
                 <div>
                   <label
+                    for="text-prop-font"
                     class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                     >Font Family</label
                   >
                   <div class="relative">
                     <select
+                      id="text-prop-font"
                       v-model="itemFont"
-                      class="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-white text-xs focus:outline-none focus:border-emerald-500/50 appearance-none cursor-pointer pr-8"
+                      class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-white text-xs focus-visible:outline-none focus-visible:border-violet-400 appearance-none cursor-pointer pr-8"
                     >
                       <option v-for="f in fontOptions" :key="f" :value="f">
                         {{ f }}
@@ -375,6 +399,7 @@
                     <Icon
                       name="ri:arrow-down-s-line"
                       class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-xs"
+                      aria-hidden="true"
                     />
                   </div>
                 </div>
@@ -384,43 +409,51 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                        for="text-prop-font-size"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                         >Size</label
                       >
                       <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                       >
                         {{ activeItem.fontSize ?? 80 }}px
                       </span>
                     </div>
                     <input
+                      id="text-prop-font-size"
                       v-model.number="itemFontSize"
                       type="range"
                       min="20"
                       max="200"
                       step="5"
-                      class="w-full accent-emerald-500 h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                      :aria-valuetext="`${activeItem.fontSize ?? 80}px`"
+                      class="inspector-range-slider inspector-range-compact w-full"
+                      :style="textSliderStyles.fontSize"
                     />
                   </div>
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                        for="text-prop-font-weight"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                         >Weight</label
                       >
                       <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                       >
                         {{ activeItem.fontWeight ?? 900 }}
                       </span>
                     </div>
                     <input
+                      id="text-prop-font-weight"
                       v-model.number="itemFontWeightNumber"
                       type="range"
                       min="100"
                       max="900"
                       step="100"
-                      class="w-full accent-emerald-500 h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                      :aria-valuetext="`${activeItem.fontWeight ?? 900}`"
+                      class="inspector-range-slider inspector-range-compact w-full"
+                      :style="textSliderStyles.fontWeight"
                     />
                   </div>
                 </div>
@@ -430,266 +463,299 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                        for="text-prop-line-height"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                         >Line Height</label
                       >
                       <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                       >
                         {{ activeItem.lineHeight ?? 1.1 }}
                       </span>
                     </div>
                     <input
+                      id="text-prop-line-height"
                       v-model.number="itemLineHeight"
                       type="range"
                       min="0.8"
                       max="2.5"
                       step="0.05"
-                      class="w-full accent-emerald-500 h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                      :aria-valuetext="`${activeItem.lineHeight ?? 1.1}`"
+                      class="inspector-range-slider inspector-range-compact w-full"
+                      :style="textSliderStyles.lineHeight"
                     />
                   </div>
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                        for="text-prop-letter-spacing"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                         >Letter Spacing</label
                       >
                       <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                       >
                         {{ activeItem.letterSpacing ?? 0 }}px
                       </span>
                     </div>
                     <input
+                      id="text-prop-letter-spacing"
                       v-model.number="itemLetterSpacing"
                       type="range"
                       min="-10"
                       max="30"
                       step="1"
-                      class="w-full accent-emerald-500 h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                      :aria-valuetext="`${activeItem.letterSpacing ?? 0}px`"
+                      class="inspector-range-slider inspector-range-compact w-full"
+                      :style="textSliderStyles.letterSpacing"
                     />
                   </div>
                 </div>
               </div>
 
-              <!-- 2. COLOR & FILL GROUP -->
-              <div class="pt-2.5 border-t border-white/5 space-y-2.5">
+              <!-- 2. COLOR & FILL CARD -->
+              <div
+                data-testid="text-color-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+              >
                 <span
                   class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                 >
                   <Icon
                     name="ri:palette-line"
-                    class="text-xs text-emerald-400"
+                    class="text-xs text-violet-400"
+                    aria-hidden="true"
                   />
-                  Color & Fill
+                  Color &amp; Fill
                 </span>
 
                 <div class="grid grid-cols-2 gap-3">
                   <div>
                     <label
+                      for="text-prop-color-hex"
                       class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                       >Text Color</label
                     >
                     <div class="flex items-center gap-2">
                       <div
-                        class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
+                        class="w-8 h-8 overflow-hidden border border-white/15 relative shrink-0 focus-within:border-violet-400"
                       >
                         <input
                           v-model="itemColor"
                           type="color"
+                          aria-label="Text color swatch"
                           class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
                         />
                       </div>
                       <input
+                        id="text-prop-color-hex"
                         v-model="itemColor"
                         type="text"
-                        class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                        class="flex-1 min-w-0 bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                       />
                     </div>
                   </div>
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                        for="text-prop-opacity"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                         >Fill Opacity</label
                       >
                       <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                       >
                         {{ Math.round((activeItem.opacity ?? 1) * 100) }}%
                       </span>
                     </div>
                     <input
+                      id="text-prop-opacity"
                       v-model.number="itemOpacity"
                       type="range"
                       min="0"
                       max="1"
                       step="0.05"
-                      class="w-full accent-emerald-500 h-1.5 mt-2 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                      :aria-valuetext="`${Math.round((activeItem.opacity ?? 1) * 100)}%`"
+                      class="inspector-range-slider inspector-range-compact w-full mt-0.5"
+                      :style="textSliderStyles.opacity"
                     />
                   </div>
                 </div>
               </div>
 
-              <!-- 3. OUTLINE -->
-              <div class="pt-2.5 border-t border-white/5 space-y-2.5">
+              <!-- 3. OUTLINE CARD -->
+              <div
+                data-testid="text-outline-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+              >
                 <div class="flex items-center justify-between">
                   <span
+                    id="text-outline-label"
                     class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                   >
                     <Icon
                       name="ri:edit-box-line"
-                      class="text-xs text-emerald-400"
+                      class="text-xs text-violet-400"
+                      aria-hidden="true"
                     />
-                    Enable Outline
+                    Outline
                   </span>
                   <button
-                    class="relative w-10 h-5 rounded-full transition-colors duration-300 cursor-pointer"
+                    type="button"
+                    data-testid="text-outline-toggle"
+                    aria-labelledby="text-outline-label"
+                    :aria-pressed="Boolean(activeItem.showStroke)"
                     :class="
-                      activeItem.showStroke ? 'bg-emerald-500' : 'bg-white/10'
+                      textToggleButtonClass(Boolean(activeItem.showStroke))
                     "
                     @click="toggleStroke"
                   >
-                    <div
-                      class="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-300 shadow-md"
-                      :class="
-                        activeItem.showStroke
-                          ? 'translate-x-5'
-                          : 'translate-x-0'
-                      "
-                    ></div>
+                    {{ activeItem.showStroke ? 'ON' : 'OFF' }}
                   </button>
                 </div>
                 <div
                   v-if="activeItem.showStroke"
-                  class="space-y-3 pt-2.5 border-t border-white/5 animate-in fade-in duration-150"
+                  class="space-y-2.5 pt-2.5 border-t border-white/10"
                 >
                   <div class="grid grid-cols-2 gap-3">
                     <div>
                       <label
+                        for="text-prop-stroke-color-hex"
                         class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Outline Color</label
                       >
                       <div class="flex items-center gap-2">
                         <div
-                          class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
+                          class="w-8 h-8 overflow-hidden border border-white/15 relative shrink-0 focus-within:border-violet-400"
                         >
                           <input
                             v-model="itemStrokeColor"
                             type="color"
+                            aria-label="Outline color swatch"
                             class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
                           />
                         </div>
                         <input
+                          id="text-prop-stroke-color-hex"
                           v-model="itemStrokeColor"
                           type="text"
-                          class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                          class="flex-1 min-w-0 bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                         />
                       </div>
                     </div>
                     <div>
                       <div class="flex justify-between items-center mb-1">
                         <label
-                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                          for="text-prop-stroke-width"
+                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                           >Outline Width</label
                         >
                         <span
-                          class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                          class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                         >
                           {{ activeItem.strokeWidth ?? 5 }}px
                         </span>
                       </div>
                       <input
+                        id="text-prop-stroke-width"
                         v-model.number="itemStrokeWidth"
                         type="range"
                         min="0"
                         max="30"
                         step="1"
-                        class="w-full accent-emerald-500 h-1.5 mt-2 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                        :aria-valuetext="`${activeItem.strokeWidth ?? 5}px`"
+                        class="inspector-range-slider inspector-range-compact w-full mt-0.5"
+                        :style="textSliderStyles.strokeWidth"
                       />
                     </div>
                   </div>
                 </div>
               </div>
 
-              <!-- 4. SHADOW -->
-              <div class="pt-2.5 border-t border-white/5 space-y-2.5">
+              <!-- 4. SHADOW CARD -->
+              <div
+                data-testid="text-shadow-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+              >
                 <div class="flex items-center justify-between">
                   <span
+                    id="text-shadow-label"
                     class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                   >
                     <Icon
                       name="ri:shadow-line"
-                      class="text-xs text-emerald-400"
+                      class="text-xs text-violet-400"
+                      aria-hidden="true"
                     />
-                    Enable Shadow
+                    Shadow
                   </span>
                   <button
-                    class="relative w-10 h-5 rounded-full transition-colors duration-300 cursor-pointer"
+                    type="button"
+                    data-testid="text-shadow-toggle"
+                    aria-labelledby="text-shadow-label"
+                    :aria-pressed="(activeItem.shadowBlur ?? 0) > 0"
                     :class="
-                      (activeItem.shadowBlur ?? 0) > 0
-                        ? 'bg-emerald-500'
-                        : 'bg-white/10'
+                      textToggleButtonClass((activeItem.shadowBlur ?? 0) > 0)
                     "
                     @click="toggleShadow"
                   >
-                    <div
-                      class="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-300 shadow-md"
-                      :class="
-                        (activeItem.shadowBlur ?? 0) > 0
-                          ? 'translate-x-5'
-                          : 'translate-x-0'
-                      "
-                    ></div>
+                    {{ (activeItem.shadowBlur ?? 0) > 0 ? 'ON' : 'OFF' }}
                   </button>
                 </div>
                 <div
                   v-if="(activeItem.shadowBlur ?? 0) > 0"
-                  class="space-y-3 pt-2.5 border-t border-white/5 animate-in fade-in duration-150"
+                  class="space-y-2.5 pt-2.5 border-t border-white/10"
                 >
                   <!-- Row 1: Color & Blur -->
                   <div class="grid grid-cols-2 gap-3">
                     <div>
                       <label
+                        for="text-prop-shadow-color-hex"
                         class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Shadow Color</label
                       >
                       <div class="flex items-center gap-2">
                         <div
-                          class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
+                          class="w-8 h-8 overflow-hidden border border-white/15 relative shrink-0 focus-within:border-violet-400"
                         >
                           <input
                             v-model="itemShadowColor"
                             type="color"
+                            aria-label="Shadow color swatch"
                             class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
                           />
                         </div>
                         <input
+                          id="text-prop-shadow-color-hex"
                           v-model="itemShadowColor"
                           type="text"
-                          class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                          class="flex-1 min-w-0 bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                         />
                       </div>
                     </div>
                     <div>
                       <div class="flex justify-between items-center mb-1">
                         <label
-                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                          for="text-prop-shadow-blur"
+                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                           >Blur</label
                         >
                         <span
-                          class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                          class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                         >
                           {{ activeItem.shadowBlur ?? 10 }}px
                         </span>
                       </div>
                       <input
+                        id="text-prop-shadow-blur"
                         v-model.number="itemShadowBlur"
                         type="range"
                         min="1"
                         max="50"
                         step="1"
-                        class="w-full accent-emerald-500 h-1.5 mt-2 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                        :aria-valuetext="`${activeItem.shadowBlur ?? 10}px`"
+                        class="inspector-range-slider inspector-range-compact w-full mt-0.5"
+                        :style="textSliderStyles.shadowBlur"
                       />
                     </div>
                   </div>
@@ -698,11 +764,12 @@
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
+                        for="text-prop-shadow-opacity"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
                         >Shadow Opacity</label
                       >
                       <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                       >
                         {{
                           Math.round((activeItem.shadowOpacity ?? 0.5) * 100)
@@ -710,12 +777,15 @@
                       </span>
                     </div>
                     <input
+                      id="text-prop-shadow-opacity"
                       v-model.number="itemShadowOpacity"
                       type="range"
                       min="0"
                       max="1"
                       step="0.05"
-                      class="w-full accent-emerald-500 h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                      :aria-valuetext="`${Math.round((activeItem.shadowOpacity ?? 0.5) * 100)}%`"
+                      class="inspector-range-slider inspector-range-compact w-full"
+                      :style="textSliderStyles.shadowOpacity"
                     />
                   </div>
 
@@ -723,24 +793,28 @@
                   <div class="grid grid-cols-2 gap-3">
                     <div>
                       <label
+                        for="text-prop-shadow-offset-x"
                         class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Offset X</label
                       >
                       <input
+                        id="text-prop-shadow-offset-x"
                         v-model.number="itemShadowOffsetX"
                         type="number"
-                        class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                        class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                       />
                     </div>
                     <div>
                       <label
+                        for="text-prop-shadow-offset-y"
                         class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
                         >Offset Y</label
                       >
                       <input
+                        id="text-prop-shadow-offset-y"
                         v-model.number="itemShadowOffsetY"
                         type="number"
-                        class="w-full bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                        class="w-full bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                       />
                     </div>
                   </div>
@@ -751,112 +825,128 @@
             <!-- TAB 3: BOX TAB -->
             <div
               v-else-if="activeTab === 'box'"
-              class="space-y-3 animate-in fade-in duration-150 w-full"
+              role="tabpanel"
+              aria-labelledby="text-tab-box"
+              class="space-y-3 w-full"
               @mousedown="handleStyleInteraction"
               @focusin="handleStyleInteraction"
               @input="handleStyleInteraction"
               @change="handleStyleInteraction"
             >
-              <div class="flex items-center justify-between">
-                <span
-                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
-                >
-                  <Icon
-                    name="ri:checkbox-blank-line"
-                    class="text-xs text-emerald-400"
-                  />
-                  Enable Background Box
-                </span>
-                <button
-                  class="relative w-10 h-5 rounded-full transition-colors duration-300 cursor-pointer"
-                  :class="
-                    activeItem.showBackground ? 'bg-emerald-500' : 'bg-white/10'
-                  "
-                  @click="toggleBackground"
-                >
-                  <div
-                    class="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-300 shadow-md"
-                    :class="
-                      activeItem.showBackground
-                        ? 'translate-x-5'
-                        : 'translate-x-0'
-                    "
-                  ></div>
-                </button>
-              </div>
               <div
-                v-if="activeItem.showBackground"
-                class="space-y-3 pt-2 border-t border-white/5 animate-in fade-in duration-150"
+                data-testid="text-box-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
               >
-                <div class="grid grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
-                      >Box Color</label
-                    >
-                    <div class="flex items-center gap-2">
-                      <div
-                        class="w-8 h-8 rounded-xl overflow-hidden border border-white/10 relative shrink-0"
+                <div class="flex items-center justify-between">
+                  <span
+                    id="text-box-label"
+                    class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+                  >
+                    <Icon
+                      name="ri:checkbox-blank-line"
+                      class="text-xs text-violet-400"
+                      aria-hidden="true"
+                    />
+                    Background Box
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="text-box-toggle"
+                    aria-labelledby="text-box-label"
+                    :aria-pressed="Boolean(activeItem.showBackground)"
+                    :class="
+                      textToggleButtonClass(Boolean(activeItem.showBackground))
+                    "
+                    @click="toggleBackground"
+                  >
+                    {{ activeItem.showBackground ? 'ON' : 'OFF' }}
+                  </button>
+                </div>
+                <div
+                  v-if="activeItem.showBackground"
+                  class="space-y-2.5 pt-2.5 border-t border-white/10"
+                >
+                  <div class="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        for="text-prop-bg-color-hex"
+                        class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1"
+                        >Box Color</label
                       >
+                      <div class="flex items-center gap-2">
+                        <div
+                          class="w-8 h-8 overflow-hidden border border-white/15 relative shrink-0 focus-within:border-violet-400"
+                        >
+                          <input
+                            v-model="itemBackgroundColor"
+                            type="color"
+                            aria-label="Background box color swatch"
+                            class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
+                          />
+                        </div>
                         <input
+                          id="text-prop-bg-color-hex"
                           v-model="itemBackgroundColor"
-                          type="color"
-                          class="w-12 h-12 -top-2 -left-2 absolute cursor-pointer bg-transparent border-none"
+                          type="text"
+                          class="flex-1 min-w-0 bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus-visible:outline-none focus-visible:border-violet-400"
                         />
                       </div>
+                    </div>
+                    <div>
+                      <div class="flex justify-between items-center mb-1">
+                        <label
+                          for="text-prop-bg-opacity"
+                          class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
+                          >Opacity</label
+                        >
+                        <span
+                          class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
+                        >
+                          {{
+                            Math.round(
+                              (activeItem.backgroundOpacity ?? 0.7) * 100
+                            )
+                          }}%
+                        </span>
+                      </div>
                       <input
-                        v-model="itemBackgroundColor"
-                        type="text"
-                        class="flex-1 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500/50"
+                        id="text-prop-bg-opacity"
+                        v-model.number="itemBackgroundOpacity"
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        :aria-valuetext="`${Math.round((activeItem.backgroundOpacity ?? 0.7) * 100)}%`"
+                        class="inspector-range-slider inspector-range-compact w-full mt-0.5"
+                        :style="textSliderStyles.backgroundOpacity"
                       />
                     </div>
                   </div>
                   <div>
                     <div class="flex justify-between items-center mb-1">
                       <label
-                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
-                        >Opacity</label
+                        for="text-prop-bg-padding"
+                        class="text-[9px] font-bold uppercase tracking-wider text-slate-400 cursor-pointer"
+                        >Padding</label
                       >
                       <span
-                        class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
+                        class="text-[10px] font-mono font-bold tabular-nums text-violet-300 bg-violet-500/10 border border-violet-400/25 px-1.5 py-0.5"
                       >
-                        {{
-                          Math.round(
-                            (activeItem.backgroundOpacity ?? 0.7) * 100
-                          )
-                        }}%
+                        {{ activeItem.backgroundPadding ?? 10 }}px
                       </span>
                     </div>
                     <input
-                      v-model.number="itemBackgroundOpacity"
+                      id="text-prop-bg-padding"
+                      v-model.number="itemBackgroundPadding"
                       type="range"
                       min="0"
-                      max="1"
-                      step="0.05"
-                      class="w-full accent-emerald-500 h-1.5 mt-2 bg-white/10 rounded-lg appearance-none cursor-pointer"
+                      max="100"
+                      step="1"
+                      :aria-valuetext="`${activeItem.backgroundPadding ?? 10}px`"
+                      class="inspector-range-slider inspector-range-compact w-full"
+                      :style="textSliderStyles.backgroundPadding"
                     />
                   </div>
-                </div>
-                <div>
-                  <div class="flex justify-between items-center mb-1">
-                    <label
-                      class="text-[9px] font-bold uppercase tracking-wider text-slate-400"
-                      >Padding</label
-                    >
-                    <span
-                      class="text-[10px] font-mono font-bold tabular-nums text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20"
-                    >
-                      {{ activeItem.backgroundPadding ?? 10 }}px
-                    </span>
-                  </div>
-                  <input
-                    v-model.number="itemBackgroundPadding"
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="1"
-                    class="w-full accent-emerald-500 h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer"
-                  />
                 </div>
               </div>
             </div>
@@ -864,25 +954,36 @@
             <!-- TAB 4: LAYOUT TAB -->
             <div
               v-else-if="activeTab === 'layout'"
-              class="space-y-3 animate-in fade-in duration-150 w-full"
+              role="tabpanel"
+              aria-labelledby="text-tab-layout"
+              class="space-y-3 w-full"
             >
-              <!-- Alignment -->
-              <div>
-                <label
-                  class="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1.5"
-                  >Text Alignment</label
+              <!-- Alignment Card -->
+              <div
+                data-testid="text-alignment-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
+              >
+                <span
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                 >
-                <div
-                  class="grid grid-cols-3 gap-1 bg-black/40 p-1 rounded-xl border border-white/10"
-                >
+                  <Icon
+                    name="ri:align-center"
+                    class="text-xs text-violet-400"
+                    aria-hidden="true"
+                  />
+                  Text Alignment
+                </span>
+                <div class="grid grid-cols-3 gap-1.5">
                   <button
                     v-for="align in ['left', 'center', 'right'] as const"
                     :key="align"
-                    class="py-1.5 text-[9px] font-bold uppercase tracking-wider rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1"
+                    type="button"
+                    :aria-pressed="(activeItem.align || 'center') === align"
+                    class="py-1.5 px-2 text-[9px] font-bold uppercase tracking-wider border transition-colors cursor-pointer flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400 active:scale-[0.98] motion-reduce:active:scale-100"
                     :class="
                       (activeItem.align || 'center') === align
-                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-extrabold shadow-sm'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-violet-500/20 text-violet-200 border-violet-400/50 font-extrabold'
+                        : 'bg-white/5 border-white/15 text-slate-300 hover:text-white hover:bg-white/10'
                     "
                     @click="setTextAlign(align)"
                   >
@@ -895,58 +996,82 @@
                             : 'ri:align-center'
                       "
                       class="text-xs"
+                      aria-hidden="true"
                     />
                     <span>{{ align }}</span>
                   </button>
                 </div>
               </div>
 
-              <!-- Canvas Drag Hint with Coordinates -->
+              <!-- Canvas Position Card -->
               <div
-                class="flex items-center gap-2.5 text-[10px] text-slate-300 bg-white/5 px-3 py-2.5 rounded-xl border border-white/10"
+                data-testid="text-position-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2"
               >
-                <Icon
-                  name="ri:drag-move-2-line"
-                  class="text-sm text-emerald-400 shrink-0"
-                />
-                <span class="leading-normal">
-                  Drag overlay in video canvas to position
-                  <span class="font-mono tabular-nums"
-                    >(X: {{ Math.round(activeItem.x ?? 540) }}, Y:
-                    {{ Math.round(activeItem.y ?? 960) }})</span
+                <div class="flex items-center justify-between gap-2">
+                  <span
+                    class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                   >
-                </span>
+                    <Icon
+                      name="ri:drag-move-2-line"
+                      class="text-xs text-violet-400"
+                      aria-hidden="true"
+                    />
+                    Canvas Position
+                  </span>
+                  <span
+                    class="text-[10px] font-mono tabular-nums text-violet-300"
+                  >
+                    (X: {{ Math.round(activeItem.x ?? 540) }}, Y:
+                    {{ Math.round(activeItem.y ?? 960) }})
+                  </span>
+                </div>
+                <p class="text-[10px] text-slate-300 leading-normal">
+                  Drag overlay in video canvas to position
+                </p>
               </div>
 
               <!-- Blank Zone Alignment Snap for Landscape Mode -->
               <div
                 v-if="currentVideoLayout === 'landscape'"
-                class="pt-2 border-t border-white/5 space-y-2"
+                data-testid="text-blank-zone-section"
+                class="border border-white/10 bg-black/25 p-3 space-y-2.5"
               >
-                <label
-                  class="block text-[9px] font-bold uppercase tracking-wider text-emerald-400 flex items-center justify-between"
+                <span
+                  class="text-[9px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
                 >
-                  <span>Blank Zone Snap</span>
                   <Icon
                     name="ri:layout-grid-line"
-                    class="text-emerald-400 text-xs"
+                    class="text-violet-400 text-xs"
+                    aria-hidden="true"
                   />
-                </label>
+                  Blank Zone Snap
+                </span>
                 <div class="grid grid-cols-2 gap-2">
                   <button
-                    class="py-2 px-2.5 bg-surface-dark/80 hover:bg-surface-card border border-emerald-500/30 hover:border-emerald-500 text-emerald-400 rounded-xl text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
+                    type="button"
+                    class="py-2 px-2.5 bg-white/5 hover:bg-violet-500/15 border border-white/15 hover:border-violet-400/50 text-slate-200 hover:text-violet-300 text-[9px] font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
                     title="Snap text overlay to top blank zone center"
                     @click="snapTopZone"
                   >
-                    <Icon name="ri:align-top" class="text-xs" />
+                    <Icon
+                      name="ri:align-top"
+                      class="text-xs"
+                      aria-hidden="true"
+                    />
                     <span>Snap Top Zone</span>
                   </button>
                   <button
-                    class="py-2 px-2.5 bg-surface-dark/80 hover:bg-surface-card border border-emerald-500/30 hover:border-emerald-500 text-emerald-400 rounded-xl text-[9px] font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
+                    type="button"
+                    class="py-2 px-2.5 bg-white/5 hover:bg-violet-500/15 border border-white/15 hover:border-violet-400/50 text-slate-200 hover:text-violet-300 text-[9px] font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
                     title="Snap text overlay to bottom blank zone center"
                     @click="snapBottomZone"
                   >
-                    <Icon name="ri:align-bottom" class="text-xs" />
+                    <Icon
+                      name="ri:align-bottom"
+                      class="text-xs"
+                      aria-hidden="true"
+                    />
                     <span>Snap Bottom Zone</span>
                   </button>
                 </div>
@@ -1465,7 +1590,7 @@
                   max="100"
                   step="1"
                   :aria-valuetext="mediaVolumeAriaValueText"
-                  class="media-volume-slider flex-1"
+                  class="inspector-range-slider flex-1"
                   :style="mediaVolumeSliderStyle"
                   @pointerdown="commitHistory"
                   @mousedown="commitHistory"
@@ -2179,18 +2304,26 @@
         <div
           v-if="hasStyleFooterActions"
           data-testid="inspector-footer"
-          class="p-4 border-t border-white/5 bg-white/[0.01]"
+          class="p-3 border-t border-white/10 bg-white/[0.01]"
         >
-          <div class="flex gap-2">
+          <div
+            class="grid gap-2"
+            :class="isLinkedToGlobal ? 'grid-cols-1' : 'grid-cols-2'"
+          >
             <button
               v-if="!isLinkedToGlobal"
-              class="flex-1 py-2 rounded-lg bg-violet-600/15 border border-violet-500/25 text-violet-400 text-[9px] font-bold uppercase tracking-wider hover:bg-violet-500/25 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              type="button"
+              data-testid="inspector-reset-global-btn"
+              class="w-full py-2 px-3 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-[9px] font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
               @click="relinkToGlobal"
             >
-              <Icon name="ri:link" class="text-xs" /> Reset to Global Style
+              <Icon name="ri:link" class="text-xs" aria-hidden="true" />
+              <span>Reset to Global Style</span>
             </button>
             <button
-              class="flex-1 py-2 rounded-lg bg-red-600/15 border border-red-500/25 text-red-400 text-[9px] font-bold uppercase tracking-wider hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
+              type="button"
+              data-testid="inspector-save-default-btn"
+              class="w-full py-2 px-3 bg-violet-500/15 hover:bg-violet-400 hover:text-black border border-violet-400/40 text-violet-300 text-[9px] font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
               @click="saveAsDefaultStyle"
             >
               Save as Default Style
@@ -2203,7 +2336,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  ref,
+  watch,
+  type ComponentPublicInstance
+} from 'vue';
 import { computeCroppedImageStyles } from '@yonru/remotion/TimelineFramingIndex';
 import * as clipperStateModule from '../../composables/useClipperState';
 import TimelineQuickEndButtons from './TimelineQuickEndButtons.vue';
@@ -2919,15 +3058,25 @@ const mediaVolumeAriaValueText = computed(() => {
   return isActiveTrackMuted.value ? `${pct}% (Track muted)` : `${pct}%`;
 });
 
-const mediaVolumeSliderStyle = computed<Record<string, string>>(() => {
-  const accentColor = isAudioItem.value ? '#34d399' : '#60a5fa';
+function buildFilledSliderStyle(
+  accentColor: string,
+  progressPercent: number
+): Record<string, string> {
+  const clampedPct = Math.max(0, Math.min(100, progressPercent));
   return {
     '--slider-fill-color': accentColor,
     '--slider-thumb-color': accentColor,
     '--slider-track-color': 'rgba(255, 255, 255, 0.38)',
-    '--slider-progress': `${mediaVolumePercent.value}%`
+    '--slider-progress': `${clampedPct}%`
   };
-});
+}
+
+const mediaVolumeSliderStyle = computed<Record<string, string>>(() =>
+  buildFilledSliderStyle(
+    isAudioItem.value ? '#34d399' : '#60a5fa',
+    mediaVolumePercent.value
+  )
+);
 
 const mediaVolumeSliderPercent = computed({
   get: () => mediaVolumePercent.value,
@@ -2980,7 +3129,142 @@ const fontOptions = (clipperStateModule as any)?.FONT_OPTIONS ?? [
   'Arial'
 ];
 
-const activeTab = ref<'text' | 'style' | 'box' | 'layout'>('text');
+type TextInspectorTabId = 'text' | 'style' | 'box' | 'layout';
+
+interface TextInspectorTab {
+  id: TextInspectorTabId;
+  icon: string;
+  label: string;
+}
+
+const TEXT_INSPECTOR_TABS: readonly TextInspectorTab[] = [
+  { id: 'text', icon: 'ri:text-wrap', label: 'Text' },
+  { id: 'style', icon: 'ri:font-size-2', label: 'Style' },
+  { id: 'box', icon: 'ri:square-line', label: 'Box' },
+  { id: 'layout', icon: 'ri:drag-move-2-line', label: 'Layout' }
+];
+
+const TEXT_TRANSFORM_OPTIONS = [
+  { value: 'uppercase', label: 'AA', title: 'Uppercase' },
+  { value: 'lowercase', label: 'aa', title: 'Lowercase' },
+  { value: 'capitalize', label: 'Aa', title: 'Title Case' },
+  { value: 'none', label: 'None', title: 'No capitalization' }
+] as const;
+
+const activeTab = ref<TextInspectorTabId>('text');
+const textTabButtonRefs: Array<HTMLButtonElement | null> = [];
+
+function setTextTabButtonRef(
+  index: number,
+  el: Element | ComponentPublicInstance | null
+) {
+  textTabButtonRefs[index] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function handleTextTabKeydown(event: KeyboardEvent, index: number) {
+  const count = TEXT_INSPECTOR_TABS.length;
+  let nextIndex: number | null = null;
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % count;
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + count) % count;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = count - 1;
+  if (nextIndex === null) return;
+  const nextTab = TEXT_INSPECTOR_TABS[nextIndex];
+  if (!nextTab) return;
+  event.preventDefault();
+  activeTab.value = nextTab.id;
+  textTabButtonRefs[nextIndex]?.focus();
+}
+
+function safeFiniteNumber(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || value === '') return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function buildVioletSliderStyle(
+  value: number,
+  min: number,
+  max: number
+): Record<string, string> {
+  const span = max - min;
+  const pct = span > 0 ? ((value - min) / span) * 100 : 0;
+  return buildFilledSliderStyle('#a78bfa', pct);
+}
+
+const textSliderStyles = computed(() => {
+  const item = activeItem.value;
+  return {
+    fontSize: buildVioletSliderStyle(
+      safeFiniteNumber(item?.fontSize, 80),
+      20,
+      200
+    ),
+    fontWeight: buildVioletSliderStyle(
+      safeFiniteNumber(item?.fontWeight, 900),
+      100,
+      900
+    ),
+    lineHeight: buildVioletSliderStyle(
+      safeFiniteNumber(item?.lineHeight, 1.1),
+      0.8,
+      2.5
+    ),
+    letterSpacing: buildVioletSliderStyle(
+      safeFiniteNumber(item?.letterSpacing, 0),
+      -10,
+      30
+    ),
+    opacity: buildVioletSliderStyle(safeFiniteNumber(item?.opacity, 1), 0, 1),
+    strokeWidth: buildVioletSliderStyle(
+      safeFiniteNumber(item?.strokeWidth, 5),
+      0,
+      30
+    ),
+    shadowBlur: buildVioletSliderStyle(
+      safeFiniteNumber(item?.shadowBlur, 10),
+      1,
+      50
+    ),
+    shadowOpacity: buildVioletSliderStyle(
+      safeFiniteNumber(item?.shadowOpacity, 0.5),
+      0,
+      1
+    ),
+    backgroundOpacity: buildVioletSliderStyle(
+      safeFiniteNumber(item?.backgroundOpacity, 0.7),
+      0,
+      1
+    ),
+    backgroundPadding: buildVioletSliderStyle(
+      safeFiniteNumber(item?.backgroundPadding, 10),
+      0,
+      100
+    )
+  };
+});
+
+function textToggleButtonClass(enabled: boolean): string[] {
+  return [
+    'min-w-[44px]',
+    'px-2.5',
+    'py-1',
+    'text-[9px]',
+    'font-bold',
+    'uppercase',
+    'tracking-wider',
+    'border',
+    'transition-colors',
+    'cursor-pointer',
+    'focus-visible:outline',
+    'focus-visible:outline-1',
+    'focus-visible:outline-offset-1',
+    'focus-visible:outline-violet-400',
+    enabled
+      ? 'bg-violet-500/20 text-violet-200 border-violet-400/50 hover:bg-violet-500/30'
+      : 'bg-white/5 text-slate-300 border-white/15 hover:text-white hover:bg-white/10'
+  ];
+}
 
 const isTextTrackItem = computed(() => {
   if (isTextTrack(props.trackId)) return true;
@@ -3173,7 +3457,7 @@ function deleteItem() {
 </script>
 
 <style scoped>
-.media-volume-slider {
+.inspector-range-slider {
   --slider-track-size: 0.375rem;
   --slider-thumb-size: 0.875rem;
   --slider-track-radius: 999px;
@@ -3185,7 +3469,7 @@ function deleteItem() {
   appearance: none;
   -webkit-appearance: none;
   inline-size: 100%;
-  block-size: 2rem;
+  block-size: var(--slider-block-size, 2rem);
   margin: 0;
   padding: 0;
   border: 0;
@@ -3193,12 +3477,20 @@ function deleteItem() {
   cursor: pointer;
 }
 
-.media-volume-slider:focus-visible {
-  outline: 2px solid var(--slider-fill-color);
+.inspector-range-slider:dir(rtl) {
+  --slider-direction: to left;
+}
+
+.inspector-range-compact {
+  --slider-block-size: 1.5rem;
+}
+
+.inspector-range-slider:focus-visible {
+  outline: 1px solid var(--slider-fill-color);
   outline-offset: 2px;
 }
 
-.media-volume-slider::-webkit-slider-runnable-track {
+.inspector-range-slider::-webkit-slider-runnable-track {
   block-size: var(--slider-track-size);
   border: 0;
   border-radius: var(--slider-track-radius);
@@ -3209,7 +3501,7 @@ function deleteItem() {
   );
 }
 
-.media-volume-slider::-webkit-slider-thumb {
+.inspector-range-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   inline-size: var(--slider-thumb-size);
@@ -3222,20 +3514,20 @@ function deleteItem() {
   background: var(--slider-thumb-color);
 }
 
-.media-volume-slider::-moz-range-track {
+.inspector-range-slider::-moz-range-track {
   block-size: var(--slider-track-size);
   border: 0;
   border-radius: var(--slider-track-radius);
   background: var(--slider-track-color);
 }
 
-.media-volume-slider::-moz-range-progress {
+.inspector-range-slider::-moz-range-progress {
   block-size: var(--slider-track-size);
   border-radius: var(--slider-track-radius);
   background: var(--slider-fill-color);
 }
 
-.media-volume-slider::-moz-range-thumb {
+.inspector-range-slider::-moz-range-thumb {
   inline-size: var(--slider-thumb-size);
   block-size: var(--slider-thumb-size);
   border: 0;
