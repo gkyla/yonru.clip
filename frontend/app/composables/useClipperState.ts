@@ -19,6 +19,7 @@ import { useClipEditorSession } from './useClipEditorSession';
 import { useAudioLibrary } from './useAudioLibrary';
 import { useImageLibrary } from './useImageLibrary';
 import { useReleaseUpdates } from './useReleaseUpdates';
+import { useSplitFramingMode } from './useSplitFramingMode';
 import {
   useWorkspaceShell,
   getWorkspaceShellSubComposables,
@@ -86,6 +87,7 @@ function createClipperState() {
   });
   const thumbnailState = coverState;
   const subtitleStyle = useSubtitleStyle();
+  const splitFraming = useSplitFramingMode({ bindAutoExitWatchers: true });
   const audioLib = useAudioLibrary(notifier);
   const imageLib = useImageLibrary(notifier);
 
@@ -474,6 +476,7 @@ function createClipperState() {
     hdReady.value = false;
     hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
+    splitFraming.exitSplitFramingMode();
     resetThumbnailState();
   }
 
@@ -588,6 +591,14 @@ function createClipperState() {
     splitOffsetYTop,
     splitOffsetXBottom,
     splitOffsetYBottom,
+    splitFramingMode: splitFraming.splitFramingMode,
+    splitFramingTarget: splitFraming.splitFramingTarget,
+    splitFramingHudPosition: splitFraming.splitFramingHudPosition,
+    isSplitZoomMixed: splitFraming.isSplitZoomMixed,
+    activeSplitZoomValue: splitFraming.activeSplitZoomValue,
+    hasSplitOffsetAdjustment: splitFraming.hasSplitOffsetAdjustment,
+    hasCustomSplitFraming: splitFraming.hasCustomSplitFraming,
+    isSplitTargetAtDefault: splitFraming.isSplitTargetAtDefault,
     subtitleMode,
     whisperModel,
     showIframeDebug,
@@ -774,6 +785,18 @@ function createClipperState() {
     loadDefaultThumbnailStyle,
     saveDefaultThumbnailStyle,
     applyDefaultThumbnailStyle,
+    jumpToSplitFrame: splitFraming.jumpToSplitFrame,
+    enterSplitFramingMode: splitFraming.enterSplitFramingMode,
+    exitSplitFramingMode: splitFraming.exitSplitFramingMode,
+    cancelSplitFramingMode: splitFraming.cancelSplitFramingMode,
+    setSplitFramingTarget: splitFraming.setSplitFramingTarget,
+    applySplitZoom: splitFraming.applySplitZoom,
+    adjustSplitZoomByWheel: splitFraming.adjustSplitZoomByWheel,
+    setSplitOffset: splitFraming.setSplitOffset,
+    nudgeSplitOffset: splitFraming.nudgeSplitOffset,
+    resetSplitFraming: splitFraming.resetSplitFraming,
+    setSplitFramingHudPosition: splitFraming.setSplitFramingHudPosition,
+    resetSplitFramingHudPosition: splitFraming.resetSplitFramingHudPosition,
 
     // Canonical Cover Slide API
     coverEnabled,

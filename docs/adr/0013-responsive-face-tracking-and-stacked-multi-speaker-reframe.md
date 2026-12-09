@@ -41,7 +41,7 @@ In `yonru.clip`, face tracking was previously governed by [ADR 0008](./0008-prec
      - In Single-Speaker framing, subtitles anchor at the user's selected position (default lower-third).
      - In Stacked Multi-Speaker framing, subtitles automatically adapt to float over the center dividing seam ($Y = 960\text{px}$), guaranteeing that neither speaker's face or chest is occluded.
    - **User Override Settings**: Provide a toggle in `SidebarSettings.vue` allowing creators to choose between *Auto-Adaptive* (dynamic seam float) and *Custom/Fixed* (strict adherence to manual presets).
-7. **Face-Anchored Viewport Framing Zoom & Dual Split Sliders**:
+7. **Face-Anchored Viewport Framing Zoom & Dual Split Sliders**: *(Sidebar slider UI and `1.0x` drag-lock rules superseded by [ADR 0042](./0042-on-canvas-split-framing-mode.md))*
    - In `face_tracking` mode, expose dual zoom sliders (`Top Speaker Zoom` and `Bottom Speaker Zoom`, $1.0\times$–$2.5\times$) in `SidebarSettings.vue` during Stacked Multi-Speaker segments.
    - Each slider scales the viewport centered around the active speaker's detected face coordinates (`top_x`, `bottom_x`) with natural headroom bias, isolating tight single-speaker closeups and cropping out adjacent subjects in wide-angle footage.
    - Lock canvas dragging during active `face_tracking` mode to prevent accidental overrides to manual mode, requiring explicit navigation to `[ Manual Pan ]`.
@@ -52,7 +52,7 @@ In `yonru.clip`, face tracking was previously governed by [ADR 0008](./0008-prec
    - All viewport framing, dual zoom scales, and 2D headroom/pan offsets are executed $100\%$ via GPU hardware-accelerated transforms (`transform: translate3d(...) scale(...)`) with `overflow: hidden` container clipping.
    - Execute an **Instant Synchronous Snap Cut (0s handoff delay)** on layout reversion: the instant `isSplit` becomes `false`, Secondary Viewport and Center Seam Divider cut to `visibility: 'hidden'` and `opacity: 0` on the exact cut frame. This prevents lingering secondary panels from rendering over single-speaker footage (which previously caused duplicate host face glitches).
    - Viewport containers and video elements maintain GPU hardware layer promotion via `willChange` and `backfaceVisibility: 'hidden'`.
-10. **Zoom-Relative Framing Offset & 2D Canvas Dragging Guardrails**:
+10. **Zoom-Relative Framing Offset & 2D Canvas Dragging Guardrails**: *(Drag gating, `1.0x` horizontal pan unlock, and vertical safe-range mapping superseded by [ADR 0042](./0042-on-canvas-split-framing-mode.md))*
    - When zoom $> 1.0\times$ in `face_tracking` mode, enable direct 2D canvas dragging and sidebar offset sliders (`splitOffsetXTop`, `splitOffsetYTop`, `splitOffsetXBottom`, `splitOffsetYBottom`) normalized between $[-50\%, +50\%]$.
    - Rather than dropping out of face tracking into manual pan, framing offsets act as a persistent relative bias on top of the dynamic face tracking anchor. The camera continues to dynamically follow the speaker's movement while preserving custom headroom and horizontal framing.
    - Enforce mathematical edge guardrails: translations are strictly clamped within physical source dimensions ($[- \text{extraH}, 0]$ vertically, $[- \text{maxOffset}, 0]$ horizontally), guaranteeing that black bars or background voids are physically impossible.

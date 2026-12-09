@@ -212,6 +212,25 @@ export interface CropMapPoint {
   bottom_x?: number;
 }
 
+export type SplitFramingTarget = 'both' | 'top' | 'bottom';
+
+export type SplitFramingHalf = 'top' | 'bottom';
+
+export interface SplitFramingSnapshot {
+  splitZoomTop: number;
+  splitZoomBottom: number;
+  splitOffsetXTop: number;
+  splitOffsetYTop: number;
+  splitOffsetXBottom: number;
+  splitOffsetYBottom: number;
+}
+
+export interface SplitFramingHudPosition {
+  x: number;
+  y: number;
+  width: number;
+}
+
 export interface SubtitleStyleSettings {
   videoLayout?: 'vertical' | 'landscape';
   landscapeBackground?: 'black' | 'blur';

@@ -30,6 +30,9 @@ import {
   insertItemWithAutoRoute,
   moveTimelineItemToTrack,
   hasSplitFramingInCropMap,
+  isSplitFramingAtTimelineTime,
+  findSplitTimelineJumpTime,
+  findNearestSplitTimelineJumpTime,
   resolveAudioSourceDuration,
   resolveTimelineItemQuickEndTargets
 } from '../../app/utils/timelineHelpers';
@@ -1267,6 +1270,67 @@ describe('Timeline Helpers TDD', () => {
         displayTargetEnd: null,
         tooltip: 'Timeline duration unavailable'
       });
+    });
+  });
+
+  describe('Split Framing Timeline Window Boundaries', () => {
+    it('gates Cover Slide intro frames and keeps short split jump points strictly inside [start, end)', () => {
+      const cropMap = [
+        { time: 0, x: 960, mode: 'split' as const, top_x: 400, bottom_x: 1400 },
+        { time: 2, x: 960, mode: 'single' as const },
+        {
+          time: 5,
+          x: 960,
+          mode: 'split' as const,
+          top_x: 420,
+          bottom_x: 1420
+        },
+        { time: 5.03, x: 960, mode: 'single' as const }
+      ];
+
+      // Cover Slide intro window [0, 1.5s) is never treated as split even when cropMap[0] is split
+      expect(isSplitFramingAtTimelineTime(cropMap, 0.5, true, 1.5, [])).toBe(
+        false
+      );
+      expect(isSplitFramingAtTimelineTime(cropMap, 1.6, true, 1.5, [])).toBe(
+        true
+      );
+
+      // Exact boundary t === interval.end (2.0s) is solo, so nearest jump returns strictly inside a split
+      expect(isSplitFramingAtTimelineTime(cropMap, 2.0, false, 0, [])).toBe(
+        false
+      );
+      const fromBoundary = findNearestSplitTimelineJumpTime(
+        cropMap,
+        2.0,
+        false,
+        0,
+        []
+      );
+      expect(fromBoundary).not.toBeNull();
+      expect(fromBoundary!).toBeLessThan(2.0);
+      expect(
+        isSplitFramingAtTimelineTime(cropMap, fromBoundary!, false, 0, [])
+      ).toBe(true);
+
+      // Short <0.05s split window [5.0, 5.03) jumps to midpoint 5.015 instead of overshooting past 5.03
+      const shortNearest = findNearestSplitTimelineJumpTime(
+        cropMap,
+        6.0,
+        false,
+        0,
+        []
+      );
+      expect(shortNearest).toBeCloseTo(5.015, 3);
+      expect(
+        isSplitFramingAtTimelineTime(cropMap, shortNearest!, false, 0, [])
+      ).toBe(true);
+
+      const shortNext = findSplitTimelineJumpTime(cropMap, 2.0, false, 0, []);
+      expect(shortNext).toBeCloseTo(5.015, 3);
+      expect(
+        isSplitFramingAtTimelineTime(cropMap, shortNext!, false, 0, [])
+      ).toBe(true);
     });
   });
 });

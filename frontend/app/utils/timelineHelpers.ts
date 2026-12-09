@@ -1046,6 +1046,12 @@ export function isSplitFramingAtTimelineTime(
   if (!cropMap || cropMap.length === 0) {
     return false;
   }
+  const thumbOffset = thumbnailEnabled
+    ? Math.max(0, Number(thumbnailDuration) || 0)
+    : 0;
+  if (thumbOffset > 0 && currentTime < thumbOffset) {
+    return false;
+  }
   const mediaTime = calculateVideoTime(
     currentTime,
     thumbnailEnabled,
@@ -1056,15 +1062,30 @@ export function isSplitFramingAtTimelineTime(
   return active?.mode === 'split';
 }
 
-export function findSplitTimelineJumpTime(
+export function resolveSplitPointerHalf(
+  containerEl: HTMLElement | null | undefined,
+  clientY: number
+): 'top' | 'bottom' {
+  if (!containerEl) return 'top';
+  const rect = containerEl.getBoundingClientRect();
+  const midY = rect.top + rect.height / 2;
+  return clientY < midY ? 'top' : 'bottom';
+}
+
+interface SplitTimelineInterval {
+  start: number;
+  end: number;
+  jumpPoint: number;
+}
+
+function collectSplitTimelineIntervals(
   cropMap: ReadonlyArray<CropMapPoint> | undefined,
-  currentTime: number,
   thumbnailEnabled: boolean,
   thumbnailDuration: number,
   tracks: TimelineTrack[]
-): number | null {
+): SplitTimelineInterval[] {
   if (!cropMap || cropMap.length === 0) {
-    return null;
+    return [];
   }
 
   const thumbOffset = thumbnailEnabled ? thumbnailDuration : 0;
@@ -1072,19 +1093,30 @@ export function findSplitTimelineJumpTime(
   const videoItems = getOrCreateTimelineSegmentIndex(
     videoTrack?.items
   ).sortedSegments;
-
-  // Collect contiguous split windows in source media time
   const splitWindows = getOrCreateCropMapIndex(cropMap).getSplitWindows();
 
   if (splitWindows.length === 0) {
-    return null;
+    return [];
   }
 
-  const candidateTargets: number[] = [];
+  const intervals: SplitTimelineInterval[] = [];
 
   if (videoItems.length === 0) {
     for (const win of splitWindows) {
-      candidateTargets.push(thumbOffset + win.start + 0.05);
+      const start = thumbOffset + win.start;
+      const end = Number.isFinite(win.end)
+        ? thumbOffset + win.end
+        : Number.POSITIVE_INFINITY;
+      const span = Number.isFinite(end)
+        ? Math.max(0, end - start)
+        : Number.POSITIVE_INFINITY;
+      intervals.push({
+        start,
+        end,
+        jumpPoint: Number.isFinite(end)
+          ? Math.min(start + 0.05, start + span / 2)
+          : start + 0.05
+      });
     }
   } else {
     for (const seg of videoItems) {
@@ -1098,24 +1130,98 @@ export function findSplitTimelineJumpTime(
           const timelineEntry =
             thumbOffset + seg.start + (overlapStart - segMediaStart);
           const segTimelineEnd = thumbOffset + seg.start + seg.duration;
-          candidateTargets.push(
-            Math.min(
+          const timelineExit = Math.min(
+            segTimelineEnd,
+            thumbOffset + seg.start + (overlapEnd - segMediaStart)
+          );
+          const safeEnd = Math.max(timelineEntry, timelineExit);
+          const span = safeEnd - timelineEntry;
+          intervals.push({
+            start: timelineEntry,
+            end: safeEnd,
+            jumpPoint: Math.min(
               timelineEntry + 0.05,
+              timelineEntry + span / 2,
               Math.max(timelineEntry, segTimelineEnd - 0.01)
             )
-          );
+          });
         }
       }
     }
   }
 
-  if (candidateTargets.length === 0) {
+  intervals.sort((a, b) => a.start - b.start);
+  return intervals;
+}
+
+export function findSplitTimelineJumpTime(
+  cropMap: ReadonlyArray<CropMapPoint> | undefined,
+  currentTime: number,
+  thumbnailEnabled: boolean,
+  thumbnailDuration: number,
+  tracks: TimelineTrack[]
+): number | null {
+  const intervals = collectSplitTimelineIntervals(
+    cropMap,
+    thumbnailEnabled,
+    thumbnailDuration,
+    tracks
+  );
+  if (intervals.length === 0) {
     return null;
   }
 
-  candidateTargets.sort((a, b) => a - b);
-  const nextTarget = candidateTargets.find(t => t > currentTime + 0.02);
-  return nextTarget ?? candidateTargets[0]!;
+  const nextInterval = intervals.find(
+    interval => interval.jumpPoint > currentTime + 0.02
+  );
+  return nextInterval ? nextInterval.jumpPoint : intervals[0]!.jumpPoint;
+}
+
+export function findNearestSplitTimelineJumpTime(
+  cropMap: ReadonlyArray<CropMapPoint> | undefined,
+  currentTime: number,
+  thumbnailEnabled: boolean,
+  thumbnailDuration: number,
+  tracks: TimelineTrack[]
+): number | null {
+  const intervals = collectSplitTimelineIntervals(
+    cropMap,
+    thumbnailEnabled,
+    thumbnailDuration,
+    tracks
+  );
+  if (intervals.length === 0) {
+    return null;
+  }
+
+  let bestTarget = intervals[0]!.jumpPoint;
+  let bestDistance = Number.POSITIVE_INFINITY;
+
+  for (const interval of intervals) {
+    if (currentTime >= interval.start && currentTime < interval.end) {
+      return currentTime;
+    }
+
+    const distToStart = Math.abs(interval.start - currentTime);
+    if (distToStart < bestDistance) {
+      bestDistance = distToStart;
+      bestTarget = interval.jumpPoint;
+    }
+
+    if (Number.isFinite(interval.end)) {
+      const distToEnd = Math.abs(interval.end - currentTime);
+      if (distToEnd < bestDistance) {
+        bestDistance = distToEnd;
+        const span = Math.max(0, interval.end - interval.start);
+        bestTarget =
+          span > 0
+            ? Math.max(interval.start + span / 2, interval.end - 0.05)
+            : interval.start;
+      }
+    }
+  }
+
+  return bestTarget;
 }
 
 export function splitTimelineItem(
