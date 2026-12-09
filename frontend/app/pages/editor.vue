@@ -4,6 +4,8 @@
       <!-- Blacklist Settings Modal -->
       <div
         v-if="showBlacklistSettings"
+        role="dialog"
+        aria-modal="true"
         class="fixed inset-0 z-[110] flex items-center justify-center p-4"
       >
         <div
@@ -256,6 +258,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     ) {
       return;
     }
+    e.preventDefault();
     isPanelOpen.value = false;
   }
 }

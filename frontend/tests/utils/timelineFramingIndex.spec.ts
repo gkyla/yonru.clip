@@ -553,6 +553,115 @@ describe('TimelineFramingIndex module', () => {
         sourceHeight: 1080
       });
     });
+
+    it('spans full vertical safe range [-extraH, 0] while keeping 1.0x horizontal framing unlocked', () => {
+      const splitCropMap = [
+        {
+          time: 0,
+          x: 960,
+          mode: 'split' as const,
+          top_x: 960,
+          bottom_x: 960
+        }
+      ];
+
+      const makeParams = (overrides: Record<string, unknown>) => ({
+        cropMap: splitCropMap,
+        cropX: 960,
+        rawSourceW: 1920,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        isLandscape: false,
+        videoDisplayW: 1920 * (16 / 9),
+        videoDisplayH: 1920,
+        CONTAINER_W: 1080,
+        CONTAINER_H: 1920,
+        PANEL_H: 960,
+        ...overrides
+      });
+
+      // At 1.5x zoom on 1920x1080 -> topDisplayH = 1440, extraH = 480, headroom anchor at 0% = -120
+      const zeroParams = makeParams({
+        splitZoomTop: 1.5,
+        splitZoomBottom: 1.5,
+        splitOffsetYTop: 0,
+        splitOffsetYBottom: 0
+      });
+      const atZero = createTimelineFramingIndex(zeroParams).computeFraming(0);
+      expect(atZero).toEqual(computeViewportFraming(0, zeroParams));
+      expect(atZero.curTopTranslateY).toBeCloseTo(-120, 4);
+      expect(atZero.curBottomTranslateY).toBeCloseTo(-120, 4);
+
+      const maxUpParams = makeParams({
+        splitZoomTop: 1.5,
+        splitZoomBottom: 1.5,
+        splitOffsetYTop: 50,
+        splitOffsetYBottom: 50
+      });
+      const atTopEdge =
+        createTimelineFramingIndex(maxUpParams).computeFraming(0);
+      expect(atTopEdge.curTopTranslateY).toBeCloseTo(0, 4);
+      expect(atTopEdge.curBottomTranslateY).toBeCloseTo(0, 4);
+
+      const maxDownParams = makeParams({
+        splitZoomTop: 1.5,
+        splitZoomBottom: 1.5,
+        splitOffsetYTop: -50,
+        splitOffsetYBottom: -50
+      });
+      const atBottomEdge =
+        createTimelineFramingIndex(maxDownParams).computeFraming(0);
+      expect(atBottomEdge).toEqual(computeViewportFraming(0, maxDownParams));
+      expect(atBottomEdge.curTopTranslateY).toBeCloseTo(-480, 4);
+      expect(atBottomEdge.curBottomTranslateY).toBeCloseTo(-480, 4);
+
+      const midDownParams = makeParams({
+        splitZoomTop: 1.5,
+        splitZoomBottom: 1.5,
+        splitOffsetYTop: -25,
+        splitOffsetYBottom: -25
+      });
+      const atMidDown =
+        createTimelineFramingIndex(midDownParams).computeFraming(0);
+      expect(atMidDown.curTopTranslateY).toBeCloseTo(-300, 4);
+      expect(atMidDown.curBottomTranslateY).toBeCloseTo(-300, 4);
+
+      // Out-of-bounds offsets stay strictly clamped inside [-extraH, 0]
+      const clampedExtreme = createTimelineFramingIndex(
+        makeParams({
+          splitZoomTop: 1.5,
+          splitZoomBottom: 1.5,
+          splitOffsetYTop: -120,
+          splitOffsetYBottom: 120
+        })
+      ).computeFraming(0);
+      expect(clampedExtreme.curTopTranslateY).toBeCloseTo(-480, 4);
+      expect(clampedExtreme.curBottomTranslateY).toBeCloseTo(0, 4);
+
+      // At 1.0x zoom: vertical remains 0 (extraH = 0), horizontal nudge shifts X within safe bounds
+      const zoomOneLeft = createTimelineFramingIndex(
+        makeParams({
+          splitZoomTop: 1.0,
+          splitZoomBottom: 1.0,
+          splitOffsetXTop: -25,
+          splitOffsetYTop: -50,
+          splitOffsetXBottom: 25,
+          splitOffsetYBottom: 50
+        })
+      ).computeFraming(0);
+      const zoomOneCenter = createTimelineFramingIndex(
+        makeParams({ splitZoomTop: 1.0, splitZoomBottom: 1.0 })
+      ).computeFraming(0);
+
+      expect(zoomOneLeft.curTopTranslateY).toBe(0);
+      expect(zoomOneLeft.curBottomTranslateY).toBe(0);
+      expect(zoomOneLeft.curTopTranslateX).toBeLessThan(
+        zoomOneCenter.curTopTranslateX
+      );
+      expect(zoomOneLeft.curBottomTranslateX).toBeGreaterThan(
+        zoomOneCenter.curBottomTranslateX
+      );
+    });
   });
 
   describe('CensoredAudioIndex and mergeCensoredSegments', () => {

@@ -235,297 +235,75 @@
             v-if="state.cropMode?.value === 'face_tracking'"
             class="overflow-hidden space-y-2 mt-2"
           >
-            <p class="text-[10.5px] text-slate-400 flex items-center gap-1.5">
-              <Icon
-                name="ri:lightbulb-line"
-                class="text-accent-500 text-sm shrink-0"
-              />
-              <span
-                >You can zoom in/out speaker whenever screen is splitted</span
-              >
-            </p>
-
-            <!-- Stacked Multi-Speaker Framing Zoom Controls (Dual Spatial Stack) -->
-            <div v-if="isCurrentSplit || hasAnySplit" class="space-y-2.5 pt-1">
-              <!-- Header Status & Global Reset -->
-              <div class="flex items-center justify-between">
-                <span
-                  class="text-[10px] text-accent-500 font-bold uppercase tracking-wider flex items-center gap-1.5"
-                >
-                  <Icon name="ri:zoom-in-line" class="text-xs" />
-                  Split Speaker Zoom
+            <div
+              v-if="isCurrentSplit || hasAnySplit"
+              data-testid="split-framing-summary-card"
+              class="bg-surface-dark/70 border border-surface-border p-2.5 space-y-2"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-white">
+                  Split Speaker Framing
                 </span>
-                <div class="flex items-center gap-1.5">
-                  <span
-                    v-if="isCurrentSplit"
-                    class="text-[7.5px] uppercase px-1.5 py-0.5 rounded bg-accent-500/20 text-accent-500 font-bold border border-accent-500/30"
-                    >Active</span
-                  >
-                  <span
-                    v-else
-                    class="text-[7.5px] uppercase px-1.5 py-0.5 rounded bg-surface-card text-slate-400 font-bold border border-surface-border"
-                    >Inactive (Solo)</span
-                  >
-                  <button
-                    v-if="
-                      (state.splitZoomTop?.value ?? 1.0) !== 1.0 ||
-                      (state.splitZoomBottom?.value ?? 1.0) !== 1.0 ||
-                      (state.splitOffsetXTop?.value ?? 0) !== 0 ||
-                      (state.splitOffsetYTop?.value ?? 0) !== 0 ||
-                      (state.splitOffsetXBottom?.value ?? 0) !== 0 ||
-                      (state.splitOffsetYBottom?.value ?? 0) !== 0
-                    "
-                    class="text-[7.5px] uppercase px-1.5 py-0.5 rounded bg-surface-border text-slate-300 hover:text-white transition-colors cursor-pointer"
-                    title="Reset All Zoom & Framing"
-                    @click="resetSplitZoom"
-                  >
-                    Reset
-                  </button>
-                </div>
+                <span
+                  data-testid="split-framing-status-tag"
+                  class="text-[11px] font-medium"
+                  :class="isCurrentSplit ? 'text-accent-400' : 'text-slate-400'"
+                >
+                  {{
+                    isCurrentSplit ? 'Split active' : 'Applies to split shots'
+                  }}
+                </span>
               </div>
 
-              <!-- Contextual Jump to Split Banner when currently on single-speaker shot -->
-              <div
-                v-if="!isCurrentSplit"
-                class="flex items-center justify-between p-1.5 rounded-lg bg-surface-dark/70 border border-surface-border/60 text-[8.5px]"
-              >
-                <div
-                  class="flex items-center gap-1 text-slate-400 truncate min-w-0"
+              <div class="space-y-0.5">
+                <p
+                  data-testid="split-zoom-summary"
+                  class="text-xs font-mono-numbers text-slate-200 font-medium"
                 >
-                  <Icon
-                    name="ri:information-line"
-                    class="text-xs text-slate-400 shrink-0"
-                  />
-                  <span class="truncate">Currently on single speaker</span>
-                </div>
+                  {{ splitZoomSummaryLabel }}
+                </p>
+                <p
+                  v-if="hasSplitOffsetAdjustment"
+                  data-testid="split-offset-summary"
+                  class="text-[11px] text-slate-400"
+                >
+                  Offset adjusted
+                </p>
+              </div>
+
+              <div class="flex items-center gap-1.5 pt-0.5">
                 <button
                   type="button"
-                  class="text-[8px] font-bold text-accent-500 hover:text-accent-400 uppercase tracking-wider flex items-center gap-0.5 shrink-0 hover:underline px-1.5 py-0.5 rounded bg-accent-500/10 cursor-pointer"
-                  @click="jumpToSplit"
+                  data-testid="adjust-split-framing-btn"
+                  class="flex-1 cursor-pointer py-1.5 px-2.5 text-xs font-semibold border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                  :class="
+                    isSplitFramingActive
+                      ? 'bg-surface-panel border-accent-500 text-accent-400 hover:bg-surface-card active:bg-surface-dark active:border-accent-400'
+                      : 'bg-accent-500 border-accent-500 text-surface-dark hover:bg-accent-400 active:bg-accent-600'
+                  "
+                  @click="toggleSplitFramingMode"
                 >
-                  <span>Jump to Split</span>
-                  <Icon name="ri:arrow-right-s-line" class="text-xs" />
+                  {{
+                    isSplitFramingActive ? 'Finish Framing' : 'Adjust on Canvas'
+                  }}
+                </button>
+                <button
+                  v-if="hasCustomSplitFraming"
+                  type="button"
+                  data-testid="reset-split-framing-btn"
+                  title="Reset All Zoom & Framing"
+                  class="cursor-pointer py-1.5 px-2.5 text-xs font-medium border border-surface-border bg-surface-card text-slate-300 hover:text-white hover:border-white/30 active:bg-surface-panel active:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                  @click="handleResetSplitFraming"
+                >
+                  Reset
                 </button>
               </div>
-
-              <!-- Top Speaker Spatial Card (Upper Half) -->
-              <div
-                class="bg-surface-dark/40 border border-surface-border/80 rounded-xl p-2.5 space-y-2"
-              >
-                <div
-                  class="flex justify-between items-center text-[9px] font-bold tracking-wider uppercase"
-                >
-                  <span class="flex items-center gap-1.5 text-slate-300">
-                    <Icon
-                      name="ri:layout-top-line"
-                      class="text-accent-500 text-xs shrink-0"
-                    />
-                    <span>Top Speaker Zoom</span>
-                  </span>
-                  <span
-                    class="mono text-[9px] text-accent-500 font-bold bg-accent-500/10 px-1 rounded"
-                    >{{ (state.splitZoomTop?.value ?? 1.0).toFixed(2) }}x</span
-                  >
-                </div>
-
-                <input
-                  v-if="state.splitZoomTop"
-                  v-model.number="state.splitZoomTop.value"
-                  type="range"
-                  min="1"
-                  max="2.5"
-                  step="0.05"
-                  class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer"
-                />
-
-                <!-- Top Framing Adjustments (Auto-Disclosed when zoom > 1.0) -->
-                <div
-                  v-if="(state.splitZoomTop?.value ?? 1.0) > 1.0"
-                  class="pt-1.5 border-t border-surface-border/50 space-y-1.5 animate-in fade-in duration-150"
-                >
-                  <div
-                    class="flex items-center justify-between text-[8px] text-slate-400 font-bold uppercase tracking-wider"
-                  >
-                    <span class="flex items-center gap-1 text-accent-400">
-                      <Icon name="ri:focus-3-line" class="text-[9px]" />
-                      <span>Framing Position</span>
-                    </span>
-                    <button
-                      v-if="
-                        (state.splitOffsetXTop?.value ?? 0) !== 0 ||
-                        (state.splitOffsetYTop?.value ?? 0) !== 0
-                      "
-                      class="text-[7px] uppercase px-1.5 py-0.5 rounded bg-surface-border text-slate-300 hover:text-white transition-colors cursor-pointer"
-                      @click="resetTopFraming"
-                    >
-                      Reset
-                    </button>
-                  </div>
-
-                  <div class="grid grid-cols-2 gap-1.5">
-                    <!-- Up / Down (Vertical) -->
-                    <div
-                      v-if="state.splitOffsetYTop"
-                      class="bg-surface-dark/60 rounded-lg p-1.5 space-y-0.5 border border-surface-border/40"
-                    >
-                      <div
-                        class="flex justify-between items-center text-[7.5px] text-slate-400 uppercase font-bold"
-                      >
-                        <span>Up / Down</span>
-                        <span class="mono text-accent-500 font-bold"
-                          >{{
-                            Math.round(state.splitOffsetYTop?.value ?? 0)
-                          }}%</span
-                        >
-                      </div>
-                      <input
-                        v-model.number="state.splitOffsetYTop.value"
-                        type="range"
-                        min="-50"
-                        max="50"
-                        step="1"
-                        class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer"
-                      />
-                    </div>
-
-                    <!-- Left / Right (Horizontal) -->
-                    <div
-                      v-if="state.splitOffsetXTop"
-                      class="bg-surface-dark/60 rounded-lg p-1.5 space-y-0.5 border border-surface-border/40"
-                    >
-                      <div
-                        class="flex justify-between items-center text-[7.5px] text-slate-400 uppercase font-bold"
-                      >
-                        <span>Left / Right</span>
-                        <span class="mono text-accent-500 font-bold"
-                          >{{
-                            Math.round(state.splitOffsetXTop?.value ?? 0)
-                          }}%</span
-                        >
-                      </div>
-                      <input
-                        v-model.number="state.splitOffsetXTop.value"
-                        type="range"
-                        min="-50"
-                        max="50"
-                        step="1"
-                        class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Bottom Speaker Spatial Card (Lower Half) -->
-              <div
-                class="bg-surface-dark/40 border border-surface-border/80 rounded-xl p-2.5 space-y-2"
-              >
-                <div
-                  class="flex justify-between items-center text-[9px] font-bold tracking-wider uppercase"
-                >
-                  <span class="flex items-center gap-1.5 text-slate-300">
-                    <Icon
-                      name="ri:layout-bottom-line"
-                      class="text-accent-500 text-xs shrink-0"
-                    />
-                    <span>Bottom Speaker Zoom</span>
-                  </span>
-                  <span
-                    class="mono text-[9px] text-accent-500 font-bold bg-accent-500/10 px-1 rounded"
-                    >{{
-                      (state.splitZoomBottom?.value ?? 1.0).toFixed(2)
-                    }}x</span
-                  >
-                </div>
-
-                <input
-                  v-if="state.splitZoomBottom"
-                  v-model.number="state.splitZoomBottom.value"
-                  type="range"
-                  min="1"
-                  max="2.5"
-                  step="0.05"
-                  class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer"
-                />
-
-                <!-- Bottom Framing Adjustments (Auto-Disclosed when zoom > 1.0) -->
-                <div
-                  v-if="(state.splitZoomBottom?.value ?? 1.0) > 1.0"
-                  class="pt-1.5 border-t border-surface-border/50 space-y-1.5 animate-in fade-in duration-150"
-                >
-                  <div
-                    class="flex items-center justify-between text-[8px] text-slate-400 font-bold uppercase tracking-wider"
-                  >
-                    <span class="flex items-center gap-1 text-accent-400">
-                      <Icon name="ri:focus-3-line" class="text-[9px]" />
-                      <span>Framing Position</span>
-                    </span>
-                    <button
-                      v-if="
-                        (state.splitOffsetXBottom?.value ?? 0) !== 0 ||
-                        (state.splitOffsetYBottom?.value ?? 0) !== 0
-                      "
-                      class="text-[7px] uppercase px-1.5 py-0.5 rounded bg-surface-border text-slate-300 hover:text-white transition-colors cursor-pointer"
-                      @click="resetBottomFraming"
-                    >
-                      Reset
-                    </button>
-                  </div>
-
-                  <div class="grid grid-cols-2 gap-1.5">
-                    <!-- Up / Down (Vertical) -->
-                    <div
-                      v-if="state.splitOffsetYBottom"
-                      class="bg-surface-dark/60 rounded-lg p-1.5 space-y-0.5 border border-surface-border/40"
-                    >
-                      <div
-                        class="flex justify-between items-center text-[7.5px] text-slate-400 uppercase font-bold"
-                      >
-                        <span>Up / Down</span>
-                        <span class="mono text-accent-500 font-bold"
-                          >{{
-                            Math.round(state.splitOffsetYBottom?.value ?? 0)
-                          }}%</span
-                        >
-                      </div>
-                      <input
-                        v-model.number="state.splitOffsetYBottom.value"
-                        type="range"
-                        min="-50"
-                        max="50"
-                        step="1"
-                        class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer"
-                      />
-                    </div>
-
-                    <!-- Left / Right (Horizontal) -->
-                    <div
-                      v-if="state.splitOffsetXBottom"
-                      class="bg-surface-dark/60 rounded-lg p-1.5 space-y-0.5 border border-surface-border/40"
-                    >
-                      <div
-                        class="flex justify-between items-center text-[7.5px] text-slate-400 uppercase font-bold"
-                      >
-                        <span>Left / Right</span>
-                        <span class="mono text-accent-500 font-bold"
-                          >{{
-                            Math.round(state.splitOffsetXBottom?.value ?? 0)
-                          }}%</span
-                        >
-                      </div>
-                      <input
-                        v-model.number="state.splitOffsetXBottom.value"
-                        type="range"
-                        min="-50"
-                        max="50"
-                        step="1"
-                        class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
             </div>
+
+            <p v-else class="text-xs text-slate-400 leading-relaxed">
+              Face Track follows the active speaker automatically. Split framing
+              unlocks when two speakers appear in wide shots.
+            </p>
           </div>
         </Transition>
       </div>
@@ -737,9 +515,12 @@
 import { computed, useAttrs } from 'vue';
 import { useClipperState } from '../../composables/useClipperState';
 import {
+  areSplitZoomsEqual,
+  isDefaultSplitZoom
+} from '../../composables/useSplitFramingMode';
+import {
   hasSplitFramingInCropMap,
-  isSplitFramingAtTimelineTime,
-  findSplitTimelineJumpTime
+  isSplitFramingAtTimelineTime
 } from '../../utils/timelineHelpers';
 
 const props = defineProps({
@@ -766,11 +547,18 @@ const safeZoneColor = state?.safeZoneColor;
 
 const isCurrentSplit = computed(() => {
   if (!state?.cropMap?.value || state.cropMap.value.length === 0) return false;
+  const coverActive = Boolean(
+    state.coverEnabled?.value ?? state.thumbnailEnabled?.value ?? false
+  );
+  const coverDur = Math.max(
+    0,
+    Number(state.coverDuration?.value ?? state.thumbnailDuration?.value) || 0
+  );
   return isSplitFramingAtTimelineTime(
     state.cropMap.value,
     state.currentTime?.value || 0,
-    state.thumbnailEnabled?.value ?? false,
-    state.thumbnailDuration?.value ?? 0,
+    coverActive,
+    coverDur,
     state.timelineTracks?.value ?? []
   );
 });
@@ -779,47 +567,49 @@ const hasAnySplit = computed(() => {
   return hasSplitFramingInCropMap(state?.cropMap?.value);
 });
 
-function jumpToSplit() {
-  if (!state?.cropMap?.value || state.cropMap.value.length === 0) return;
-  const targetTime = findSplitTimelineJumpTime(
-    state.cropMap.value,
-    state.currentTime?.value || 0,
-    state.thumbnailEnabled?.value ?? false,
-    state.thumbnailDuration?.value ?? 0,
-    state.timelineTracks?.value ?? []
-  );
-  if (targetTime !== null) {
-    if (state.seekTo) {
-      state.seekTo(targetTime);
-    } else if (state.currentTime) {
-      state.currentTime.value = targetTime;
-    }
-  }
-}
-
 function toggleAutoAdaptiveSubtitles() {
   if (state?.autoAdaptiveSubtitles) {
     state.autoAdaptiveSubtitles.value = !state.autoAdaptiveSubtitles.value;
   }
 }
 
-function resetSplitZoom() {
-  if (state?.splitZoomTop) state.splitZoomTop.value = 1.0;
-  if (state?.splitZoomBottom) state.splitZoomBottom.value = 1.0;
-  if (state?.splitOffsetXTop) state.splitOffsetXTop.value = 0;
-  if (state?.splitOffsetYTop) state.splitOffsetYTop.value = 0;
-  if (state?.splitOffsetXBottom) state.splitOffsetXBottom.value = 0;
-  if (state?.splitOffsetYBottom) state.splitOffsetYBottom.value = 0;
+const splitZoomTopVal = computed(() => state?.splitZoomTop?.value ?? 1.0);
+const splitZoomBottomVal = computed(() => state?.splitZoomBottom?.value ?? 1.0);
+
+const hasSplitOffsetAdjustment = computed(() =>
+  Boolean(state?.hasSplitOffsetAdjustment?.value)
+);
+
+const hasCustomSplitFraming = computed(() =>
+  Boolean(state?.hasCustomSplitFraming?.value)
+);
+
+const splitZoomSummaryLabel = computed(() => {
+  const top = splitZoomTopVal.value;
+  const bottom = splitZoomBottomVal.value;
+  if (isDefaultSplitZoom(top) && isDefaultSplitZoom(bottom)) {
+    return 'Default (1.00x)';
+  }
+  if (areSplitZoomsEqual(top, bottom)) {
+    return `Both ${top.toFixed(2)}x`;
+  }
+  return `Top ${top.toFixed(2)}x / Bottom ${bottom.toFixed(2)}x`;
+});
+
+const isSplitFramingActive = computed(() =>
+  Boolean(state?.splitFramingMode?.value)
+);
+
+function toggleSplitFramingMode() {
+  if (isSplitFramingActive.value) {
+    state?.exitSplitFramingMode?.();
+    return;
+  }
+  state?.enterSplitFramingMode?.();
 }
 
-function resetTopFraming() {
-  if (state?.splitOffsetXTop) state.splitOffsetXTop.value = 0;
-  if (state?.splitOffsetYTop) state.splitOffsetYTop.value = 0;
-}
-
-function resetBottomFraming() {
-  if (state?.splitOffsetXBottom) state.splitOffsetXBottom.value = 0;
-  if (state?.splitOffsetYBottom) state.splitOffsetYBottom.value = 0;
+function handleResetSplitFraming() {
+  state?.resetSplitFraming?.('all');
 }
 
 function onCropEnter(el, done) {

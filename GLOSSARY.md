@@ -132,9 +132,13 @@ _Avoid_: Split screen video, double crop, 2 face mode, dual vertical
 The scaling mechanism within Stacked Multi-Speaker Reframe that magnifies the video centered on each detected speaker's face coordinates, isolating tight single-speaker closeups and cropping out adjacent subjects in crowded or wide-angle footage.
 _Avoid_: Digital zoom, scale slider, crop zoom, camera zoom
 
-**Zoom-Relative Framing Offset**:
-The dual-axis (horizontal and vertical) micro-adjustment mechanism within Face-Anchored Viewport Zoom that enables creators to fine-tune vertical framing (Up / Down) and horizontal composition (Left / Right) relative to detected faces while preserving active dynamic AI face tracking and enforcing strict edge clamping to prevent black voids.
-_Avoid_: Manual pan override, static crop position, pixel nudge, split camera drag
+**Face-Relative Framing Offset**:
+The dual-axis (horizontal and vertical) offset relative to detected speaker face coordinates inside **Stacked Multi-Speaker Reframe**, allowing horizontal composition adjustments at all zoom levels (including `1.0x`) and full safe-range vertical headroom adjustments above `1.0x` while preserving dynamic face tracking and preventing black voids.
+_Avoid_: Zoom-relative framing offset, manual pan override, static crop position, pixel nudge
+
+**Split Framing Mode**:
+The dedicated on-canvas editing mode in the Studio Editor for adjusting clip-wide **Face-Anchored Viewport Zoom** and **Face-Relative Framing Offset** across **Stacked Multi-Speaker Reframe** panes using direct drag, scroll-wheel zoom, and an unscaled viewfinder HUD while making timeline overlays click-through.
+_Avoid_: Split zoom sliders, hover framing toolbar, dual crop mode, split editor modal
 
 **Auto-Adaptive Subtitle Placement**:
 The dynamic positioning mechanism that automatically anchors subtitles over the center dividing seam in Stacked Multi-Speaker Reframe to prevent speaker occlusion, while returning to standard lower-third positioning in single-speaker framing, with manual override available in settings.

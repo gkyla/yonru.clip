@@ -1,11 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import {
+  clampSplitOffset,
+  isDefaultSplitZoom
+} from '../../app/composables/useSplitFramingMode';
 import SubtitlePresetPane from '../../app/components/editor/SubtitlePresetPane.vue';
 import TypographyTimingPane from '../../app/components/editor/TypographyTimingPane.vue';
 import CanvasLayoutPane from '../../app/components/editor/CanvasLayoutPane.vue';
 
 function createMockState() {
+  const splitZoomTop = ref(1.0);
+  const splitZoomBottom = ref(1.0);
+  const splitOffsetXTop = ref(0);
+  const splitOffsetYTop = ref(0);
+  const splitOffsetXBottom = ref(0);
+  const splitOffsetYBottom = ref(0);
+  const splitFramingMode = ref(false);
+
   return {
     jobStatus: ref('ready'),
     renderStatus: ref('ready'),
@@ -39,12 +51,48 @@ function createMockState() {
     cropPercentX: ref(50),
     cropPercentXTop: ref(50),
     cropPercentXBottom: ref(50),
-    splitZoomTop: ref(1.0),
-    splitZoomBottom: ref(1.0),
-    splitOffsetXTop: ref(0),
-    splitOffsetYTop: ref(0),
-    splitOffsetXBottom: ref(0),
-    splitOffsetYBottom: ref(0),
+    splitZoomTop,
+    splitZoomBottom,
+    splitOffsetXTop,
+    splitOffsetYTop,
+    splitOffsetXBottom,
+    splitOffsetYBottom,
+    splitFramingMode,
+    hasSplitOffsetAdjustment: computed(
+      () =>
+        clampSplitOffset(splitOffsetXTop.value) !== 0 ||
+        (!isDefaultSplitZoom(splitZoomTop.value) &&
+          clampSplitOffset(splitOffsetYTop.value) !== 0) ||
+        clampSplitOffset(splitOffsetXBottom.value) !== 0 ||
+        (!isDefaultSplitZoom(splitZoomBottom.value) &&
+          clampSplitOffset(splitOffsetYBottom.value) !== 0)
+    ),
+    hasCustomSplitFraming: computed(
+      () =>
+        !isDefaultSplitZoom(splitZoomTop.value) ||
+        !isDefaultSplitZoom(splitZoomBottom.value) ||
+        clampSplitOffset(splitOffsetXTop.value) !== 0 ||
+        (!isDefaultSplitZoom(splitZoomTop.value) &&
+          clampSplitOffset(splitOffsetYTop.value) !== 0) ||
+        clampSplitOffset(splitOffsetXBottom.value) !== 0 ||
+        (!isDefaultSplitZoom(splitZoomBottom.value) &&
+          clampSplitOffset(splitOffsetYBottom.value) !== 0)
+    ),
+    enterSplitFramingMode: vi.fn(() => {
+      splitFramingMode.value = true;
+      return true;
+    }),
+    exitSplitFramingMode: vi.fn(() => {
+      splitFramingMode.value = false;
+    }),
+    resetSplitFraming: vi.fn(() => {
+      splitZoomTop.value = 1.0;
+      splitZoomBottom.value = 1.0;
+      splitOffsetXTop.value = 0;
+      splitOffsetYTop.value = 0;
+      splitOffsetXBottom.value = 0;
+      splitOffsetYBottom.value = 0;
+    }),
     cropMap: ref<any[]>([]),
     currentTime: ref(0),
     activeSafeZone: ref('none'),
@@ -408,6 +456,7 @@ describe('SidebarSettings Extracted Panes', () => {
       expect(resetBtn.exists()).toBe(true);
       await resetBtn.trigger('click');
 
+      expect(mockState.resetSplitFraming).toHaveBeenCalledWith('all');
       expect(mockState.splitZoomTop.value).toBe(1.0);
       expect(mockState.splitZoomBottom.value).toBe(1.0);
       expect(mockState.splitOffsetXTop.value).toBe(0);

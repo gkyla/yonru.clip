@@ -252,6 +252,7 @@
         @touchstart.prevent="startDragTouch"
         @touchmove.prevent="onDragTouch"
         @touchend="stopDrag"
+        @wheel="handleCanvasWheel"
       >
         <!-- Remotion In-Memory Player -->
         <ClientOnly>
@@ -298,52 +299,6 @@
             style="top: 66.66%"
           ></div>
         </div>
-
-        <!-- Drag indicator (Vertical only) -->
-        <div
-          v-if="state?.videoLayout?.value !== 'landscape'"
-          class="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-2"
-        >
-          <!-- Override toast -->
-          <Transition
-            enter-active-class="transition duration-300 ease-out"
-            enter-from-class="transform -translate-y-2 opacity-0"
-            enter-to-class="transform translate-y-0 opacity-100"
-            leave-active-class="transition duration-200 ease-in"
-            leave-from-class="transform translate-y-0 opacity-100"
-            leave-to-class="transform -translate-y-2 opacity-0"
-          >
-            <div
-              v-if="showOverrideToast"
-              class="bg-amber-400 text-black px-6 py-2 rounded-full text-[24px] font-bold shadow-2xl flex items-center gap-2 backdrop-blur-md mb-3"
-            >
-              <Icon name="ri:cursor-line" class="text-[36px]" />
-              Switched to Manual Pan
-            </div>
-          </Transition>
-
-          <div
-            class="bg-black/70 backdrop-blur-3xl px-8 py-4 rounded-full border-[3px] border-white/20 text-[28px] mono text-white flex items-center gap-3 shadow-xl"
-          >
-            <Icon
-              :name="
-                state.cropMode.value === 'face_tracking'
-                  ? 'ri:scan-line'
-                  : 'ri:drag-move-2-line'
-              "
-              class="text-accent-500 text-[36px]"
-            />
-            <span
-              v-if="state.cropMode.value === 'face_tracking'"
-              class="text-white/90 ml-2"
-            >
-              FACE TRACKING
-            </span>
-            <span v-else>
-              MANUAL PAN • {{ Math.round(state.cropPercentX.value) }}%
-            </span>
-          </div>
-        </div>
       </div>
 
       <!-- Empty state -->
@@ -381,11 +336,16 @@
           "
           class="absolute inset-0 z-[45]"
           :class="
-            activeTextItems.length > 0 || activeImageItems.length > 0
+            !state.splitFramingMode?.value &&
+            (activeTextItems.length > 0 || activeImageItems.length > 0)
               ? 'pointer-events-auto'
               : 'pointer-events-none'
           "
-          :style="isRotatingImage ? { cursor: ROTATE_CURSOR } : undefined"
+          :style="
+            !state.splitFramingMode?.value && isRotatingImage
+              ? { cursor: ROTATE_CURSOR }
+              : undefined
+          "
         >
           <v-stage
             ref="mainStageRef"
@@ -561,6 +521,58 @@
           </template>
         </div>
       </ClientOnly>
+
+      <!-- Framing Mode Trigger Pill / Status Indicator (Vertical only, above Konva hitboxes) -->
+      <div
+        v-if="
+          state.videoUrl.value &&
+          !state.outputUrl?.value &&
+          !state.isSwitchingClip?.value &&
+          state?.videoLayout?.value !== 'landscape' &&
+          !state.thumbnailEditMode.value &&
+          !isInThumbnailWindow &&
+          !isSplitFramingOverlayVisible
+        "
+        class="absolute bottom-16 left-1/2 -translate-x-1/2 z-[46] pointer-events-none flex flex-col items-center gap-2"
+      >
+        <button
+          v-if="state.cropMode.value === 'face_tracking' && isSplitActive"
+          type="button"
+          data-testid="enter-split-framing-pill"
+          class="pointer-events-auto cursor-pointer bg-black/85 hover:bg-[#09090B] active:bg-surface-panel px-8 py-4 rounded-full border-[3px] border-accent-500/70 hover:border-accent-500 active:border-accent-400 text-[28px] font-sans font-semibold text-white flex items-center gap-4 shadow-xl transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-accent-500"
+          @mousedown.stop
+          @touchstart.stop
+          @click="state.enterSplitFramingMode?.()"
+        >
+          <Icon name="ri:layout-row-line" class="text-accent-500 text-[34px]" />
+          <span>Split View</span>
+          <span aria-hidden="true" class="w-[2px] h-7 bg-white/25"></span>
+          <span class="text-accent-400 font-bold">Adjust Framing</span>
+        </button>
+
+        <div
+          v-else
+          class="bg-black/75 px-8 py-4 rounded-full border-[3px] border-white/20 text-[28px] font-sans font-semibold text-white flex items-center gap-3 shadow-xl"
+        >
+          <Icon
+            :name="
+              state.cropMode.value === 'face_tracking'
+                ? 'ri:scan-line'
+                : 'ri:drag-move-2-line'
+            "
+            class="text-accent-500 text-[34px]"
+          />
+          <span
+            v-if="state.cropMode.value === 'face_tracking'"
+            class="text-white/90 ml-2"
+          >
+            FACE TRACKING
+          </span>
+          <span v-else class="font-mono-numbers">
+            MANUAL PAN • {{ Math.round(state.cropPercentX.value) }}%
+          </span>
+        </div>
+      </div>
 
       <!-- Thumbnail Preview Mode (active in edit mode OR during thumbnail time window) -->
       <Transition
@@ -897,6 +909,12 @@
       </svg>
     </div>
 
+    <!-- Unscaled Split Framing Mode Overlay & Floating Viewfinder HUD -->
+    <SplitFramingOverlay
+      v-if="isSplitFramingOverlayVisible"
+      :is-current-split="isSplitActive && !isInThumbnailWindow"
+    />
+
     <!-- Clip Switch Transition (scoped strictly to Video Preview canvas) -->
     <Transition name="clip-switch-curtain">
       <div
@@ -943,7 +961,10 @@ import {
 } from '../composables/useInteractiveImage';
 import { buildImageRotateCursor } from '../utils/imageLayerHelpers';
 import { transformText } from '../utils/styleHelpers';
-import { getCropEntryAtMediaTime } from '../utils/timelineHelpers';
+import {
+  getCropEntryAtMediaTime,
+  resolveSplitPointerHalf
+} from '../utils/timelineHelpers';
 import {
   Stage as VStage,
   Layer as VLayer,
@@ -957,6 +978,7 @@ import RemotionPlayer from './RemotionPlayer.client.vue';
 import TikTokSafeZoneOverlay from './preview/TikTokSafeZoneOverlay.vue';
 import ReelsSafeZoneOverlay from './preview/ReelsSafeZoneOverlay.vue';
 import YouTubeShortsSafeZoneOverlay from './preview/YouTubeShortsSafeZoneOverlay.vue';
+import SplitFramingOverlay from './editor/SplitFramingOverlay.vue';
 
 const state = useClipperState();
 const { activeSafeZone, safeZoneOpacity, safeZoneColor } = state;
@@ -1503,15 +1525,8 @@ const cropState = useCropDrag(
   ),
   container
 );
-const {
-  isDragging,
-  showOverrideToast,
-  startDrag,
-  onDrag,
-  stopDrag,
-  startDragTouch,
-  onDragTouch
-} = cropState;
+const { isDragging, startDrag, onDrag, stopDrag, startDragTouch, onDragTouch } =
+  cropState;
 
 const preview = usePreviewProjection();
 
@@ -2105,6 +2120,7 @@ onDeactivated(() => {
     }
   }
   isRenderedPlaying.value = false;
+  state?.exitSplitFramingMode?.();
   abortClipSwitch();
   detachRenderedKeydown();
   detachResizeListeners();
@@ -2161,14 +2177,40 @@ const isSplitActive = computed(() => {
   return active?.mode === 'split';
 });
 
+const isSplitFramingOverlayVisible = computed(
+  () =>
+    Boolean(state?.splitFramingMode?.value) &&
+    Boolean(state?.videoUrl?.value) &&
+    !state?.outputUrl?.value &&
+    !state?.isSwitchingClip?.value &&
+    !state?.thumbnailEditMode?.value &&
+    state?.videoLayout?.value !== 'landscape' &&
+    state?.cropMode?.value === 'face_tracking'
+);
+
+function handleCanvasWheel(e: WheelEvent) {
+  if (
+    !isSplitFramingOverlayVisible.value ||
+    !isSplitActive.value ||
+    isInThumbnailWindow.value ||
+    !container.value
+  ) {
+    return;
+  }
+  e.preventDefault();
+  const hoveredHalf = resolveSplitPointerHalf(container.value, e.clientY);
+  state?.adjustSplitZoomByWheel?.(e.deltaY, hoveredHalf);
+}
+
 const canDragCanvas = computed(() => {
   if (state?.videoLayout?.value === 'landscape') return false;
   if (state?.cropMode?.value === 'manual') return true;
   if (state?.cropMode?.value === 'face_tracking') {
-    const hasSplitZoom =
-      (state.splitZoomTop?.value ?? 1.0) > 1.0 ||
-      (state.splitZoomBottom?.value ?? 1.0) > 1.0;
-    return hasSplitZoom && isSplitActive.value;
+    return (
+      Boolean(state.splitFramingMode?.value) &&
+      isSplitActive.value &&
+      !isInThumbnailWindow.value
+    );
   }
   return false;
 });

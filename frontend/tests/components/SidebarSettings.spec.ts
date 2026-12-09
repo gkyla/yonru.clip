@@ -3,11 +3,23 @@ import { mount } from '@vue/test-utils';
 import SidebarSettings from '../../app/components/SidebarSettings.vue';
 import PresetStudioModal from '../../app/components/editor/PresetStudioModal.vue';
 import { SUBTITLE_PRESETS } from '../../app/constants/subtitlePresets';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import {
+  clampSplitOffset,
+  isDefaultSplitZoom
+} from '../../app/composables/useSplitFramingMode';
 
 const activeSafeZone = ref('none');
 const safeZoneOpacity = ref(50);
 const safeZoneColor = ref('#000000');
+
+const splitZoomTop = ref(1.0);
+const splitZoomBottom = ref(1.0);
+const splitOffsetXTop = ref(0);
+const splitOffsetYTop = ref(0);
+const splitOffsetXBottom = ref(0);
+const splitOffsetYBottom = ref(0);
+const splitFramingMode = ref(false);
 
 const mockState = {
   jobStatus: ref('ready'),
@@ -42,12 +54,48 @@ const mockState = {
   cropPercentX: ref(50),
   cropPercentXTop: ref(50),
   cropPercentXBottom: ref(50),
-  splitZoomTop: ref(1.0),
-  splitZoomBottom: ref(1.0),
-  splitOffsetXTop: ref(0),
-  splitOffsetYTop: ref(0),
-  splitOffsetXBottom: ref(0),
-  splitOffsetYBottom: ref(0),
+  splitZoomTop,
+  splitZoomBottom,
+  splitOffsetXTop,
+  splitOffsetYTop,
+  splitOffsetXBottom,
+  splitOffsetYBottom,
+  splitFramingMode,
+  hasSplitOffsetAdjustment: computed(
+    () =>
+      clampSplitOffset(splitOffsetXTop.value) !== 0 ||
+      (!isDefaultSplitZoom(splitZoomTop.value) &&
+        clampSplitOffset(splitOffsetYTop.value) !== 0) ||
+      clampSplitOffset(splitOffsetXBottom.value) !== 0 ||
+      (!isDefaultSplitZoom(splitZoomBottom.value) &&
+        clampSplitOffset(splitOffsetYBottom.value) !== 0)
+  ),
+  hasCustomSplitFraming: computed(
+    () =>
+      !isDefaultSplitZoom(splitZoomTop.value) ||
+      !isDefaultSplitZoom(splitZoomBottom.value) ||
+      clampSplitOffset(splitOffsetXTop.value) !== 0 ||
+      (!isDefaultSplitZoom(splitZoomTop.value) &&
+        clampSplitOffset(splitOffsetYTop.value) !== 0) ||
+      clampSplitOffset(splitOffsetXBottom.value) !== 0 ||
+      (!isDefaultSplitZoom(splitZoomBottom.value) &&
+        clampSplitOffset(splitOffsetYBottom.value) !== 0)
+  ),
+  enterSplitFramingMode: vi.fn(() => {
+    splitFramingMode.value = true;
+    return true;
+  }),
+  exitSplitFramingMode: vi.fn(() => {
+    splitFramingMode.value = false;
+  }),
+  resetSplitFraming: vi.fn(() => {
+    splitZoomTop.value = 1.0;
+    splitZoomBottom.value = 1.0;
+    splitOffsetXTop.value = 0;
+    splitOffsetYTop.value = 0;
+    splitOffsetXBottom.value = 0;
+    splitOffsetYBottom.value = 0;
+  }),
   cropMap: ref<any[]>([]),
   currentTime: ref(0),
   activeSafeZone,
@@ -82,6 +130,16 @@ describe('SidebarSettings Component', () => {
     mockState.renderStatus.value = 'ready';
     mockState.subtitleBackground.value = 'none';
     mockState.outputUrl.value = null;
+    mockState.cropMode.value = 'manual';
+    mockState.cropMap.value = [];
+    mockState.currentTime.value = 0;
+    mockState.splitZoomTop.value = 1.0;
+    mockState.splitZoomBottom.value = 1.0;
+    mockState.splitOffsetXTop.value = 0;
+    mockState.splitOffsetYTop.value = 0;
+    mockState.splitOffsetXBottom.value = 0;
+    mockState.splitOffsetYBottom.value = 0;
+    mockState.splitFramingMode.value = false;
   });
 
   it('renders concise tab labels (Presets, Text, Layout) with Presets active by default', () => {
@@ -231,7 +289,7 @@ describe('SidebarSettings Component', () => {
     expect(renderBtn?.attributes('disabled')).toBeDefined();
   });
 
-  it('renders stacked speaker zoom sliders in face_tracking mode when split mode is active', async () => {
+  it('renders compact Split Speaker Framing summary card without inline range sliders when split mode is active', async () => {
     mockState.cropMode.value = 'face_tracking';
     mockState.cropMap.value = [
       { time: 0, x: 500, mode: 'split', top_x: 300, bottom_x: 700 }
@@ -248,12 +306,16 @@ describe('SidebarSettings Component', () => {
     const tabs = wrapper.findAll('button.tab-btn');
     await tabs[2]!.trigger('click');
 
-    expect(wrapper.text()).toContain('Split Speaker Zoom');
-    expect(wrapper.text()).toContain('Top Speaker Zoom');
-    expect(wrapper.text()).toContain('Bottom Speaker Zoom');
+    const card = wrapper.find('[data-testid="split-framing-summary-card"]');
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain('Split Speaker Framing');
+    expect(card.text()).toContain('Split active');
+    expect(card.text()).toContain('Default (1.00x)');
+    expect(card.text()).toContain('Adjust on Canvas');
+    expect(card.findAll('input[type="range"]')).toHaveLength(0);
   });
 
-  it('renders both Top and Bottom speaker zoom controls simultaneously with framing grids', async () => {
+  it('displays mixed zoom summary and offset indicator in the compact sidebar card', async () => {
     mockState.cropMode.value = 'face_tracking';
     mockState.cropMap.value = [
       { time: 0, x: 500, mode: 'split', top_x: 300, bottom_x: 700 }
@@ -261,6 +323,7 @@ describe('SidebarSettings Component', () => {
     mockState.currentTime.value = 0;
     mockState.splitZoomTop.value = 1.35;
     mockState.splitZoomBottom.value = 1.6;
+    mockState.splitOffsetXTop.value = 12;
 
     const wrapper = mount(SidebarSettings, {
       global: {
@@ -272,19 +335,15 @@ describe('SidebarSettings Component', () => {
     const tabs = wrapper.findAll('button.tab-btn');
     await tabs[2]!.trigger('click');
 
-    // Verify both sections and badges are simultaneously present in the DOM
-    expect(wrapper.text()).toContain('Top Speaker Zoom');
-    expect(wrapper.text()).toContain('1.35x');
-    expect(wrapper.text()).toContain('Bottom Speaker Zoom');
-    expect(wrapper.text()).toContain('1.60x');
-
-    // Since both zooms > 1.0, verify framing controls (Up / Down & Left / Right) are rendered
-    expect(wrapper.text()).toContain('Framing Position');
-    expect(wrapper.text()).toContain('Up / Down');
-    expect(wrapper.text()).toContain('Left / Right');
+    expect(wrapper.find('[data-testid="split-zoom-summary"]').text()).toContain(
+      'Top 1.35x / Bottom 1.60x'
+    );
+    expect(
+      wrapper.find('[data-testid="split-offset-summary"]').text()
+    ).toContain('Offset adjusted');
   });
 
-  it('displays solo shot status and seeks to split segment when Jump to Split is clicked', async () => {
+  it('displays solo status tag and toggles Split Framing Mode through enter/exit seams on button click', async () => {
     mockState.cropMode.value = 'face_tracking';
     mockState.cropMap.value = [
       { time: 0, x: 500, mode: 'single' },
@@ -302,18 +361,22 @@ describe('SidebarSettings Component', () => {
     const tabs = wrapper.findAll('button.tab-btn');
     await tabs[2]!.trigger('click');
 
-    // Should indicate Inactive (Solo) and show informational banner
-    expect(wrapper.text()).toContain('Inactive (Solo)');
-    expect(wrapper.text()).toContain('Currently on single speaker');
+    expect(
+      wrapper.find('[data-testid="split-framing-status-tag"]').text()
+    ).toContain('Applies to split shots');
 
-    // Find and click Jump to Split button
-    const jumpBtn = wrapper
-      .findAll('button')
-      .find(b => b.text().includes('Jump to Split'));
-    expect(jumpBtn?.exists()).toBe(true);
-    await jumpBtn?.trigger('click');
+    const adjustBtn = wrapper.find('[data-testid="adjust-split-framing-btn"]');
+    expect(adjustBtn.exists()).toBe(true);
+    await adjustBtn.trigger('click');
 
-    expect(mockState.seekTo).toHaveBeenCalledWith(10.05);
+    expect(mockState.enterSplitFramingMode).toHaveBeenCalledTimes(1);
+    expect(mockState.splitFramingMode.value).toBe(true);
+    expect(adjustBtn.text()).toContain('Finish Framing');
+
+    await adjustBtn.trigger('click');
+    expect(mockState.exitSplitFramingMode).toHaveBeenCalledTimes(1);
+    expect(mockState.splitFramingMode.value).toBe(false);
+    expect(adjustBtn.text()).toContain('Adjust on Canvas');
   });
 
   it('renders Landscape Background Treatment controls and sliders when videoLayout is landscape', async () => {

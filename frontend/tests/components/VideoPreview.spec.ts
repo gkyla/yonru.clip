@@ -1,5 +1,5 @@
 // @vitest-environment nuxt
-import { nextTick, onUnmounted } from 'vue';
+import { KeepAlive, defineComponent, nextTick, onUnmounted, ref } from 'vue';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import VideoPreview from '../../app/components/VideoPreview.vue';
@@ -26,6 +26,17 @@ describe('VideoPreview Component', () => {
     state.thumbnailUrl.value = null;
     state.coverEnabled.value = false;
     state.coverUrl.value = null;
+    state.videoLayout.value = 'vertical';
+    state.cropMode.value = 'face_tracking';
+    state.cropMap.value = [];
+    state.splitFramingMode.value = false;
+    state.splitFramingTarget.value = 'both';
+    state.splitZoomTop.value = 1.0;
+    state.splitZoomBottom.value = 1.0;
+    state.splitOffsetXTop.value = 0;
+    state.splitOffsetYTop.value = 0;
+    state.splitOffsetXBottom.value = 0;
+    state.splitOffsetYBottom.value = 0;
     state.currentTime.value = 0;
     state.timelineTracks.value = [
       { id: 'text', name: 'Text 1', type: 'text', items: [] },
@@ -2022,5 +2033,150 @@ describe('VideoPreview Component', () => {
     expect(labelUnmountCount).toBe(1);
 
     wrapper.unmount();
+  });
+
+  it('shows clickable Split View trigger pill on split frames, enters Split Framing Mode, and keeps solo frames static', async () => {
+    const state = useClipperState();
+    state.videoUrl.value = 'http://localhost:8000/sample.mp4';
+    state.videoLayout.value = 'vertical';
+    state.cropMode.value = 'face_tracking';
+    state.cropMap.value = [
+      { time: 0, x: 960, mode: 'single' },
+      { time: 5, x: 960, mode: 'split', top_x: 400, bottom_x: 1450 }
+    ];
+    state.currentTime.value = 1; // solo frame
+
+    const wrapper = mount(VideoPreview, {
+      global: {
+        stubs: {
+          Icon: true,
+          ClientOnly: { template: '<div><slot /></div>' },
+          RemotionPlayer: true,
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
+        }
+      }
+    });
+
+    // Solo frame shows static FACE TRACKING label without interactive split trigger pill
+    expect(wrapper.text()).toContain('FACE TRACKING');
+    expect(
+      wrapper.find('[data-testid="enter-split-framing-pill"]').exists()
+    ).toBe(false);
+
+    // Seek onto split frame -> clickable trigger pill appears
+    state.currentTime.value = 6;
+    await nextTick();
+    const triggerPill = wrapper.find(
+      '[data-testid="enter-split-framing-pill"]'
+    );
+    expect(triggerPill.exists()).toBe(true);
+    expect(triggerPill.text()).toContain('Split View');
+    expect(triggerPill.text()).toContain('Adjust Framing');
+
+    await triggerPill.trigger('click');
+    await nextTick();
+    expect(state.splitFramingMode.value).toBe(true);
+    expect(wrapper.find('[data-testid="split-framing-overlay"]').exists()).toBe(
+      true
+    );
+    expect(
+      wrapper.find('[data-testid="enter-split-framing-pill"]').exists()
+    ).toBe(false);
+  });
+
+  it('makes Konva overlay stage click-through, supports wheel zoom, and auto-exits cleanly on KeepAlive deactivation', async () => {
+    const state = useClipperState();
+    state.videoUrl.value = 'http://localhost:8000/sample.mp4';
+    state.videoLayout.value = 'vertical';
+    state.cropMode.value = 'face_tracking';
+    state.cropMap.value = [
+      { time: 0, x: 960, mode: 'split', top_x: 400, bottom_x: 1450 }
+    ];
+    state.currentTime.value = 1;
+    state.timelineTracks.value = [
+      {
+        id: 'text',
+        name: 'Text 1',
+        type: 'text',
+        hidden: false,
+        items: [{ id: 'txt-1', start: 0, duration: 5, content: 'Hello' }]
+      },
+      { id: 'video', name: 'Main Video', type: 'video', items: [] }
+    ];
+
+    const show = ref(true);
+    const wrapper = mount(
+      defineComponent({
+        components: { KeepAlive, VideoPreview },
+        setup() {
+          return { show };
+        },
+        template: '<KeepAlive><VideoPreview v-if="show" /></KeepAlive>'
+      }),
+      {
+        global: {
+          stubs: {
+            Icon: true,
+            ClientOnly: { template: '<div><slot /></div>' },
+            RemotionPlayer: true,
+            Stage: {
+              template: '<div data-testid="konva-stage"><slot /></div>'
+            },
+            Layer: {
+              template: '<div data-testid="konva-layer"><slot /></div>'
+            },
+            Label: true,
+            Tag: true,
+            Text: true,
+            Rect: true,
+            Transformer: true
+          }
+        }
+      }
+    );
+
+    const previewWrapper = wrapper.findComponent(VideoPreview);
+    const stageWrapper = previewWrapper.find('.z-\\[45\\]');
+    expect(stageWrapper.classes()).toContain('pointer-events-auto');
+
+    // Enter Split Framing Mode -> Konva stage becomes click-through
+    state.enterSplitFramingMode();
+    await nextTick();
+    expect(stageWrapper.classes()).toContain('pointer-events-none');
+
+    // Mock container height so upper-half wheel focuses/zooms cleanly
+    const rootEl = previewWrapper.element;
+    if (!(rootEl instanceof HTMLElement)) {
+      throw new Error('Expected VideoPreview root HTMLElement');
+    }
+    const rect: DOMRect = {
+      top: 0,
+      height: 600,
+      left: 0,
+      width: 338,
+      bottom: 600,
+      right: 338,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    };
+    vi.spyOn(rootEl, 'getBoundingClientRect').mockReturnValue(rect);
+    state.setSplitFramingTarget('bottom');
+    const panContainer = previewWrapper.find('.z-30');
+    await panContainer.trigger('wheel', { deltaY: -100, clientY: 100 });
+    expect(state.splitFramingTarget.value).toBe('top');
+    expect(state.splitZoomTop.value).toBe(1.05);
+
+    // KeepAlive deactivation through public template toggle exits Split Framing Mode cleanly
+    show.value = false;
+    await nextTick();
+    expect(state.splitFramingMode.value).toBe(false);
+    expect(state.splitZoomTop.value).toBe(1.05);
   });
 });

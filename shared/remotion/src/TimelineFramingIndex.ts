@@ -1202,6 +1202,23 @@ function resolveCompositorViewport(
   };
 }
 
+function clampSplitOffsetPercent(offset: number): number {
+  const numeric = Number.isFinite(offset) ? offset : 0;
+  return Math.max(-50, Math.min(50, numeric));
+}
+
+function computeSplitTranslateY(extraH: number, offsetY: number): number {
+  if (extraH <= 0) return 0;
+  const clampedOffset = clampSplitOffsetPercent(offsetY);
+  const base = -extraH * 0.25;
+  const raw =
+    clampedOffset >= 0
+      ? base * (1 - clampedOffset / 50)
+      : base - (-clampedOffset / 50) * (extraH + base);
+  const bounded = Math.max(-extraH, Math.min(0, raw));
+  return bounded === 0 ? 0 : bounded;
+}
+
 function buildFramingConstants(
   params: ViewportFramingParams,
   viewport: CompositorViewport
@@ -1247,13 +1264,10 @@ function buildFramingConstants(
   const topDisplayH = videoDisplayH * curScaleTop;
   const topMaxOffset = Math.max(0, topDisplayW - CONTAINER_W);
   const topExtraH = Math.max(0, topDisplayH - PANEL_H);
-  const topNudgeX = ((splitOffsetXTop || 0) / 100) * (CONTAINER_W * 0.35);
-  const baseTopTranslateY = -topExtraH * 0.25;
-  const topNudgeY = ((splitOffsetYTop || 0) / 100) * (topExtraH * 0.5);
-  const curTopTranslateY = Math.max(
-    -topExtraH,
-    Math.min(0, baseTopTranslateY + topNudgeY)
-  );
+  const topNudgeX =
+    (clampSplitOffsetPercent(splitOffsetXTop || 0) / 100) *
+    (CONTAINER_W * 0.35);
+  const curTopTranslateY = computeSplitTranslateY(topExtraH, splitOffsetYTop);
 
   const effectiveZoomBottom = Math.max(
     1.0,
@@ -1264,12 +1278,12 @@ function buildFramingConstants(
   const bottomDisplayH = videoDisplayH * curScaleBottom;
   const bottomMaxOffset = Math.max(0, bottomDisplayW - CONTAINER_W);
   const bottomExtraH = Math.max(0, bottomDisplayH - PANEL_H);
-  const bottomNudgeX = ((splitOffsetXBottom || 0) / 100) * (CONTAINER_W * 0.35);
-  const baseBottomTranslateY = -bottomExtraH * 0.25;
-  const bottomNudgeY = ((splitOffsetYBottom || 0) / 100) * (bottomExtraH * 0.5);
-  const curBottomTranslateY = Math.max(
-    -bottomExtraH,
-    Math.min(0, baseBottomTranslateY + bottomNudgeY)
+  const bottomNudgeX =
+    (clampSplitOffsetPercent(splitOffsetXBottom || 0) / 100) *
+    (CONTAINER_W * 0.35);
+  const curBottomTranslateY = computeSplitTranslateY(
+    bottomExtraH,
+    splitOffsetYBottom
   );
 
   return {
