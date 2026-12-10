@@ -284,7 +284,9 @@ describe('useClipEditorSession Composable', () => {
         coverDuration: ref(1.5),
         coverScreenshotTime: ref(2.0),
         coverTextOverlays: ref([{ id: 't1', text: 'Cover Title' }]),
-        coverXOffset: ref(50)
+        coverXOffset: ref(50),
+        coverBackgroundDim: ref(0),
+        coverBackgroundBlur: ref(0)
       };
 
       const session = useClipEditorSession({
@@ -316,7 +318,9 @@ describe('useClipEditorSession Composable', () => {
               duration: 1.5,
               screenshotTime: 2.0,
               textOverlays: [{ id: 't1', text: 'Cover Title' }],
-              xOffset: 50
+              xOffset: 50,
+              backgroundDim: 0,
+              backgroundBlur: 0
             },
             history: {
               undo_stack: [{ action: 'move' }],
@@ -549,7 +553,9 @@ describe('useClipEditorSession Composable', () => {
             y: 0
           }
         ]),
-        coverXOffset: ref(45)
+        coverXOffset: ref(45),
+        coverBackgroundDim: ref(25),
+        coverBackgroundBlur: ref(6)
       };
 
       const session = useClipEditorSession({
@@ -596,7 +602,9 @@ describe('useClipEditorSession Composable', () => {
               duration: 1.5,
               screenshotTime: 2.0,
               textOverlays: mockCover.coverTextOverlays!.value,
-              xOffset: 45
+              xOffset: 45,
+              backgroundDim: 25,
+              backgroundBlur: 6
             }
           }
         }
@@ -755,6 +763,10 @@ describe('useClipEditorSession Composable', () => {
             { id: 'video', name: 'Video', type: 'video', items: [] }
           ],
           transcript: [{ start: 0, duration: 4, text: 'Spec transcript' }],
+          cover: expect.objectContaining({
+            backgroundDim: 0,
+            backgroundBlur: 0
+          }),
           safety: expect.objectContaining({
             audioBleepEnabled: true,
             censoredSegments: [{ start: 5, end: 7 }]

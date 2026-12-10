@@ -232,4 +232,46 @@ describe('EditorFloatingPanel Gating & Local State Persistence', () => {
     );
     expect(() => JSON.stringify(mockFullTranscript.value)).not.toThrow();
   });
+
+  it('places right-edge scrollbars flush with p-3 body inset across Subtitle, Quote, and Cover tabs', async () => {
+    const wrapper = mount(EditorFloatingPanel, {
+      props: {
+        isPanelOpen: true,
+        editorTab: 'edit'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          CoverEditor: { template: '<div data-testid="cover-stub" />' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    for (const tab of ['edit', 'quote', 'thumbnail'] as const) {
+      await wrapper.setProps({ editorTab: tab });
+      await nextTick();
+      const panel = wrapper.find('.w-\\[500px\\]');
+      expect(panel.exists()).toBe(true);
+      expect(panel.classes()).toContain('p-0');
+      expect(panel.classes()).not.toContain('p-3');
+      expect(panel.classes()).not.toContain('p-6');
+      expect(panel.classes()).not.toContain('pt-4');
+    }
+
+    await wrapper.setProps({ editorTab: 'edit' });
+    await nextTick();
+    const subtitleScroll = wrapper.find('.overflow-y-auto.custom-scrollbar');
+    expect(subtitleScroll.exists()).toBe(true);
+    expect(subtitleScroll.classes()).toContain('p-3');
+    expect(subtitleScroll.classes()).not.toContain('pr-1.5');
+
+    await wrapper.setProps({ editorTab: 'quote' });
+    await nextTick();
+    const quoteScroll = wrapper.find('[data-testid="quote-panel-scroll"]');
+    expect(quoteScroll.exists()).toBe(true);
+    expect(quoteScroll.classes()).toContain('overflow-y-auto');
+    expect(quoteScroll.classes()).toContain('custom-scrollbar');
+    expect(quoteScroll.classes()).toContain('p-3');
+  });
 });

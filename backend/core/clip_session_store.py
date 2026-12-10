@@ -93,7 +93,9 @@ CANONICAL_DEFAULT_COVER_CONFIG: Dict[str, Any] = {
     "duration": 1.0,
     "screenshotTime": 0,
     "textOverlays": [],
-    "xOffset": 50
+    "xOffset": 50,
+    "backgroundDim": 0,
+    "backgroundBlur": 0,
 }
 
 
@@ -243,6 +245,35 @@ class ClipSessionStore:
             for key, value in settings.items()
             if key not in ("cropMap", "crop_map", "volume")
         }
+
+    @staticmethod
+    def _clamp_cover_metric(
+        raw_value: Any, low: float, high: float, default: int
+    ) -> float | int:
+        """Normalize a non-boolean finite cover metric into [low, high]."""
+        if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+            return default
+        val = float(raw_value)
+        if not math.isfinite(val):
+            return default
+        clamped = max(low, min(high, val))
+        return int(clamped) if clamped.is_integer() else clamped
+
+    @classmethod
+    def _sanitize_cover_config(
+        cls, config: Dict[str, Any], *, include_defaults: bool = False
+    ) -> Dict[str, Any]:
+        """Clamp backdrop bounds on a Cover Slide config and optionally merge canonical defaults."""
+        merged = {**CANONICAL_DEFAULT_COVER_CONFIG, **config} if include_defaults else dict(config)
+        if include_defaults or "backgroundDim" in merged:
+            merged["backgroundDim"] = cls._clamp_cover_metric(
+                merged.get("backgroundDim"), 0.0, 80.0, 0
+            )
+        if include_defaults or "backgroundBlur" in merged:
+            merged["backgroundBlur"] = cls._clamp_cover_metric(
+                merged.get("backgroundBlur"), 0.0, 20.0, 0
+            )
+        return merged
 
     @staticmethod
     def _normalize_legacy_volume(raw_value: Any) -> Optional[float]:
@@ -578,7 +609,9 @@ class ClipSessionStore:
         if ref_cover:
             loaded_cover = self._read_json(ref_cover, dict, None)
             if loaded_cover:
-                cover_config = loaded_cover
+                cover_config = self._sanitize_cover_config(
+                    loaded_cover, include_defaults=True
+                )
 
         cover_img_path = os.path.join(clip_dir, "cover.jpg")
         thumb_img_path = os.path.join(clip_dir, "thumbnail.jpg")
@@ -632,6 +665,8 @@ class ClipSessionStore:
             value = payload[key]
             if key == "style_settings" and isinstance(value, dict):
                 value = self._sanitize_style_settings(value)
+            elif key == "cover_config" and isinstance(value, dict):
+                value = self._sanitize_cover_config(value)
             elif key == "timeline" and isinstance(value, list):
                 value, _ = self._extract_inline_audio_in_tracks(value)
             elif key == "history" and isinstance(value, dict):

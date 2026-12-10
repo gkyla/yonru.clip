@@ -587,32 +587,38 @@
         leave-to-class="opacity-0"
       >
         <div
-          v-if="
-            (state.thumbnailEditMode.value || isInThumbnailWindow) &&
-            state.thumbnailUrl.value
-          "
+          v-if="isCoverPreviewVisible"
           data-testid="cover-slide-preview"
-          class="absolute inset-0 z-[50] bg-black select-none"
+          class="absolute inset-0 z-[50] bg-black overflow-hidden select-none"
           :class="
-            isInThumbnailWindow
+            isCoverPreviewVisible
               ? isThumbBgDragging
                 ? 'cursor-grabbing'
                 : 'cursor-grab'
               : 'cursor-default'
           "
         >
-          <!-- Thumbnail Background Image -->
+          <!-- Cover Slide Background Image -->
           <img
             ref="coverSlideImgRef"
             data-testid="cover-slide-image"
-            :src="state.thumbnailUrl.value ?? undefined"
+            :src="activeCoverUrl"
             class="absolute inset-0 w-full h-full object-cover select-none"
-            :style="{
-              objectPosition: `${state.thumbnailXOffset.value}% center`
-            }"
+            :style="coverImageBackdropStyle"
             @load="onCoverSlideImageSettled"
             @error="onCoverSlideImageSettled"
           />
+
+          <!-- Backdrop Dimming Overlay -->
+          <div
+            v-if="coverBackdropDim > 0"
+            data-testid="cover-slide-dim-overlay"
+            aria-hidden="true"
+            class="absolute inset-0 pointer-events-none"
+            :style="{
+              backgroundColor: `rgba(0, 0, 0, ${coverBackdropDim / 100})`
+            }"
+          ></div>
 
           <!-- Thumbnail Text Overlays (Konva for dragging) -->
           <ClientOnly>
@@ -668,38 +674,7 @@
                         listening: false
                       }"
                     />
-                    <v-text
-                      :config="{
-                        text: transformText(
-                          overlay.text || '',
-                          overlay.textTransform
-                        ),
-                        fontSize: overlay.fontSize ?? 100,
-                        fill: overlay.color || '#FFFFFF',
-                        fontFamily: overlay.fontFamily || 'Montserrat',
-                        fontStyle: overlay.fontWeight
-                          ? String(overlay.fontWeight)
-                          : '900',
-                        align: 'center',
-                        verticalAlign: 'middle',
-                        lineHeight: 1.1,
-                        stroke: overlay.strokeColor || '#000000',
-                        strokeWidth:
-                          overlay.showStroke !== false
-                            ? (overlay.strokeWidth ?? 5) * 2
-                            : 0,
-                        strokeEnabled: overlay.showStroke !== false,
-                        fillAfterStrokeEnabled: true,
-                        shadowColor: 'black',
-                        shadowBlur: 15,
-                        shadowOffset: { x: 3, y: 5 },
-                        shadowOpacity: 0.6,
-                        offsetX: 0,
-                        offsetY: 0,
-                        padding: overlay.backgroundPadding ?? 20,
-                        perfectDrawEnabled: false
-                      }"
-                    />
+                    <v-text :config="getCoverOverlayTextConfig(overlay)" />
                   </v-label>
                 </v-layer>
               </v-stage>
@@ -715,7 +690,7 @@
               v-if="editingThumbOverlayId === overlay.id"
               :ref="setEditingThumbInputRef"
               contenteditable="true"
-              class="absolute z-[56] outline-none border-none resize-none overflow-hidden select-text whitespace-pre text-center"
+              class="absolute z-[56] outline-none border-none resize-none overflow-hidden select-text whitespace-pre"
               :style="getThumbOverlayEditingStyle(overlay)"
               @blur="stopEditingThumbOverlay(overlay, true)"
               @keydown="handleEditingThumbKeydown($event, overlay)"
@@ -725,7 +700,7 @@
         </div>
       </Transition>
 
-      <!-- Editing indicator (moved outside of the z-[50] container to escape its CSS stacking context) -->
+      <!-- Cover Slide status badge (outside z-[50] preview container to escape its stacking context) -->
       <Transition
         v-if="!state.outputUrl?.value"
         :css="shouldAnimateCoverTransition"
@@ -737,26 +712,25 @@
         leave-to-class="opacity-0"
       >
         <div
-          v-show="
-            (state.thumbnailEditMode.value || isInThumbnailWindow) &&
-            state.thumbnailUrl.value
-          "
+          v-show="isCoverBadgeVisible"
           data-testid="cover-slide-badge"
           class="absolute left-1/2 -translate-x-1/2 z-[80] pointer-events-none"
         >
           <div
-            class="bg-emerald-500/90 backdrop-blur-md text-black px-8 py-2 rounded-full text-[28px] font-black uppercase tracking-widest flex items-center gap-3 shadow-2xl transition-transform"
+            class="bg-[#09090B]/90 backdrop-blur-md text-slate-100 border-2 border-white/20 px-8 py-2 rounded-full text-[28px] font-bold uppercase tracking-widest whitespace-nowrap flex items-center gap-3 shadow-[0_12px_28px_rgba(0,0,0,0.65)] transition-transform motion-reduce:transition-none"
             :class="{
               'translate-y-6': activeSafeZone === 'none',
               'translate-y-4': activeSafeZone !== 'none'
             }"
           >
-            <Icon name="ri:image-edit-fill" class="text-[32px]" />
-            {{
-              state.thumbnailEditMode.value
-                ? 'THUMBNAIL EDIT MODE'
-                : 'THUMBNAIL'
-            }}
+            <Icon
+              name="ri:image-edit-line"
+              aria-hidden="true"
+              class="text-[32px] shrink-0 text-slate-300"
+            />
+            <span>{{
+              isCoverEditActive ? 'COVER SLIDE EDIT' : 'COVER SLIDE'
+            }}</span>
           </div>
         </div>
       </Transition>
@@ -961,7 +935,12 @@ import {
   type KonvaTransformerNodeLike
 } from '../composables/useInteractiveImage';
 import { buildImageRotateCursor } from '../utils/imageLayerHelpers';
-import { transformText } from '../utils/styleHelpers';
+import {
+  CoverCompositionCoordinator,
+  resolveCoverOverlayShadow
+} from '../utils/coverEngine';
+import { hexToRgba, transformText } from '../utils/styleHelpers';
+import type { CoverTextOverlay } from '../types/clipper';
 import {
   getCropEntryAtMediaTime,
   resolveSplitPointerHalf
@@ -1455,6 +1434,46 @@ const isInThumbnailWindow = computed(
     state.currentTime.value < thumbOffset.value &&
     !state.isCapturingThumbnail.value
 );
+const isCoverEditActive = computed(() =>
+  Boolean(state.coverEditMode?.value ?? state.thumbnailEditMode?.value)
+);
+const activeCoverUrl = computed(
+  () => state.coverUrl?.value ?? state.thumbnailUrl?.value ?? undefined
+);
+const activeCoverXOffset = computed(
+  () => state.coverXOffset?.value ?? state.thumbnailXOffset?.value ?? 50
+);
+const isCoverPreviewVisible = computed(
+  () =>
+    !state.isPickingCoverFrame?.value &&
+    (isCoverEditActive.value || isInThumbnailWindow.value) &&
+    Boolean(activeCoverUrl.value)
+);
+const isCoverBadgeVisible = computed(
+  () => isCoverPreviewVisible.value && !state.isCapturingThumbnail.value
+);
+const coverBackdropDim = computed(() =>
+  CoverCompositionCoordinator.clampCoverDim(
+    state.coverBackgroundDim?.value ?? 0
+  )
+);
+const coverBackdropBlur = computed(() =>
+  CoverCompositionCoordinator.clampCoverBlur(
+    state.coverBackgroundBlur?.value ?? 0
+  )
+);
+const coverImageBackdropStyle = computed(() => {
+  const blur = coverBackdropBlur.value;
+  return {
+    objectPosition: `${activeCoverXOffset.value}% center`,
+    ...(blur > 0
+      ? {
+          filter: `blur(${blur}px)`,
+          transform: `scale(${(1 + blur * 0.008).toFixed(4)})`
+        }
+      : {})
+  };
+});
 
 // --- SUB-COMPOSABLES INSTANTIATION ---
 const textState = useInteractiveText(transformerRef, {
@@ -1861,8 +1880,12 @@ function handleWindowMouseUp() {
 }
 
 function startThumbBgDrag(e: any) {
-  if (!isInThumbnailWindow.value) return;
+  if (!isCoverPreviewVisible.value) return;
   if (e.target.name() !== 'thumb-bg-rect') return;
+  if (editingThumbOverlayId.value !== null) return;
+  if (state?.activeCoverPanelTab) {
+    state.activeCoverPanelTab.value = 'cover';
+  }
   const evt = e.evt || e;
   isThumbBgDragging.value = true;
   thumbBgDragStartX.value = evt.clientX;
@@ -1898,10 +1921,14 @@ function handleWindowTouchEnd() {
 }
 
 function startThumbBgDragTouch(e: any) {
-  if (!isInThumbnailWindow.value) return;
+  if (!isCoverPreviewVisible.value) return;
   if (e.target.name() !== 'thumb-bg-rect') return;
+  if (editingThumbOverlayId.value !== null) return;
   const evt = e.evt || e;
   if (!evt.touches || !evt.touches.length) return;
+  if (state?.activeCoverPanelTab) {
+    state.activeCoverPanelTab.value = 'cover';
+  }
   isThumbBgDragging.value = true;
   thumbBgDragStartX.value = evt.touches[0].clientX;
   thumbBgDragStartOffset.value = state.thumbnailXOffset.value;
@@ -1910,8 +1937,14 @@ function startThumbBgDragTouch(e: any) {
 }
 
 function selectThumbnailOverlay(overlay: any) {
-  if (state?.activeThumbnailTextId && overlay?.id) {
+  if (!overlay?.id) return;
+  if (state?.activeCoverTextId) {
+    state.activeCoverTextId.value = overlay.id;
+  } else if (state?.activeThumbnailTextId) {
     state.activeThumbnailTextId.value = overlay.id;
+  }
+  if (state?.activeCoverPanelTab) {
+    state.activeCoverPanelTab.value = 'styling';
   }
 }
 
@@ -1996,24 +2029,40 @@ function onEditingThumbInput(e: any, overlay: any) {
   overlay.text = e.target.innerText;
 }
 
-function hexToRgba(hex: string, opacity: number) {
-  let c = hex.replace('#', '');
-  if (c.length === 3) {
-    c =
-      c.charAt(0) +
-      c.charAt(0) +
-      c.charAt(1) +
-      c.charAt(1) +
-      c.charAt(2) +
-      c.charAt(2);
-  }
-  const r = parseInt(c.substring(0, 2), 16);
-  const g = parseInt(c.substring(2, 4), 16);
-  const b = parseInt(c.substring(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+function getCoverOverlayTextConfig(overlay: CoverTextOverlay) {
+  const showStroke = overlay.showStroke !== false;
+  const rawStrokeWidth = overlay.strokeWidth ?? 5;
+  const hasOutline = showStroke && rawStrokeWidth > 0;
+  const shadow = resolveCoverOverlayShadow(overlay);
+
+  return {
+    text: transformText(overlay.text || '', overlay.textTransform),
+    fontSize: overlay.fontSize ?? 100,
+    fill: overlay.color || '#FFFFFF',
+    fontFamily: overlay.fontFamily || 'Montserrat',
+    fontStyle: overlay.fontWeight ? String(overlay.fontWeight) : '900',
+    align: overlay.align || 'center',
+    verticalAlign: 'middle',
+    lineHeight: overlay.lineHeight ?? 1.1,
+    letterSpacing: overlay.letterSpacing ?? 0,
+    opacity: overlay.opacity ?? 1,
+    stroke: overlay.strokeColor || '#000000',
+    strokeWidth: hasOutline ? rawStrokeWidth * 2 : 0,
+    strokeEnabled: hasOutline,
+    fillAfterStrokeEnabled: true,
+    shadowColor: shadow.color,
+    shadowBlur: shadow.blur,
+    shadowOffset: { x: shadow.offsetX, y: shadow.offsetY },
+    shadowOpacity: shadow.opacity,
+    shadowEnabled: shadow.enabled,
+    offsetX: 0,
+    offsetY: 0,
+    padding: overlay.backgroundPadding ?? 20,
+    perfectDrawEnabled: false
+  };
 }
 
-function getThumbOverlayEditingStyle(overlay: any) {
+function getThumbOverlayEditingStyle(overlay: Partial<CoverTextOverlay>) {
   const showBackground = overlay.showBackground;
   const bgColor = overlay.backgroundColor || '#000000';
   const bgOpacity = overlay.showBackground
@@ -2023,15 +2072,22 @@ function getThumbOverlayEditingStyle(overlay: any) {
   const fontSize = overlay.fontSize ?? 100;
   const fontFamily = overlay.fontFamily || 'Montserrat';
   const fontWeight = overlay.fontWeight ? String(overlay.fontWeight) : '900';
-  const textTransform = overlay.textTransform || 'uppercase';
+  const textTransform = overlay.textTransform || 'none';
+  const align = overlay.align || ('center' as const);
+  const lineHeight = overlay.lineHeight ?? 1.1;
+  const letterSpacing = overlay.letterSpacing ?? 0;
+  const opacity = overlay.opacity ?? 1;
   const padding = `${overlay.backgroundPadding ?? 20}px`;
 
   const showStroke = overlay.showStroke !== false;
-  const strokeWidth = showStroke ? (overlay.strokeWidth ?? 5) : 0;
+  const rawStrokeWidth = overlay.strokeWidth ?? 5;
+  const hasOutline = showStroke && rawStrokeWidth > 0;
+  const strokeWidth = hasOutline ? rawStrokeWidth : 0;
   const strokeColor = overlay.strokeColor || '#000000';
 
+  const shadow = resolveCoverOverlayShadow(overlay);
   const rgbaBg = showBackground ? hexToRgba(bgColor, bgOpacity) : 'transparent';
-  const rgbaShadow = `rgba(0, 0, 0, 0.6)`;
+  const rgbaShadow = hexToRgba(shadow.color, shadow.opacity);
 
   return {
     position: 'absolute' as const,
@@ -2046,19 +2102,23 @@ function getThumbOverlayEditingStyle(overlay: any) {
     fontSize: `${fontSize}px`,
     fontWeight: fontWeight,
     textTransform: textTransform,
-    textAlign: 'center' as const,
-    lineHeight: '1.1',
+    textAlign: align,
+    lineHeight: String(lineHeight),
+    letterSpacing: `${letterSpacing}px`,
+    opacity: opacity,
     color: color,
 
     backgroundColor: rgbaBg,
     borderRadius: '10px',
     padding: padding,
 
-    paintOrder: showStroke ? ('stroke fill' as const) : undefined,
-    '-webkit-text-stroke': showStroke
+    paintOrder: hasOutline ? ('stroke fill' as const) : undefined,
+    '-webkit-text-stroke': hasOutline
       ? `${strokeWidth * 2}px ${strokeColor}`
       : 'none',
-    textShadow: `3px 5px 15px ${rgbaShadow}`,
+    textShadow: shadow.enabled
+      ? `${shadow.offsetX}px ${shadow.offsetY}px ${shadow.blur}px ${rgbaShadow}`
+      : 'none',
 
     caretColor: color,
     minWidth: '100px',

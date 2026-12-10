@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import hashlib
+import math
 import os
 import queue
 import signal
@@ -29,6 +30,19 @@ from core.tool_runtime_resolver import (
     ToolRuntimeResolver,
     resolve_remotion_command as _resolve_remotion_command,
 )
+
+
+def _clamp_finite_float(raw: Any, low: float, high: float, default: float) -> float:
+    """Coerce raw numeric input to a finite float clamped inside [low, high]."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(value):
+        return default
+    return max(low, min(high, value))
 
 
 _BUNDLE_LOCK = threading.Lock()
@@ -1373,6 +1387,8 @@ class StagedRenderContext:
                 "coverImagePath": cover_image_name,
                 "coverTextOverlays": cover_cfg.get("textOverlays", []) if cover_cfg else [],
                 "coverXOffset": cover_cfg.get("xOffset", 50.0) if cover_cfg else 50.0,
+                "coverBackgroundDim": _clamp_finite_float(cover_cfg.get("backgroundDim") if cover_cfg else 0, 0.0, 80.0, 0.0),
+                "coverBackgroundBlur": _clamp_finite_float(cover_cfg.get("backgroundBlur") if cover_cfg else 0, 0.0, 20.0, 0.0),
                 "thumbnailEnabled": cover_image_name is not None,
                 "thumbnailDuration": cover_duration,
                 "thumbnailImagePath": cover_image_name,
@@ -1753,11 +1769,16 @@ class RenderEngine(ABC):
             if cover_off is None:
                 cover_off = getattr(req, "thumbnail_x_offset", 50.0)
 
+            cover_dim = _clamp_finite_float(getattr(req, "cover_background_dim", None), 0.0, 80.0, 0.0)
+            cover_blur = _clamp_finite_float(getattr(req, "cover_background_blur", None), 0.0, 20.0, 0.0)
+
             thumbnail_config = {
                 "enabled": True,
                 "duration": cover_dur,
                 "textOverlays": cover_overlays,
                 "xOffset": cover_off,
+                "backgroundDim": cover_dim,
+                "backgroundBlur": cover_blur,
             }
             if artifacts is not None:
                 if artifacts.cover_image_path:

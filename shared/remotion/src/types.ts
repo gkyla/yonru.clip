@@ -77,9 +77,18 @@ export interface ThumbnailTextOverlay {
   fontFamily: string;
   fontWeight: number;
   color: string;
+  opacity?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+  align?: 'left' | 'center' | 'right';
   strokeColor: string;
   strokeWidth: number;
   showStroke?: boolean;
+  shadowBlur?: number;
+  shadowColor?: string;
+  shadowOpacity?: number;
+  shadowOffsetX?: number;
+  shadowOffsetY?: number;
   textTransform: 'uppercase' | 'lowercase' | 'capitalize' | 'none';
   rotation: number;
   showBackground?: boolean;
@@ -149,6 +158,8 @@ export interface YonruClipProps {
   coverImagePath?: string;
   coverTextOverlays?: ThumbnailTextOverlay[];
   coverXOffset?: number;
+  coverBackgroundDim?: number;
+  coverBackgroundBlur?: number;
   // Backward compatibility: Thumbnail
   thumbnailEnabled?: boolean;
   thumbnailDuration?: number; // seconds

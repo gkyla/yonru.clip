@@ -86,6 +86,10 @@ export interface ThumbnailTextOverlay {
   fontSize: number;
   fontWeight: string | number;
   color: string;
+  opacity?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+  align?: 'left' | 'center' | 'right';
   x: number;
   y: number;
   rotation?: number;
@@ -93,6 +97,11 @@ export interface ThumbnailTextOverlay {
   showStroke?: boolean;
   strokeColor?: string;
   strokeWidth?: number;
+  shadowBlur?: number;
+  shadowColor?: string;
+  shadowOpacity?: number;
+  shadowOffsetX?: number;
+  shadowOffsetY?: number;
   showBackground?: boolean;
   backgroundColor?: string;
   backgroundOpacity?: number;
@@ -350,6 +359,8 @@ export interface ThumbnailConfig {
   screenshotTime?: number;
   textOverlays?: ThumbnailTextOverlay[];
   xOffset?: number;
+  backgroundDim?: number;
+  backgroundBlur?: number;
 }
 
 export type CoverTextOverlay = ThumbnailTextOverlay;
@@ -482,6 +493,8 @@ export type DefaultThumbnailStyle = Partial<ThumbnailTextOverlay> & {
 };
 
 export type DefaultCoverStyle = DefaultThumbnailStyle;
+
+export type CoverPanelTab = 'cover' | 'styling';
 
 export interface AudioLibraryItem {
   id: string;

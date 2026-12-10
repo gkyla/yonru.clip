@@ -61,6 +61,8 @@ export interface DomainCoverReactivityContext {
   coverScreenshotTime?: Ref<number>;
   coverTextOverlays?: Ref<CoverTextOverlay[]>;
   coverXOffset?: Ref<number>;
+  coverBackgroundDim?: Ref<number>;
+  coverBackgroundBlur?: Ref<number>;
   saveCoverConfig?: () => Promise<void> | void;
 }
 
@@ -606,7 +608,9 @@ export class WorkspacePersistenceCoordinator {
           cover.coverDuration,
           cover.coverScreenshotTime,
           cover.coverTextOverlays,
-          cover.coverXOffset
+          cover.coverXOffset,
+          cover.coverBackgroundDim,
+          cover.coverBackgroundBlur
         ].filter((r): r is NonNullable<typeof r> => Boolean(r));
 
         if (watchedCoverRefs.length > 0) {

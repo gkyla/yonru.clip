@@ -2,6 +2,7 @@
 import { markRaw } from 'vue';
 import { useTimelineState } from './useTimelineState';
 import { mapThumbnailOverlays } from '../utils/thumbnailHelpers';
+import { CoverCompositionCoordinator } from '../utils/coverEngine';
 import {
   createDefaultTimelineTracks,
   findVideoTrack,
@@ -21,6 +22,7 @@ import {
   getWorkspaceCatalogCache
 } from '../utils/workspaceCatalogCache';
 import type {
+  CoverPanelTab,
   CropMapPoint,
   Hook,
   ImageLibraryItem,
@@ -246,6 +248,20 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   );
   const coverEditMode = useState<boolean>('coverEditMode', () => false);
   const coverXOffset = useState<number>('coverXOffset', () => 50);
+  const coverBackgroundDim = useState<number>('coverBackgroundDim', () => 0);
+  const coverBackgroundBlur = useState<number>('coverBackgroundBlur', () => 0);
+  const activeCoverTextId = useState<string | null>(
+    'activeCoverTextId',
+    () => null
+  );
+  const activeCoverPanelTab = useState<CoverPanelTab>(
+    'activeCoverPanelTab',
+    () => 'cover'
+  );
+  const isPickingCoverFrame = useState<boolean>(
+    'isPickingCoverFrame',
+    () => false
+  );
 
   const outputUrl = useState<string | null>('outputUrl', () => null);
   const renderStatus = useState<string>('renderStatus', () => 'idle');
@@ -364,8 +380,13 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     coverDuration.value = 1.0;
     coverScreenshotTime.value = 0;
     coverXOffset.value = 50;
+    coverBackgroundDim.value = 0;
+    coverBackgroundBlur.value = 0;
     coverTextOverlays.value = [];
+    activeCoverTextId.value = null;
+    activeCoverPanelTab.value = 'cover';
     coverEditMode.value = false;
+    isPickingCoverFrame.value = false;
     if (!keepLocked) {
       nextTick(() => {
         timeline.isSavingLocked.value = false;
@@ -449,9 +470,19 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
     if (bundle.thumbnailConfig) {
       const enabled = bundle.thumbnailConfig.enabled ?? false;
-      const duration = bundle.thumbnailConfig.duration ?? 1.0;
+      const duration = CoverCompositionCoordinator.clampCoverDuration(
+        bundle.thumbnailConfig.duration ?? 1.0
+      );
       const screenshotTime = bundle.thumbnailConfig.screenshotTime ?? 0;
-      const xOffset = bundle.thumbnailConfig.xOffset ?? 50;
+      const xOffset = CoverCompositionCoordinator.clampCoverXOffset(
+        bundle.thumbnailConfig.xOffset ?? 50
+      );
+      const backgroundDim = CoverCompositionCoordinator.clampCoverDim(
+        bundle.thumbnailConfig.backgroundDim ?? 0
+      );
+      const backgroundBlur = CoverCompositionCoordinator.clampCoverBlur(
+        bundle.thumbnailConfig.backgroundBlur ?? 0
+      );
       const overlays = mapThumbnailOverlays(
         bundle.thumbnailConfig.textOverlays
       );
@@ -465,11 +496,21 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       coverDuration.value = duration;
       coverScreenshotTime.value = screenshotTime;
       coverXOffset.value = xOffset;
+      coverBackgroundDim.value = backgroundDim;
+      coverBackgroundBlur.value = backgroundBlur;
       coverTextOverlays.value = overlays;
+      activeCoverTextId.value = overlays[0]?.id ?? null;
+      activeCoverPanelTab.value = 'cover';
       coverUrl.value = resolvedCoverUrl;
+      isPickingCoverFrame.value = false;
     } else {
       coverEnabled.value = false;
       coverUrl.value = null;
+      coverBackgroundDim.value = 0;
+      coverBackgroundBlur.value = 0;
+      activeCoverTextId.value = null;
+      activeCoverPanelTab.value = 'cover';
+      isPickingCoverFrame.value = false;
     }
 
     if (bundle.savedHooks && bundle.savedHooks.length > 0) {

@@ -236,6 +236,8 @@ class RenderRequest(BaseModel):
     cover_duration: Optional[float] = None
     cover_text_overlays: Optional[list] = None
     cover_x_offset: Optional[float] = None
+    cover_background_dim: Optional[float] = None
+    cover_background_blur: Optional[float] = None
     # Backward-compatible Thumbnail
     thumbnail_enabled: bool = False
     thumbnail_duration: float = 1.0
