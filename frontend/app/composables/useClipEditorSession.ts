@@ -229,7 +229,9 @@ export const useClipEditorSession = (
       duration: coverState?.coverDuration?.value ?? 1.0,
       screenshotTime: coverState?.coverScreenshotTime?.value ?? 0,
       textOverlays: coverState?.coverTextOverlays?.value || [],
-      xOffset: coverState?.coverXOffset?.value ?? 50
+      xOffset: coverState?.coverXOffset?.value ?? 50,
+      backgroundDim: coverState?.coverBackgroundDim?.value ?? 0,
+      backgroundBlur: coverState?.coverBackgroundBlur?.value ?? 0
     };
   }
 
@@ -715,13 +717,7 @@ export const useClipEditorSession = (
       subtitlePayload: subtitleStyle.toRenderPayload(),
       timelineTracks: timeline.timelineTracks.value,
       transcript: fullTranscript.value || [],
-      cover: {
-        enabled: coverState.coverEnabled.value ?? false,
-        duration: coverState.coverDuration.value ?? 1.0,
-        screenshotTime: coverState.coverScreenshotTime.value ?? 0,
-        textOverlays: coverState.coverTextOverlays.value || [],
-        xOffset: coverState.coverXOffset.value ?? 50
-      },
+      cover: buildCoverConfigPayload(),
       safety: {
         audioBleepEnabled: auditor.audioBleepEnabled.value,
         audioBleepSource: auditor.audioBleepSource.value,

@@ -170,6 +170,64 @@ function getTextOverlayShadow(item: TimelineTextOverlayItem): string {
   return 'none';
 }
 
+function coverHexToRgba(hex: string, opacity: number): string {
+  const trimmed = hex.trim();
+  if (!trimmed) {
+    return `rgba(0, 0, 0, ${opacity})`;
+  }
+  if (
+    trimmed.startsWith('rgb(') ||
+    trimmed.startsWith('rgba(') ||
+    trimmed.startsWith('hsl(') ||
+    trimmed.startsWith('hsla(') ||
+    trimmed === 'transparent'
+  ) {
+    return trimmed;
+  }
+  if (!trimmed.startsWith('#') && /^[a-zA-Z]+$/.test(trimmed)) {
+    if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  let c = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (c.length === 3 && /^[0-9a-fA-F]{3}$/.test(c)) {
+    c =
+      c.charAt(0) +
+      c.charAt(0) +
+      c.charAt(1) +
+      c.charAt(1) +
+      c.charAt(2) +
+      c.charAt(2);
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(c)) {
+    return `rgba(0, 0, 0, ${opacity})`;
+  }
+  const r = parseInt(c.substring(0, 2), 16);
+  const g = parseInt(c.substring(2, 4), 16);
+  const b = parseInt(c.substring(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+}
+
+function getCoverOverlayBgColor(overlay: ThumbnailTextOverlay): string {
+  if (!overlay.showBackground) return 'transparent';
+  const bgColor = overlay.backgroundColor || '#000000';
+  const bgOpacity = overlay.backgroundOpacity ?? 0.7;
+  return coverHexToRgba(bgColor, bgOpacity);
+}
+
+function getCoverOverlayShadow(overlay: ThumbnailTextOverlay): string {
+  const rawBlur = overlay.shadowBlur ?? 15;
+  const blur = rawBlur > 0 ? rawBlur : 0;
+  const opacity = overlay.shadowOpacity ?? 0.6;
+  if (blur <= 0 || opacity <= 0) {
+    return 'none';
+  }
+  const color = overlay.shadowColor || '#000000';
+  const offsetX = overlay.shadowOffsetX ?? 3;
+  const offsetY = overlay.shadowOffsetY ?? 5;
+  return `${offsetX}px ${offsetY}px ${blur}px ${coverHexToRgba(color, opacity)}`;
+}
+
 interface TimelineTextLayerCardProps {
   item: TimelineTextOverlayItem;
   zIndex: number;
@@ -454,6 +512,8 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   coverImagePath,
   coverTextOverlays,
   coverXOffset,
+  coverBackgroundDim = 0,
+  coverBackgroundBlur = 0,
   thumbnailEnabled = false,
   thumbnailDuration = 1,
   thumbnailImagePath,
@@ -473,6 +533,14 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   const activeCoverImage = coverImagePath ?? thumbnailImagePath;
   const activeCoverOverlays = coverTextOverlays ?? thumbnailTextOverlays;
   const activeCoverXOffset = coverXOffset ?? thumbnailXOffset;
+  const rawCoverDim = Number(coverBackgroundDim ?? 0);
+  const activeCoverDim = Number.isFinite(rawCoverDim)
+    ? Math.max(0, Math.min(80, rawCoverDim))
+    : 0;
+  const rawCoverBlur = Number(coverBackgroundBlur ?? 0);
+  const activeCoverBlur = Number.isFinite(rawCoverBlur)
+    ? Math.max(0, Math.min(20, rawCoverBlur))
+    : 0;
 
   const thumbnailFrames = isCoverActive
     ? Math.round(activeCoverDuration * fps)
@@ -582,62 +650,83 @@ export const YonruClip: React.FC<YonruClipProps> = ({
       {/* ===== COVER / THUMBNAIL SLIDE ===== */}
       {isCoverActive && activeCoverImage && (
         <Sequence from={0} durationInFrames={thumbnailFrames} name="Cover">
-          <AbsoluteFill>
+          <AbsoluteFill style={{ overflow: 'hidden' }}>
             <Img
               src={staticFile(activeCoverImage)}
               style={{
                 width: '100%',
                 height: '100%',
                 objectFit: 'cover',
-                objectPosition: `${activeCoverXOffset}% center`
+                objectPosition: `${activeCoverXOffset}% center`,
+                filter:
+                  activeCoverBlur > 0
+                    ? `blur(${activeCoverBlur}px)`
+                    : undefined,
+                transform:
+                  activeCoverBlur > 0
+                    ? `scale(${(1 + activeCoverBlur * 0.008).toFixed(4)})`
+                    : undefined
               }}
             />
-            {/* Cover text overlays */}
-            {activeCoverOverlays.map((overlay: ThumbnailTextOverlay) => (
+            {activeCoverDim > 0 && (
               <div
-                key={overlay.id}
                 style={{
                   position: 'absolute',
-                  left: `${overlay.x}px`,
-                  top: `${overlay.y}px`,
-                  transform: overlay.rotation
-                    ? `rotate(${overlay.rotation}deg)`
-                    : undefined,
-                  transformOrigin: 'top left',
-                  color: overlay.color || '#FFFFFF',
-                  fontSize: `${overlay.fontSize || 80}px`,
-                  fontFamily: getFont(overlay.fontFamily || 'Montserrat'),
-                  fontWeight: overlay.fontWeight || 900,
-                  textTransform: overlay.textTransform || 'none',
-                  paintOrder:
-                    overlay.showStroke !== false ? 'stroke fill' : undefined,
-                  WebkitTextStroke:
-                    overlay.showStroke !== false
-                      ? `${(overlay.strokeWidth || 5) * 2}px ${overlay.strokeColor || '#000000'}`
-                      : undefined,
-                  textShadow: '3px 5px 15px rgba(0,0,0,0.6)',
-                  whiteSpace: 'pre-wrap',
-                  textAlign: 'center',
-                  lineHeight: 1.1,
-                  // Background Box
-                  backgroundColor: overlay.showBackground
-                    ? overlay.backgroundColor?.startsWith('#')
-                      ? `${overlay.backgroundColor}${Math.round(
-                          (overlay.backgroundOpacity ?? 0.7) * 255
-                        )
-                          .toString(16)
-                          .padStart(2, '0')}`
-                      : overlay.backgroundColor
-                    : 'transparent',
-                  padding: `${overlay.backgroundPadding ?? 20}px`,
-                  borderRadius: overlay.showBackground ? '10px' : 0,
-                  display: 'inline-block',
-                  width: 'fit-content'
+                  inset: 0,
+                  backgroundColor: `rgba(0, 0, 0, ${activeCoverDim / 100})`,
+                  pointerEvents: 'none'
                 }}
-              >
-                {transformText(overlay.text || '', overlay.textTransform)}
-              </div>
-            ))}
+              />
+            )}
+            {/* Cover text overlays */}
+            {activeCoverOverlays.map((overlay: ThumbnailTextOverlay) => {
+              const effectiveStrokeWidth =
+                overlay.showStroke !== false ? (overlay.strokeWidth ?? 5) : 0;
+              const hasOutline =
+                overlay.showStroke !== false && effectiveStrokeWidth > 0;
+              return (
+                <div
+                  key={overlay.id}
+                  style={{
+                    position: 'absolute',
+                    left: `${overlay.x}px`,
+                    top: `${overlay.y}px`,
+                    transform: overlay.rotation
+                      ? `rotate(${overlay.rotation}deg)`
+                      : undefined,
+                    transformOrigin: 'top left',
+                    backgroundColor: getCoverOverlayBgColor(overlay),
+                    padding: `${overlay.backgroundPadding ?? 20}px`,
+                    borderRadius: overlay.showBackground ? '10px' : 0,
+                    display: 'inline-block',
+                    width: 'fit-content'
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'block',
+                      color: overlay.color || '#FFFFFF',
+                      opacity: overlay.opacity ?? 1,
+                      fontSize: `${overlay.fontSize ?? 100}px`,
+                      fontFamily: getFont(overlay.fontFamily || 'Montserrat'),
+                      fontWeight: overlay.fontWeight || 900,
+                      textTransform: overlay.textTransform || 'none',
+                      letterSpacing: `${overlay.letterSpacing ?? 0}px`,
+                      paintOrder: hasOutline ? 'stroke fill' : undefined,
+                      WebkitTextStroke: hasOutline
+                        ? `${effectiveStrokeWidth * 2}px ${overlay.strokeColor || '#000000'}`
+                        : undefined,
+                      textShadow: getCoverOverlayShadow(overlay),
+                      whiteSpace: 'pre-wrap',
+                      textAlign: overlay.align || 'center',
+                      lineHeight: overlay.lineHeight ?? 1.1
+                    }}
+                  >
+                    {transformText(overlay.text || '', overlay.textTransform)}
+                  </span>
+                </div>
+              );
+            })}
           </AbsoluteFill>
         </Sequence>
       )}

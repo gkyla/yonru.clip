@@ -26,6 +26,14 @@ describe('VideoPreview Component', () => {
     state.thumbnailUrl.value = null;
     state.coverEnabled.value = false;
     state.coverUrl.value = null;
+    state.coverDuration.value = 1.0;
+    state.coverXOffset.value = 50;
+    state.coverBackgroundDim.value = 0;
+    state.coverBackgroundBlur.value = 0;
+    state.coverTextOverlays.value = [];
+    state.activeCoverTextId.value = null;
+    state.activeCoverPanelTab.value = 'cover';
+    state.isPickingCoverFrame.value = false;
     state.videoLayout.value = 'vertical';
     state.cropMode.value = 'face_tracking';
     state.cropMap.value = [];
@@ -2221,5 +2229,471 @@ describe('VideoPreview Component', () => {
     await nextTick();
     expect(state.splitFramingMode.value).toBe(false);
     expect(state.splitZoomTop.value).toBe(1.05);
+  });
+
+  describe('Cover Slide Preview Parity, Pick Mode, Pan Fix & Badge', () => {
+    const coverStubs = {
+      Icon: true,
+      ClientOnly: { template: '<div><slot /></div>' },
+      RemotionPlayer: true,
+      Stage: {
+        template: '<div data-testid="cover-konva-stage"><slot /></div>'
+      },
+      Layer: {
+        template: '<div data-testid="cover-konva-layer"><slot /></div>'
+      },
+      Label: true,
+      Tag: true,
+      Text: true,
+      Rect: {
+        props: ['config'],
+        emits: ['mousedown', 'touchstart'],
+        template:
+          "<div data-testid=\"thumb-bg-rect\" @mousedown=\"$emit('mousedown', { target: { name: () => config?.name || '' }, evt: $event })\" @touchstart=\"$emit('touchstart', { target: { name: () => config?.name || '' }, evt: $event })\"></div>"
+      },
+      Transformer: true
+    };
+
+    it('renders quiet frosted neutral COVER SLIDE EDIT / COVER SLIDE badge and hides cover preview when isPickingCoverFrame is active', async () => {
+      const state = useClipperState();
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.5;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/folder/clip/cover.jpg';
+      state.currentTime.value = 0.2;
+      state.coverEditMode.value = false;
+      state.activeSafeZone.value = 'none';
+      state.isCapturingThumbnail.value = false;
+
+      const wrapper = mount(VideoPreview, {
+        global: { stubs: coverStubs }
+      });
+      await nextTick();
+
+      const badge = wrapper.find('[data-testid="cover-slide-badge"]');
+      expect(badge.exists()).toBe(true);
+      expect(badge.element.closest('.w-\\[1080px\\]')).not.toBeNull();
+      expect(badge.classes()).toContain('z-[80]');
+      expect(badge.text()).toContain('COVER SLIDE');
+      expect(badge.text()).not.toContain('THUMBNAIL');
+      const innerBadge = badge.find('div');
+      expect(innerBadge.classes()).toContain('rounded-full');
+      expect(innerBadge.classes()).not.toContain('bg-emerald-500/90');
+      expect(innerBadge.classes()).not.toContain('border-emerald-400/70');
+      expect(innerBadge.classes()).not.toContain('text-emerald-300');
+      expect(innerBadge.classes()).toContain('text-[28px]');
+      expect(innerBadge.classes()).toContain('px-8');
+      expect(innerBadge.classes()).toContain('py-2');
+      expect(innerBadge.classes()).toContain('whitespace-nowrap');
+      expect(innerBadge.classes()).toContain('border-white/20');
+      expect(innerBadge.classes()).toContain('text-slate-100');
+      expect(innerBadge.classes()).toContain('translate-y-6');
+
+      // Enabling safe zone overlay reduces top offset to sit neatly above overlay header
+      state.activeSafeZone.value = 'tiktok';
+      await nextTick();
+      expect(innerBadge.classes()).toContain('translate-y-4');
+      expect(innerBadge.classes()).not.toContain('translate-y-6');
+
+      state.activeSafeZone.value = 'none';
+      await nextTick();
+      expect(innerBadge.classes()).toContain('translate-y-6');
+
+      // Enabling coverEditMode switches badge copy to COVER SLIDE EDIT
+      state.coverEditMode.value = true;
+      await nextTick();
+      expect(badge.text()).toContain('COVER SLIDE EDIT');
+      expect(badge.text()).not.toContain('THUMBNAIL EDIT MODE');
+
+      // Capturing frame overlay hides cover-slide-badge even while coverEditMode is active
+      if (!(badge.element instanceof HTMLElement)) {
+        throw new Error('Expected badge element to be an HTMLElement');
+      }
+      state.isCapturingThumbnail.value = true;
+      await nextTick();
+      expect(badge.element.style.display).toBe('none');
+
+      state.isCapturingThumbnail.value = false;
+      await nextTick();
+      expect(badge.element.style.display).not.toBe('none');
+
+      // Enabling Pick from Video hides both cover-slide-preview and cover-slide-badge
+      state.isPickingCoverFrame.value = true;
+      await nextTick();
+      expect(wrapper.find('[data-testid="cover-slide-preview"]').exists()).toBe(
+        false
+      );
+      expect(badge.element.style.display).toBe('none');
+    });
+
+    it('applies Backdrop Dimming overlay between image and text and applies Backdrop Blur with edge scale compensation', async () => {
+      const state = useClipperState();
+      state.coverEnabled.value = true;
+      state.coverEditMode.value = true;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/folder/clip/cover.jpg';
+      state.coverBackgroundDim.value = 0;
+      state.coverBackgroundBlur.value = 0;
+
+      const wrapper = mount(VideoPreview, {
+        global: { stubs: coverStubs }
+      });
+      await nextTick();
+
+      expect(
+        wrapper.find('[data-testid="cover-slide-dim-overlay"]').exists()
+      ).toBe(false);
+
+      state.coverBackgroundDim.value = 40;
+      state.coverBackgroundBlur.value = 10;
+      await nextTick();
+
+      const preview = wrapper.find('[data-testid="cover-slide-preview"]');
+      expect(preview.classes()).toContain('overflow-hidden');
+
+      const img = wrapper.find('[data-testid="cover-slide-image"]');
+      const imgStyle = img.attributes('style') || '';
+      expect(imgStyle).toContain('blur(10px)');
+      expect(imgStyle).toContain('scale(');
+
+      const dimOverlay = wrapper.find(
+        '[data-testid="cover-slide-dim-overlay"]'
+      );
+      expect(dimOverlay.exists()).toBe(true);
+      expect(dimOverlay.attributes('style')).toContain('rgba(0, 0, 0, 0.4)');
+    });
+
+    it('allows horizontal background drag-panning in coverEditMode even outside cover intro window', async () => {
+      const state = useClipperState();
+      state.coverEnabled.value = true;
+      state.coverDuration.value = 1.0;
+      state.currentTime.value = 5.0; // outside 0..1.0 intro window
+      state.coverEditMode.value = true;
+      state.coverXOffset.value = 50;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/folder/clip/cover.jpg';
+
+      const wrapper = mount(VideoPreview, {
+        global: { stubs: coverStubs }
+      });
+      await nextTick();
+
+      const preview = wrapper.find('[data-testid="cover-slide-preview"]');
+      expect(preview.exists()).toBe(true);
+      expect(preview.classes()).toContain('cursor-grab');
+
+      const bgRect = wrapper.find('[data-testid="thumb-bg-rect"]');
+      expect(bgRect.exists()).toBe(true);
+      await bgRect.trigger('mousedown', { clientX: 200 });
+
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: 100 }));
+      await nextTick();
+
+      expect(state.coverXOffset.value).toBeGreaterThan(50);
+    });
+
+    it('renders align, lineHeight, letterSpacing, opacity, strokeWidth: 0, and dynamic shadow properties on Konva and inline Cover Slide overlays', async () => {
+      const state = useClipperState();
+      state.coverEnabled.value = true;
+      state.coverEditMode.value = true;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/folder/clip/cover.jpg';
+
+      const capturedConfigs: Array<Record<string, unknown>> = [];
+      const dblClickHandlers: Array<() => void> = [];
+
+      const wrapper = mount(VideoPreview, {
+        global: {
+          stubs: {
+            ...coverStubs,
+            Label: {
+              props: ['config'],
+              emits: ['dblclick'],
+              setup(_props, { emit }) {
+                const triggerDblClick = () => emit('dblclick');
+                dblClickHandlers.push(triggerDblClick);
+                return { triggerDblClick };
+              },
+              template:
+                '<div data-testid="cover-konva-label" @dblclick="$emit(\'dblclick\')"><slot /></div>'
+            },
+            Text: {
+              props: ['config'],
+              setup(props) {
+                capturedConfigs.push(props.config);
+                return () => null;
+              }
+            }
+          }
+        }
+      });
+
+      state.coverTextOverlays.value = [
+        {
+          id: 'cov-legacy',
+          text: 'Legacy Headline',
+          fontFamily: 'Montserrat',
+          fontSize: 100,
+          fontWeight: 900,
+          color: '#FFFFFF',
+          textTransform: 'uppercase',
+          x: 540,
+          y: 960
+        },
+        {
+          id: 'cov-custom',
+          text: 'Styled Headline',
+          fontFamily: 'Outfit',
+          fontSize: 90,
+          fontWeight: 700,
+          color: '#ffd700',
+          opacity: 0.45,
+          lineHeight: 1.6,
+          letterSpacing: 5,
+          align: 'left',
+          showStroke: true,
+          strokeWidth: 0,
+          strokeColor: '#000000',
+          shadowBlur: 0,
+          x: 120,
+          y: 300
+        }
+      ];
+      await nextTick();
+
+      const legacyCfg = capturedConfigs.find(c => c.text === 'LEGACY HEADLINE');
+      expect(legacyCfg).toBeDefined();
+      expect(legacyCfg?.align).toBe('center');
+      expect(legacyCfg?.lineHeight).toBe(1.1);
+      expect(legacyCfg?.letterSpacing).toBe(0);
+      expect(legacyCfg?.opacity).toBe(1);
+      expect(legacyCfg?.shadowEnabled).toBe(true);
+      expect(legacyCfg?.shadowBlur).toBe(15);
+      expect(legacyCfg?.shadowColor).toBe('#000000');
+      expect(legacyCfg?.shadowOpacity).toBe(0.6);
+      expect(legacyCfg?.shadowOffset).toEqual({ x: 3, y: 5 });
+
+      const customCfg = capturedConfigs.find(c => c.text === 'Styled Headline');
+      expect(customCfg).toBeDefined();
+      expect(customCfg?.align).toBe('left');
+      expect(customCfg?.lineHeight).toBe(1.6);
+      expect(customCfg?.letterSpacing).toBe(5);
+      expect(customCfg?.opacity).toBe(0.45);
+      expect(customCfg?.strokeEnabled).toBe(false);
+      expect(customCfg?.strokeWidth).toBe(0);
+      expect(customCfg?.shadowEnabled).toBe(false);
+      expect(customCfg?.shadowBlur).toBe(0);
+
+      // Double-clicking the second label opens inline HTML editor with matching styling and shadow disabled
+      const labels = wrapper.findAll('[data-testid="cover-konva-label"]');
+      expect(labels).toHaveLength(2);
+      await labels[1]!.trigger('dblclick');
+      await nextTick();
+
+      const editorEl = wrapper.find('[contenteditable="true"]');
+      expect(editorEl.exists()).toBe(true);
+      expect(editorEl.classes()).not.toContain('text-center');
+      const styleAttr = editorEl.attributes('style') || '';
+      expect(styleAttr).toContain('text-align: left');
+      expect(styleAttr).toContain('line-height: 1.6');
+      expect(styleAttr).toContain('letter-spacing: 5px');
+      expect(styleAttr).toContain('opacity: 0.45');
+      expect(styleAttr).toContain('text-shadow: none');
+    });
+
+    it('switches activeCoverPanelTab to styling when selecting or dragging a Cover Text Overlay even if already active', async () => {
+      const state = useClipperState();
+      state.coverEnabled.value = true;
+      state.coverEditMode.value = true;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/folder/clip/cover.jpg';
+      state.activeCoverPanelTab.value = 'cover';
+      state.activeCoverTextId.value = null;
+      state.coverTextOverlays.value = [
+        {
+          id: 'ov-1',
+          text: 'FIRST TEXT',
+          fontFamily: 'Montserrat',
+          fontSize: 100,
+          fontWeight: 900,
+          color: '#FFFFFF',
+          x: 200,
+          y: 400
+        },
+        {
+          id: 'ov-2',
+          text: 'SECOND TEXT',
+          fontFamily: 'Montserrat',
+          fontSize: 100,
+          fontWeight: 900,
+          color: '#ffd700',
+          x: 200,
+          y: 800
+        }
+      ];
+
+      const wrapper = mount(VideoPreview, {
+        global: {
+          stubs: {
+            ...coverStubs,
+            Label: {
+              props: ['config'],
+              emits: ['mousedown', 'click', 'dragstart', 'dblclick'],
+              template:
+                '<div data-testid="cover-konva-label" @mousedown="$emit(\'mousedown\')" @click="$emit(\'click\')" @dragstart="$emit(\'dragstart\')" @dblclick="$emit(\'dblclick\')"><slot /></div>'
+            }
+          }
+        }
+      });
+      await nextTick();
+
+      const labels = wrapper.findAll('[data-testid="cover-konva-label"]');
+      expect(labels).toHaveLength(2);
+
+      // Initial click selects ov-1 and switches tab to styling
+      await labels[0]!.trigger('mousedown');
+      expect(state.activeCoverTextId.value).toBe('ov-1');
+      expect(state.activeCoverPanelTab.value).toBe('styling');
+
+      // Re-clicking already-active ov-1 from Cover tab still switches tab back to styling
+      state.activeCoverPanelTab.value = 'cover';
+      await nextTick();
+      await labels[0]!.trigger('click');
+      expect(state.activeCoverTextId.value).toBe('ov-1');
+      expect(state.activeCoverPanelTab.value).toBe('styling');
+
+      // Dragging ov-2 selects it and switches tab to styling
+      state.activeCoverPanelTab.value = 'cover';
+      await nextTick();
+      await labels[1]!.trigger('dragstart');
+      expect(state.activeCoverTextId.value).toBe('ov-2');
+      expect(state.activeCoverPanelTab.value).toBe('styling');
+    });
+
+    it('switches activeCoverPanelTab to cover when clicking or touching Cover Frame background while preserving activeCoverTextId', async () => {
+      const state = useClipperState();
+      state.coverEnabled.value = true;
+      state.coverEditMode.value = true;
+      state.coverXOffset.value = 50;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/folder/clip/cover.jpg';
+      state.coverTextOverlays.value = [
+        {
+          id: 'ov-1',
+          text: 'KEEP SELECTED',
+          fontFamily: 'Montserrat',
+          fontSize: 100,
+          fontWeight: 900,
+          color: '#FFFFFF',
+          x: 200,
+          y: 400
+        }
+      ];
+      state.activeCoverTextId.value = 'ov-1';
+      state.activeCoverPanelTab.value = 'styling';
+
+      const wrapper = mount(VideoPreview, {
+        global: { stubs: coverStubs }
+      });
+      await nextTick();
+
+      const bgRect = wrapper.find('[data-testid="thumb-bg-rect"]');
+      await bgRect.trigger('mousedown', { clientX: 200 });
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: 100 }));
+      await nextTick();
+
+      expect(state.activeCoverPanelTab.value).toBe('cover');
+      expect(state.activeCoverTextId.value).toBe('ov-1');
+      expect(state.coverXOffset.value).toBeGreaterThan(50);
+
+      // Touch on Cover Frame background also switches back to cover while remembering activeCoverTextId
+      state.activeCoverPanelTab.value = 'styling';
+      await nextTick();
+
+      await bgRect.trigger('touchstart', { touches: [{ clientX: 200 }] });
+      window.dispatchEvent(new Event('touchend'));
+      await nextTick();
+
+      expect(state.activeCoverPanelTab.value).toBe('cover');
+      expect(state.activeCoverTextId.value).toBe('ov-1');
+    });
+
+    it('keeps styling tab and skips pan-drag when clicking Cover Frame background to exit active inline text editing', async () => {
+      const state = useClipperState();
+      state.coverEnabled.value = true;
+      state.coverEditMode.value = true;
+      state.coverXOffset.value = 50;
+      state.coverUrl.value =
+        'http://localhost:8000/assets/clips/folder/clip/cover.jpg';
+      state.activeCoverPanelTab.value = 'cover';
+      state.coverTextOverlays.value = [
+        {
+          id: 'ov-1',
+          text: 'INLINE TARGET',
+          fontFamily: 'Montserrat',
+          fontSize: 100,
+          fontWeight: 900,
+          color: '#FFFFFF',
+          x: 200,
+          y: 400
+        }
+      ];
+
+      const wrapper = mount(VideoPreview, {
+        global: {
+          stubs: {
+            ...coverStubs,
+            Label: {
+              props: ['config'],
+              emits: ['mousedown', 'dblclick'],
+              template:
+                '<div data-testid="cover-konva-label" @mousedown="$emit(\'mousedown\')" @dblclick="$emit(\'dblclick\')"><slot /></div>'
+            }
+          }
+        }
+      });
+      await nextTick();
+
+      const label = wrapper.find('[data-testid="cover-konva-label"]');
+      await label.trigger('dblclick');
+      await nextTick();
+
+      expect(state.activeCoverPanelTab.value).toBe('styling');
+      const editorEl = wrapper.find('[contenteditable="true"]');
+      expect(editorEl.exists()).toBe(true);
+
+      // Mousedown/mousemove on thumb-bg-rect while inline editing is active keeps styling & skips pan-drag
+      const bgRect = wrapper.find('[data-testid="thumb-bg-rect"]');
+      await bgRect.trigger('mousedown', { clientX: 200 });
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: 100 }));
+      await nextTick();
+
+      expect(state.activeCoverPanelTab.value).toBe('styling');
+      expect(state.coverXOffset.value).toBe(50);
+
+      // Touchstart while inline editing is active also keeps styling
+      await bgRect.trigger('touchstart', { touches: [{ clientX: 200 }] });
+      window.dispatchEvent(new Event('touchend'));
+      await nextTick();
+      expect(state.activeCoverPanelTab.value).toBe('styling');
+
+      // Blur exits inline editing while keeping styling tab active
+      await editorEl.trigger('blur');
+      await nextTick();
+      expect(wrapper.find('[contenteditable="true"]').exists()).toBe(false);
+      expect(state.activeCoverPanelTab.value).toBe('styling');
+
+      // Subsequent click/drag on thumb-bg-rect now switches to cover tab and pans normally
+      await bgRect.trigger('mousedown', { clientX: 200 });
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: 100 }));
+      await nextTick();
+
+      expect(state.activeCoverPanelTab.value).toBe('cover');
+      expect(state.coverXOffset.value).toBeGreaterThan(50);
+    });
   });
 });

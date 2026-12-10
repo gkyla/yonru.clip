@@ -4,7 +4,11 @@ import tempfile
 import threading
 from unittest.mock import MagicMock
 import pytest
-from core.clip_session_store import ClipInspection, ClipSessionStore
+from core.clip_session_store import (
+    CANONICAL_DEFAULT_COVER_CONFIG,
+    ClipInspection,
+    ClipSessionStore,
+)
 from core.job_store import InMemoryJobStore
 from core.media_transcoder import FakeMediaAdapter, MediaSpecs, MediaTranscoder
 
@@ -1898,4 +1902,52 @@ def test_get_clip_session_empty_timeline_strips_legacy_volume_cleanly():
         assert session["timeline"] == []
         with open(clip_style_path, "r", encoding="utf-8") as f:
             assert json.load(f) == {"fontSize": 50}
+
+
+def test_get_clip_session_hydrates_backdrop_defaults_and_persists():
+    """Verify CANONICAL_DEFAULT_COVER_CONFIG and legacy cover_config.json default backgroundDim/backgroundBlur to 0 and persist updates."""
+    assert CANONICAL_DEFAULT_COVER_CONFIG["backgroundDim"] == 0
+    assert CANONICAL_DEFAULT_COVER_CONFIG["backgroundBlur"] == 0
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        clip_dir = os.path.join(clips_dir, "vid_backdrop", "0_15_clip")
+        os.makedirs(clip_dir, exist_ok=True)
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+
+        cover_path = os.path.join(clip_dir, "cover_config.json")
+        with open(cover_path, "w", encoding="utf-8") as f:
+            json.dump({"enabled": True, "duration": 1.5, "xOffset": 30, "textOverlays": []}, f)
+
+        legacy_session = store.get_clip_session("vid_backdrop", "0_15_clip", ensure_crop_map=False)
+        assert legacy_session["cover_config"]["backgroundDim"] == 0
+        assert legacy_session["cover_config"]["backgroundBlur"] == 0
+        assert legacy_session["cover_config"]["xOffset"] == 30
+
+        store.save_clip_session("vid_backdrop", "0_15_clip", {
+            "cover_config": {
+                "enabled": True,
+                "duration": 2.0,
+                "screenshotTime": 3.5,
+                "xOffset": 42,
+                "backgroundDim": 45,
+                "backgroundBlur": 12,
+                "textOverlays": [],
+            }
+        })
+        updated_session = store.get_clip_session("vid_backdrop", "0_15_clip", ensure_crop_map=False)
+        assert updated_session["cover_config"]["backgroundDim"] == 45
+        assert updated_session["cover_config"]["backgroundBlur"] == 12
+
+        store.save_clip_session("vid_backdrop", "0_15_clip", {
+            "cover_config": {
+                "enabled": True,
+                "duration": 2.0,
+                "backgroundDim": 120,
+                "backgroundBlur": -5,
+            }
+        })
+        clamped_session = store.get_clip_session("vid_backdrop", "0_15_clip", ensure_crop_map=False)
+        assert clamped_session["cover_config"]["backgroundDim"] == 80
+        assert clamped_session["cover_config"]["backgroundBlur"] == 0
 

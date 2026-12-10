@@ -29,6 +29,8 @@ describe('useClipperExport — Deep Render Pipeline', () => {
       enabled: true,
       duration: 1.5,
       xOffset: 50,
+      backgroundDim: 40,
+      backgroundBlur: 10,
       textOverlays: [
         {
           id: 't1',
@@ -139,6 +141,8 @@ describe('useClipperExport — Deep Render Pipeline', () => {
       { start: 0, duration: 2.5, text: 'Amazing hook' }
     ]);
     expect(capturedRenderBody.cover_enabled).toBe(true);
+    expect(capturedRenderBody.cover_background_dim).toBe(40);
+    expect(capturedRenderBody.cover_background_blur).toBe(10);
     expect(capturedRenderBody.audio_bleep_enabled).toBe(true);
     expect(capturedRenderBody.safety_sensitivity).toBe('conservative');
 

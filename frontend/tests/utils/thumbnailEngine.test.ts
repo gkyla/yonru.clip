@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  CoverCompositionCoordinator,
   ThumbnailCompositionCoordinator,
+  resolveCoverOverlayShadow,
   type ThumbnailTextStyle
 } from '../../app/utils/thumbnailEngine';
 import type {
@@ -79,6 +81,60 @@ describe('ThumbnailCompositionCoordinator Unit Tests', () => {
       expect(resolved.fontFamily).toBe('Montserrat');
       expect(resolved.color).toBe('#FFFFFF');
       expect(resolved.strokeWidth).toBe(5);
+      expect(resolved.opacity).toBe(1);
+      expect(resolved.lineHeight).toBe(1.1);
+      expect(resolved.letterSpacing).toBe(0);
+      expect(resolved.align).toBe('center');
+      expect(resolved.shadowBlur).toBe(15);
+      expect(resolved.shadowColor).toBe('#000000');
+      expect(resolved.shadowOpacity).toBe(0.6);
+      expect(resolved.shadowOffsetX).toBe(3);
+      expect(resolved.shadowOffsetY).toBe(5);
+    });
+
+    it('preserves explicit zero values (opacity: 0, shadowBlur: 0, strokeWidth: 0, backgroundOpacity: 0)', () => {
+      const resolved = CoverCompositionCoordinator.resolveCoverTextStyle({
+        opacity: 0,
+        shadowBlur: 0,
+        strokeWidth: 0,
+        backgroundOpacity: 0,
+        letterSpacing: -4,
+        lineHeight: 1.5,
+        align: 'right'
+      });
+
+      expect(resolved.opacity).toBe(0);
+      expect(resolved.shadowBlur).toBe(0);
+      expect(resolved.strokeWidth).toBe(0);
+      expect(resolved.backgroundOpacity).toBe(0);
+      expect(resolved.letterSpacing).toBe(-4);
+      expect(resolved.lineHeight).toBe(1.5);
+      expect(resolved.align).toBe('right');
+    });
+
+    it('resolves legacy-safe shadow state and toggle vs render thresholds', () => {
+      const legacyDefault = resolveCoverOverlayShadow({});
+      expect(legacyDefault).toEqual({
+        isToggleOn: true,
+        enabled: true,
+        color: '#000000',
+        blur: 15,
+        opacity: 0.6,
+        offsetX: 3,
+        offsetY: 5
+      });
+
+      const explicitOff = resolveCoverOverlayShadow({ shadowBlur: 0 });
+      expect(explicitOff.isToggleOn).toBe(false);
+      expect(explicitOff.enabled).toBe(false);
+      expect(explicitOff.blur).toBe(0);
+
+      const zeroOpacity = resolveCoverOverlayShadow({
+        shadowBlur: 12,
+        shadowOpacity: 0
+      });
+      expect(zeroOpacity.isToggleOn).toBe(true);
+      expect(zeroOpacity.enabled).toBe(false);
     });
   });
 
@@ -182,6 +238,110 @@ describe('ThumbnailCompositionCoordinator Unit Tests', () => {
       expect(updated[0]?.fontFamily).toBe('Inter');
       expect(updated[0]?.color).toBe('#FF00FF');
       expect(updated[0]?.showStroke).toBe(true);
+    });
+
+    it('round-trips new text styling and shadow fields across extractDefaultStyleFromOverlay, applyDefaultStyleToOverlay, and mapCoverOverlays', () => {
+      const source: ThumbnailTextOverlay = {
+        id: 'ov-rich',
+        text: 'RICH COVER',
+        x: 100,
+        y: 200,
+        fontSize: 110,
+        fontFamily: 'Outfit',
+        fontWeight: 700,
+        color: '#ffd700',
+        opacity: 0.85,
+        lineHeight: 1.45,
+        letterSpacing: 6,
+        align: 'left',
+        strokeColor: '#111111',
+        strokeWidth: 0,
+        showStroke: false,
+        shadowBlur: 0,
+        shadowColor: '#ff0000',
+        shadowOpacity: 0.75,
+        shadowOffsetX: 4,
+        shadowOffsetY: 8,
+        textTransform: 'uppercase',
+        rotation: -5,
+        showBackground: true,
+        backgroundColor: '#10b981',
+        backgroundOpacity: 0.8,
+        backgroundPadding: 24
+      };
+
+      const extracted =
+        CoverCompositionCoordinator.extractDefaultStyleFromOverlay(source, 2.5);
+      expect(extracted.opacity).toBe(0.85);
+      expect(extracted.lineHeight).toBe(1.45);
+      expect(extracted.letterSpacing).toBe(6);
+      expect(extracted.align).toBe('left');
+      expect(extracted.shadowBlur).toBe(0);
+      expect(extracted.shadowColor).toBe('#ff0000');
+      expect(extracted.shadowOpacity).toBe(0.75);
+      expect(extracted.shadowOffsetX).toBe(4);
+      expect(extracted.shadowOffsetY).toBe(8);
+
+      const blankOverlay: ThumbnailTextOverlay = {
+        id: 'ov-target',
+        text: 'TARGET',
+        x: 540,
+        y: 960,
+        fontSize: 100,
+        fontFamily: 'Montserrat',
+        fontWeight: 900,
+        color: '#FFFFFF',
+        strokeColor: '#000000',
+        strokeWidth: 5,
+        showStroke: true,
+        textTransform: 'uppercase',
+        rotation: 0
+      };
+
+      const applied = CoverCompositionCoordinator.applyDefaultStyleToOverlay(
+        blankOverlay,
+        extracted
+      );
+      expect(applied.opacity).toBe(0.85);
+      expect(applied.lineHeight).toBe(1.45);
+      expect(applied.letterSpacing).toBe(6);
+      expect(applied.align).toBe('left');
+      expect(applied.shadowBlur).toBe(0);
+      expect(applied.shadowColor).toBe('#ff0000');
+      expect(applied.shadowOpacity).toBe(0.75);
+      expect(applied.shadowOffsetX).toBe(4);
+      expect(applied.shadowOffsetY).toBe(8);
+
+      const hydrated = CoverCompositionCoordinator.mapCoverOverlays([
+        { id: 'legacy', text: 'LEGACY', shadowBlur: undefined }
+      ]);
+      expect(hydrated[0]?.shadowBlur).toBe(15);
+      expect(hydrated[0]?.opacity).toBe(1);
+      expect(hydrated[0]?.lineHeight).toBe(1.1);
+      expect(hydrated[0]?.letterSpacing).toBe(0);
+      expect(hydrated[0]?.align).toBe('center');
+    });
+
+    it('accounts for lineHeight and letterSpacing in calculateCenteredOverlayPosition', () => {
+      const compactPos =
+        CoverCompositionCoordinator.calculateCenteredOverlayPosition({
+          text: 'HELLO\nWORLD',
+          fontSize: 100,
+          backgroundPadding: 20,
+          lineHeight: 1.0,
+          letterSpacing: 0
+        });
+      const expandedPos =
+        CoverCompositionCoordinator.calculateCenteredOverlayPosition({
+          text: 'HELLO\nWORLD',
+          fontSize: 100,
+          backgroundPadding: 20,
+          lineHeight: 2.0,
+          letterSpacing: 20
+        });
+
+      expect(expandedPos.x).toBeLessThan(compactPos.x);
+      expect(expandedPos.y).toBeLessThan(compactPos.y);
     });
   });
 

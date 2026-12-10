@@ -10,7 +10,7 @@
   >
     <div
       v-if="isPanelOpen && state?.activeHook?.value"
-      class="absolute right-0 top-0 bottom-0 w-[500px] z-40 bg-[#0e0e12]/95 backdrop-blur-2xl border border-b-0 border-r-0 border-t-0 border-white/15 shadow-[0_20px_60px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden rounded-3xl p-6 pt-4 text-white"
+      class="absolute right-0 top-0 bottom-0 w-[500px] z-40 bg-[#0e0e12]/95 backdrop-blur-2xl border border-b-0 border-r-0 border-t-0 border-white/15 shadow-[0_20px_60px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden rounded-3xl p-0 text-white"
     >
       <Transition name="panel-tab-fade" mode="out-in">
         <!-- Edit Subtitles Tab -->
@@ -20,7 +20,9 @@
           class="flex flex-col h-full overflow-hidden p-0"
         >
           <!-- Subtitle Header Bar -->
-          <div class="flex items-center justify-between gap-2 mb-3 shrink-0">
+          <div
+            class="px-3 pt-3 pb-0 flex items-center justify-between gap-2 shrink-0"
+          >
             <div class="flex items-center gap-2">
               <button
                 class="h-8 px-2.5 rounded-xl border text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shrink-0"
@@ -142,7 +144,7 @@
           <!-- Subtitle Disabled Notification Banner -->
           <div
             v-if="!state.subtitlesEnabled?.value"
-            class="mb-3 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[10px] flex items-center justify-between gap-2 shrink-0 animate-fadeIn"
+            class="mx-3 mt-3 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[10px] flex items-center justify-between gap-2 shrink-0 animate-fadeIn"
           >
             <div class="flex items-center gap-1.5 min-w-0 truncate">
               <Icon
@@ -166,10 +168,10 @@
           </div>
 
           <!-- Subtitle Segment List -->
-          <div class="flex-1 overflow-hidden relative">
+          <div class="flex-1 min-h-0 overflow-hidden relative">
             <div
               ref="subtitleContainer"
-              class="h-full overflow-y-auto pr-1.5 space-y-1.5 custom-scrollbar scroll-smooth relative"
+              class="h-full overflow-y-auto p-3 space-y-1.5 custom-scrollbar scroll-smooth relative"
               @mouseenter="isHoveringSubtitles = true"
               @mouseleave="isHoveringSubtitles = false"
             >
@@ -285,7 +287,9 @@
           class="flex flex-col h-full overflow-hidden p-0"
         >
           <!-- Header Bar -->
-          <div class="pb-1 mb-3 flex items-center justify-between shrink-0">
+          <div
+            class="px-3 pt-3 pb-1 flex items-center justify-between shrink-0"
+          >
             <div class="flex items-center gap-2.5">
               <div class="flex items-center gap-1.5">
                 <Icon
@@ -329,34 +333,38 @@
             </div>
           </div>
 
-          <!-- Topic Banner -->
+          <!-- Scrollable Raw Quote Body -->
           <div
-            class="bg-[#14141a]/90 border border-white/5 rounded-xl p-3 mb-3 shrink-0 flex items-center gap-2.5"
+            data-testid="quote-panel-scroll"
+            class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3 custom-scrollbar"
           >
+            <!-- Topic Banner -->
             <div
-              class="w-7 h-7 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center shrink-0"
+              class="bg-[#14141a]/90 border border-white/5 rounded-xl p-3 shrink-0 flex items-center gap-2.5"
             >
-              <Icon name="ri:mic-line" class="text-sky-400 text-sm" />
-            </div>
-            <div class="flex-1 min-w-0">
               <div
-                class="text-[9px] font-black uppercase tracking-widest text-slate-400"
+                class="w-7 h-7 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center shrink-0"
               >
-                Podcast Speaker Context
+                <Icon name="ri:mic-line" class="text-sky-400 text-sm" />
               </div>
-              <div
-                class="text-xs text-slate-200 font-semibold truncate"
-                :title="state?.activeHook?.value?.theme || 'Untitled Hook'"
-              >
-                {{ state?.activeHook?.value?.theme || 'Untitled Hook' }}
+              <div class="flex-1 min-w-0">
+                <div
+                  class="text-[9px] font-black uppercase tracking-widest text-slate-400"
+                >
+                  Podcast Speaker Context
+                </div>
+                <div
+                  class="text-xs text-slate-200 font-semibold truncate"
+                  :title="state?.activeHook?.value?.theme || 'Untitled Hook'"
+                >
+                  {{ state?.activeHook?.value?.theme || 'Untitled Hook' }}
+                </div>
               </div>
             </div>
-          </div>
 
-          <!-- Transcript Quote Excerpt Card -->
-          <div class="flex-1 flex flex-col gap-3 overflow-hidden min-h-0">
+            <!-- Transcript Quote Excerpt Card -->
             <div
-              class="flex-1 bg-[#14141a]/60 border border-white/10 border-l-4 border-l-sky-400 rounded-2xl relative overflow-hidden flex flex-col min-h-0"
+              class="grow shrink-0 bg-[#14141a]/60 border border-white/10 border-l-4 border-l-sky-400 rounded-2xl relative overflow-hidden flex flex-col"
             >
               <div
                 class="flex items-center justify-between px-4 pt-3 pb-2 border-b border-white/5 shrink-0"
@@ -372,9 +380,7 @@
                 </span>
               </div>
 
-              <div
-                class="relative z-10 overflow-y-auto p-4 custom-scrollbar flex-1 w-full"
-              >
+              <div class="relative z-10 p-4 flex-1 w-full">
                 <p
                   class="text-slate-100 text-sm leading-relaxed font-sans select-text whitespace-pre-wrap"
                 >
@@ -385,30 +391,30 @@
                 </p>
               </div>
             </div>
+          </div>
 
-            <!-- Metadata Stats -->
-            <div class="flex items-center gap-2 shrink-0 pt-0.5 pb-1">
-              <div
-                class="bg-black/40 border border-white/5 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[9px] text-slate-400 font-bold uppercase tracking-wider"
-              >
-                <Icon name="ri:text" class="text-sky-400 text-xs" />
-                <span>{{ quoteWordCount }} Words</span>
-              </div>
-              <div
-                class="bg-black/40 border border-white/5 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[9px] text-slate-400 font-bold uppercase tracking-wider"
-              >
-                <Icon
-                  name="ri:character-recognition-line"
-                  class="text-sky-400 text-xs"
-                />
-                <span>{{ quoteCharCount }} Chars</span>
-              </div>
-              <div
-                class="bg-black/40 border border-white/5 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[9px] text-slate-400 font-bold uppercase tracking-wider"
-              >
-                <Icon name="ri:time-line" class="text-sky-400 text-xs" />
-                <span>~{{ quoteReadingTime }}s Audio Read</span>
-              </div>
+          <!-- Metadata Stats -->
+          <div class="flex items-center gap-2 shrink-0 px-3 pb-3 pt-1">
+            <div
+              class="bg-black/40 border border-white/5 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[9px] text-slate-400 font-bold uppercase tracking-wider"
+            >
+              <Icon name="ri:text" class="text-sky-400 text-xs" />
+              <span>{{ quoteWordCount }} Words</span>
+            </div>
+            <div
+              class="bg-black/40 border border-white/5 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[9px] text-slate-400 font-bold uppercase tracking-wider"
+            >
+              <Icon
+                name="ri:character-recognition-line"
+                class="text-sky-400 text-xs"
+              />
+              <span>{{ quoteCharCount }} Chars</span>
+            </div>
+            <div
+              class="bg-black/40 border border-white/5 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[9px] text-slate-400 font-bold uppercase tracking-wider"
+            >
+              <Icon name="ri:time-line" class="text-sky-400 text-xs" />
+              <span>~{{ quoteReadingTime }}s Audio Read</span>
             </div>
           </div>
         </div>

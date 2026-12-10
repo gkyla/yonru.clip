@@ -5,8 +5,26 @@ import type { TimelineTrackItem } from '../types/clipper';
  */
 
 export function hexToRgba(hex: string, opacity: number): string {
-  let c = hex.replace('#', '');
-  if (c.length === 3) {
+  const trimmed = typeof hex === 'string' ? hex.trim() : '';
+  if (!trimmed) {
+    return `rgba(0, 0, 0, ${opacity})`;
+  }
+  if (
+    trimmed.startsWith('rgb(') ||
+    trimmed.startsWith('rgba(') ||
+    trimmed.startsWith('hsl(') ||
+    trimmed.startsWith('hsla(') ||
+    trimmed === 'transparent'
+  ) {
+    return trimmed;
+  }
+  if (!trimmed.startsWith('#') && /^[a-zA-Z]+$/.test(trimmed)) {
+    if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  let c = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (c.length === 3 && /^[0-9a-fA-F]{3}$/.test(c)) {
     c =
       c.charAt(0) +
       c.charAt(0) +
@@ -14,6 +32,9 @@ export function hexToRgba(hex: string, opacity: number): string {
       c.charAt(1) +
       c.charAt(2) +
       c.charAt(2);
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(c)) {
+    return `rgba(0, 0, 0, ${opacity})`;
   }
   const r = parseInt(c.substring(0, 2), 16);
   const g = parseInt(c.substring(2, 4), 16);

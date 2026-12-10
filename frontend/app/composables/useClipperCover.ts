@@ -2,7 +2,11 @@
 import { useTimelineState } from './useTimelineState';
 import { useAppNotifier } from './useAppNotifier';
 import { CoverCompositionCoordinator } from '../utils/coverEngine';
-import type { CoverTextOverlay, DefaultCoverStyle } from '../types/clipper';
+import type {
+  CoverPanelTab,
+  CoverTextOverlay,
+  DefaultCoverStyle
+} from '../types/clipper';
 
 export interface ClipperCoverDependencies {
   timeline?: ReturnType<typeof useTimelineState>;
@@ -31,6 +35,8 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
   );
   const coverEditMode = useState<boolean>('coverEditMode', () => false);
   const coverXOffset = useState<number>('coverXOffset', () => 50);
+  const coverBackgroundDim = useState<number>('coverBackgroundDim', () => 0);
+  const coverBackgroundBlur = useState<number>('coverBackgroundBlur', () => 0);
   const defaultCoverStyle = useState<DefaultCoverStyle | null>(
     'defaultCoverStyle',
     () => null
@@ -39,10 +45,18 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
     'activeCoverTextId',
     () => null
   );
+  const activeCoverPanelTab = useState<CoverPanelTab>(
+    'activeCoverPanelTab',
+    () => 'cover'
+  );
 
   // Loading/saving transient states
   const isDeletingCover = ref(false);
   const isCapturingCover = useState<boolean>('isCapturingCover', () => false);
+  const isPickingCoverFrame = useState<boolean>(
+    'isPickingCoverFrame',
+    () => false
+  );
 
   // Toast notification state
   const { toast, showToast } = useAppNotifier();
@@ -61,23 +75,41 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
 
   // --- Operations ---
 
-  function resetCoverState() {
-    timeline.isSavingLocked.value = true;
+  function clearCoverFields(nextDuration: number) {
     coverEnabled.value = false;
     coverUrl.value = null;
     coverScreenshotTime.value = 0;
     coverTextOverlays.value = [];
+    activeCoverTextId.value = null;
+    activeCoverPanelTab.value = 'cover';
     coverXOffset.value = 50;
+    coverDuration.value = nextDuration;
+    coverBackgroundDim.value = 0;
+    coverBackgroundBlur.value = 0;
+    isPickingCoverFrame.value = false;
+  }
 
-    if (defaultCoverStyle.value?.thumbnailDuration !== undefined) {
-      coverDuration.value = defaultCoverStyle.value.thumbnailDuration;
-    } else {
-      coverDuration.value = 1.0;
-    }
+  function resetCoverState() {
+    timeline.isSavingLocked.value = true;
+    const defaultDuration =
+      defaultCoverStyle.value?.thumbnailDuration !== undefined
+        ? CoverCompositionCoordinator.clampCoverDuration(
+            defaultCoverStyle.value.thumbnailDuration
+          )
+        : 1.0;
+    clearCoverFields(defaultDuration);
 
     nextTick(() => {
       timeline.isSavingLocked.value = false;
     });
+  }
+
+  function togglePickFromVideo() {
+    const next = !isPickingCoverFrame.value;
+    isPickingCoverFrame.value = next;
+    if (next && currentTime.value < coverDuration.value) {
+      currentTime.value = coverDuration.value;
+    }
   }
 
   async function captureScreenshot(timestamp?: number, isAutoCapture = false) {
@@ -87,6 +119,7 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
       return;
     }
 
+    const hadCoverUrlBeforeCapture = Boolean(coverUrl.value);
     isCapturingCover.value = true;
     try {
       if (isAutoCapture) {
@@ -114,6 +147,10 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
       coverUrl.value = `${API_BASE}${resolvedUrl}?t=${Date.now()}`;
       coverScreenshotTime.value = timestamp ?? res.timestamp;
       coverEnabled.value = true;
+      isPickingCoverFrame.value = false;
+      if (!hadCoverUrlBeforeCapture && coverTextOverlays.value.length === 0) {
+        addCoverText({ center: true });
+      }
       showToast('Cover frame captured!', 'success');
       await new Promise(resolve => setTimeout(resolve, 500));
     } catch (e) {
@@ -124,16 +161,70 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
     }
   }
 
-  function addCoverText() {
-    const newOverlay = CoverCompositionCoordinator.createOverlay(
+  function resolveTargetOverlay(
+    targetId?: string | null
+  ): CoverTextOverlay | undefined {
+    const resolvedId = targetId ?? activeCoverTextId.value;
+    if (resolvedId) {
+      const matched = coverTextOverlays.value.find(o => o.id === resolvedId);
+      if (matched) return matched;
+    }
+    return coverTextOverlays.value[0];
+  }
+
+  function addCoverText(options?: { center?: boolean }) {
+    const created = CoverCompositionCoordinator.createOverlay(
       coverTextOverlays.value,
       defaultCoverStyle.value
     );
+    const newOverlay =
+      options?.center === true
+        ? {
+            ...created,
+            ...CoverCompositionCoordinator.calculateCenteredOverlayPosition(
+              created
+            )
+          }
+        : created;
     coverTextOverlays.value = [...coverTextOverlays.value, newOverlay];
+    activeCoverTextId.value = newOverlay.id;
   }
 
   function removeCoverText(id: string) {
     coverTextOverlays.value = coverTextOverlays.value.filter(t => t.id !== id);
+    if (activeCoverTextId.value === id) {
+      activeCoverTextId.value = coverTextOverlays.value[0]?.id ?? null;
+    }
+  }
+
+  function duplicateCoverText(id?: string): CoverTextOverlay | null {
+    const target = resolveTargetOverlay(id);
+    if (!target) return null;
+    const duplicated = CoverCompositionCoordinator.duplicateOverlay(
+      coverTextOverlays.value,
+      target.id
+    );
+    if (!duplicated) return null;
+    coverTextOverlays.value = [...coverTextOverlays.value, duplicated];
+    activeCoverTextId.value = duplicated.id;
+    return duplicated;
+  }
+
+  function centerCoverText(
+    id?: string,
+    measuredSize?: { width: number; height: number } | null
+  ): { x: number; y: number } | null {
+    const target = resolveTargetOverlay(id);
+    if (!target) return null;
+    const centered =
+      CoverCompositionCoordinator.calculateCenteredOverlayPosition(
+        target,
+        measuredSize
+      );
+    coverTextOverlays.value = coverTextOverlays.value.map(o =>
+      o.id === target.id ? { ...o, x: centered.x, y: centered.y } : o
+    );
+    return centered;
   }
 
   async function toggleCover() {
@@ -212,11 +303,9 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
         );
       }
 
-      coverUrl.value = null;
-      coverEnabled.value = false;
-      coverScreenshotTime.value = 0;
-      coverTextOverlays.value = [];
-      coverDuration.value = 1.0;
+      clearCoverFields(1.0);
+
+      await deps.onSaveCoverConfig?.();
 
       nextTick(() => {
         timeline.isTimelineShifting.value = false;
@@ -244,9 +333,9 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
     }
   }
 
-  async function saveDefaultCoverStyle() {
-    const first = coverTextOverlays.value[0];
-    if (!first) {
+  async function saveDefaultCoverStyle(targetId?: string) {
+    const target = resolveTargetOverlay(targetId);
+    if (!target) {
       showToast(
         'Add at least one text overlay to save its style as default!',
         'error'
@@ -255,7 +344,7 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
     }
 
     const style = CoverCompositionCoordinator.extractDefaultStyleFromOverlay(
-      first,
+      target,
       coverDuration.value
     );
 
@@ -271,18 +360,24 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
     }
   }
 
-  function applyDefaultCoverStyle() {
+  function applyDefaultCoverStyle(targetId?: string) {
     if (!defaultCoverStyle.value) {
       showToast('No default style found to apply!', 'error');
+      return;
+    }
+    const target = resolveTargetOverlay(targetId);
+    if (!target) {
+      showToast('Select a text overlay first!', 'error');
       return;
     }
 
     coverTextOverlays.value =
       CoverCompositionCoordinator.applyDefaultStyleToOverlays(
         coverTextOverlays.value,
-        defaultCoverStyle.value
+        defaultCoverStyle.value,
+        target.id
       );
-    showToast('Applied default style to text overlays', 'success');
+    showToast('Applied default style to text overlay', 'success');
   }
 
   return {
@@ -294,14 +389,21 @@ export const useClipperCover = (deps: ClipperCoverDependencies = {}) => {
     coverTextOverlays,
     coverEditMode,
     coverXOffset,
+    coverBackgroundDim,
+    coverBackgroundBlur,
     activeCoverTextId,
+    activeCoverPanelTab,
     isDeletingCover,
     isCapturingCover,
+    isPickingCoverFrame,
     defaultCoverStyle,
     resetCoverState,
     captureScreenshot,
+    togglePickFromVideo,
     addCoverText,
     removeCoverText,
+    duplicateCoverText,
+    centerCoverText,
     toggleCover,
     deleteCover,
     loadDefaultCoverStyle,

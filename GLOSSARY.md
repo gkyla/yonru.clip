@@ -28,6 +28,14 @@ _Avoid_: Cover slide, card image, editor thumbnail, preview picture
 The creator-customized title card sequence designed in the Studio Editor featuring a chosen video frame, typography, and text overlays, rendered as an initial intro slide before video playback in exported media.
 _Avoid_: Clip thumbnail, video poster, card image, intro card
 
+**Cover Frame**:
+The captured base video frame backing a **Cover Slide**, paired with its capture timestamp, horizontal shift, dimming, and blur adjustments, and shown as a read-only `9:16` preview inside the Cover Slide inspector without text overlays.
+_Avoid_: Cover screenshot, frame thumbnail, cover image, preview picture
+
+**Cover Text Overlay**:
+An independent styled heading positioned on a **Cover Slide** intro frame with custom typography (font, size, weight, line height, letter spacing), fill opacity, outline, configurable shadow, background box, text alignment, and rotation, distinct from a **Timeline Text Layer** positioned over main video playback.
+_Avoid_: Thumbnail text, cover caption, intro subtitle, title text layer
+
 **Last Accessed Clip**:
 The clip session that was most recently explicitly opened into the Studio Editor and tracked in the workspace for quick-resume editing via the Navigation Sidebar. Retains the Hook theme title, the parent Source Video title, and a static Clip Thumbnail image. Unopened background-generated clips or newly discovered hooks are never treated as the Last Accessed Clip until opened.
 _Avoid_: Recent project, draft, active session

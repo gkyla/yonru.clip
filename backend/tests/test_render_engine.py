@@ -2885,3 +2885,63 @@ def test_compile_composition_suppresses_highlight_mode_for_single_word_pacing():
             comp = engine.compile_composition(mock_job, req)
             assert comp.subtitle_style is not None
             assert comp.subtitle_style["highlightMode"] == "color"
+
+
+def test_compile_and_stage_cover_backdrop_dim_and_blur(tmp_path):
+    import main as backend_main
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+
+    clip_dir = tmp_path / "clips" / "demo" / "0_10_cover"
+    clip_dir.mkdir(parents=True)
+    video = clip_dir / "video.mp4"
+    video.write_bytes(b"VIDEO")
+    cover = clip_dir / "cover.jpg"
+    cover.write_bytes(b"COVER_JPG")
+    out_dir = tmp_path / "out"
+    pub_dir = tmp_path / "pub"
+    pub_dir.mkdir(parents=True)
+
+    mock_job = {
+        "clip_path": str(video),
+        "video_info": {"file_path": str(video), "duration": 10.0, "fps": 30.0},
+        "hooks": [],
+    }
+    engine = FakeRenderEngine()
+
+    req = backend_main.RenderRequest(
+        job_id="job_cover_backdrop",
+        cover_enabled=True,
+        cover_duration=1.5,
+        cover_x_offset=40,
+        cover_background_dim=35,
+        cover_background_blur=8,
+    )
+    comp = engine.compile_composition(mock_job, req)
+    assert comp.thumbnail_config is not None
+    assert comp.thumbnail_config["backgroundDim"] == 35.0
+    assert comp.thumbnail_config["backgroundBlur"] == 8.0
+
+    with StagedRenderContext(
+        comp,
+        out_filename="cover_backdrop_demo.mp4",
+        output_dir=str(out_dir),
+        public_dir=str(pub_dir),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+    ) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            props = json.load(f)
+        assert props["coverBackgroundDim"] == 35.0
+        assert props["coverBackgroundBlur"] == 8.0
+
+    clamped_req = backend_main.RenderRequest(
+        job_id="job_cover_backdrop_clamped",
+        cover_enabled=True,
+        cover_duration=1.0,
+        cover_background_dim=120,
+        cover_background_blur=-4,
+    )
+    clamped_comp = engine.compile_composition(mock_job, clamped_req)
+    assert clamped_comp.thumbnail_config is not None
+    assert clamped_comp.thumbnail_config["backgroundDim"] == 80.0
+    assert clamped_comp.thumbnail_config["backgroundBlur"] == 0.0

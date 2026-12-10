@@ -18,6 +18,12 @@ describe('Style Helpers TDD', () => {
     expect(hexToRgba('F00', 0.8)).toBe('rgba(255, 0, 0, 0.8)');
   });
 
+  it('safely handles named colors and malformed or incomplete hex strings in hexToRgba', () => {
+    expect(hexToRgba('black', 0.6)).toBe('black');
+    expect(hexToRgba('#ff', 0.5)).toBe('rgba(0, 0, 0, 0.5)');
+    expect(hexToRgba('', 0.5)).toBe('rgba(0, 0, 0, 0.5)');
+  });
+
   it('maps text overlay settings to valid CSS properties using getEditingStyle', () => {
     const item = {
       x: 100,

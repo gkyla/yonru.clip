@@ -126,6 +126,8 @@ export const useClipperExport = () => {
       cover_duration: spec.cover?.duration ?? 1.0,
       cover_text_overlays: spec.cover?.textOverlays ?? [],
       cover_x_offset: spec.cover?.xOffset ?? 50,
+      cover_background_dim: spec.cover?.backgroundDim ?? 0,
+      cover_background_blur: spec.cover?.backgroundBlur ?? 0,
       // Backward-compatible Thumbnail fields
       thumbnail_enabled: spec.cover?.enabled ?? false,
       thumbnail_duration: spec.cover?.duration ?? 1.0,
