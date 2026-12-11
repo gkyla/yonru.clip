@@ -193,12 +193,16 @@ class GeminiGenAIClient(GenAIClient):
                         self.key_titles[k] = f"Key #{index + 1}"
 
     @classmethod
-    def clear_degradation(cls, key: str):
-        """Reset degradation status for a key (typically called on manual validation check)."""
+    def clear_degradation(cls, key: str, *, permanent_only: bool = False):
+        """Reset degradation status for a key, or only permanent auth failures when permanent_only=True."""
         key_stripped = key.strip()
-        if key_stripped in cls._degradation_cache:
-            del cls._degradation_cache[key_stripped]
-            print(f"[gemini] Cleared degradation status for key: {key_stripped[:6]}...")
+        entry = cls._degradation_cache.get(key_stripped)
+        if not entry:
+            return
+        if permanent_only and not entry.get("permanent"):
+            return
+        del cls._degradation_cache[key_stripped]
+        print(f"[gemini] Cleared degradation status for key: {key_stripped[:6]}...")
 
     def _get_active_keys(self) -> list[str]:
         """Filter list of keys to find non-degraded or recovered keys."""

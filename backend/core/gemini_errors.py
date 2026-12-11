@@ -586,3 +586,50 @@ def classify_validation_exception(
         )
 
     return "invalid", detail.message, detail
+
+
+def check_model_metadata_error(
+    model_info: Any,
+    model_name: str,
+    model_label: Optional[str] = None,
+) -> Optional[Tuple[Literal["invalid"], str, ErrorDetail]]:
+    """Return a structured validation error if models.get metadata is empty or lacks generateContent."""
+    label = model_label or get_gemini_model_label(model_name)
+    if model_info is None:
+        user_msg = f"Empty model metadata received from Gemini API for {label} ({model_name})."
+        detail = ErrorDetail(
+            origin="provider",
+            code="model_unavailable",
+            title="Selected Gemini model metadata unavailable",
+            message=user_msg,
+            hint="Try again or choose another Hook Discovery Model in Settings > AI Model.",
+            model=model_name,
+            raw_error="Model metadata response was empty.",
+            retryable=True,
+        )
+        return "invalid", user_msg, detail
+
+    supported_actions = getattr(model_info, "supported_actions", None)
+    if (
+        isinstance(supported_actions, (list, tuple, set, frozenset))
+        and len(supported_actions) > 0
+        and "generateContent" not in supported_actions
+    ):
+        actions_list = ", ".join(str(action) for action in supported_actions)
+        user_msg = (
+            f"{label} ({model_name}) does not support text generation (generateContent) "
+            "and cannot be used for Hook Discovery."
+        )
+        detail = ErrorDetail(
+            origin="provider",
+            code="model_unavailable",
+            title="Selected Gemini model does not support generation",
+            message=user_msg,
+            hint="Choose another Hook Discovery Model in Settings > AI Model.",
+            model=model_name,
+            raw_error=f"Model supported_actions [{actions_list}] does not include generateContent.",
+            retryable=False,
+        )
+        return "invalid", user_msg, detail
+
+    return None
