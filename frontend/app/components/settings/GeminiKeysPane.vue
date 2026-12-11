@@ -473,7 +473,7 @@
       <button
         v-if="keysList.length > 0"
         type="button"
-        :disabled="testingKey"
+        :disabled="testingKey || savingModel"
         class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] bg-accent-500 hover:bg-accent-400 text-black font-bold text-xs transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
         @click="emit('testApiKeys')"
       >

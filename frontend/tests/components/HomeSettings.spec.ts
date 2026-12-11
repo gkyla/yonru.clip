@@ -741,6 +741,64 @@ describe('HomeSettings Component', () => {
     );
   }
 
+  function stubConnectionCheckFetch(config: {
+    model: string;
+    keyValue?: string;
+    onPut?: () => Promise<unknown>;
+    onValidate?: () => Promise<unknown>;
+  }) {
+    const keyVal = config.keyValue ?? 'AIzaSy_valid_key';
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          return config.onPut
+            ? config.onPut()
+            : Promise.resolve({ status: 'ok' });
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: JSON.stringify([
+                { title: 'Main', value: keyVal }
+              ]),
+              GEMINI_MODEL: config.model,
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          });
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        if (urlStr.includes('/api/validate-gemini-key')) {
+          return config.onValidate
+            ? config.onValidate()
+            : Promise.resolve({
+                status: 'valid',
+                results: [
+                  {
+                    key: keyVal,
+                    status: 'valid',
+                    error: null,
+                    raw_error: null
+                  }
+                ]
+              });
+        }
+        return Promise.resolve({});
+      })
+    );
+  }
+
   async function clickTestConnections(
     wrapper: ReturnType<typeof mount<typeof HomeSettings>>
   ) {
@@ -750,6 +808,7 @@ describe('HomeSettings Component', () => {
     expect(btn).toBeDefined();
     await btn!.trigger('click');
     await flushPromises();
+    return btn!;
   }
 
   it('updates each key status immediately as its response returns instead of waiting for all keys', async () => {
@@ -1003,6 +1062,182 @@ describe('HomeSettings Component', () => {
     const cards = wrapper.findAll('[draggable="true"]');
     expect(cards[0]?.text()).toContain('Valid');
     expect(cards[1]?.text()).toContain('Valid');
+  });
+
+  it('shows zero-quota verification summary with the tested Hook Discovery Model label while keeping the concise Valid badge', async () => {
+    stubConnectionCheckFetch({ model: 'gemini-3.8-flash' });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    const cards = wrapper.findAll('[draggable="true"]');
+    expect(cards[0]?.text()).toContain('Valid');
+    expect(wrapper.text()).toContain('Gemini API keys verified successfully');
+    expect(wrapper.text()).toContain(
+      'Key authentication and access to Gemini 3.8 Flash verified without using generation quota. Daily rate limits are checked when Hook Discovery runs.'
+    );
+  });
+
+  it('resets tested key statuses to Not Tested and clears the banner when switching Hook Discovery Model succeeds', async () => {
+    stubConnectionCheckFetch({ model: 'gemini-4-hydrogen' });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    const validatedCards = wrapper.findAll('[draggable="true"]');
+    expect(validatedCards[0]?.text()).toContain('Valid');
+    expect(wrapper.text()).toContain('Gemini API keys verified successfully');
+    expect(wrapper.text()).toContain('Gemini 4 Hydrogen');
+
+    await wrapper
+      .find('#hook-discovery-model-select')
+      .setValue('gemini-3.8-flash');
+    await flushPromises();
+
+    const resetCards = wrapper.findAll('[draggable="true"]');
+    expect(resetCards[0]?.text()).toContain('Not Tested');
+    expect(resetCards[0]?.text()).not.toContain('Valid');
+    expect(wrapper.text()).not.toContain(
+      'Gemini API keys verified successfully'
+    );
+  });
+
+  it('ignores stale in-flight key validation responses after switching Hook Discovery Model', async () => {
+    let resolveValidation!: (val: unknown) => void;
+    stubConnectionCheckFetch({
+      model: 'gemini-4-hydrogen',
+      keyValue: 'AIzaSy_slow_key',
+      onValidate: () =>
+        new Promise(resolve => {
+          resolveValidation = resolve;
+        })
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    expect(wrapper.findAll('[draggable="true"]')[0]?.text()).toContain(
+      'Testing...'
+    );
+
+    await wrapper
+      .find('#hook-discovery-model-select')
+      .setValue('gemini-3.8-flash');
+    await flushPromises();
+
+    expect(wrapper.findAll('[draggable="true"]')[0]?.text()).toContain(
+      'Not Tested'
+    );
+    const reenabledBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(reenabledBtn).toBeDefined();
+    expect(reenabledBtn!.attributes('disabled')).toBeUndefined();
+
+    resolveValidation({
+      status: 'valid',
+      results: [
+        {
+          key: 'AIzaSy_slow_key',
+          status: 'valid',
+          error: null,
+          raw_error: null
+        }
+      ]
+    });
+    await flushPromises();
+
+    const finalCards = wrapper.findAll('[draggable="true"]');
+    expect(finalCards[0]?.text()).toContain('Not Tested');
+    expect(finalCards[0]?.text()).not.toContain('Valid');
+    expect(wrapper.text()).not.toContain(
+      'Gemini API keys verified successfully'
+    );
+  });
+
+  it('preserves tested key statuses and banner when switching Hook Discovery Model fails', async () => {
+    stubConnectionCheckFetch({
+      model: 'gemini-3.6-flash',
+      onPut: () =>
+        Promise.reject({ data: { detail: 'Unsupported Hook Discovery Model' } })
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    expect(wrapper.findAll('[draggable="true"]')[0]?.text()).toContain('Valid');
+    expect(wrapper.text()).toContain('Gemini 3.6 Flash');
+
+    await wrapper
+      .find('#hook-discovery-model-select')
+      .setValue('gemini-3.8-flash');
+    await flushPromises();
+
+    const preservedCards = wrapper.findAll('[draggable="true"]');
+    expect(preservedCards[0]?.text()).toContain('Valid');
+    expect(preservedCards[0]?.text()).not.toContain('Not Tested');
+    expect(wrapper.text()).toContain('Gemini API keys verified successfully');
+    expect(wrapper.text()).toContain('Gemini 3.6 Flash');
+  });
+
+  it('disables Test Connections while a Hook Discovery Model switch is saving', async () => {
+    let resolvePut!: (val: unknown) => void;
+    let validateCalls = 0;
+    stubConnectionCheckFetch({
+      model: 'gemini-4-hydrogen',
+      onPut: () =>
+        new Promise(resolve => {
+          resolvePut = resolve;
+        }),
+      onValidate: () => {
+        validateCalls += 1;
+        return Promise.resolve({ status: 'valid', results: [] });
+      }
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await wrapper
+      .find('#hook-discovery-model-select')
+      .setValue('gemini-3.8-flash');
+    await flushPromises();
+
+    const testBtnDuringSave = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(testBtnDuringSave).toBeDefined();
+    expect(testBtnDuringSave!.attributes('disabled')).toBeDefined();
+    await testBtnDuringSave!.trigger('click');
+    await flushPromises();
+    expect(validateCalls).toBe(0);
+
+    resolvePut({ status: 'ok' });
+    await flushPromises();
+
+    const testBtnAfterSave = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(testBtnAfterSave).toBeDefined();
+    expect(testBtnAfterSave!.attributes('disabled')).toBeUndefined();
   });
 
   it('renders YouTube Cookies active card, handles replace toggle and delete action', async () => {

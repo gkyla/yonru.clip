@@ -287,5 +287,78 @@ class TestGenAIClient(unittest.TestCase):
         finally:
             GeminiGenAIClient.clear_degradation(bad_key)
 
+    @staticmethod
+    def _make_two_key_client_factory(
+        primary_key: str,
+        primary_client: MagicMock,
+        backup_key: str,
+        backup_client: MagicMock,
+    ):
+        def client_side_effect(api_key=None):
+            if api_key == primary_key:
+                return primary_client
+            if api_key == backup_key:
+                return backup_client
+            raise AssertionError(f"Unexpected key: {api_key}")
+
+        return client_side_effect
+
+    @patch('google.genai.Client')
+    def test_clear_degradation_permanent_only_clears_auth_failure(self, mock_sdk_client):
+        mock_client_1 = MagicMock()
+        mock_client_1.models.generate_content.side_effect = Exception("400 API_KEY_INVALID")
+
+        mock_client_2 = MagicMock()
+        mock_client_2.models.generate_content.return_value = MagicMock(text='{"status": "fallback"}')
+
+        mock_sdk_client.side_effect = self._make_two_key_client_factory(
+            "perm_only_auth_key", mock_client_1, "perm_only_backup_key", mock_client_2
+        )
+        try:
+            client = GeminiGenAIClient(api_key="perm_only_auth_key, perm_only_backup_key")
+            res1 = client.generate_json("p1", "gemini-4-hydrogen")
+            self.assertEqual(res1, '{"status": "fallback"}')
+
+            GeminiGenAIClient.clear_degradation("perm_only_auth_key", permanent_only=True)
+
+            mock_client_1.models.generate_content.side_effect = None
+            mock_client_1.models.generate_content.return_value = MagicMock(text='{"status": "recovered"}')
+            mock_client_2.models.generate_content.reset_mock()
+
+            res2 = client.generate_json("p2", "gemini-4-hydrogen")
+            self.assertEqual(res2, '{"status": "recovered"}')
+            mock_client_2.models.generate_content.assert_not_called()
+        finally:
+            GeminiGenAIClient.clear_degradation("perm_only_auth_key")
+            GeminiGenAIClient.clear_degradation("perm_only_backup_key")
+
+    @patch('google.genai.Client')
+    def test_clear_degradation_permanent_only_preserves_quota_cooldown(self, mock_sdk_client):
+        mock_client_1 = MagicMock()
+        mock_client_1.models.generate_content.side_effect = Exception(
+            "429 RESOURCE_EXHAUSTED Quota exceeded"
+        )
+
+        mock_client_2 = MagicMock()
+        mock_client_2.models.generate_content.return_value = MagicMock(text='{"status": "fallback"}')
+
+        mock_sdk_client.side_effect = self._make_two_key_client_factory(
+            "perm_only_quota_key", mock_client_1, "perm_only_backup_key_2", mock_client_2
+        )
+        try:
+            client = GeminiGenAIClient(api_key="perm_only_quota_key, perm_only_backup_key_2")
+            res1 = client.generate_json("p1", "gemini-4-hydrogen")
+            self.assertEqual(res1, '{"status": "fallback"}')
+
+            GeminiGenAIClient.clear_degradation("perm_only_quota_key", permanent_only=True)
+
+            mock_client_1.models.generate_content.reset_mock()
+            res2 = client.generate_json("p2", "gemini-4-hydrogen")
+            self.assertEqual(res2, '{"status": "fallback"}')
+            mock_client_1.models.generate_content.assert_not_called()
+        finally:
+            GeminiGenAIClient.clear_degradation("perm_only_quota_key")
+            GeminiGenAIClient.clear_degradation("perm_only_backup_key_2")
+
 if __name__ == '__main__':
     unittest.main()

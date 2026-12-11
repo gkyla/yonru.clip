@@ -3,6 +3,7 @@ import sys
 import tempfile
 import shutil
 import pytest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 # Add backend directory to sys.path
@@ -194,7 +195,10 @@ def test_system_repository_validate_gemini_keys_success(mock_genai_client, temp_
     repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
 
     mock_instance = MagicMock()
-    mock_instance.models.generate_content.return_value = MagicMock(text="OK")
+    mock_instance.models.get.return_value = SimpleNamespace(
+        name="models/gemini-4-hydrogen",
+        supported_actions=["generateContent", "countTokens"],
+    )
     mock_genai_client.return_value = mock_instance
 
     res = repo.validate_gemini_keys("valid_key_123")
@@ -203,10 +207,8 @@ def test_system_repository_validate_gemini_keys_success(mock_genai_client, temp_
     assert len(res["results"]) == 1
     assert res["results"][0]["key"] == "valid_key_123"
     assert res["results"][0]["status"] == "valid"
-    mock_instance.models.generate_content.assert_called_once_with(
-        model="gemini-4-hydrogen",
-        contents="Say 'OK'",
-    )
+    mock_instance.models.get.assert_called_once_with(model="gemini-4-hydrogen")
+    mock_instance.models.generate_content.assert_not_called()
 
 
 @patch("google.genai.Client")
@@ -218,21 +220,25 @@ def test_system_repository_validate_gemini_keys_uses_configured_or_override_mode
     repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
 
     mock_instance = MagicMock()
-    mock_instance.models.generate_content.return_value = MagicMock(text="OK")
+    mock_instance.models.get.return_value = SimpleNamespace(
+        name="models/test",
+        supported_actions=["generateContent"],
+    )
     mock_genai_client.return_value = mock_instance
 
     res_configured = repo.validate_gemini_keys("valid_key_123")
     assert res_configured["status"] == "valid"
     assert res_configured["model"] == "gemini-3.8-flash"
-    assert mock_instance.models.generate_content.call_args.kwargs["model"] == "gemini-3.8-flash"
+    assert mock_instance.models.get.call_args.kwargs["model"] == "gemini-3.8-flash"
 
     res_override = repo.validate_gemini_keys("valid_key_123", model_name="gemini-3.6-flash")
     assert res_override["model"] == "gemini-3.6-flash"
-    assert mock_instance.models.generate_content.call_args.kwargs["model"] == "gemini-3.6-flash"
+    assert mock_instance.models.get.call_args.kwargs["model"] == "gemini-3.6-flash"
 
     res_hydrogen = repo.validate_gemini_keys("valid_key_123", model_name="gemini-4-hydrogen")
     assert res_hydrogen["model"] == "gemini-4-hydrogen"
-    assert mock_instance.models.generate_content.call_args.kwargs["model"] == "gemini-4-hydrogen"
+    assert mock_instance.models.get.call_args.kwargs["model"] == "gemini-4-hydrogen"
+    mock_instance.models.generate_content.assert_not_called()
 
     with pytest.raises(ValueError, match="Unsupported Hook Discovery Model"):
         repo.validate_gemini_keys("valid_key_123", model_name="gpt-4o")
@@ -245,7 +251,7 @@ def test_system_repository_validate_gemini_keys_quota_error(mock_genai_client, t
     repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
 
     mock_instance = MagicMock()
-    mock_instance.models.generate_content.side_effect = Exception("429 RESOURCE_EXHAUSTED Quota exceeded")
+    mock_instance.models.get.side_effect = Exception("429 RESOURCE_EXHAUSTED Quota exceeded")
     mock_genai_client.return_value = mock_instance
 
     res = repo.validate_gemini_keys("quota_exceeded_key")
@@ -263,7 +269,7 @@ def test_system_repository_validate_gemini_keys_503_unavailable(mock_genai_clien
     repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
 
     mock_instance = MagicMock()
-    mock_instance.models.generate_content.side_effect = Exception(
+    mock_instance.models.get.side_effect = Exception(
         "503 UNAVAILABLE. This model is currently experiencing high demand."
     )
     mock_genai_client.return_value = mock_instance
@@ -290,7 +296,10 @@ def test_system_repository_validate_gemini_keys_non_ascii_and_whitespace(
     )
 
     mock_instance = MagicMock()
-    mock_instance.models.generate_content.return_value = MagicMock(text="OK")
+    mock_instance.models.get.return_value = SimpleNamespace(
+        name="models/gemini-4-hydrogen",
+        supported_actions=["generateContent"],
+    )
     mock_genai_client.return_value = mock_instance
 
     bad_key = "AQ.Ab8RN" + ("x" * 45) + "\u00e5\u222b"
@@ -319,12 +328,174 @@ def test_system_repository_validate_gemini_keys_non_ascii_and_whitespace(
     assert second["status"] == "valid"
 
     mock_genai_client.assert_called_once_with(api_key=good_key)
+    mock_instance.models.generate_content.assert_not_called()
 
     mock_genai_client.reset_mock()
     res_ws = repo.validate_gemini_keys("AIzaSy123\n456")
     assert res_ws["status"] == "invalid"
     assert res_ws["results"][0]["error_detail"]["code"] == "auth_error"
     mock_genai_client.assert_not_called()
+
+
+@patch("google.genai.Client")
+def test_system_repository_validate_gemini_keys_passes_when_supported_actions_omitted_or_empty(
+    mock_genai_client, temp_workspace
+):
+    _, cookies_file = temp_workspace
+    config_store = InMemoryConfigStore()
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    mock_instance = MagicMock()
+    mock_genai_client.return_value = mock_instance
+
+    mock_instance.models.get.return_value = SimpleNamespace(
+        name="models/gemini-4-hydrogen",
+        supported_actions=None,
+    )
+    res_none = repo.validate_gemini_keys("valid_key_none")
+    assert res_none["status"] == "valid"
+
+    mock_instance.models.get.return_value = SimpleNamespace(
+        name="models/gemini-4-hydrogen",
+        supported_actions=[],
+    )
+    res_empty = repo.validate_gemini_keys("valid_key_empty")
+    assert res_empty["status"] == "valid"
+
+
+@patch("google.genai.Client")
+def test_system_repository_validate_gemini_keys_rejects_model_without_generate_content(
+    mock_genai_client, temp_workspace
+):
+    _, cookies_file = temp_workspace
+    config_store = InMemoryConfigStore()
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    mock_instance = MagicMock()
+    mock_instance.models.get.return_value = SimpleNamespace(
+        name="models/gemini-4-hydrogen",
+        supported_actions=["embedContent"],
+    )
+    mock_genai_client.return_value = mock_instance
+
+    res = repo.validate_gemini_keys("valid_key_no_gen")
+    assert res["status"] == "invalid"
+    assert res["results"][0]["status"] == "invalid"
+    assert res["results"][0]["error_detail"]["origin"] == "provider"
+    assert res["results"][0]["error_detail"]["code"] == "model_unavailable"
+    assert "generateContent" in res["results"][0]["error"]
+    assert "generateContent" in res["results"][0]["raw_error"]
+
+
+@patch("google.genai.Client")
+def test_system_repository_validate_gemini_keys_rejects_empty_model_metadata(
+    mock_genai_client, temp_workspace
+):
+    _, cookies_file = temp_workspace
+    config_store = InMemoryConfigStore()
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    mock_instance = MagicMock()
+    mock_instance.models.get.return_value = None
+    mock_genai_client.return_value = mock_instance
+
+    res = repo.validate_gemini_keys("valid_key_none_metadata")
+    assert res["status"] == "invalid"
+    assert res["results"][0]["status"] == "invalid"
+    assert res["results"][0]["error_detail"]["origin"] == "provider"
+    assert res["results"][0]["error_detail"]["code"] == "model_unavailable"
+
+
+@patch("google.genai.Client")
+def test_system_repository_validate_gemini_keys_classifies_404_and_403_errors(
+    mock_genai_client, temp_workspace
+):
+    _, cookies_file = temp_workspace
+    config_store = InMemoryConfigStore()
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    mock_instance = MagicMock()
+    mock_genai_client.return_value = mock_instance
+
+    mock_instance.models.get.side_effect = Exception("404 NOT_FOUND Model not found")
+    res_404 = repo.validate_gemini_keys("key_404")
+    assert res_404["status"] == "invalid"
+    assert res_404["results"][0]["error_detail"]["origin"] == "provider"
+    assert res_404["results"][0]["error_detail"]["code"] == "model_unavailable"
+
+    mock_instance.models.get.side_effect = Exception("403 PERMISSION_DENIED API key expired")
+    res_403 = repo.validate_gemini_keys("key_403")
+    assert res_403["status"] == "invalid"
+    assert res_403["results"][0]["error_detail"]["origin"] == "config"
+    assert res_403["results"][0]["error_detail"]["code"] == "auth_error"
+
+
+@patch("google.genai.Client")
+def test_system_repository_validate_gemini_keys_clears_permanent_auth_but_preserves_quota_cooldown(
+    mock_genai_client, temp_workspace
+):
+    from core.genai_client import GeminiGenAIClient
+
+    _, cookies_file = temp_workspace
+    repo = SystemRepository(config_store=InMemoryConfigStore(), cookies_path=cookies_file)
+
+    valid_metadata = SimpleNamespace(
+        name="models/gemini-4-hydrogen",
+        supported_actions=["generateContent"],
+    )
+    perm_runtime = MagicMock()
+    perm_runtime.models.get.return_value = valid_metadata
+    quota_runtime = MagicMock()
+    quota_runtime.models.get.return_value = valid_metadata
+    backup_runtime = MagicMock()
+    backup_runtime.models.get.return_value = valid_metadata
+    backup_runtime.models.generate_content.return_value = MagicMock(text='{"status": "backup_ok"}')
+
+    def client_side_effect(api_key=None):
+        if api_key == "repo_perm_key":
+            return perm_runtime
+        if api_key == "repo_quota_key":
+            return quota_runtime
+        if api_key == "repo_backup_key":
+            return backup_runtime
+        raise AssertionError(f"Unexpected key: {api_key}")
+
+    mock_genai_client.side_effect = client_side_effect
+
+    try:
+        # 1. Permanent auth degradation is cleared by a passing models.get check
+        perm_runtime.models.generate_content.side_effect = Exception("400 API_KEY_INVALID")
+        perm_client = GeminiGenAIClient(api_key="repo_perm_key, repo_backup_key")
+        assert perm_client.generate_json("p1", "gemini-4-hydrogen") == '{"status": "backup_ok"}'
+
+        val_perm = repo.validate_gemini_keys("repo_perm_key")
+        assert val_perm["status"] == "valid"
+
+        perm_runtime.models.generate_content.side_effect = None
+        perm_runtime.models.generate_content.return_value = MagicMock(text='{"status": "perm_restored"}')
+        backup_runtime.models.generate_content.reset_mock()
+        assert perm_client.generate_json("p2", "gemini-4-hydrogen") == '{"status": "perm_restored"}'
+        backup_runtime.models.generate_content.assert_not_called()
+
+        # 2. Temporary 429 quota cooldown is preserved after a passing models.get check
+        quota_runtime.models.generate_content.side_effect = Exception(
+            "429 RESOURCE_EXHAUSTED Quota exceeded"
+        )
+        quota_client = GeminiGenAIClient(api_key="repo_quota_key, repo_backup_key")
+        assert quota_client.generate_json("q1", "gemini-4-hydrogen") == '{"status": "backup_ok"}'
+
+        val_quota = repo.validate_gemini_keys("repo_quota_key")
+        assert val_quota["status"] == "valid"
+
+        quota_runtime.models.generate_content.reset_mock()
+        quota_runtime.models.generate_content.side_effect = None
+        quota_runtime.models.generate_content.return_value = MagicMock(text='{"status": "should_wait"}')
+        assert quota_client.generate_json("q2", "gemini-4-hydrogen") == '{"status": "backup_ok"}'
+        quota_runtime.models.generate_content.assert_not_called()
+    finally:
+        GeminiGenAIClient.clear_degradation("repo_perm_key")
+        GeminiGenAIClient.clear_degradation("repo_quota_key")
+        GeminiGenAIClient.clear_degradation("repo_backup_key")
 
 
 def test_system_repository_validate_binary_path(temp_workspace):

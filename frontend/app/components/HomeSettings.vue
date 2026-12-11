@@ -716,7 +716,19 @@ function setKeyRowStatus(
   row.showRawError = false;
 }
 
-function finalizeKeyTestSummary(outcomes: KeyTestOutcome[]) {
+function resetKeyValidationState() {
+  keyTestSeq += 1;
+  testingKey.value = false;
+  testResult.value = { status: 'idle', message: '' };
+  keysList.value.forEach(k => {
+    setKeyRowStatus(k, 'idle');
+  });
+}
+
+function finalizeKeyTestSummary(
+  outcomes: KeyTestOutcome[],
+  testedModel: HookDiscoveryModelId
+) {
   if (outcomes.length === 0) {
     testResult.value = { status: 'idle', message: '' };
     return;
@@ -728,9 +740,10 @@ function finalizeKeyTestSummary(outcomes: KeyTestOutcome[]) {
     outcomes.length > 0 && outcomes.every(o => o.wasTransportError);
 
   if (!invalidOutcome && !unavailableOutcome) {
+    const modelLabel = getHookDiscoveryModelOption(testedModel).name;
     testResult.value = {
       status: 'valid',
-      message: 'All tested Gemini API keys are verified and working.'
+      message: `Key authentication and access to ${modelLabel} verified without using generation quota. Daily rate limits are checked when Hook Discovery runs.`
     };
     state.showToast('All API keys verified successfully!', 'success');
     checkSystemHealth();
@@ -782,6 +795,7 @@ function finalizeKeyTestSummary(outcomes: KeyTestOutcome[]) {
 }
 
 async function testApiKeys() {
+  if (savingGeminiModel.value) return;
   const filledSnapshots = keysList.value
     .map(k => ({ id: k.id, title: k.title.trim(), value: k.value.trim() }))
     .filter(k => k.value.length > 0);
@@ -925,7 +939,7 @@ async function testApiKeys() {
         activeOutcomes.push(outcome);
       }
     }
-    finalizeKeyTestSummary(activeOutcomes);
+    finalizeKeyTestSummary(activeOutcomes, modelName);
   } finally {
     if (runId === keyTestSeq) {
       testingKey.value = false;
@@ -1071,6 +1085,7 @@ async function updateGeminiModel(newModel: HookDiscoveryModelId) {
     if (state.geminiModel) {
       state.geminiModel.value = normalizedTarget;
     }
+    resetKeyValidationState();
     const label = getHookDiscoveryModelOption(normalizedTarget).name;
     state.showToast?.(`Hook Discovery Model switched to ${label}.`, 'success');
     refreshSystemHealth();

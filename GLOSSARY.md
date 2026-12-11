@@ -313,8 +313,12 @@ The unified backend module responsible for AI-assisted hook detection from speec
 _Avoid_: Hook script, AI helper, hook fetcher, virality detector
 
 **Hook Discovery Model**:
-The curated GenAI model selected for AI-assisted transcript hook discovery and API key validation, defaulting to **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) alongside optional 3.x tiers (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`), tagged with a provider identifier for future multi-provider expansion.
+The curated GenAI model selected for AI-assisted transcript hook discovery and **API Key Connection Check**, defaulting to **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) alongside optional 3.x tiers (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`), tagged with a provider identifier for future multi-provider expansion.
 _Avoid_: Hook analysis model, AI model, Gemini tier
+
+**API Key Connection Check**:
+The zero-quota credential and model-availability check in Settings that confirms an API key can authenticate and access the selected **Hook Discovery Model** without sending a prompt or consuming generation quota.
+_Avoid_: Live ping, quota check, prompt probe, generation test
 
 **Asset Repository**:
 The backend data access module strictly responsible for ingesting, persisting source media specifications alongside source metadata, preparing source thumbnails during ingestion, and serving cached Source Video queries from disk without mutating or transcoding media on read paths. It does not perform clip cutting, clip manifest serialization, or clip audio extraction.

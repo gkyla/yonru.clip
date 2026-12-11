@@ -86,10 +86,11 @@ class SystemRepository:
         api_key_string: str,
         model_name: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Validate if the given Gemini API keys are active and functional for the selected model."""
+        """Verify Gemini API key authentication and model availability via zero-quota metadata lookup."""
         from google import genai
         from core.genai_client import GeminiGenAIClient
         from core.gemini_errors import (
+            check_model_metadata_error,
             classify_validation_exception,
             redact_api_keys,
             validate_api_key_characters,
@@ -116,6 +117,7 @@ class SystemRepository:
                 "results": [],
             }
 
+        active_model_label = get_gemini_model_label(active_model)
         results = []
         has_invalid = False
         has_unavailable = False
@@ -124,22 +126,31 @@ class SystemRepository:
             try:
                 validate_api_key_characters(key)
                 client = genai.Client(api_key=key)
-                response = client.models.generate_content(
-                    model=active_model,
-                    contents="Say 'OK'",
+                model_info = client.models.get(model=active_model)
+                metadata_error = check_model_metadata_error(
+                    model_info,
+                    model_name=active_model,
+                    model_label=active_model_label,
                 )
-                if response.text:
-                    GeminiGenAIClient.clear_degradation(key)
+                if metadata_error is None:
+                    GeminiGenAIClient.clear_degradation(key, permanent_only=True)
                     results.append({"key": key, "status": "valid", "error": None, "raw_error": None})
                 else:
+                    key_status, user_msg, detail = metadata_error
                     has_invalid = True
-                    results.append({"key": key, "status": "invalid", "error": "Empty response received from Gemini API.", "raw_error": "Response text is empty."})
+                    results.append({
+                        "key": key,
+                        "status": key_status,
+                        "error": user_msg,
+                        "raw_error": detail.raw_error,
+                        "error_detail": detail.to_dict(),
+                    })
             except Exception as e:
                 raw_err = redact_api_keys(str(e))
                 key_status, user_msg, detail = classify_validation_exception(
                     e,
                     model_name=active_model,
-                    model_label=get_gemini_model_label(active_model),
+                    model_label=active_model_label,
                 )
                 if key_status == "unavailable":
                     has_unavailable = True
