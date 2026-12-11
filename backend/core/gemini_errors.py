@@ -7,6 +7,7 @@ from core.gemini_models import (
     DEFAULT_GEMINI_MODEL,
     HIGH_QUOTA_FALLBACK_GEMINI_MODEL,
     get_gemini_model_label,
+    is_paid_only_gemini_model,
 )
 
 ErrorOrigin = Literal["provider", "config", "network", "output", "pipeline"]
@@ -91,6 +92,75 @@ class HookDiscoveryError(RuntimeError):
         super().__init__(detail.message)
 
 
+@dataclass(frozen=True)
+class _QuotaGuidance:
+    """Unified runtime and Settings validation copy for 429 quota/billing failures."""
+
+    message: str
+    hint: str
+    validation_message: str
+
+
+def _resolve_quota_guidance(model_name: str, label: str) -> _QuotaGuidance:
+    default_label = get_gemini_model_label(DEFAULT_GEMINI_MODEL)
+    fallback_label = get_gemini_model_label(HIGH_QUOTA_FALLBACK_GEMINI_MODEL)
+    cleaned_model = model_name.strip().strip("\"'")
+
+    if is_paid_only_gemini_model(cleaned_model):
+        return _QuotaGuidance(
+            message=(
+                f"Quota, rate limit, or billing access exceeded (429) for paid-only model {label} ({model_name}) "
+                "across all configured Gemini API keys. Confirm Google Cloud billing is enabled for your API key "
+                f"in Google AI Studio, add a billed fallback key, or switch to {default_label} or "
+                f"{fallback_label} in Settings > AI Model."
+            ),
+            hint=(
+                "Verify Google Cloud billing and paid quota for your API key, "
+                f"or switch to {default_label} or {fallback_label} in Settings > AI Model."
+            ),
+            validation_message=(
+                f"Rate Limit / Quota exceeded (429) for paid-only model {label} ({model_name}): "
+                "Confirm Google Cloud billing and paid quota in Google AI Studio, "
+                f"or switch to {default_label} or {fallback_label}."
+            ),
+        )
+
+    if cleaned_model != HIGH_QUOTA_FALLBACK_GEMINI_MODEL:
+        return _QuotaGuidance(
+            message=(
+                f"Quota or rate limit exceeded (429) for {label} ({model_name}) "
+                f"across all configured Gemini API keys. Switch to {fallback_label} "
+                "in Settings > AI Model for higher request headroom, add a fallback API key, "
+                "or check your Google AI Studio rate limits."
+            ),
+            hint=(
+                f"Switch to {fallback_label} in Settings > AI Model, "
+                "add a fallback API key, or wait for your API quota to reset."
+            ),
+            validation_message=(
+                f"Rate Limit / Quota exceeded (429) for {label} ({model_name}): "
+                f"API rate limit or quota reached. Switch to {fallback_label}, "
+                "use a fallback key, or wait for your quota to reset."
+            ),
+        )
+
+    return _QuotaGuidance(
+        message=(
+            f"Quota or rate limit exceeded (429) for {label} ({model_name}) "
+            "across all configured Gemini API keys. Wait for your API quota to reset, add a fallback API key "
+            "in Settings > AI Model, or check your Google AI Studio rate limits."
+        ),
+        hint=(
+            "Wait for your API quota to reset, add a fallback API key "
+            "in Settings > AI Model, or check Google AI Studio rate limits."
+        ),
+        validation_message=(
+            f"Rate Limit / Quota exceeded (429) for {label} ({model_name}): "
+            "API rate limit reached. Please wait a moment or use a fallback key."
+        ),
+    )
+
+
 class HookDiscoveryQuotaError(HookDiscoveryError):
     """Raised when all configured API keys hit quota or rate limits (429) for the active model."""
 
@@ -102,33 +172,14 @@ class HookDiscoveryQuotaError(HookDiscoveryError):
     ):
         label = model_label or get_gemini_model_label(model_name)
         redacted_raw = redact_api_keys(raw_error)
-        if model_name != HIGH_QUOTA_FALLBACK_GEMINI_MODEL:
-            message = (
-                f"Quota or rate limit exceeded (429) for {label} ({model_name}) "
-                "across all configured Gemini API keys. Switch to Gemini 3.5 Flash-Lite "
-                "in Settings > AI Model for a higher free-tier allowance, or add a fallback API key."
-            )
-            hint = (
-                "Switch to Gemini 3.5 Flash-Lite in Settings > AI Model, "
-                "add a fallback API key, or wait for your quota to reset."
-            )
-        else:
-            message = (
-                f"Quota or rate limit exceeded (429) for {label} ({model_name}) "
-                "across all configured Gemini API keys. Wait for quota reset, add a fallback API key "
-                "in Settings > AI Model, or check your Google AI Studio rate limits."
-            )
-            hint = (
-                "Wait for your free-tier quota to reset, add a fallback API key "
-                "in Settings > AI Model, or check Google AI Studio rate limits."
-            )
+        guidance = _resolve_quota_guidance(model_name, label)
 
         detail = ErrorDetail(
             origin="provider",
             code="quota_exceeded",
             title="Gemini quota or rate limit reached",
-            message=message,
-            hint=hint,
+            message=guidance.message,
+            hint=guidance.hint,
             model=model_name,
             raw_error=redacted_raw or None,
             retryable=True,
@@ -565,17 +616,8 @@ def classify_validation_exception(
 
     if detail.code == "quota_exceeded":
         label = model_label or get_gemini_model_label(model_name)
-        if model_name != HIGH_QUOTA_FALLBACK_GEMINI_MODEL:
-            user_msg = (
-                f"Rate Limit / Quota exceeded (429) for {label} ({model_name}): "
-                "Free tier limit reached. Switch to Gemini 3.5 Flash-Lite or use a fallback key."
-            )
-        else:
-            user_msg = (
-                f"Rate Limit / Quota exceeded (429) for {label} ({model_name}): "
-                "Free tier RPM limit reached. Please wait a moment or use a fallback key."
-            )
-        return "invalid", user_msg, detail
+        guidance = _resolve_quota_guidance(model_name, label)
+        return "invalid", guidance.validation_message, detail
 
     if detail.code == "model_unavailable":
         label = model_label or get_gemini_model_label(model_name)

@@ -556,11 +556,15 @@ export interface AnchorRect {
 
 export type HookDiscoveryProviderId = 'gemini';
 
+export type HookDiscoveryBillingAccess = 'free_and_paid' | 'paid_only';
+
 export type HookDiscoveryModelId =
   | 'gemini-3.5-flash-lite'
   | 'gemini-3.6-flash'
   | 'gemini-3.8-flash'
-  | 'gemini-4-hydrogen';
+  | 'gemini-4-hydrogen'
+  | 'gemini-4-carbon'
+  | 'gemini-4-neon';
 
 export interface HookDiscoveryModelOption {
   id: HookDiscoveryModelId;
@@ -569,9 +573,16 @@ export interface HookDiscoveryModelOption {
   name: string;
   shortLabel: string;
   tier: string;
+  billingAccess: HookDiscoveryBillingAccess;
+  capabilityNote: string;
   speedNote: string;
-  quotaNote: string;
   desc: string;
+}
+
+export interface HookDiscoveryModelGroup {
+  billingAccess: HookDiscoveryBillingAccess;
+  label: string;
+  options: readonly HookDiscoveryModelOption[];
 }
 
 export interface HydratedClipSessionRef {

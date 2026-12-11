@@ -235,8 +235,13 @@ describe('GeminiKeysPane Component', () => {
     expect(wrapper.text()).toContain('Provider:');
     expect(wrapper.text()).toContain('Gemini');
     expect(wrapper.text()).toContain(
-      'Fastest response with the highest free-tier daily allowance'
+      'Fastest, lightest hook scan for quick passes and straightforward transcripts.'
     );
+    expect(wrapper.text()).toContain('Quick scan · Fastest');
+    expect(wrapper.text().toLowerCase()).not.toContain('free-tier');
+    expect(
+      wrapper.find('[data-testid="hook-model-paid-indicator"]').exists()
+    ).toBe(false);
     const rateLink = wrapper.find(
       'a[href="https://aistudio.google.com/rate-limit"]'
     );
@@ -244,16 +249,32 @@ describe('GeminiKeysPane Component', () => {
 
     const modelSelect = wrapper.find('select#hook-discovery-model-select');
     expect(modelSelect.exists()).toBe(true);
-    expect(modelSelect.findAll('option').length).toBe(4);
+    const optgroups = modelSelect.findAll('optgroup');
+    expect(optgroups.map(g => g.attributes('label'))).toEqual([
+      'Free Tier Available',
+      'Paid Only API'
+    ]);
     expect(
-      modelSelect
-        .findAll('option')
-        .map(o => (o.element as HTMLOptionElement).value)
+      optgroups.map(g =>
+        g.findAll('option').map(o => (o.element as HTMLOptionElement).value)
+      )
     ).toEqual([
-      'gemini-4-hydrogen',
-      'gemini-3.8-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash-lite'
+      [
+        'gemini-4-hydrogen',
+        'gemini-3.8-flash',
+        'gemini-3.6-flash',
+        'gemini-3.5-flash-lite'
+      ],
+      ['gemini-4-carbon', 'gemini-4-neon']
+    ]);
+    expect(modelSelect.findAll('option').length).toBe(6);
+    expect(modelSelect.findAll('option').map(o => o.text().trim())).toEqual([
+      'Gemini 4 Hydrogen',
+      'Gemini 3.8 Flash',
+      'Gemini 3.6 Flash',
+      'Gemini 3.5 Flash-Lite',
+      'Gemini 4 Carbon',
+      'Gemini 4 Neon'
     ]);
 
     await modelSelect.setValue('gemini-3.6-flash');
@@ -314,6 +335,41 @@ describe('GeminiKeysPane Component', () => {
           .element as HTMLSelectElement
       ).disabled
     ).toBe(true);
+  });
+
+  it('renders Paid API indicator and capability notes for paid-only models and hides indicator for free-available models', async () => {
+    const wrapper = mount(GeminiKeysPane, {
+      props: {
+        keysList: [],
+        selectedModel: 'gemini-4-carbon' as const,
+        savingModel: false,
+        modelSaveError: '',
+        hasUnsavedChanges: false,
+        testingKey: false,
+        testResult: { status: 'idle' as const, message: '' },
+        draggedIndex: null
+      },
+      global: globalMountOptions
+    });
+
+    const paidIndicator = wrapper.find(
+      '[data-testid="hook-model-paid-indicator"]'
+    );
+    expect(paidIndicator.exists()).toBe(true);
+    expect(paidIndicator.text()).toBe('Paid API');
+    expect(wrapper.text()).toContain(
+      'Deepest Gemini 4 reasoning for subtle storytelling and layered debates, taking more time for maximum hook precision.'
+    );
+    expect(wrapper.text()).toContain('Maximum reasoning · Deliberate');
+
+    const modelSelect = wrapper.find('select#hook-discovery-model-select');
+    await modelSelect.setValue('gemini-4-neon');
+    expect(wrapper.emitted('selectModel')?.[0]).toEqual(['gemini-4-neon']);
+
+    await wrapper.setProps({ selectedModel: 'gemini-4-hydrogen' });
+    expect(
+      wrapper.find('[data-testid="hook-model-paid-indicator"]').exists()
+    ).toBe(false);
   });
 });
 

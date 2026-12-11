@@ -11,7 +11,8 @@ HOOK_DISCOVERY_MODELS: List[Dict[str, str]] = [
         "label": "Gemini 4 Hydrogen",
         "short_label": "4 HYDROGEN",
         "tier": "Default",
-        "description": "Gemini 4 reasoning model available on the free tier for maximum hook nuance and boundary precision, with the strictest free-tier cap.",
+        "billing_access": "free_and_paid",
+        "description": "Strong Gemini 4 reasoning for sharp hook nuance and tight start/end boundaries, trading some speed for precision.",
     },
     {
         "id": "gemini-3.8-flash",
@@ -19,7 +20,8 @@ HOOK_DISCOVERY_MODELS: List[Dict[str, str]] = [
         "label": "Gemini 3.8 Flash",
         "short_label": "3.8 FLASH",
         "tier": "High Quality",
-        "description": "Deep hook reasoning for complex long-form discussions, with a stricter free-tier daily cap.",
+        "billing_access": "free_and_paid",
+        "description": "Deep hook reasoning for complex long-form discussions with strong boundary accuracy at a deliberate pace.",
     },
     {
         "id": "gemini-3.6-flash",
@@ -27,19 +29,42 @@ HOOK_DISCOVERY_MODELS: List[Dict[str, str]] = [
         "label": "Gemini 3.6 Flash",
         "short_label": "3.6 FLASH",
         "tier": "Balanced",
-        "description": "Strong narrative reasoning and high hook recall for long-form podcasts, with a moderate free-tier daily allowance.",
+        "billing_access": "free_and_paid",
+        "description": "Balanced narrative reasoning and high hook recall across long-form podcasts with fast analysis.",
     },
     {
         "id": "gemini-3.5-flash-lite",
         "provider": "gemini",
         "label": "Gemini 3.5 Flash-Lite",
         "short_label": "3.5 LITE",
-        "tier": "High-Quota Fallback",
-        "description": "Fastest response with the highest free-tier daily allowance. Best fallback if higher-tier models hit daily rate limits.",
+        "tier": "Lightweight",
+        "billing_access": "free_and_paid",
+        "description": "Fastest, lightest hook scan for quick passes and straightforward transcripts.",
+    },
+    {
+        "id": "gemini-4-carbon",
+        "provider": "gemini",
+        "label": "Gemini 4 Carbon",
+        "short_label": "4 CARBON",
+        "tier": "Flagship",
+        "billing_access": "paid_only",
+        "description": "Deepest Gemini 4 reasoning for subtle storytelling and layered debates, taking more time for maximum hook precision.",
+    },
+    {
+        "id": "gemini-4-neon",
+        "provider": "gemini",
+        "label": "Gemini 4 Neon",
+        "short_label": "4 NEON",
+        "tier": "Frontier",
+        "billing_access": "paid_only",
+        "description": "Frontier Gemini 4 reasoning with high narrative recall and faster turnaround than Carbon on long transcripts.",
     },
 ]
 
 ALLOWED_GEMINI_MODELS = frozenset(m["id"] for m in HOOK_DISCOVERY_MODELS)
+PAID_ONLY_GEMINI_MODELS = frozenset(
+    m["id"] for m in HOOK_DISCOVERY_MODELS if m["billing_access"] == "paid_only"
+)
 _MODEL_LABELS_BY_ID = {m["id"]: m["label"] for m in HOOK_DISCOVERY_MODELS}
 
 
@@ -47,9 +72,15 @@ def _clean_model_id(raw_model: str) -> str:
     return raw_model.strip().strip("\"'")
 
 
+def is_paid_only_gemini_model(model_id: str) -> bool:
+    """Return True when the given Hook Discovery Model requires a billed Gemini API key."""
+    return _clean_model_id(model_id) in PAID_ONLY_GEMINI_MODELS
+
+
 def get_gemini_model_label(model_id: str) -> str:
     """Return the creator-facing label for a Hook Discovery Model ID."""
-    return _MODEL_LABELS_BY_ID.get(model_id, model_id)
+    cleaned = _clean_model_id(model_id)
+    return _MODEL_LABELS_BY_ID.get(cleaned, cleaned or model_id)
 
 
 def normalize_gemini_model(raw_model: Optional[str]) -> str:

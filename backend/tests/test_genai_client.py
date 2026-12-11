@@ -219,15 +219,16 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(structured_cfg.response_schema, schema)
 
         # 3. Gemini 4 models omit legacy temperature while keeping response_schema
-        client.generate_json(
-            "Hydrogen Prompt",
-            "gemini-4-hydrogen",
-            response_schema=schema,
-            temperature=0.2,
-        )
-        hydrogen_cfg = mock_instance.models.generate_content.call_args.kwargs["config"]
-        self.assertIsNone(hydrogen_cfg.temperature)
-        self.assertEqual(hydrogen_cfg.response_schema, schema)
+        for model_id in ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"):
+            client.generate_json(
+                f"{model_id} Prompt",
+                model_id,
+                response_schema=schema,
+                temperature=0.2,
+            )
+            gemini_4_cfg = mock_instance.models.generate_content.call_args.kwargs["config"]
+            self.assertIsNone(gemini_4_cfg.temperature)
+            self.assertEqual(gemini_4_cfg.response_schema, schema)
 
     def test_hook_discovery_response_schema_property_ordering(self):
         schema = build_hook_discovery_response_schema()

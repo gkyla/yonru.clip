@@ -551,12 +551,14 @@ def test_deprecated_hook_generator_compat_shims_removed(fake_transcoder):
 def test_discover_from_transcript_uses_default_and_dynamic_config_models(
     sample_transcript, sample_gemini_response, fake_transcoder
 ):
-    """Models are ordered smartest-to-lightest with gemini-4-hydrogen as default and dynamic config updates."""
+    """Models are ordered Free Tier Available then Paid Only with gemini-4-hydrogen as default and dynamic config updates."""
     assert [m["id"] for m in HOOK_DISCOVERY_MODELS] == [
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
+        "gemini-4-carbon",
+        "gemini-4-neon",
     ]
     config_store = InMemoryConfigStore()
     mock_client = MockGenAIClient(sample_gemini_response)
@@ -584,6 +586,14 @@ def test_discover_from_transcript_uses_default_and_dynamic_config_models(
     config_store.set("GEMINI_MODEL", "gemini-3.5-flash-lite")
     engine.discover_from_transcript(sample_transcript)
     assert mock_client.last_model_name == "gemini-3.5-flash-lite"
+
+    config_store.set("GEMINI_MODEL", "gemini-4-carbon")
+    engine.discover_from_transcript(sample_transcript)
+    assert mock_client.last_model_name == "gemini-4-carbon"
+
+    config_store.set("GEMINI_MODEL", "gemini-4-neon")
+    engine.discover_from_transcript(sample_transcript)
+    assert mock_client.last_model_name == "gemini-4-neon"
 
 
 def test_quota_exhaustion_fails_fast_without_retries_or_downgrade(sample_transcript, fake_transcoder):
@@ -697,6 +707,40 @@ def test_quota_exhaustion_on_gemini_4_hydrogen_recommends_flash_lite_fallback(
     assert client.calls == 1
     assert "Gemini 4 Hydrogen" in str(exc_info.value)
     assert "Gemini 3.5 Flash-Lite" in str(exc_info.value)
+
+
+def test_quota_exhaustion_on_paid_only_carbon_gives_billing_guidance(
+    sample_transcript, fake_transcoder
+):
+    """429 quota error on gemini-4-carbon gives billing guidance and avoids free-tier assumptions."""
+    config_store = InMemoryConfigStore({"GEMINI_MODEL": "gemini-4-carbon"})
+
+    class QuotaClient(GenAIClient):
+        def __init__(self):
+            self.calls = 0
+
+        def generate_json(self, prompt, model_name):
+            self.calls += 1
+            raise MockAPIError("429 RESOURCE_EXHAUSTED Quota exceeded", 429)
+
+    client = QuotaClient()
+    engine = HookDiscoveryEngine(
+        config_store=config_store,
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+    )
+
+    with pytest.raises(HookDiscoveryQuotaError) as exc_info:
+        engine.discover_from_transcript(sample_transcript)
+
+    msg = str(exc_info.value)
+    assert client.calls == 1
+    assert "Gemini 4 Carbon" in msg
+    assert "billing" in msg.lower()
+    assert "Gemini 4 Hydrogen" in msg
+    assert "Gemini 3.5 Flash-Lite" in msg
+    assert "free-tier" not in msg.lower()
+    assert "free tier" not in msg.lower()
 
 
 def test_missing_api_key_raises_config_error(sample_transcript, fake_transcoder, monkeypatch):

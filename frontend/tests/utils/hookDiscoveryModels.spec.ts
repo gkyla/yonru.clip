@@ -1,0 +1,147 @@
+import { describe, it, expect } from 'vitest';
+import {
+  DEFAULT_HOOK_DISCOVERY_MODEL,
+  HOOK_DISCOVERY_MODELS,
+  getHookDiscoveryModelOption,
+  groupHookDiscoveryModels,
+  isHookDiscoveryModelId,
+  normalizeHookDiscoveryModel
+} from '../../app/utils/hookDiscoveryModels';
+
+describe('hookDiscoveryModels catalog and helpers', () => {
+  it('exposes all 6 models in capability-within-group order without free-tier copy or quotaNote', () => {
+    expect(DEFAULT_HOOK_DISCOVERY_MODEL).toBe('gemini-4-hydrogen');
+    expect(HOOK_DISCOVERY_MODELS.map(m => m.id)).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-4-carbon',
+      'gemini-4-neon'
+    ]);
+
+    expect(
+      HOOK_DISCOVERY_MODELS.map(m => ({
+        id: m.id,
+        shortLabel: m.shortLabel,
+        tier: m.tier,
+        billingAccess: m.billingAccess,
+        capabilityNote: m.capabilityNote,
+        speedNote: m.speedNote
+      }))
+    ).toEqual([
+      {
+        id: 'gemini-4-hydrogen',
+        shortLabel: '4 Hydrogen',
+        tier: 'Default',
+        billingAccess: 'free_and_paid',
+        capabilityNote: 'Strong reasoning',
+        speedNote: 'Deliberate'
+      },
+      {
+        id: 'gemini-3.8-flash',
+        shortLabel: '3.8 Flash',
+        tier: 'High Quality',
+        billingAccess: 'free_and_paid',
+        capabilityNote: 'Deep narrative',
+        speedNote: 'Deliberate'
+      },
+      {
+        id: 'gemini-3.6-flash',
+        shortLabel: '3.6 Flash',
+        tier: 'Balanced',
+        billingAccess: 'free_and_paid',
+        capabilityNote: 'High recall',
+        speedNote: 'Fast'
+      },
+      {
+        id: 'gemini-3.5-flash-lite',
+        shortLabel: '3.5 Lite',
+        tier: 'Lightweight',
+        billingAccess: 'free_and_paid',
+        capabilityNote: 'Quick scan',
+        speedNote: 'Fastest'
+      },
+      {
+        id: 'gemini-4-carbon',
+        shortLabel: '4 Carbon',
+        tier: 'Flagship',
+        billingAccess: 'paid_only',
+        capabilityNote: 'Maximum reasoning',
+        speedNote: 'Deliberate'
+      },
+      {
+        id: 'gemini-4-neon',
+        shortLabel: '4 Neon',
+        tier: 'Frontier',
+        billingAccess: 'paid_only',
+        capabilityNote: 'Frontier reasoning',
+        speedNote: 'Balanced'
+      }
+    ]);
+
+    for (const model of HOOK_DISCOVERY_MODELS) {
+      expect('quotaNote' in model).toBe(false);
+      expect(model.desc.toLowerCase()).not.toContain('free-tier');
+      expect(model.desc.toLowerCase()).not.toContain('free tier');
+      expect(model.capabilityNote.toLowerCase()).not.toContain('free-tier');
+      expect(model.capabilityNote.toLowerCase()).not.toContain('free tier');
+      expect(model.speedNote.toLowerCase()).not.toContain('free-tier');
+      expect(model.speedNote.toLowerCase()).not.toContain('free tier');
+    }
+  });
+
+  it('groups models into Free Tier Available then Paid Only API and omits empty groups', () => {
+    const groups = groupHookDiscoveryModels();
+    expect(groups.map(g => g.billingAccess)).toEqual([
+      'free_and_paid',
+      'paid_only'
+    ]);
+    expect(groups.map(g => g.label)).toEqual([
+      'Free Tier Available',
+      'Paid Only API'
+    ]);
+    expect(groups.map(g => g.options.map(o => o.id))).toEqual([
+      [
+        'gemini-4-hydrogen',
+        'gemini-3.8-flash',
+        'gemini-3.6-flash',
+        'gemini-3.5-flash-lite'
+      ],
+      ['gemini-4-carbon', 'gemini-4-neon']
+    ]);
+
+    const paidOnlySubset = HOOK_DISCOVERY_MODELS.filter(
+      m => m.billingAccess === 'paid_only'
+    );
+    const singleGroup = groupHookDiscoveryModels(paidOnlySubset);
+    expect(singleGroup.map(g => g.billingAccess)).toEqual(['paid_only']);
+    expect(singleGroup.map(g => g.label)).toEqual(['Paid Only API']);
+  });
+
+  it('validates, normalizes, and resolves paid-only models and fallbacks', () => {
+    expect(isHookDiscoveryModelId('gemini-4-carbon')).toBe(true);
+    expect(isHookDiscoveryModelId('gemini-4-neon')).toBe(true);
+    expect(isHookDiscoveryModelId('gemini-4-argon')).toBe(false);
+
+    expect(normalizeHookDiscoveryModel('gemini-4-carbon')).toBe(
+      'gemini-4-carbon'
+    );
+    expect(normalizeHookDiscoveryModel(' "gemini-4-neon" ')).toBe(
+      'gemini-4-neon'
+    );
+    expect(normalizeHookDiscoveryModel('gemini-2.5-flash')).toBe(
+      'gemini-4-hydrogen'
+    );
+    expect(normalizeHookDiscoveryModel('gemini-unknown')).toBe(
+      'gemini-4-hydrogen'
+    );
+
+    expect(getHookDiscoveryModelOption('gemini-4-carbon').name).toBe(
+      'Gemini 4 Carbon'
+    );
+    expect(getHookDiscoveryModelOption('gemini-4-neon').shortLabel).toBe(
+      '4 Neon'
+    );
+  });
+});
