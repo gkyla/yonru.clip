@@ -136,8 +136,47 @@ class HookDiscoveryQuotaError(HookDiscoveryError):
         super().__init__(detail)
 
 
+class InvalidApiKeyFormatError(ValueError):
+    """Raised when an API key contains non-ASCII, whitespace, or control characters."""
+
+
+def validate_api_key_characters(api_key: str) -> None:
+    """Reject API keys with non-ASCII, space, or control characters before HTTP header encoding."""
+    invalid = [
+        (idx + 1, ch)
+        for idx, ch in enumerate(api_key)
+        if ord(ch) < 0x21 or ord(ch) > 0x7E
+    ]
+    if not invalid:
+        return
+
+    has_non_ascii = any(ord(ch) >= 128 for _, ch in invalid)
+    has_ws_or_ctrl = any(ord(ch) < 0x21 or ord(ch) == 0x7F for _, ch in invalid)
+    if has_non_ascii and has_ws_or_ctrl:
+        kind = "non-ASCII and whitespace/control characters"
+    elif has_non_ascii:
+        kind = "non-ASCII characters"
+    else:
+        kind = "spaces or control characters"
+
+    samples = [f"U+{ord(ch):04X} at position {pos}" for pos, ch in invalid[:3]]
+    suffix = f" (+{len(invalid) - 3} more)" if len(invalid) > 3 else ""
+    raise InvalidApiKeyFormatError(
+        f"API key contains {kind}: {', '.join(samples)}{suffix}."
+    )
+
+
+def _is_invalid_api_key_format_error(exc: Exception) -> bool:
+    """Return True for invalid API key characters or ASCII HTTP-header encoding failures."""
+    return isinstance(exc, InvalidApiKeyFormatError) or (
+        isinstance(exc, UnicodeEncodeError) and "ascii" in exc.encoding.lower()
+    )
+
+
 def is_quota_error(exc: Exception) -> bool:
     """Return True when the provider returned a 429 quota or rate-limit failure."""
+    if _is_invalid_api_key_format_error(exc):
+        return False
     if isinstance(exc, HookDiscoveryQuotaError):
         return True
     code = _extract_status_code(exc)
@@ -155,6 +194,8 @@ def is_auth_error(exc: Exception) -> bool:
     """Return True when the provider rejected the API key or project permissions."""
     if isinstance(exc, json.JSONDecodeError):
         return False
+    if _is_invalid_api_key_format_error(exc):
+        return True
     code = _extract_status_code(exc)
     if code in (400, 401, 403):
         return True
@@ -179,6 +220,8 @@ def is_auth_error(exc: Exception) -> bool:
 
 def is_5xx_or_overload_error(exc: Exception) -> bool:
     """Return True when the provider returned 503 high demand or another 5xx server outage."""
+    if _is_invalid_api_key_format_error(exc):
+        return False
     code = _extract_status_code(exc)
     if isinstance(exc, (json.JSONDecodeError, TimeoutError, ConnectionError)) and code is None:
         return False
@@ -202,6 +245,8 @@ def is_5xx_or_overload_error(exc: Exception) -> bool:
 
 def is_network_error(exc: Exception) -> bool:
     """Return True for connection, DNS, SSL, or socket timeout errors."""
+    if _is_invalid_api_key_format_error(exc):
+        return False
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
     lower = str(exc).lower()
@@ -253,6 +298,32 @@ def missing_api_key_error(model_name: str = DEFAULT_GEMINI_MODEL) -> HookDiscove
             hint="Open Settings > AI Model and add at least one valid Gemini API key.",
             model=model_name,
             raw_error=None,
+            retryable=False,
+        )
+    )
+
+
+def invalid_api_key_format_error(
+    model_name: str = DEFAULT_GEMINI_MODEL,
+    raw_error: str = "",
+) -> HookDiscoveryError:
+    """Create a structured config error when an API key has non-ASCII, space, or control characters."""
+    return HookDiscoveryError(
+        ErrorDetail(
+            origin="config",
+            code="auth_error",
+            title="Gemini API key has invalid characters",
+            message=(
+                "Your Gemini API key contains unsupported characters "
+                "(such as non-ASCII symbols, spaces, or line breaks). "
+                "Remove any stray characters and paste only the plain API key from Google AI Studio."
+            ),
+            hint=(
+                "Open Settings > AI Model, re-copy your Gemini API key from Google AI Studio, "
+                "and test the connection again."
+            ),
+            model=model_name,
+            raw_error=redact_api_keys(raw_error) or None,
             retryable=False,
         )
     )
@@ -318,6 +389,10 @@ def classify_gemini_exception(
     # 1. Malformed JSON output (check before HTTP code substrings like "column 400 (char 500)")
     if isinstance(exc, json.JSONDecodeError):
         return invalid_response_error(model_name=model_name, raw_error=raw_text)
+
+    # 1b. Invalid API key characters / ASCII header encoding failure (before numeric position substring matches)
+    if _is_invalid_api_key_format_error(exc):
+        return invalid_api_key_format_error(model_name=model_name, raw_error=raw_text)
 
     # 2. Missing API key error (including placeholder-only / empty configs)
     if "no gemini api keys provided" in lower:

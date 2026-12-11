@@ -2,11 +2,13 @@ import unittest
 from unittest.mock import MagicMock, patch
 import os
 import sys
+import time
 
 # Path resolution
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import core.genai_client as genai_client
+from core.gemini_errors import InvalidApiKeyFormatError
 from core.genai_client import (
     GeminiGenAIClient,
     MockGenAIClient,
@@ -239,6 +241,51 @@ class TestGenAIClient(unittest.TestCase):
             ["theme", "start_id", "end_id", "virality_score", "virality_reason"],
         )
         self.assertIs(get_hook_discovery_response_schema(), genai_client.HOOK_DISCOVERY_RESPONSE_SCHEMA)
+
+    @patch('google.genai.Client')
+    def test_gemini_client_non_ascii_key_permanently_degrades_and_fails_over(self, mock_genai_client):
+        bad_key = "AQ.Ab8RNbad_client_failover\u00e5\u222b"
+        good_key = "valid_fallback_key_failover"
+        GeminiGenAIClient.clear_degradation(bad_key)
+        GeminiGenAIClient.clear_degradation(good_key)
+
+        try:
+            mock_valid_client = MagicMock()
+            mock_response = MagicMock()
+            mock_response.text = '{"status": "fallback_ok"}'
+            mock_valid_client.models.generate_content.return_value = mock_response
+            mock_genai_client.return_value = mock_valid_client
+
+            client = GeminiGenAIClient(api_key=f"{bad_key}, {good_key}")
+            res = client.generate_json("Prompt Content", "gemini-4-hydrogen")
+
+            self.assertEqual(res, '{"status": "fallback_ok"}')
+            mock_genai_client.assert_called_once_with(api_key=good_key)
+
+            # Even 1 hour later, the malformed key remains permanently skipped.
+            future = time.time() + 3600
+            mock_valid_client.models.generate_content.side_effect = Exception("429 Quota Exceeded")
+            with patch("core.genai_client.time.time", return_value=future):
+                client_after_hour = GeminiGenAIClient(api_key=f"{good_key}, {bad_key}")
+                with self.assertRaisesRegex(Exception, "429 Quota Exceeded"):
+                    client_after_hour.generate_json("Second Prompt", "gemini-4-hydrogen")
+        finally:
+            GeminiGenAIClient.clear_degradation(bad_key)
+            GeminiGenAIClient.clear_degradation(good_key)
+
+    @patch('google.genai.Client')
+    def test_gemini_client_only_non_ascii_key_raises_invalid_format_error(self, mock_genai_client):
+        bad_key = "AQ.Ab8RNbad_client_only\u00e5\u222b"
+        GeminiGenAIClient.clear_degradation(bad_key)
+
+        try:
+            client = GeminiGenAIClient(api_key=bad_key)
+            with self.assertRaises(InvalidApiKeyFormatError):
+                client.generate_json("Prompt Content", "gemini-4-hydrogen")
+
+            mock_genai_client.assert_not_called()
+        finally:
+            GeminiGenAIClient.clear_degradation(bad_key)
 
 if __name__ == '__main__':
     unittest.main()
