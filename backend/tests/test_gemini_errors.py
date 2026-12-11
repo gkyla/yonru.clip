@@ -5,6 +5,7 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.gemini_errors import (
+    HookDiscoveryQuotaError,
     InvalidApiKeyFormatError,
     classify_gemini_exception,
     classify_validation_exception,
@@ -123,4 +124,113 @@ def test_raw_ascii_unicode_encode_error_classifies_as_config_auth_error():
     assert "unsupported characters" in user_msg.lower()
     assert detail.origin == "config"
     assert detail.code == "auth_error"
+
+
+@pytest.mark.parametrize(
+    ("model_id", "model_label"),
+    [
+        ("gemini-4-carbon", "Gemini 4 Carbon"),
+        ("gemini-4-neon", "Gemini 4 Neon"),
+    ],
+)
+def test_quota_error_paid_only_models_require_billing_and_avoid_free_tier(
+    model_id, model_label
+):
+    """429 error on paid-only models guides billing verification and free-available fallback without free-tier assumptions."""
+    err = HookDiscoveryQuotaError(model_name=model_id, raw_error="429 RESOURCE_EXHAUSTED")
+    msg = str(err)
+    hint = err.detail.hint
+
+    assert model_label in msg
+    assert model_id in msg
+    assert "billing" in msg.lower()
+    assert "Gemini 4 Hydrogen" in msg
+    assert "Gemini 3.5 Flash-Lite" in msg
+    assert "billing" in hint.lower()
+    assert "Gemini 4 Hydrogen" in hint
+    assert "Gemini 3.5 Flash-Lite" in hint
+    assert "free-tier" not in msg.lower()
+    assert "free tier" not in msg.lower()
+    assert "free-tier" not in hint.lower()
+    assert "free tier" not in hint.lower()
+
+
+@pytest.mark.parametrize(
+    ("model_id", "model_label"),
+    [
+        ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+        ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+        ("gemini-3.6-flash", "Gemini 3.6 Flash"),
+    ],
+)
+def test_quota_error_free_available_models_recommend_flash_lite_without_free_tier_copy(
+    model_id, model_label
+):
+    """429 error on free-available non-fallback models recommends Flash-Lite without claiming free-tier caps."""
+    err = HookDiscoveryQuotaError(model_name=model_id, raw_error="429 RESOURCE_EXHAUSTED")
+    msg = str(err)
+    hint = err.detail.hint
+
+    assert model_label in msg
+    assert "Gemini 3.5 Flash-Lite" in msg
+    assert "Gemini 3.5 Flash-Lite" in hint
+    assert "free-tier" not in msg.lower()
+    assert "free tier" not in msg.lower()
+    assert "free-tier" not in hint.lower()
+    assert "free tier" not in hint.lower()
+
+
+def test_quota_error_fallback_model_avoids_self_recommendation_and_free_tier_copy():
+    """429 error on gemini-3.5-flash-lite avoids recommending switching to itself or assuming free tier."""
+    err = HookDiscoveryQuotaError(
+        model_name="gemini-3.5-flash-lite",
+        raw_error="429 RESOURCE_EXHAUSTED",
+    )
+    msg = str(err)
+    hint = err.detail.hint
+
+    assert "Gemini 3.5 Flash-Lite" in msg
+    assert "Switch to" not in msg
+    assert "Switch to" not in hint
+    assert "free-tier" not in msg.lower()
+    assert "free tier" not in msg.lower()
+    assert "free-tier" not in hint.lower()
+    assert "free tier" not in hint.lower()
+
+
+@pytest.mark.parametrize(
+    ("model_id", "expected_snippets"),
+    [
+        (
+            "gemini-4-carbon",
+            ["Quota exceeded", "paid-only", "billing", "Gemini 4 Hydrogen", "Gemini 3.5 Flash-Lite"],
+        ),
+        (
+            "gemini-4-hydrogen",
+            ["Quota exceeded", "Gemini 3.5 Flash-Lite"],
+        ),
+        (
+            "gemini-3.5-flash-lite",
+            ["Quota exceeded", "Gemini 3.5 Flash-Lite"],
+        ),
+    ],
+)
+def test_classify_validation_exception_429_across_billing_groups_avoids_free_tier_assumptions(
+    model_id, expected_snippets
+):
+    """Validation 429 messages are billing-aware per billing group and preserve 'Quota exceeded' without free-tier copy."""
+    status, user_msg, detail = classify_validation_exception(
+        RuntimeError("429 RESOURCE_EXHAUSTED Quota exceeded"),
+        model_name=model_id,
+    )
+    assert status == "invalid"
+    assert detail.code == "quota_exceeded"
+    for snippet in expected_snippets:
+        assert snippet in user_msg
+    assert "free-tier" not in user_msg.lower()
+    assert "free tier" not in user_msg.lower()
+    assert "free-tier" not in detail.message.lower()
+    assert "free tier" not in detail.message.lower()
+    if model_id == "gemini-3.5-flash-lite":
+        assert "Switch to" not in user_msg
 

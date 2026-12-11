@@ -740,10 +740,15 @@ function finalizeKeyTestSummary(
     outcomes.length > 0 && outcomes.every(o => o.wasTransportError);
 
   if (!invalidOutcome && !unavailableOutcome) {
-    const modelLabel = getHookDiscoveryModelOption(testedModel).name;
+    const testedOption = getHookDiscoveryModelOption(testedModel);
+    const modelLabel = testedOption.name;
+    const runtimeCheckNote =
+      testedOption.billingAccess === 'paid_only'
+        ? 'Paid billing access and rate limits are checked when Hook Discovery runs.'
+        : 'Daily rate limits are checked when Hook Discovery runs.';
     testResult.value = {
       status: 'valid',
-      message: `Key authentication and access to ${modelLabel} verified without using generation quota. Daily rate limits are checked when Hook Discovery runs.`
+      message: `Key authentication and access to ${modelLabel} verified without using generation quota. ${runtimeCheckNote}`
     };
     state.showToast('All API keys verified successfully!', 'success');
     checkSystemHealth();

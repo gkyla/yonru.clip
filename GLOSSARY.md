@@ -313,7 +313,7 @@ The unified backend module responsible for AI-assisted hook detection from speec
 _Avoid_: Hook script, AI helper, hook fetcher, virality detector
 
 **Hook Discovery Model**:
-The curated GenAI model selected for AI-assisted transcript hook discovery and **API Key Connection Check**, defaulting to **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) alongside optional 3.x tiers (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`), tagged with a provider identifier for future multi-provider expansion.
+The curated GenAI model selected for AI-assisted transcript hook discovery and **API Key Connection Check**, grouped into free-tier-available models—defaulting to **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) alongside optional 3.x models (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`)—and paid-only Gemini 4 models (`gemini-4-carbon`, `gemini-4-neon`), tagged with a provider identifier for future multi-provider expansion.
 _Avoid_: Hook analysis model, AI model, Gemini tier
 
 **API Key Connection Check**:

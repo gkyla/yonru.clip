@@ -28,7 +28,7 @@
           Hook Discovery Model
         </label>
 
-        <div class="flex items-center gap-2.5 text-xs">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
           <span
             v-if="savingModel"
             role="status"
@@ -41,6 +41,13 @@
               aria-hidden="true"
             />
             <span>Saving...</span>
+          </span>
+          <span
+            v-if="isPaidOnlyModel"
+            data-testid="hook-model-paid-indicator"
+            class="text-[11px] font-medium px-1.5 py-0.5 border border-amber-500/35 bg-amber-500/10 text-amber-200 whitespace-nowrap"
+          >
+            Paid API
           </span>
           <span class="text-slate-300">
             Provider:
@@ -62,14 +69,21 @@
           class="hook-model-select w-full [@media(pointer:coarse)]:min-h-[44px] bg-[#0c0e14] border border-surface-border hover:border-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2 text-white text-xs font-medium pl-3 pr-9 py-2 appearance-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
           @change="handleModelChange"
         >
-          <option
-            v-for="option in resolvedModelOptions"
-            :key="option.id"
-            :value="option.id"
-            class="bg-[#0c0e14] text-slate-100"
+          <optgroup
+            v-for="group in groupedModelOptions"
+            :key="group.billingAccess"
+            :label="group.label"
+            class="bg-[#0c0e14] text-slate-300 font-semibold"
           >
-            {{ option.name }}
-          </option>
+            <option
+              v-for="option in group.options"
+              :key="option.id"
+              :value="option.id"
+              class="bg-[#0c0e14] text-slate-100 font-medium"
+            >
+              {{ option.name }}
+            </option>
+          </optgroup>
         </select>
         <Icon
           name="ri:arrow-down-s-line"
@@ -93,7 +107,8 @@
               {{ activeModelOption.id }}
             </code>
             <span class="text-slate-300">
-              {{ activeModelOption.quotaNote }}
+              {{ activeModelOption.capabilityNote }} ·
+              {{ activeModelOption.speedNote }}
             </span>
           </div>
 
@@ -530,6 +545,7 @@ import {
   DEFAULT_HOOK_DISCOVERY_MODEL,
   HOOK_DISCOVERY_MODELS,
   getHookDiscoveryModelOption,
+  groupHookDiscoveryModels,
   normalizeHookDiscoveryModel
 } from '../../utils/hookDiscoveryModels';
 
@@ -569,6 +585,10 @@ const resolvedModelOptions = computed(() =>
   props.modelOptions.length > 0 ? props.modelOptions : HOOK_DISCOVERY_MODELS
 );
 
+const groupedModelOptions = computed(() =>
+  groupHookDiscoveryModels(resolvedModelOptions.value)
+);
+
 const activeModelId = computed(() =>
   normalizeHookDiscoveryModel(props.selectedModel)
 );
@@ -579,6 +599,10 @@ const activeModelOption = computed(() => {
   );
   return fromProp ?? getHookDiscoveryModelOption(activeModelId.value);
 });
+
+const isPaidOnlyModel = computed(
+  () => activeModelOption.value.billingAccess === 'paid_only'
+);
 
 const TEST_BANNER_META: Record<
   Exclude<GeminiKeyTestResultStatus, 'idle'>,
@@ -633,9 +657,32 @@ function handleModelChange(event: Event) {
     padding: 0.25rem;
   }
 
+  .hook-model-select optgroup {
+    margin-top: 0.25rem;
+    padding-top: 0.25rem;
+    border-top: 1px solid #27272a;
+    color: #94a3b8;
+    font-size: 0.6875rem;
+    font-weight: 600;
+  }
+
+  .hook-model-select optgroup:first-child {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
   .hook-model-select option {
     padding: 0.5rem 0.75rem;
+    color: #f1f5f9;
+    font-size: 0.75rem;
+    font-weight: 500;
     cursor: pointer;
+  }
+
+  .hook-model-select option:hover,
+  .hook-model-select option:focus-visible {
+    background-color: #181b25;
   }
 
   .hook-model-select option::checkmark {

@@ -1898,6 +1898,91 @@ describe('HomeSettings Component', () => {
     );
   });
 
+  it('supports selecting paid-only gemini-4-carbon, updates sidebar badge, and passes it to validation', async () => {
+    const putBodies: unknown[] = [];
+    let validateBody: unknown = null;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          putBodies.push(options.body);
+          return Promise.resolve({ status: 'ok' });
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: 'AIzaSy_test_key',
+              GEMINI_MODEL: 'gemini-4-hydrogen',
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          });
+        }
+        if (urlStr.includes('/api/validate-gemini-key')) {
+          validateBody = options?.body;
+          return Promise.resolve({
+            status: 'valid',
+            results: [
+              {
+                key: 'AIzaSy_test_key',
+                status: 'valid',
+                error: null,
+                raw_error: null
+              }
+            ]
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtIcon: true
+        }
+      }
+    });
+
+    await flushPromises();
+
+    const apiTabButton = wrapper
+      .findAll('nav button')
+      .find(b => b.text().includes('AI Model'));
+    expect(apiTabButton).toBeDefined();
+    await apiTabButton!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    const select = wrapper.find('#hook-discovery-model-select');
+    await select.setValue('gemini-4-carbon');
+    await flushPromises();
+
+    expect(putBodies).toEqual([{ GEMINI_MODEL: 'gemini-4-carbon' }]);
+    expect(mockGeminiModel.value).toBe('gemini-4-carbon');
+    expect(apiTabButton!.text()).toContain('4 Carbon');
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Hook Discovery Model switched to Gemini 4 Carbon.',
+      'success'
+    );
+
+    const testConnectionsBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(testConnectionsBtn).toBeDefined();
+    await testConnectionsBtn!.trigger('click');
+    await flushPromises();
+    expect(validateBody).toMatchObject({ model_name: 'gemini-4-carbon' });
+    expect(wrapper.text()).toContain(
+      'Key authentication and access to Gemini 4 Carbon verified without using generation quota. Paid billing access and rate limits are checked when Hook Discovery runs.'
+    );
+  });
+
   function buildSystemSettingsResponse(whisperModel: string) {
     return {
       settings: {

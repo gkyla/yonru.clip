@@ -66,6 +66,11 @@ def test_system_repository_gemini_model_normalization_and_validation(temp_worksp
     assert repo.get_settings()["GEMINI_MODEL"] == "gemini-4-hydrogen"
     assert repo.check_system_health()["gemini_api"]["model"] == "gemini-4-hydrogen"
 
+    for paid_model in ("gemini-4-carbon", "gemini-4-neon"):
+        repo.update_settings(gemini_model=paid_model)
+        assert repo.get_settings()["GEMINI_MODEL"] == paid_model
+        assert repo.check_system_health()["gemini_api"]["model"] == paid_model
+
     with pytest.raises(ValueError, match="Unsupported Hook Discovery Model"):
         repo.update_settings(gemini_model="gemini-unknown-99")
 
@@ -235,9 +240,10 @@ def test_system_repository_validate_gemini_keys_uses_configured_or_override_mode
     assert res_override["model"] == "gemini-3.6-flash"
     assert mock_instance.models.get.call_args.kwargs["model"] == "gemini-3.6-flash"
 
-    res_hydrogen = repo.validate_gemini_keys("valid_key_123", model_name="gemini-4-hydrogen")
-    assert res_hydrogen["model"] == "gemini-4-hydrogen"
-    assert mock_instance.models.get.call_args.kwargs["model"] == "gemini-4-hydrogen"
+    for model_id in ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"):
+        res_override = repo.validate_gemini_keys("valid_key_123", model_name=model_id)
+        assert res_override["model"] == model_id
+        assert mock_instance.models.get.call_args.kwargs["model"] == model_id
     mock_instance.models.generate_content.assert_not_called()
 
     with pytest.raises(ValueError, match="Unsupported Hook Discovery Model"):
