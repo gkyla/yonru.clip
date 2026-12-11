@@ -661,128 +661,275 @@ async function handleDetectHardware() {
 
 // API Key Validation state
 const testingKey = ref(false);
+let keyTestSeq = 0;
 const testResult = ref<{
   status: GeminiKeyTestResultStatus;
   message: string;
 }>({ status: 'idle', message: '' });
 
+interface ValidateGeminiKeyItemResponse {
+  key: string;
+  status: Exclude<GeminiKeyTestResultStatus, 'idle'>;
+  error: string | null;
+  raw_error?: string | null;
+}
+
+interface ValidateGeminiKeyResponse {
+  status: Exclude<GeminiKeyTestResultStatus, 'idle'>;
+  results: ValidateGeminiKeyItemResponse[];
+  error?: string;
+}
+
+interface KeyValidationGroup {
+  title: string;
+  value: string;
+  ids: string[];
+}
+
+interface KeyTestOutcome {
+  status: Exclude<GeminiKeyTestResultStatus, 'idle'>;
+  errorMessage: string;
+  rawError: string;
+  wasTransportError: boolean;
+}
+
+function extractHttpStatusCode(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  if ('statusCode' in error && typeof error.statusCode === 'number') {
+    return error.statusCode;
+  }
+  if ('status' in error && typeof error.status === 'number') {
+    return error.status;
+  }
+  return undefined;
+}
+
+function setKeyRowStatus(
+  row: KeyListItem,
+  status: GeminiKeyValidationStatus,
+  error = '',
+  rawError = ''
+) {
+  row.status = status;
+  row.error = error;
+  row.raw_error = rawError;
+  row.showRawError = false;
+}
+
+function finalizeKeyTestSummary(outcomes: KeyTestOutcome[]) {
+  if (outcomes.length === 0) {
+    testResult.value = { status: 'idle', message: '' };
+    return;
+  }
+
+  const invalidOutcome = outcomes.find(o => o.status === 'invalid');
+  const unavailableOutcome = outcomes.find(o => o.status === 'unavailable');
+  const allTransportErrors =
+    outcomes.length > 0 && outcomes.every(o => o.wasTransportError);
+
+  if (!invalidOutcome && !unavailableOutcome) {
+    testResult.value = {
+      status: 'valid',
+      message: 'All tested Gemini API keys are verified and working.'
+    };
+    state.showToast('All API keys verified successfully!', 'success');
+    checkSystemHealth();
+    return;
+  }
+
+  if (invalidOutcome) {
+    if (allTransportErrors && invalidOutcome.errorMessage) {
+      testResult.value = {
+        status: 'invalid',
+        message: invalidOutcome.errorMessage
+      };
+      state.showToast(
+        `Error testing keys: ${invalidOutcome.errorMessage}`,
+        'error'
+      );
+      return;
+    }
+    testResult.value = {
+      status: 'invalid',
+      message: 'One or more API keys failed verification. Check details above.'
+    };
+    state.showToast('Validation failed for one or more keys.', 'error');
+    return;
+  }
+
+  const unavailableMsg = unavailableOutcome?.errorMessage;
+  if (allTransportErrors && unavailableMsg) {
+    testResult.value = {
+      status: 'unavailable',
+      message: unavailableMsg
+    };
+    state.showToast(
+      `Could not verify keys right now: ${unavailableMsg}`,
+      'info'
+    );
+    return;
+  }
+
+  testResult.value = {
+    status: 'unavailable',
+    message:
+      'Gemini service is temporarily busy or unreachable. Your keys could not be verified right now.'
+  };
+  state.showToast(
+    'Gemini is temporarily unavailable. Keys were not marked invalid.',
+    'info'
+  );
+}
+
 async function testApiKeys() {
-  const filledKeys = keysList.value.filter(k => k.value.trim().length > 0);
-  if (filledKeys.length === 0) {
+  const filledSnapshots = keysList.value
+    .map(k => ({ id: k.id, title: k.title.trim(), value: k.value.trim() }))
+    .filter(k => k.value.length > 0);
+  if (filledSnapshots.length === 0) {
     state.showToast('No API keys to test.', 'error');
     return;
   }
 
+  const runId = ++keyTestSeq;
+  const modelName = selectedGeminiModel.value;
   testingKey.value = true;
   testResult.value = { status: 'idle', message: '' };
 
   keysList.value.forEach(k => {
     if (k.value.trim()) {
-      k.status = 'testing';
-      k.error = '';
+      setKeyRowStatus(k, 'testing');
+    } else if (k.status === 'testing') {
+      setKeyRowStatus(k, 'idle');
     }
   });
 
-  try {
-    const payload = JSON.stringify(
-      keysList.value
-        .map(k => ({ title: k.title.trim(), value: k.value.trim() }))
-        .filter(k => k.value.length > 0)
-    );
-
-    const res = await $fetch<{
-      status: Exclude<GeminiKeyTestResultStatus, 'idle'>;
-      results: Array<{
-        key: string;
-        status: Exclude<GeminiKeyTestResultStatus, 'idle'>;
-        error: string | null;
-        raw_error?: string | null;
-      }>;
-      error?: string;
-    }>(`${API_BASE}/api/validate-gemini-key`, {
-      method: 'POST',
-      body: {
-        api_key: payload,
-        model_name: selectedGeminiModel.value
-      }
-    });
-
-    if (res.results && res.results.length > 0) {
-      res.results.forEach(r => {
-        const matchingKey = keysList.value.find(k => k.value.trim() === r.key);
-        if (matchingKey) {
-          matchingKey.status = r.status;
-          matchingKey.error = r.error || '';
-          matchingKey.raw_error = r.raw_error || '';
-          matchingKey.showRawError = false;
-        }
+  const uniqueGroups = new Map<string, KeyValidationGroup>();
+  for (const snap of filledSnapshots) {
+    const existing = uniqueGroups.get(snap.value);
+    if (existing) {
+      existing.ids.push(snap.id);
+    } else {
+      uniqueGroups.set(snap.value, {
+        title: snap.title,
+        value: snap.value,
+        ids: [snap.id]
       });
     }
+  }
 
-    if (res.status === 'valid') {
-      testResult.value = {
-        status: 'valid',
-        message: 'All tested Gemini API keys are verified and working.'
-      };
-      state.showToast('All API keys verified successfully!', 'success');
-      checkSystemHealth();
-    } else if (res.status === 'unavailable') {
-      testResult.value = {
-        status: 'unavailable',
-        message:
-          res.error ||
-          'Gemini service is temporarily busy or unreachable. Your keys could not be verified right now.'
-      };
-      state.showToast(
-        'Gemini is temporarily unavailable. Keys were not marked invalid.',
-        'info'
-      );
-    } else {
-      testResult.value = {
-        status: 'invalid',
-        message:
-          res.error ||
-          'One or more API keys failed verification. Check details above.'
-      };
-      state.showToast('Validation failed for one or more keys.', 'error');
-    }
-  } catch (e: unknown) {
-    const errObj = e as {
-      statusCode?: number;
-      status?: number;
-      data?: { detail?: string };
-      message?: string;
-    };
-    const httpStatus = errObj?.statusCode ?? errObj?.status;
-    const isClientError =
-      typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500;
-    const fallbackStatus: Exclude<GeminiKeyTestResultStatus, 'idle'> =
-      isClientError ? 'invalid' : 'unavailable';
-    const errMsg =
-      errObj?.data?.detail ||
-      errObj?.message ||
-      'Unable to verify API keys right now. Make sure the local app service is running and try again.';
-    testResult.value = {
-      status: fallbackStatus,
-      message: errMsg
-    };
-    keysList.value.forEach(k => {
-      if (k.value.trim()) {
-        k.status = fallbackStatus;
-        k.error = errMsg;
-        k.raw_error =
-          typeof e === 'object' ? JSON.stringify(e, null, 2) : String(e);
-        k.showRawError = false;
+  const applyKeyOutcome = (
+    group: KeyValidationGroup,
+    outcome: KeyTestOutcome
+  ) => {
+    if (runId !== keyTestSeq) return;
+    for (const id of group.ids) {
+      const row = keysList.value.find(k => k.id === id);
+      if (!row) continue;
+      if (row.value.trim() === group.value) {
+        setKeyRowStatus(
+          row,
+          outcome.status,
+          outcome.errorMessage,
+          outcome.rawError
+        );
+      } else if (row.status === 'testing') {
+        setKeyRowStatus(row, 'idle');
       }
-    });
-    state.showToast(
-      fallbackStatus === 'unavailable'
-        ? `Could not verify keys right now: ${errMsg}`
-        : `Error testing keys: ${errMsg}`,
-      fallbackStatus === 'unavailable' ? 'info' : 'error'
+    }
+  };
+
+  try {
+    const settledGroups = await Promise.all(
+      Array.from(uniqueGroups.values()).map(
+        async (
+          group
+        ): Promise<{ group: KeyValidationGroup; outcome: KeyTestOutcome }> => {
+          try {
+            const res = await $fetch<ValidateGeminiKeyResponse>(
+              `${API_BASE}/api/validate-gemini-key`,
+              {
+                method: 'POST',
+                body: {
+                  api_key: JSON.stringify([
+                    { title: group.title, value: group.value }
+                  ]),
+                  model_name: modelName
+                }
+              }
+            );
+
+            const matched =
+              res.results?.find(r => r.key === group.value) ?? res.results?.[0];
+            const keyStatus = matched?.status ?? res.status;
+            const keyError =
+              matched?.error ??
+              (keyStatus === 'valid'
+                ? ''
+                : res.error || 'Failed to verify this API key.');
+            const outcome: KeyTestOutcome = {
+              status: keyStatus,
+              errorMessage: keyError,
+              rawError: matched?.raw_error ?? '',
+              wasTransportError: false
+            };
+
+            applyKeyOutcome(group, outcome);
+            return { group, outcome };
+          } catch (e: unknown) {
+            const httpStatus = extractHttpStatusCode(e);
+            const isClientError =
+              typeof httpStatus === 'number' &&
+              httpStatus >= 400 &&
+              httpStatus < 500;
+            const fallbackStatus: Exclude<GeminiKeyTestResultStatus, 'idle'> =
+              isClientError ? 'invalid' : 'unavailable';
+            const errMsg = extractFetchErrorMessage(
+              e,
+              'Unable to verify API keys right now. Make sure the local app service is running and try again.'
+            );
+            const rawErr =
+              e instanceof Error
+                ? e.message
+                : typeof e === 'object' && e !== null
+                  ? JSON.stringify(e, null, 2)
+                  : String(e);
+
+            const outcome: KeyTestOutcome = {
+              status: fallbackStatus,
+              errorMessage: errMsg,
+              rawError: rawErr,
+              wasTransportError: true
+            };
+
+            applyKeyOutcome(group, outcome);
+            return { group, outcome };
+          }
+        }
+      )
     );
+
+    if (runId !== keyTestSeq) return;
+    const activeOutcomes: KeyTestOutcome[] = [];
+    for (const { group, outcome } of settledGroups) {
+      let hasUnchangedRow = false;
+      for (const id of group.ids) {
+        const row = keysList.value.find(k => k.id === id);
+        if (!row) continue;
+        if (row.value.trim() === group.value) {
+          hasUnchangedRow = true;
+        } else {
+          setKeyRowStatus(row, 'idle');
+        }
+      }
+      if (hasUnchangedRow) {
+        activeOutcomes.push(outcome);
+      }
+    }
+    finalizeKeyTestSummary(activeOutcomes);
   } finally {
-    testingKey.value = false;
+    if (runId === keyTestSeq) {
+      testingKey.value = false;
+    }
   }
 }
 

@@ -705,6 +705,306 @@ describe('HomeSettings Component', () => {
     expect(wrapper.text()).not.toContain('Invalid');
   });
 
+  function stubProgressiveSettingsFetch(
+    onValidate: (keyValue: string) => Promise<unknown>
+  ) {
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: mockEnvConfig,
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          });
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        if (urlStr.includes('/api/validate-gemini-key')) {
+          const body = options?.body as { api_key?: string } | undefined;
+          const parsed = JSON.parse(String(body?.api_key ?? '[]')) as Array<{
+            value: string;
+          }>;
+          expect(parsed).toHaveLength(1);
+          return onValidate(parsed[0]?.value ?? '');
+        }
+        return Promise.resolve({});
+      })
+    );
+  }
+
+  async function clickTestConnections(
+    wrapper: ReturnType<typeof mount<typeof HomeSettings>>
+  ) {
+    const btn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(btn).toBeDefined();
+    await btn!.trigger('click');
+    await flushPromises();
+  }
+
+  it('updates each key status immediately as its response returns instead of waiting for all keys', async () => {
+    mockEnvConfig =
+      '[{"title":"Slow Key","value":"AIzaSy_slow_valid"},{"title":"Fast Key","value":"AQ.Ab8RN_fast_bad"}]';
+
+    const pendingByKey = new Map<string, (val: unknown) => void>();
+    const validatedKeys: string[] = [];
+
+    stubProgressiveSettingsFetch(keyValue => {
+      validatedKeys.push(keyValue);
+      return new Promise(resolve => {
+        pendingByKey.set(keyValue, resolve);
+      });
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    expect(validatedKeys).toEqual(['AIzaSy_slow_valid', 'AQ.Ab8RN_fast_bad']);
+    const initialCards = wrapper.findAll('[draggable="true"]');
+    expect(initialCards[0]?.text()).toContain('Testing...');
+    expect(initialCards[1]?.text()).toContain('Testing...');
+
+    // Fast key finishes first and shows Invalid immediately while slow key is still Testing...
+    pendingByKey.get('AQ.Ab8RN_fast_bad')!({
+      status: 'invalid',
+      results: [
+        {
+          key: 'AQ.Ab8RN_fast_bad',
+          status: 'invalid',
+          error: 'Your Gemini API key contains unsupported characters.',
+          raw_error:
+            'API key contains non-ASCII characters: U+00E5 at position 10.'
+        }
+      ]
+    });
+    await flushPromises();
+
+    const midCards = wrapper.findAll('[draggable="true"]');
+    expect(midCards[1]?.text()).toContain('Invalid');
+    expect(midCards[1]?.text()).toContain('unsupported characters');
+    expect(midCards[0]?.text()).toContain('Testing...');
+
+    // Now the slower key finishes.
+    pendingByKey.get('AIzaSy_slow_valid')!({
+      status: 'valid',
+      results: [
+        {
+          key: 'AIzaSy_slow_valid',
+          status: 'valid',
+          error: null,
+          raw_error: null
+        }
+      ]
+    });
+    await flushPromises();
+
+    const finalCards = wrapper.findAll('[draggable="true"]');
+    expect(finalCards[0]?.text()).toContain('Valid');
+    expect(finalCards[0]?.text()).not.toContain('Testing...');
+    expect(wrapper.text()).toContain('Connection check failed');
+  });
+
+  it('isolates per-key network failures without failing valid keys', async () => {
+    mockEnvConfig =
+      '[{"title":"Main","value":"AIzaSy_ok_key"},{"title":"Backup","value":"AIzaSy_timeout_key"}]';
+
+    stubProgressiveSettingsFetch(keyValue => {
+      if (keyValue === 'AIzaSy_ok_key') {
+        return Promise.resolve({
+          status: 'valid',
+          results: [
+            {
+              key: 'AIzaSy_ok_key',
+              status: 'valid',
+              error: null,
+              raw_error: null
+            }
+          ]
+        });
+      }
+      return Promise.reject(new Error('Network timeout'));
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    const cards = wrapper.findAll('[draggable="true"]');
+    expect(cards[0]?.text()).toContain('Valid');
+    expect(cards[1]?.text()).toContain('Service Busy');
+    expect(cards[1]?.text()).toContain('Network timeout');
+    expect(wrapper.text()).toContain('Gemini service temporarily unavailable');
+  });
+
+  it('resets an edited key to Not Tested and excludes its stale result when edited mid-flight', async () => {
+    mockEnvConfig =
+      '[{"title":"Main","value":"AIzaSy_valid_first"},{"title":"Backup","value":"AIzaSy_edited_key"}]';
+
+    let resolveEdited!: (val: unknown) => void;
+    stubProgressiveSettingsFetch(keyValue => {
+      if (keyValue === 'AIzaSy_valid_first') {
+        return Promise.resolve({
+          status: 'valid',
+          results: [
+            {
+              key: 'AIzaSy_valid_first',
+              status: 'valid',
+              error: null,
+              raw_error: null
+            }
+          ]
+        });
+      }
+      return new Promise(resolve => {
+        resolveEdited = resolve;
+      });
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    const midCards = wrapper.findAll('[draggable="true"]');
+    expect(midCards[0]?.text()).toContain('Valid');
+    expect(midCards[1]?.text()).toContain('Testing...');
+
+    await wrapper
+      .find('input[name="key_value_1"]')
+      .setValue('AIzaSy_replacement_key');
+
+    resolveEdited({
+      status: 'invalid',
+      results: [
+        {
+          key: 'AIzaSy_edited_key',
+          status: 'invalid',
+          error: 'Stale invalid error'
+        }
+      ]
+    });
+    await flushPromises();
+
+    const finalCards = wrapper.findAll('[draggable="true"]');
+    expect(finalCards[1]?.text()).toContain('Not Tested');
+    expect(finalCards[1]?.text()).not.toContain('Testing...');
+    expect(finalCards[1]?.text()).not.toContain('Invalid');
+    expect(wrapper.text()).not.toContain('Stale invalid error');
+    expect(wrapper.text()).toContain('Gemini API keys verified successfully');
+  });
+
+  it('resets a fast-failing row to Not Tested if edited before slower keys finish', async () => {
+    mockEnvConfig =
+      '[{"title":"Fast Bad","value":"AIzaSy_fast_bad"},{"title":"Slow Valid","value":"AIzaSy_slow_valid"}]';
+
+    let resolveSlow!: (val: unknown) => void;
+    stubProgressiveSettingsFetch(keyValue => {
+      if (keyValue === 'AIzaSy_fast_bad') {
+        return Promise.resolve({
+          status: 'invalid',
+          results: [
+            {
+              key: 'AIzaSy_fast_bad',
+              status: 'invalid',
+              error: 'Bad key error'
+            }
+          ]
+        });
+      }
+      return new Promise(resolve => {
+        resolveSlow = resolve;
+      });
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    const midCards = wrapper.findAll('[draggable="true"]');
+    expect(midCards[0]?.text()).toContain('Invalid');
+    expect(midCards[0]?.text()).toContain('Bad key error');
+    expect(midCards[1]?.text()).toContain('Testing...');
+
+    await wrapper
+      .find('input[name="key_value_0"]')
+      .setValue('AIzaSy_fixed_key');
+
+    resolveSlow({
+      status: 'valid',
+      results: [
+        {
+          key: 'AIzaSy_slow_valid',
+          status: 'valid',
+          error: null,
+          raw_error: null
+        }
+      ]
+    });
+    await flushPromises();
+
+    const finalCards = wrapper.findAll('[draggable="true"]');
+    expect(finalCards[0]?.text()).toContain('Not Tested');
+    expect(finalCards[0]?.text()).not.toContain('Invalid');
+    expect(finalCards[0]?.text()).not.toContain('Bad key error');
+    expect(finalCards[1]?.text()).toContain('Valid');
+    expect(wrapper.text()).toContain('Gemini API keys verified successfully');
+  });
+
+  it('deduplicates identical keys into a single validation request and updates all matching rows', async () => {
+    mockEnvConfig =
+      '[{"title":"Main","value":"AIzaSy_dup_key"},{"title":"Mirror","value":"AIzaSy_dup_key"}]';
+
+    const validatedKeys: string[] = [];
+    stubProgressiveSettingsFetch(keyValue => {
+      validatedKeys.push(keyValue);
+      return Promise.resolve({
+        status: 'valid',
+        results: [
+          {
+            key: 'AIzaSy_dup_key',
+            status: 'valid',
+            error: null,
+            raw_error: null
+          }
+        ]
+      });
+    });
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    await clickTestConnections(wrapper);
+
+    expect(validatedKeys).toEqual(['AIzaSy_dup_key']);
+    const cards = wrapper.findAll('[draggable="true"]');
+    expect(cards[0]?.text()).toContain('Valid');
+    expect(cards[1]?.text()).toContain('Valid');
+  });
+
   it('renders YouTube Cookies active card, handles replace toggle and delete action', async () => {
     let deletedCalled = false;
     vi.stubGlobal(
