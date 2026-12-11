@@ -89,7 +89,11 @@ class SystemRepository:
         """Validate if the given Gemini API keys are active and functional for the selected model."""
         from google import genai
         from core.genai_client import GeminiGenAIClient
-        from core.gemini_errors import classify_validation_exception, redact_api_keys
+        from core.gemini_errors import (
+            classify_validation_exception,
+            redact_api_keys,
+            validate_api_key_characters,
+        )
         from core.hook_discovery_engine import (
             get_gemini_model_label,
             normalize_gemini_model,
@@ -118,6 +122,7 @@ class SystemRepository:
 
         for key in keys:
             try:
+                validate_api_key_characters(key)
                 client = genai.Client(api_key=key)
                 response = client.models.generate_content(
                     model=active_model,

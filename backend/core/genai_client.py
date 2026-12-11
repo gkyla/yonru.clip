@@ -10,6 +10,7 @@ from core.gemini_errors import (
     is_auth_error,
     is_network_error,
     is_quota_error,
+    validate_api_key_characters,
 )
 
 if TYPE_CHECKING:
@@ -248,6 +249,7 @@ class GeminiGenAIClient(GenAIClient):
         last_exception = None
         for key in active_keys:
             try:
+                validate_api_key_characters(key)
                 client = _create_genai_client(api_key=key)
                 response = client.models.generate_content(
                     model=model_name,

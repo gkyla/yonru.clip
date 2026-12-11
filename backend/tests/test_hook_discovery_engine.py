@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 # Dynamic path resolution to backend root
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -807,6 +808,37 @@ def test_placeholder_or_empty_json_api_key_raises_missing_api_key(
     assert exc_info.value.detail.origin == "config"
     assert exc_info.value.detail.code == "missing_api_key"
     assert exc_info.value.detail.retryable is False
+
+
+def test_non_ascii_api_key_fails_fast_as_config_auth_error(
+    sample_transcript, fake_transcoder, monkeypatch
+):
+    """Non-ASCII API key fails fast as config/auth_error with zero retries and no SDK call."""
+    from core.genai_client import GeminiGenAIClient
+
+    bad_key = "AQ.Ab8RNhookbad\u00e5\u222b"
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    GeminiGenAIClient.clear_degradation(bad_key)
+    sleep_calls = []
+
+    try:
+        engine = HookDiscoveryEngine(
+            config_store=InMemoryConfigStore({"GEMINI_API_KEY": bad_key}),
+            genai_client=None,
+            media_transcoder=fake_transcoder,
+            sleep_fn=sleep_calls.append,
+        )
+        with patch("google.genai.Client") as mock_genai_client:
+            with pytest.raises(HookDiscoveryError) as exc_info:
+                engine.discover_from_transcript(sample_transcript)
+
+        mock_genai_client.assert_not_called()
+        assert sleep_calls == []
+        assert exc_info.value.detail.origin == "config"
+        assert exc_info.value.detail.code == "auth_error"
+        assert exc_info.value.detail.retryable is False
+    finally:
+        GeminiGenAIClient.clear_degradation(bad_key)
 
 
 def test_json_decode_error_with_http_like_numbers_classifies_as_invalid_response(

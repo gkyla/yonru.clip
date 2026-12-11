@@ -277,6 +277,56 @@ def test_system_repository_validate_gemini_keys_503_unavailable(mock_genai_clien
     assert res["results"][0]["error_detail"]["code"] == "high_demand"
 
 
+@patch("google.genai.Client")
+def test_system_repository_validate_gemini_keys_non_ascii_and_whitespace(
+    mock_genai_client, temp_workspace
+):
+    """Non-ASCII or whitespace keys fail locally as config/auth_error without calling genai.Client."""
+    import json
+
+    _, cookies_file = temp_workspace
+    repo = SystemRepository(
+        config_store=InMemoryConfigStore(), cookies_path=cookies_file
+    )
+
+    mock_instance = MagicMock()
+    mock_instance.models.generate_content.return_value = MagicMock(text="OK")
+    mock_genai_client.return_value = mock_instance
+
+    bad_key = "AQ.Ab8RN" + ("x" * 45) + "\u00e5\u222b"
+    good_key = "AIzaSyValidFallbackKey12345"
+    payload = json.dumps(
+        [
+            {"title": "Primary", "value": bad_key},
+            {"title": "Fallback", "value": good_key},
+        ]
+    )
+
+    res = repo.validate_gemini_keys(payload)
+    assert res["status"] == "invalid"
+    assert len(res["results"]) == 2
+
+    first = res["results"][0]
+    assert first["status"] == "invalid"
+    assert first["error_detail"]["origin"] == "config"
+    assert first["error_detail"]["code"] == "auth_error"
+    assert first["error_detail"]["retryable"] is False
+    assert "unsupported characters" in first["error"].lower()
+    assert "U+00E5" in first["raw_error"]
+    assert "AQ.Ab8RN" not in first["raw_error"]
+
+    second = res["results"][1]
+    assert second["status"] == "valid"
+
+    mock_genai_client.assert_called_once_with(api_key=good_key)
+
+    mock_genai_client.reset_mock()
+    res_ws = repo.validate_gemini_keys("AIzaSy123\n456")
+    assert res_ws["status"] == "invalid"
+    assert res_ws["results"][0]["error_detail"]["code"] == "auth_error"
+    mock_genai_client.assert_not_called()
+
+
 def test_system_repository_validate_binary_path(temp_workspace):
     temp_dir, cookies_file = temp_workspace
     config_store = InMemoryConfigStore()
