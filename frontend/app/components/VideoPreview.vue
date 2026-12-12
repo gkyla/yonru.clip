@@ -717,7 +717,7 @@
           class="absolute left-1/2 -translate-x-1/2 z-[80] pointer-events-none"
         >
           <div
-            class="bg-[#09090B]/90 backdrop-blur-md text-slate-100 border-2 border-white/20 px-8 py-2 rounded-full text-[28px] font-bold uppercase tracking-widest whitespace-nowrap flex items-center gap-3 shadow-[0_12px_28px_rgba(0,0,0,0.65)] transition-transform motion-reduce:transition-none"
+            class="bg-[#09090B]/90 backdrop-blur-md text-slate-100 border-2 border-white/20 px-8 py-2 rounded-full text-[28px] font-bold whitespace-nowrap flex items-center gap-3 shadow-[0_4px_20px_rgba(0,0,0,0.65)] transition-transform motion-reduce:transition-none"
             :class="{
               'translate-y-6': activeSafeZone === 'none',
               'translate-y-4': activeSafeZone !== 'none'
@@ -729,7 +729,7 @@
               class="text-[32px] shrink-0 text-slate-300"
             />
             <span>{{
-              isCoverEditActive ? 'COVER SLIDE EDIT' : 'COVER SLIDE'
+              isCoverEditActive ? 'Cover Slide Edit' : 'Cover Slide'
             }}</span>
           </div>
         </div>

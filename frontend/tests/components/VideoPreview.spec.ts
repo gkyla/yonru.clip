@@ -2254,7 +2254,7 @@ describe('VideoPreview Component', () => {
       Transformer: true
     };
 
-    it('renders quiet frosted neutral COVER SLIDE EDIT / COVER SLIDE badge and hides cover preview when isPickingCoverFrame is active', async () => {
+    it('renders quiet frosted neutral Cover Slide Edit / Cover Slide badge and hides cover preview when isPickingCoverFrame is active', async () => {
       const state = useClipperState();
       state.coverEnabled.value = true;
       state.coverDuration.value = 1.5;
@@ -2274,7 +2274,7 @@ describe('VideoPreview Component', () => {
       expect(badge.exists()).toBe(true);
       expect(badge.element.closest('.w-\\[1080px\\]')).not.toBeNull();
       expect(badge.classes()).toContain('z-[80]');
-      expect(badge.text()).toContain('COVER SLIDE');
+      expect(badge.text()).toContain('Cover Slide');
       expect(badge.text()).not.toContain('THUMBNAIL');
       const innerBadge = badge.find('div');
       expect(innerBadge.classes()).toContain('rounded-full');
@@ -2299,10 +2299,10 @@ describe('VideoPreview Component', () => {
       await nextTick();
       expect(innerBadge.classes()).toContain('translate-y-6');
 
-      // Enabling coverEditMode switches badge copy to COVER SLIDE EDIT
+      // Enabling coverEditMode switches badge copy to Cover Slide Edit
       state.coverEditMode.value = true;
       await nextTick();
-      expect(badge.text()).toContain('COVER SLIDE EDIT');
+      expect(badge.text()).toContain('Cover Slide Edit');
       expect(badge.text()).not.toContain('THUMBNAIL EDIT MODE');
 
       // Capturing frame overlay hides cover-slide-badge even while coverEditMode is active
