@@ -579,8 +579,8 @@ function handleNav(view: string) {
     router.push('/settings');
   } else if (view === 'prompts') {
     router.push('/prompts');
-  } else if (view === 'docs') {
-    router.push('/docs');
+  } else if (view === 'learn') {
+    router.push('/learn');
   } else if (view === 'changelog') {
     router.push('/changelog');
   } else if (view === 'home') {

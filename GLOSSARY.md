@@ -61,7 +61,7 @@ The expected speech-to-text processing time for a standard 60-second video clip 
 _Avoid_: Speed score, processing percentage
 
 **Navigation Sidebar**:
-The primary collapsible navigation panel on the left rail containing global views (Home, Prompts, Docs, Settings, Changelog), Workspace quick-resume for the **Last Accessed Clip** or active pipeline job status, and hardware health indicator. Defaults to a collapsed rail (64px) for maximum workspace focus and expands on demand or via `⌘B` / `Ctrl+B`. Structured across focused sub-modules (`SidebarNavList`, `SidebarWorkspaceCard`, `SidebarUtilityFooter`) decoupling layout coordination from active clip states and creator support.
+The primary collapsible navigation panel on the left rail containing global views (Home, Prompts, Learn, Settings, Changelog), Workspace quick-resume for the **Last Accessed Clip** or active pipeline job status, and hardware health indicator. Defaults to a collapsed rail (64px) for maximum workspace focus and expands on demand or via `⌘B` / `Ctrl+B`. Structured across focused sub-modules (`SidebarNavList`, `SidebarWorkspaceCard`, `SidebarUtilityFooter`) decoupling layout coordination from active clip states and creator support.
 _Avoid_: Navbar, menu drawer, left bar
 
 **Brand Mark**:
@@ -343,6 +343,10 @@ _Avoid_: Startup script, run script, dev runner, bootstrapper
 **Desktop Launcher**:
 An OS-specific double-clickable entrypoint in the repository root (`yonru-clip_windows.bat`, `yonru-clip_macos.command`, `yonru-clip_linux.sh`) that starts the **Unified Launcher** exclusively in production mode without requiring terminal commands.
 _Avoid_: Startup script, shortcut file, app launcher, boot script
+
+**Learn View**:
+The dedicated in-app learning workspace (`/learn`) featuring embedded YouTube video tutorials and workflow walkthroughs for Yonru Clip.
+_Avoid_: Docs page, documentation tab, help center, user manual
 
 **Changelog View**:
 The dedicated release notes workspace displaying chronological version milestones, combining local **Installed Version** release documents with any newer **Available Update** releases published on GitHub.

@@ -95,7 +95,7 @@ defineEmits<{
 const navItemsConfig = [
   { id: 'home', label: 'Home', icon: 'lucide:home' },
   { id: 'prompts', label: 'Prompts', icon: 'carbon:prompt-template' },
-  { id: 'docs', label: 'Documentation', icon: 'lucide:book-open' },
+  { id: 'learn', label: 'Learn', icon: 'lucide:book-open' },
   { id: 'settings', label: 'Settings', icon: 'lucide:settings' }
 ] as const;
 

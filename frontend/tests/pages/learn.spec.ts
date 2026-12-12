@@ -1,19 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import { mount } from '@vue/test-utils';
-import docs from '../../app/pages/docs.vue';
+import learn from '../../app/pages/learn.vue';
 
-describe('Docs Page', () => {
-  it('renders successfully', () => {
-    const wrapper = mount(docs, {
+describe('Learn Page', () => {
+  it('renders successfully with HomeLearn', () => {
+    const wrapper = mount(learn, {
       global: {
         stubs: {
           NuxtLayout: {
             template: '<div><slot /></div>'
           },
-          HomeDocs: true
+          HomeLearn: true
         }
       }
     });
     expect(wrapper.exists()).toBe(true);
+    expect(wrapper.find('home-learn-stub').exists()).toBe(true);
   });
 });

@@ -104,7 +104,8 @@ describe('useCommandPalette Composable', () => {
 
     expect(items.some(i => i.id === 'nav-home')).toBe(true);
     expect(items.some(i => i.id === 'nav-prompts')).toBe(true);
-    expect(items.some(i => i.id === 'nav-docs')).toBe(true);
+    expect(items.some(i => i.id === 'nav-learn')).toBe(true);
+    expect(items.some(i => i.id === 'nav-docs')).toBe(false);
     expect(items.some(i => i.id === 'nav-changelog')).toBe(true);
     expect(items.some(i => i.id === 'nav-settings')).toBe(true);
     expect(items.some(i => i.id === 'setting-api')).toBe(true);
@@ -125,6 +126,33 @@ describe('useCommandPalette Composable', () => {
       path: '/settings',
       query: { tab: 'system' }
     });
+  });
+
+  it('exposes nav-learn item with Learn metadata, legacy docs keyword fallback, and /learn navigation', () => {
+    const palette = useCommandPalette();
+    palette.open();
+
+    const learnItem = palette.allItems.value.find(i => i.id === 'nav-learn');
+    expect(learnItem).toBeDefined();
+    expect(learnItem?.title).toBe('Learn');
+    expect(learnItem?.subtitle).toBe(
+      'Video tutorials and walkthroughs for Yonru Clip'
+    );
+    expect(learnItem?.icon).toBe('lucide:book-open');
+
+    palette.searchQuery.value = 'learn';
+    expect(palette.filteredItems.value.some(i => i.id === 'nav-learn')).toBe(
+      true
+    );
+
+    palette.searchQuery.value = 'docs';
+    expect(palette.filteredItems.value.some(i => i.id === 'nav-learn')).toBe(
+      true
+    );
+
+    palette.executeItem(learnItem!);
+    expect(pushSpy).toHaveBeenCalledWith('/learn');
+    expect(palette.isOpen.value).toBe(false);
   });
 
   it('groups prompts under Prompt Template parent category with Preset Prompt and Custom Prompt subgroups in groupedItems', () => {

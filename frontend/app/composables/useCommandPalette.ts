@@ -339,14 +339,17 @@ function createCommandPaletteState() {
     });
 
     items.push({
-      id: 'nav-docs',
-      title: 'Documentation',
-      subtitle: 'User guide, system architecture, and tutorials',
+      id: 'nav-learn',
+      title: 'Learn',
+      subtitle: 'Video tutorials and walkthroughs for Yonru Clip',
       category: 'navigation',
       icon: 'lucide:book-open',
       badge: 'Page',
       actionLabel: 'Jump',
       keywords: [
+        'learn',
+        'video',
+        'tutorials',
         'docs',
         'documentation',
         'guide',
@@ -356,7 +359,7 @@ function createCommandPaletteState() {
       ],
       handler: () => {
         close();
-        router.push('/docs');
+        router.push('/learn');
       }
     });
 
