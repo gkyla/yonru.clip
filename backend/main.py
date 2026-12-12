@@ -40,7 +40,7 @@ async def lifespan(_app: FastAPI):
                 print(f"[lifespan] Warning: failed to clean up {name}: {exc}")
 
 
-app = FastAPI(title="Yonru API", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="Yonru API", version="0.6.0", lifespan=lifespan)
 
 backend_dir = os.path.dirname(os.path.abspath(__file__))
 frontend_dist = os.path.abspath(os.path.join(backend_dir, "../frontend/.output/public"))

@@ -2,6 +2,60 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-12-12
+
+### Features
+
+- **Editor**:
+  - Add timeline image layers with a workspace image library, crop modal, preview modal, and rotation support (#376) (#377) (#378)
+  - Add on-canvas Split Framing Mode with a draggable HUD for multi-speaker framing (#424)
+  - Redesign the Cover Slide panel and keep canvas tabs in sync (#425) (#426)
+  - Add per-item volume controls for timeline audio and video plus a main video mute toggle (#416)
+  - Add quick end-timing fit controls in the Timeline Properties Inspector (#418)
+  - Add a `None` option for subtitle animation (#420)
+- **Settings**:
+  - Group Hook Discovery Models by billing access and update selector copy (#434)
+  - Show Gemini API key validation results progressively for each key (#431)
+- **API**: Verify Gemini API keys with zero-quota model metadata lookups — **zero generation quota spent** and faster checks (**~150–400 ms** vs multi-second inference) (#432)
+- **Self-Update**: Add ZIP release archive self-update support and automatic workspace mode detection (#379)
+- **Launcher**: Add OS desktop launchers for macOS, Linux, and Windows and fix the shutdown and update lifecycle (#389)
+- **Changelog**: Show toast feedback after manual update checks (#383)
+- **Learn**: Rename the `/docs` route to `/learn` and align its header with Settings and Prompts (#437)
+
+### Improvements
+
+- **Editor**:
+  - Streamline 60 Hz playback with shared **`O(1)` / `O(log N)`** segment and subtitle lookups, **halve** `CropMapIndex` memory and proxy overhead, and skip unnecessary clones on Undo/Redo (#402)
+  - Deepen `ClipSessionSaveScheduler` for **zero redundant saves** and **0 ms** wait (down from 600 ms) on clean clip switches (#407)
+  - Polish the Timeline Properties Inspector, text track inspector, layout and crop tiles, clip preparation and render progress overlays, and cover slide badge
+- **Timeline**: Introduce a gesture-aware timeline mutation layer with GPU-composited image layers (`translate3d`) — removing deep track watchers, stopping **60 Hz Konva teardown storms**, and collapsing drag edits to **0 mid-gesture writes** and **1 save** on commit (#400)
+- **Compositor**: Unify `CompositorEngine` for single-decoder headless MP4 export — cutting split-screen frame bandwidth by **~50%** (`~12.44 MB` → `~6.22 MB` per frame) with exact preview-to-export parity (#396)
+- **Render**: Collapse censored audio exports from **`2N + 1` → `1` FFmpeg pass**, replace per-render OpenCV pixel decoding with lightweight header probing, deduplicate staged media assets, and switch library delete checks to an **`O(1)`** reference index (#397) (#398)
+- **Remotion**: Drop duplicate `@font-face` CSS, 51 unused italic fonts, and `13.7 MB` of headless sourcemaps (**~14.8 MB lighter** Remotion bundles) and clean up stale bundles (#413)
+- **Backend**:
+  - Extract `FrontendDelivery` with selective GZip compression (**72–97% smaller** SPA and session transfers) and immutable asset caching, and persist Ready Clip media specs to skip cold `ffprobe` calls (**0 `ffprobe`** on reload) (#406)
+  - Tune Whisper CPU threading for Apple Silicon Performance cores with Silero VAD enabled, **halve 60fps face-tracking work** with ~15 Hz striding, and speed up face frame resizing by **3.5×** (#391)
+  - Isolate heavy backend adapter imports and sentinel-gate launcher startup — cutting warm boot by **~2 seconds** and saving **~140 MB** of idle backend RAM (#390)
+- **Frontend**:
+  - Unify workspace catalog fetches behind `WorkspaceCatalogCache` with TTL caching and single-flight request deduplication (#408)
+  - Pause off-screen Preset Studio animations, cap gallery hover previews to **1 active `<video>`** (replacing 10–20 eager decoders), replace `O(N²)` hook and palette scans with **`O(1)`** pre-indexed maps, and fix route-change watcher leaks (#414)
+- **Changelog**: Redesign release cards with borderless metadata and a sticky release index
+- **Sidebar**: Polish sidebar layout, spacing, search band alignment, active indicator, and utility footer
+
+### Bug Fixes
+
+- **API**: Reject non-ASCII and unsupported characters in Gemini API keys (#430)
+- **Editor**:
+  - Suppress highlight mode when using 1-word subtitle pacing (#422)
+  - Keep the active hook card highlighted and sync the last clip after extraction (#412)
+  - Sync Ready Clips after hook extraction finishes (#410)
+  - Prevent Cutting Hook overlay flicker and add a smooth Clip Switch Transition (#385)
+- **Timeline**:
+  - Clear all tracks and selection cleanly when switching clips (#387)
+  - Keep bleep markers and subtitles synced with Main Video segments (#381)
+- **Clipper**: Prevent the 0% HD asset overlay from deadlocking on cached hooks (#394)
+- **Settings**: Keep the selected Whisper transcription model saved across sessions (#374) (#375)
+
 ## [0.5.0] - 2026-11-29
 
 ### Features
