@@ -27,7 +27,8 @@ describe('Sidebar Sub-Modules Isolated Unit Tests', () => {
       expect(wrapper.text()).not.toContain('Main Navigation');
       expect(wrapper.text()).toContain('Home');
       expect(wrapper.text()).toContain('Prompts');
-      expect(wrapper.text()).toContain('Documentation');
+      expect(wrapper.text()).toContain('Learn');
+      expect(wrapper.text()).not.toContain('Documentation');
       expect(wrapper.text()).toContain('Settings');
     });
 
@@ -48,13 +49,19 @@ describe('Sidebar Sub-Modules Isolated Unit Tests', () => {
       await promptsButton!.trigger('click');
       expect(wrapper.emitted('navigate')).toBeTruthy();
       expect(wrapper.emitted('navigate')![0]).toEqual(['prompts']);
+
+      const learnButton = buttons.find(b => b.text().includes('Learn'));
+      expect(learnButton).toBeDefined();
+
+      await learnButton!.trigger('click');
+      expect(wrapper.emitted('navigate')![1]).toEqual(['learn']);
     });
 
     it('positions centered 30px sharp 2px active bar accurately across all navigation views', () => {
       const cases = [
         { view: 'home', expectedTop: 'top: 5px', index: 0 },
         { view: 'prompts', expectedTop: 'top: 53px', index: 1 },
-        { view: 'docs', expectedTop: 'top: 101px', index: 2 },
+        { view: 'learn', expectedTop: 'top: 101px', index: 2 },
         { view: 'settings', expectedTop: 'top: 149px', index: 3 }
       ];
 
@@ -134,7 +141,7 @@ describe('Sidebar Sub-Modules Isolated Unit Tests', () => {
       expect(tooltips.length).toBe(4);
       expect(tooltips[0]?.text()).toBe('Home');
       expect(tooltips[1]?.text()).toBe('Prompts');
-      expect(tooltips[2]?.text()).toBe('Documentation');
+      expect(tooltips[2]?.text()).toBe('Learn');
       expect(tooltips[3]?.text()).toBe('Settings');
     });
 
@@ -207,7 +214,7 @@ describe('Sidebar Sub-Modules Isolated Unit Tests', () => {
           expect(btn.classes()).toContain('hover:bg-white/[0.04]');
         }
 
-        const expectedLabels = ['Home', 'Prompts', 'Documentation', 'Settings'];
+        const expectedLabels = ['Home', 'Prompts', 'Learn', 'Settings'];
         buttons.forEach((btn, idx) => {
           expect(btn.attributes('type')).toBe('button');
           expect(btn.classes()).toContain('peer');

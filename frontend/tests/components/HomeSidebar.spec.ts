@@ -109,7 +109,8 @@ describe('HomeSidebar Component', () => {
     expect(wrapper.text()).toContain('⌘K');
     expect(wrapper.text()).toContain('Home');
     expect(wrapper.text()).toContain('Prompts');
-    expect(wrapper.text()).toContain('Documentation');
+    expect(wrapper.text()).toContain('Learn');
+    expect(wrapper.text()).not.toContain('Documentation');
     expect(wrapper.text()).toContain('Settings');
     expect(wrapper.text()).toContain('Changelog');
     expect(wrapper.text()).toContain('Support me on Saweria');
@@ -142,6 +143,15 @@ describe('HomeSidebar Component', () => {
 
     expect(wrapper.emitted('update:activeView')).toBeTruthy();
     expect(wrapper.emitted('update:activeView')![0]).toEqual(['prompts']);
+
+    const learnBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Learn'));
+    expect(learnBtn).toBeDefined();
+    await learnBtn!.trigger('click');
+
+    expect(wrapper.emitted('update:activeView')![1]).toEqual(['learn']);
+    expect(pushSpy).toHaveBeenCalledWith('/learn');
   });
 
   it('collapses and expands the sidebar when toggle buttons are clicked', async () => {
@@ -458,7 +468,7 @@ describe('HomeSidebar Component', () => {
     const navItems = [
       { view: 'home', expectedTop: '5px' },
       { view: 'prompts', expectedTop: '53px' },
-      { view: 'docs', expectedTop: '101px' },
+      { view: 'learn', expectedTop: '101px' },
       { view: 'settings', expectedTop: '149px' }
     ];
 
@@ -498,7 +508,7 @@ describe('HomeSidebar Component', () => {
     const navItems = [
       { view: 'home', expectedTop: '5px' },
       { view: 'prompts', expectedTop: '53px' },
-      { view: 'docs', expectedTop: '101px' },
+      { view: 'learn', expectedTop: '101px' },
       { view: 'settings', expectedTop: '149px' }
     ];
 
