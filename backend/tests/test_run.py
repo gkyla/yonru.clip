@@ -202,6 +202,7 @@ def test_backend_cmd_reload_exclude_no_globs(mocker):
     mocker.patch.object(launcher, "_bootstrap_node_project")
     mocker.patch.object(launcher, "_ensure_frontend_build")
     mocker.patch.object(launcher, "_setup_remotion_browser")
+    mocker.patch.object(launcher, "_inspect_port_ownership", return_value=("free", None))
     
     spawned_services = []
     mock_coordinator = mocker.MagicMock()
@@ -294,6 +295,7 @@ def test_dev_mode_spawns_both_services(mocker):
     mocker.patch.object(launcher, "_bootstrap_fonts")
     mocker.patch.object(launcher, "_bootstrap_node_project")
     mocker.patch.object(launcher, "_setup_remotion_browser")
+    mocker.patch.object(launcher, "_inspect_port_ownership", return_value=("free", None))
 
     spawned_services = []
     mock_coordinator = mocker.MagicMock()
