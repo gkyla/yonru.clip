@@ -361,5 +361,20 @@ class TestGenAIClient(unittest.TestCase):
             GeminiGenAIClient.clear_degradation("perm_only_quota_key")
             GeminiGenAIClient.clear_degradation("perm_only_backup_key_2")
 
+    def test_gemini_client_json_empty_placeholder_and_string_arrays(self):
+        empty_client = GeminiGenAIClient(api_key="[]")
+        self.assertEqual(empty_client.api_keys, [])
+        self.assertEqual(empty_client.key_titles, {})
+
+        placeholder_client = GeminiGenAIClient(
+            api_key='[{"title": "Dummy", "value": "your_gemini_api_key_here"}]'
+        )
+        self.assertEqual(placeholder_client.api_keys, [])
+        self.assertEqual(placeholder_client.key_titles, {})
+
+        string_array_client = GeminiGenAIClient(api_key='["key1", "key2"]')
+        self.assertEqual(string_array_client.api_keys, ["key1", "key2"])
+        self.assertEqual(string_array_client.key_titles, {"key1": "Key #1", "key2": "Key #2"})
+
 if __name__ == '__main__':
     unittest.main()

@@ -51,38 +51,44 @@ def is_placeholder_api_key(key: Optional[str]) -> bool:
     return False
 
 
-def extract_valid_gemini_keys(raw_config: Optional[str]) -> List[str]:
-    """Parse raw GEMINI_API_KEY configuration and return only valid, non-placeholder keys."""
+def _extract_key_entries(raw_config: Optional[str]) -> List[tuple[str, str]]:
+    """Parse raw GEMINI_API_KEY configuration into ordered (key, title) pairs."""
     if not raw_config:
         return []
     stripped = raw_config.strip()
     if not stripped:
         return []
 
-    valid_keys: List[str] = []
+    entries: List[tuple[str, str]] = []
     if stripped.startswith("[") and stripped.endswith("]"):
         try:
             data = json.loads(stripped)
             if isinstance(data, list):
-                for item in data:
+                for index, item in enumerate(data):
                     if isinstance(item, dict) and item.get("value"):
                         val = str(item["value"]).strip()
                         if not is_placeholder_api_key(val):
-                            valid_keys.append(val)
+                            title = str(item.get("title") or "").strip() or f"Key #{index + 1}"
+                            entries.append((val, title))
                     elif isinstance(item, str):
                         val = item.strip()
                         if not is_placeholder_api_key(val):
-                            valid_keys.append(val)
-                return valid_keys
-        except Exception:
-            pass
+                            entries.append((val, f"Key #{index + 1}"))
+                return entries
+        except Exception as e:
+            print(f"[gemini] Failed to parse key JSON metadata: {e}")
 
     # Comma-separated or single string fallback
     parts = [k.strip() for k in stripped.split(",") if k.strip()]
-    for part in parts:
+    for index, part in enumerate(parts):
         if not is_placeholder_api_key(part):
-            valid_keys.append(part)
-    return valid_keys
+            entries.append((part, f"Key #{index + 1}"))
+    return entries
+
+
+def extract_valid_gemini_keys(raw_config: Optional[str]) -> List[str]:
+    """Parse raw GEMINI_API_KEY configuration and return only valid, non-placeholder keys."""
+    return [key for key, _ in _extract_key_entries(raw_config)]
 
 
 def sanitize_gemini_api_key_config(raw_config: Optional[str]) -> str:
@@ -168,29 +174,9 @@ class GeminiGenAIClient(GenAIClient):
         self.api_keys = []
         self.key_titles = {}
 
-        if api_key:
-            api_key_stripped = api_key.strip()
-            if api_key_stripped.startswith("[") and api_key_stripped.endswith("]"):
-                try:
-                    data = json.loads(api_key_stripped)
-                    if isinstance(data, list):
-                        for index, item in enumerate(data):
-                            if isinstance(item, dict) and item.get("value"):
-                                val = str(item["value"]).strip()
-                                if not is_placeholder_api_key(val):
-                                    title = item.get("title", "").strip() or f"Key #{index + 1}"
-                                    self.api_keys.append(val)
-                                    self.key_titles[val] = title
-                except Exception as e:
-                    print(f"[gemini] Failed to parse key JSON metadata: {e}")
-
-            # Fallback to comma-separated format
-            if not self.api_keys:
-                raw_keys = [k.strip() for k in api_key.split(",") if k.strip()]
-                for index, k in enumerate(raw_keys):
-                    if not is_placeholder_api_key(k):
-                        self.api_keys.append(k)
-                        self.key_titles[k] = f"Key #{index + 1}"
+        for key, title in _extract_key_entries(api_key):
+            self.api_keys.append(key)
+            self.key_titles[key] = title
 
     @classmethod
     def clear_degradation(cls, key: str, *, permanent_only: bool = False):

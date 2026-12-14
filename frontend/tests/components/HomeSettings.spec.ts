@@ -2638,4 +2638,146 @@ describe('HomeSettings Component', () => {
       'error'
     );
   });
+
+  it('allows saving empty API keys list after removing all keys or clearing key values and clears stale validation banner', async () => {
+    mockEnvConfig = '[{"title":"Main","value":"k1"}]';
+    const putBodies: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/system-settings')) {
+          if (options?.method === 'PUT') {
+            putBodies.push((options.body as Record<string, unknown>) ?? {});
+            return Promise.resolve({ status: 'ok' });
+          }
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: mockEnvConfig,
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          });
+        }
+        if (urlStr.includes('/api/validate-gemini-key')) {
+          return Promise.resolve({
+            status: 'valid',
+            results: [{ key: 'k1', status: 'valid', error: null }]
+          });
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    const apiNav = wrapper
+      .findAll('nav[aria-label="Settings sections"] button')
+      .find(b => b.text().includes('AI Model'));
+    expect(apiNav).toBeDefined();
+    await apiNav!.trigger('click');
+    await flushPromises();
+
+    // Verify key first so a validation banner is visible
+    const testBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(testBtn).toBeDefined();
+    await testBtn!.trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Gemini API keys verified successfully');
+
+    // Remove the last key
+    const removeBtn = wrapper.find('button[aria-label="Remove key 1"]');
+    expect(removeBtn.exists()).toBe(true);
+    await removeBtn.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain(
+      'Gemini API keys verified successfully'
+    );
+    expect(wrapper.text()).toContain('Unsaved changes');
+    const saveChangesBtn = wrapper.find('[data-testid="save-api-keys-btn"]');
+    expect(saveChangesBtn.exists()).toBe(true);
+    expect(saveChangesBtn.text()).toContain('Save Changes');
+    expect(
+      wrapper.findAll('button').find(b => b.text().includes('Test Connections'))
+    ).toBeUndefined();
+
+    // Save the empty list
+    mockCheckSystemHealth.mockClear();
+    mockInvalidateSystemHealthCache.mockClear();
+    mockShowToast.mockClear();
+
+    await saveChangesBtn.trigger('click');
+    await flushPromises();
+
+    expect(putBodies[0]).toEqual({ GEMINI_API_KEY: '' });
+    expect(wrapper.find('[data-testid="save-api-keys-btn"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.text()).not.toContain('Unsaved changes');
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'API Keys cleared successfully!',
+      'success'
+    );
+    expect(mockInvalidateSystemHealthCache).toHaveBeenCalledTimes(1);
+    expect(mockCheckSystemHealth).toHaveBeenCalledWith({ force: true });
+
+    // Adding a key, saving it, then clearing its input to whitespace and saving should prune the blank row
+    const addBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Add API Key'));
+    expect(addBtn).toBeDefined();
+    await addBtn!.trigger('click');
+    await flushPromises();
+
+    await wrapper
+      .find('input[aria-label="Gemini API key value 1"]')
+      .setValue('k2');
+    await wrapper.find('[data-testid="save-api-keys-btn"]').trigger('click');
+    await flushPromises();
+    expect(putBodies[1]).toEqual({
+      GEMINI_API_KEY: JSON.stringify([{ title: '', value: 'k2' }])
+    });
+
+    const testBtn2 = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(testBtn2).toBeDefined();
+    await testBtn2!.trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Gemini API keys verified successfully');
+
+    await wrapper
+      .find('input[aria-label="Gemini API key value 1"]')
+      .setValue('   ');
+    await flushPromises();
+    expect(wrapper.text()).not.toContain(
+      'Gemini API keys verified successfully'
+    );
+
+    await wrapper.find('[data-testid="save-api-keys-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(putBodies[2]).toEqual({ GEMINI_API_KEY: '' });
+    expect(
+      wrapper.find('input[aria-label="Gemini API key value 1"]').exists()
+    ).toBe(false);
+    expect(wrapper.find('[data-testid="save-api-keys-btn"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.text()).not.toContain('Unsaved changes');
+  });
 });

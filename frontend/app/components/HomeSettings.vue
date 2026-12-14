@@ -157,6 +157,7 @@
             :saving-model="savingGeminiModel"
             :model-save-error="modelSaveError"
             :has-unsaved-changes="hasUnsavedChanges"
+            :saving-keys="savingKeys"
             :testing-key="testingKey"
             :test-result="testResult"
             :dragged-index="draggedIndex"
@@ -441,6 +442,7 @@ export interface KeyListItem {
   activeFlash: boolean;
 }
 const keysList = ref<KeyListItem[]>([]);
+const savingKeys = ref(false);
 
 const originalSerializedKeys = ref(JSON.stringify([]));
 const hasUnsavedChanges = computed(() => {
@@ -466,6 +468,9 @@ function addKey() {
 
 function removeKey(index: number) {
   keysList.value.splice(index, 1);
+  if (keysList.value.every(k => !k.value.trim())) {
+    resetKeyValidationState();
+  }
 }
 
 function moveKey(index: number, direction: number) {
@@ -744,6 +749,15 @@ function resetKeyValidationState() {
   });
 }
 
+watch(
+  () => keysList.value.some(k => k.value.trim().length > 0),
+  hasNonEmptyKey => {
+    if (!hasNonEmptyKey && testResult.value.status !== 'idle') {
+      resetKeyValidationState();
+    }
+  }
+);
+
 function finalizeKeyTestSummary(
   outcomes: KeyTestOutcome[],
   testedModel: HookDiscoveryModelId
@@ -819,7 +833,7 @@ function finalizeKeyTestSummary(
 }
 
 async function testApiKeys() {
-  if (savingGeminiModel.value) return;
+  if (savingGeminiModel.value || savingKeys.value) return;
   const filledSnapshots = keysList.value
     .map(k => ({ id: k.id, title: k.title.trim(), value: k.value.trim() }))
     .filter(k => k.value.length > 0);
@@ -1189,31 +1203,43 @@ async function updateWhisperModel(newModel: WhisperModelId) {
 }
 
 async function saveApiKeys() {
+  if (savingKeys.value) return;
+  savingKeys.value = true;
+
   try {
     const payload = keysList.value
       .map(k => ({ title: k.title.trim(), value: k.value.trim() }))
       .filter(k => k.value.length > 0);
+    const serializedForBackend =
+      payload.length > 0 ? JSON.stringify(payload) : '';
 
     await $fetch(`${API_BASE}/api/system-settings`, {
       method: 'PUT',
       body: {
-        GEMINI_API_KEY: JSON.stringify(payload)
+        GEMINI_API_KEY: serializedForBackend
       }
     });
 
-    originalSerializedKeys.value = JSON.stringify(
-      keysList.value.map(k => ({
-        title: k.title.trim(),
-        value: k.value.trim()
-      }))
+    if (payload.length === 0) {
+      keysList.value = [];
+      resetKeyValidationState();
+    } else {
+      keysList.value = keysList.value.filter(k => k.value.trim().length > 0);
+    }
+
+    originalSerializedKeys.value = JSON.stringify(payload);
+    state.showToast(
+      payload.length === 0
+        ? 'API Keys cleared successfully!'
+        : 'API Keys saved successfully!',
+      'success'
     );
-    state.showToast('API Keys saved successfully!', 'success');
     refreshSystemHealth();
   } catch (e: unknown) {
-    const errObj = e as { data?: { detail?: string }; message?: string };
-    const errMsg =
-      errObj?.data?.detail || errObj?.message || 'Failed to save API keys';
+    const errMsg = extractFetchErrorMessage(e, 'Failed to save API keys');
     state.showToast(`Failed to save API keys: ${errMsg}`, 'error');
+  } finally {
+    savingKeys.value = false;
   }
 }
 
