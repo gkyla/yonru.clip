@@ -316,7 +316,7 @@ def test_dev_mode_spawns_both_services(mocker):
 
 
 def test_bootstrap_node_project_opportunistic_bun(mocker, tmp_path):
-    """Verify that _bootstrap_node_project uses bun install when bun is available."""
+    """Verify that _bootstrap_node_project passes --ignore-scripts when bun is available."""
     mocker.patch("run.log_system")
     mock_sub_run = mocker.patch("run.subprocess.run")
 
@@ -328,7 +328,10 @@ def test_bootstrap_node_project_opportunistic_bun(mocker, tmp_path):
     launcher._bootstrap_node_project(str(target_dir), "Frontend")
 
     mock_sub_run.assert_called_once_with(
-        ["/usr/local/bin/bun", "install"], cwd=str(target_dir), shell=run.IS_WIN, check=True
+        ["/usr/local/bin/bun", "install", "--ignore-scripts"],
+        cwd=str(target_dir),
+        shell=run.IS_WIN,
+        check=True,
     )
 
 
@@ -551,7 +554,7 @@ def test_bootstrap_node_project_bun_clears_stale_bun_locks_before_install_when_p
     launcher._bootstrap_node_project(str(target_dir), "Frontend")
 
     assert observed_during_install == {
-        "cmd": ["/usr/local/bin/bun", "install"],
+        "cmd": ["/usr/local/bin/bun", "install", "--ignore-scripts"],
         "bun_lock_exists": False,
         "bun_lockb_exists": False,
         "package_lock_exists": True,
@@ -561,7 +564,7 @@ def test_bootstrap_node_project_bun_clears_stale_bun_locks_before_install_when_p
 
 
 def test_bootstrap_node_project_restores_bun_lock_on_install_failure(mocker, tmp_path):
-    """Verify prior bun.lock is restored and .deps.hash stays unwritten if bun install fails (e.g., offline)."""
+    """Verify prior bun.lock is restored and .deps.hash stays unwritten if both bun and fallback npm fail."""
     import subprocess
 
     mocker.patch("run.log_system")
@@ -574,10 +577,15 @@ def test_bootstrap_node_project_restores_bun_lock_on_install_failure(mocker, tmp
     bun_lock = target_dir / "bun.lock"
     bun_lock.write_text('{"previous": true}', encoding="utf-8")
 
-    mocker.patch(
-        "run.subprocess.run",
-        side_effect=subprocess.CalledProcessError(1, ["bun", "install"], stderr="offline"),
-    )
+    calls = []
+
+    def fail_both_installs(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "/usr/local/bin/bun":
+            bun_lock.write_text('{"partial": true}', encoding="utf-8")
+        raise subprocess.CalledProcessError(1, cmd, stderr="offline")
+
+    mocker.patch("run.subprocess.run", side_effect=fail_both_installs)
 
     launcher = run.BootstrappedLauncher(target="frontend")
     mocker.patch.object(launcher, "_find_bun", return_value="/usr/local/bin/bun")
@@ -585,8 +593,61 @@ def test_bootstrap_node_project_restores_bun_lock_on_install_failure(mocker, tmp
     with pytest.raises(subprocess.CalledProcessError):
         launcher._bootstrap_node_project(str(target_dir), "Frontend")
 
+    assert calls == [
+        ["/usr/local/bin/bun", "install", "--ignore-scripts"],
+        ["npm", "install"],
+    ]
     assert bun_lock.read_text(encoding="utf-8") == '{"previous": true}'
     assert not (node_modules / ".deps.hash").exists()
+
+
+@pytest.mark.parametrize("error_kind", ["called_process_error", "os_error"])
+def test_bootstrap_node_project_falls_back_to_npm_when_bun_fails(mocker, tmp_path, error_kind):
+    """Verify _bootstrap_node_project falls back to npm install and clears stale Bun/Vite caches when bun fails."""
+    import subprocess
+
+    mocker.patch("run.log_system")
+
+    target_dir = tmp_path / "frontend"
+    node_modules = target_dir / "node_modules"
+    vite_cache = node_modules / ".cache" / "vite" / "client" / "deps"
+    vite_cache.mkdir(parents=True)
+    (vite_cache / "_metadata.json").write_text('{"browserHash":"stale123"}', encoding="utf-8")
+    (target_dir / "package.json").write_text('{"dependencies": {"better-sqlite3": "^13.0.3"}}', encoding="utf-8")
+    tracked_lock = target_dir / "package-lock.json"
+    tracked_lock.write_text('{"lockfileVersion": 3}', encoding="utf-8")
+    bun_lock = target_dir / "bun.lock"
+    bun_lock.write_text('{"stale": true}', encoding="utf-8")
+
+    calls = []
+
+    def fake_install(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        if cmd[0] == "/usr/local/bin/bun":
+            if error_kind == "called_process_error":
+                bun_lock.write_text('{"partial": true}', encoding="utf-8")
+                raise subprocess.CalledProcessError(
+                    1, cmd, stderr='error: install script from "better-sqlite3" exited with 1'
+                )
+            raise OSError("Exec format error")
+        if cmd == ["npm", "install"]:
+            (node_modules / ".package-lock.json").write_text('{"lockfileVersion": 3}', encoding="utf-8")
+
+    mocker.patch("run.subprocess.run", side_effect=fake_install)
+
+    launcher = run.BootstrappedLauncher(target="frontend")
+    mocker.patch.object(launcher, "_find_bun", return_value="/usr/local/bin/bun")
+    launcher._bootstrap_node_project(str(target_dir), "Frontend")
+
+    expected_kwargs = {"cwd": str(target_dir), "shell": run.IS_WIN, "check": True}
+    assert calls == [
+        (["/usr/local/bin/bun", "install", "--ignore-scripts"], expected_kwargs),
+        (["npm", "install"], expected_kwargs),
+    ]
+    assert tracked_lock.is_file()
+    assert not bun_lock.exists()
+    assert not (node_modules / ".cache" / "vite").exists()
+    assert (node_modules / ".deps.hash").is_file()
 
 
 def test_bootstrap_node_project_preserves_bun_lock_when_package_lock_absent(mocker, tmp_path):
