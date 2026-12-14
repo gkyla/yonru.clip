@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { nextTick, ref } from 'vue';
 import GeminiKeysPane from '../../app/components/settings/GeminiKeysPane.vue';
+import type { KeyListItem } from '../../app/components/HomeSettings.vue';
 import TranscriptionEnginePane from '../../app/components/settings/TranscriptionEnginePane.vue';
 import YouTubeCookiesPane from '../../app/components/settings/YouTubeCookiesPane.vue';
 import SystemEnvironmentPane from '../../app/components/settings/SystemEnvironmentPane.vue';
@@ -565,6 +566,266 @@ describe('GeminiKeysPane Component', () => {
     expect(wrapper.text()).toContain(
       'No API keys configured. Add a Gemini API key to enable AI hook discovery.'
     );
+  });
+
+  it('scrolls to target section, applies 1.4s spotlight, respects reduced motion, focuses target control, and emits apiKeyFocusHandled', async () => {
+    const createKeyRow = (id: string, value: string): KeyListItem => ({
+      id,
+      title: '',
+      value,
+      show: false,
+      status: 'idle',
+      error: '',
+      activeFlash: false
+    });
+
+    vi.useFakeTimers();
+    let prefersReducedMotion = false;
+
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches:
+          query === '(prefers-reduced-motion: reduce)' && prefersReducedMotion,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn()
+      }))
+    });
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+
+    let wrapper: ReturnType<typeof mount<typeof GeminiKeysPane>> | null = null;
+    try {
+      wrapper = mount(GeminiKeysPane, {
+        attachTo: document.body,
+        props: {
+          keysList: [createKeyRow('k1', ''), createKeyRow('k2', '')],
+          hasUnsavedChanges: false,
+          testingKey: false,
+          testResult: { status: 'idle' as const, message: '' },
+          draggedIndex: null,
+          apiKeyFocusRequestId: 1
+        },
+        global: globalMountOptions
+      });
+
+      await nextTick();
+      await nextTick();
+
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(wrapper.text()).not.toContain(
+        'Paste your Gemini API key into the field below, then click Save Keys.'
+      );
+
+      const section = wrapper.find('[data-testid="gemini-api-keys-section"]');
+      expect(section.exists()).toBe(true);
+      expect(section.element.tagName).toBe('DIV');
+      expect(section.attributes('id')).toBe('gemini-api-keys-section');
+      expect(section.classes()).toContain('p-3.5');
+      expect(section.classes()).toContain('scroll-mt-24');
+      expect(section.classes()).toContain('bg-surface-dark/20');
+      expect(section.classes()).not.toContain('bg-accent-500/[0.06]');
+      expect(section.classes()).toContain('gemini-keys-spotlight');
+      expect(section.classes()).toContain('border-accent-500');
+      expect(section.classes()).toContain('motion-safe:duration-150');
+
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({
+        behavior: 'smooth',
+        block: 'start'
+      });
+
+      const firstEmptyInput = wrapper.find('input[name="key_value_0"]')
+        .element as HTMLInputElement;
+      expect(document.activeElement).toBe(firstEmptyInput);
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+      expect(wrapper.emitted('apiKeyFocusHandled')).toEqual([[1]]);
+
+      vi.advanceTimersByTime(1399);
+      await nextTick();
+      expect(section.classes()).toContain('gemini-keys-spotlight');
+      expect(section.classes()).toContain('motion-safe:duration-150');
+
+      vi.advanceTimersByTime(1);
+      await nextTick();
+      expect(section.classes()).not.toContain('gemini-keys-spotlight');
+      expect(section.classes()).toContain('border-surface-border/70');
+      expect(section.classes()).toContain('motion-safe:duration-700');
+      expect(section.classes()).toContain('bg-surface-dark/20');
+      expect(section.classes()).toContain('p-3.5');
+
+      prefersReducedMotion = true;
+      await wrapper.setProps({
+        keysList: [createKeyRow('k1', 'AIzaSyReadyKey123')],
+        hasUnsavedChanges: true,
+        apiKeyFocusRequestId: 2
+      });
+      await nextTick();
+
+      expect(scrollIntoViewSpy).toHaveBeenLastCalledWith({
+        behavior: 'auto',
+        block: 'start'
+      });
+      const saveBtn = wrapper.find('[data-testid="save-api-keys-btn"]')
+        .element as HTMLButtonElement;
+      expect(document.activeElement).toBe(saveBtn);
+      expect(wrapper.emitted('apiKeyFocusHandled')).toEqual([[1], [2]]);
+      expect(section.classes()).toContain('gemini-keys-spotlight');
+
+      vi.advanceTimersByTime(1000);
+      await nextTick();
+      expect(section.classes()).toContain('gemini-keys-spotlight');
+
+      await wrapper.setProps({ apiKeyFocusRequestId: 3 });
+      await nextTick();
+      vi.advanceTimersByTime(1000);
+      await nextTick();
+      expect(section.classes()).toContain('gemini-keys-spotlight');
+
+      vi.advanceTimersByTime(400);
+      await nextTick();
+      expect(section.classes()).not.toContain('gemini-keys-spotlight');
+      expect(wrapper.emitted('apiKeyFocusHandled')).toEqual([[1], [2], [3]]);
+    } finally {
+      wrapper?.unmount();
+      focusSpy.mockRestore();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders collapsible setup guide closed by default, opens on focus request, preserves manual toggles, and collapses after saving a key', async () => {
+    const createKeyRow = (id: string, value: string): KeyListItem => ({
+      id,
+      title: '',
+      value,
+      show: false,
+      status: 'idle',
+      error: '',
+      activeFlash: false
+    });
+
+    const wrapper = mount(GeminiKeysPane, {
+      props: {
+        keysList: [],
+        hasUnsavedChanges: false,
+        testingKey: false,
+        testResult: { status: 'idle' as const, message: '' },
+        draggedIndex: null,
+        hasSavedKeys: false
+      },
+      global: globalMountOptions
+    });
+
+    const section = wrapper.find('[data-testid="gemini-api-keys-section"]');
+    const guide = wrapper.find('[data-testid="gemini-key-guide"]');
+    expect(guide.exists()).toBe(true);
+    expect(guide.element.tagName).toBe('DETAILS');
+
+    expect(
+      section.element.compareDocumentPosition(guide.element) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Closed on default even when no keys are saved
+    expect((guide.element as HTMLDetailsElement).open).toBe(false);
+
+    const summary = guide.find('summary');
+    expect(summary.exists()).toBe(true);
+    expect(summary.find('h1, h2, h3, h4, h5, h6').exists()).toBe(false);
+    expect(summary.text()).toContain('How to get a Gemini API key');
+
+    const aiStudioLink = guide.find(
+      '[data-testid="gemini-guide-aistudio-link"]'
+    );
+    expect(aiStudioLink.exists()).toBe(true);
+    expect(aiStudioLink.attributes('href')).toBe(
+      'https://aistudio.google.com/app/apikey'
+    );
+    expect(aiStudioLink.attributes('target')).toBe('_blank');
+    expect(aiStudioLink.attributes('rel')).toBe('noopener noreferrer');
+    expect(aiStudioLink.text()).toBe('Google AI Studio API Keys');
+    expect(aiStudioLink.classes()).toContain('hover:text-white');
+    expect(aiStudioLink.classes()).toContain('hover:decoration-2');
+    expect(aiStudioLink.classes()).not.toContain('hover:text-accent-300');
+
+    expect(guide.text()).toContain('Create API key');
+    expect(guide.text()).toContain('AIzaSy...');
+    expect(guide.text()).toContain('Save Keys');
+    expect(guide.text()).toContain(
+      'Google AI Studio offers a free key that works with Gemini 4 Hydrogen, the default Hook Discovery Model.'
+    );
+    expect(guide.text().toLowerCase()).not.toContain('free-tier');
+    expect(guide.text()).not.toContain('.env');
+    expect(guide.text()).not.toContain('—');
+
+    // Opens on guided focus request
+    await wrapper.setProps({ apiKeyFocusRequestId: 1 });
+    await nextTick();
+    expect((guide.element as HTMLDetailsElement).open).toBe(true);
+
+    // Typing an unsaved key does not collapse while hasSavedKeys is false
+    await wrapper.setProps({
+      keysList: [createKeyRow('k1', 'AIzaSyDraftKey')],
+      hasUnsavedChanges: true
+    });
+    expect((guide.element as HTMLDetailsElement).open).toBe(true);
+
+    // Manual toggle is preserved across unrelated prop updates
+    (guide.element as HTMLDetailsElement).open = false;
+    await guide.trigger('toggle');
+    expect((guide.element as HTMLDetailsElement).open).toBe(false);
+
+    await wrapper.setProps({ selectedModel: 'gemini-3.8-flash' });
+    expect((guide.element as HTMLDetailsElement).open).toBe(false);
+
+    // Re-expands on subsequent focus request
+    await wrapper.setProps({ apiKeyFocusRequestId: 2 });
+    await nextTick();
+    expect((guide.element as HTMLDetailsElement).open).toBe(true);
+
+    // Collapses when keys transition from unsaved to saved
+    await wrapper.setProps({ hasSavedKeys: true, hasUnsavedChanges: false });
+    expect((guide.element as HTMLDetailsElement).open).toBe(false);
+
+    // Clearing saved keys back to 0 stays closed
+    await wrapper.setProps({ hasSavedKeys: false, keysList: [] });
+    expect((guide.element as HTMLDetailsElement).open).toBe(false);
+
+    // Standalone mount with empty keys also defaults closed
+    const standaloneEmpty = mount(GeminiKeysPane, {
+      props: {
+        keysList: [],
+        hasUnsavedChanges: false,
+        testingKey: false,
+        testResult: { status: 'idle' as const, message: '' },
+        draggedIndex: null
+      },
+      global: globalMountOptions
+    });
+    expect(
+      (
+        standaloneEmpty.find('[data-testid="gemini-key-guide"]')
+          .element as HTMLDetailsElement
+      ).open
+    ).toBe(false);
   });
 });
 

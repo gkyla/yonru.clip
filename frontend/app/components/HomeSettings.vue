@@ -47,8 +47,9 @@
 
         <button
           type="button"
-          class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-semibold text-xs transition-colors shrink-0 self-start sm:self-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
-          @click="switchTab(normalizeTab(firstMissingPrerequisiteSection))"
+          data-testid="prerequisite-action-btn"
+          class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] bg-amber-500/20 hover:bg-amber-500/30 active:bg-amber-500/40 text-amber-200 border border-amber-500/40 font-semibold text-xs transition-colors shrink-0 self-start sm:self-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+          @click="handlePrerequisiteAction"
         >
           {{ warningDetails.buttonText }}
         </button>
@@ -161,7 +162,10 @@
             :testing-key="testingKey"
             :test-result="testResult"
             :dragged-index="draggedIndex"
+            :has-saved-keys="hasSavedApiKeys"
+            :api-key-focus-request-id="pendingApiKeyFocusRequestId"
             @select-model="updateGeminiModel"
+            @api-key-focus-handled="handleApiKeyFocusHandled"
             @add-key="addKey"
             @remove-key="removeKey"
             @move-key="moveKey"
@@ -276,6 +280,9 @@ const initialTab =
 const activeTab = ref<SettingsTab>(initialTab);
 
 function switchTab(tab: SettingsTab) {
+  if (tab !== 'api') {
+    pendingApiKeyFocusRequestId.value = 0;
+  }
   activeTab.value = tab;
   if (route.query.tab !== tab) {
     router.replace({ query: { ...route.query, tab } }).catch(() => {});
@@ -302,6 +309,9 @@ watch(
   newTab => {
     if (newTab && typeof newTab === 'string') {
       const tab = normalizeTab(newTab);
+      if (tab !== 'api') {
+        pendingApiKeyFocusRequestId.value = 0;
+      }
       if (activeTab.value !== tab) {
         activeTab.value = tab;
       }
@@ -624,6 +634,36 @@ const warningDetails = computed(() => {
     buttonText: 'Review System Tools'
   };
 });
+
+const settingsLoaded = ref(false);
+const settingsFetchFailed = ref(false);
+const savedApiKeysCount = ref(0);
+const hasSavedApiKeys = computed(() =>
+  settingsLoaded.value && !settingsFetchFailed.value
+    ? savedApiKeysCount.value > 0
+    : Boolean(healthData.value?.gemini_api?.has_key)
+);
+let apiKeyFocusSeq = 0;
+const pendingApiKeyFocusRequestId = ref(0);
+
+function handlePrerequisiteAction() {
+  const targetSection = firstMissingPrerequisiteSection.value;
+  switchTab(normalizeTab(targetSection));
+  if (targetSection !== 'settings-api') {
+    return;
+  }
+  if (keysList.value.length === 0) {
+    addKey();
+  }
+  apiKeyFocusSeq += 1;
+  pendingApiKeyFocusRequestId.value = apiKeyFocusSeq;
+}
+
+function handleApiKeyFocusHandled(requestId: number) {
+  if (pendingApiKeyFocusRequestId.value === requestId) {
+    pendingApiKeyFocusRequestId.value = 0;
+  }
+}
 
 const deletingCookies = ref(false);
 const cookiesStatus = ref<{
@@ -1088,13 +1128,27 @@ async function fetchSettings() {
         }
       }
 
-      keysList.value = loadedKeys;
+      const hasTypedDraft = keysList.value.some(
+        k => k.value.trim().length > 0 || k.title.trim().length > 0
+      );
+      const hasGuidedEmptyDraft =
+        loadedKeys.length === 0 &&
+        apiKeyFocusSeq > 0 &&
+        keysList.value.length > 0;
+      if (!hasTypedDraft && !hasGuidedEmptyDraft) {
+        keysList.value = loadedKeys;
+      }
       originalSerializedKeys.value = JSON.stringify(
         loadedKeys.map(k => ({ title: k.title.trim(), value: k.value.trim() }))
       );
+      savedApiKeysCount.value = loadedKeys.length;
+      settingsFetchFailed.value = false;
     }
   } catch (e) {
     console.error('Failed to fetch system settings', e);
+    settingsFetchFailed.value = true;
+  } finally {
+    settingsLoaded.value = true;
   }
 }
 
@@ -1228,6 +1282,9 @@ async function saveApiKeys() {
     }
 
     originalSerializedKeys.value = JSON.stringify(payload);
+    savedApiKeysCount.value = payload.length;
+    settingsFetchFailed.value = false;
+    settingsLoaded.value = true;
     state.showToast(
       payload.length === 0
         ? 'API Keys cleared successfully!'
