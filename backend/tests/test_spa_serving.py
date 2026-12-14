@@ -13,11 +13,34 @@ from main import app
 def client():
     return TestClient(app)
 
-def test_api_index(client):
-    """GET /api returns the standard Yonru API v2 status."""
+def test_api_index(client, monkeypatch):
+    """GET /api returns standard status plus version, hashed workspace identity, mode, and target."""
+    import hashlib
+    import main
+
+    monkeypatch.delenv("YONRU_SUPERVISOR_DEV", raising=False)
+    monkeypatch.delenv("YONRU_SUPERVISOR_TARGET", raising=False)
     res = client.get("/api")
     assert res.status_code == 200
-    assert res.json() == {"status": "ok", "service": "Yonru API v2"}
+    data = res.json()
+    expected_workspace_id = hashlib.sha256(
+        os.path.normcase(os.path.realpath(main.repo_root)).encode("utf-8")
+    ).hexdigest()[:16]
+    assert data["status"] == "ok"
+    assert data["service"] == "Yonru API v2"
+    assert data["version"] == main.app.version
+    assert data["workspace_id"] == expected_workspace_id
+    assert data["mode"] == "production"
+    assert data["target"] == "all"
+    assert main.repo_root not in str(data)
+
+    monkeypatch.setenv("YONRU_SUPERVISOR_DEV", "1")
+    monkeypatch.setenv("YONRU_SUPERVISOR_TARGET", "backend")
+    dev_res = client.get("/api")
+    assert dev_res.status_code == 200
+    dev_data = dev_res.json()
+    assert dev_data["mode"] == "dev"
+    assert dev_data["target"] == "backend"
 
 def test_spa_root_serves_index(client, tmp_path, monkeypatch):
     """GET / serves index.html if present in frontend build directory."""

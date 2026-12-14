@@ -83,7 +83,12 @@
         <span>Checking local system tools...</span>
       </div>
       <div
-        v-for="label in ['FFmpeg', 'Node.js', 'Python Environment']"
+        v-for="label in [
+          'FFmpeg',
+          'Node.js',
+          'Python Environment',
+          'Video Exporter Browser'
+        ]"
         :key="label"
         class="p-3 flex items-center justify-between gap-2.5"
       >
@@ -375,6 +380,133 @@
           or check your Python environment installation.
         </div>
       </div>
+
+      <!-- Row 4: Video Exporter Browser -->
+      <div
+        data-testid="system-tool-exporter-browser"
+        class="p-3 sm:p-3.5 flex flex-col gap-2.5"
+      >
+        <div
+          class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[13px] font-semibold text-white">
+              Video Exporter Browser
+            </span>
+            <span class="text-[11px] text-slate-400">
+              Headless browser for Remotion video export
+            </span>
+
+            <span
+              v-if="isExporterDownloading"
+              class="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-400"
+            >
+              <Icon
+                name="ri:loader-4-line"
+                class="motion-safe:animate-spin text-xs shrink-0"
+                aria-hidden="true"
+              />
+              <span>Downloading...</span>
+            </span>
+
+            <span
+              v-else-if="isExporterBrowserOk"
+              class="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300"
+            >
+              <Icon
+                name="ri:checkbox-circle-fill"
+                class="text-xs shrink-0"
+                aria-hidden="true"
+              />
+              <span>OK</span>
+            </span>
+
+            <span
+              v-else-if="isExporterBrowserMissing"
+              class="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300"
+            >
+              <Icon
+                name="ri:error-warning-fill"
+                class="text-xs shrink-0"
+                aria-hidden="true"
+              />
+              <span>Needs attention</span>
+            </span>
+
+            <span v-else class="text-[11px] font-medium text-slate-400">
+              Not checked
+            </span>
+          </div>
+
+          <span
+            v-if="isExporterBrowserOk"
+            class="text-[11px] text-slate-300 font-medium self-start sm:self-center shrink-0"
+          >
+            Ready
+          </span>
+
+          <button
+            v-else-if="isExporterBrowserMissing || isExporterDownloading"
+            type="button"
+            :disabled="isExporterDownloading || isNodeMissing"
+            class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] bg-accent-500 hover:bg-accent-400 active:bg-accent-600 text-black text-xs font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 self-start sm:self-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+            @click="emit('ensureExporterBrowser')"
+          >
+            {{ isExporterDownloading ? 'Downloading...' : 'Download now' }}
+          </button>
+        </div>
+
+        <div
+          v-if="isExporterDownloading"
+          aria-live="polite"
+          class="border border-accent-500/30 bg-accent-500/10 py-2.5 px-3 text-xs text-slate-200 leading-relaxed flex items-center gap-2"
+        >
+          <Icon
+            name="ri:loader-4-line"
+            class="motion-safe:animate-spin text-accent-400 text-sm shrink-0"
+            aria-hidden="true"
+          />
+          <span>
+            Downloading Video Exporter Browser (about 150 MB). This runs once
+            and may take a minute...
+          </span>
+        </div>
+
+        <div
+          v-else-if="isExporterBrowserMissing && !exporterBrowserError"
+          class="border border-amber-500/35 bg-amber-500/10 py-2.5 px-3 text-xs text-amber-100 leading-relaxed"
+        >
+          {{
+            isNodeMissing
+              ? 'Install or configure Node.js first, then download the Video Exporter Browser.'
+              : 'Video Exporter Browser has not been downloaded yet. Click Download now to install it without restarting.'
+          }}
+        </div>
+
+        <div
+          v-if="exporterBrowserError"
+          role="alert"
+          class="border border-red-500/35 bg-red-500/10 py-2.5 px-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-red-200"
+        >
+          <div class="flex items-start gap-2">
+            <Icon
+              name="ri:close-circle-fill"
+              class="text-red-400 text-sm shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <span class="leading-relaxed">{{ exporterBrowserError }}</span>
+          </div>
+
+          <button
+            type="button"
+            :disabled="isExporterDownloading || isNodeMissing"
+            class="px-2.5 py-1.5 [@media(pointer:coarse)]:min-h-[44px] border border-red-400/40 bg-red-500/15 hover:bg-red-500/25 active:bg-red-500/35 text-red-100 text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 self-start sm:self-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+            @click="emit('ensureExporterBrowser')"
+          >
+            Retry download
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -399,17 +531,21 @@ const props = withDefaults(
     ffmpegValidation: PathValidationState;
     nodeValidation: PathValidationState;
     savingTool?: BinaryToolId | null;
+    downloadingExporterBrowser?: boolean;
+    exporterBrowserError?: string | null;
   }>(),
   {
     healthError: null,
     savedFfmpegPath: '',
     savedNodePath: '',
-    savingTool: null
+    savingTool: null,
+    downloadingExporterBrowser: false,
+    exporterBrowserError: null
   }
 );
 
 const emit = defineEmits<{
-  (e: 'recheck'): void;
+  (e: 'recheck' | 'ensureExporterBrowser'): void;
   (
     e: 'testBinaryPath' | 'saveBinaryPath' | 'resetBinaryPath',
     tool: BinaryToolId
@@ -441,6 +577,21 @@ const isPythonOk = computed(
 );
 const isPythonMissing = computed(
   () => hasPythonStatus.value && !isPythonOk.value
+);
+
+const isExporterDownloading = computed(
+  () =>
+    props.downloadingExporterBrowser ||
+    Boolean(props.healthData?.exporter_browser?.downloading)
+);
+const hasExporterBrowserStatus = computed(() =>
+  Boolean(props.healthData?.exporter_browser?.status)
+);
+const isExporterBrowserOk = computed(
+  () => props.healthData?.exporter_browser?.status === 'OK'
+);
+const isExporterBrowserMissing = computed(
+  () => hasExporterBrowserStatus.value && !isExporterBrowserOk.value
 );
 
 watch(

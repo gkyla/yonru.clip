@@ -203,7 +203,10 @@
             :ffmpeg-validation="ffmpegValidation"
             :node-validation="nodeValidation"
             :saving-tool="savingTool"
+            :downloading-exporter-browser="downloadingExporterBrowser"
+            :exporter-browser-error="exporterBrowserError"
             @recheck="refreshSystemHealth"
+            @ensure-exporter-browser="ensureExporterBrowser"
             @test-binary-path="testBinaryPath"
             @save-binary-path="saveBinaryPath"
             @reset-binary-path="resetBinaryPath"
@@ -235,6 +238,7 @@ import {
   saveShellSetting
 } from '../utils/shellPersistence';
 import { invalidateSystemHealthCache } from '../composables/useSystemDiagnostics';
+import { hasMissingSystemTools } from '../utils/systemDiagnostics';
 import type {
   GeminiKeyTestResultStatus,
   GeminiKeyValidationStatus,
@@ -309,15 +313,7 @@ const healthData = computed(() => state.systemHealth.value);
 const checkingHealth = computed(() => state.checkingHealth.value);
 const healthError = computed(() => state.healthError?.value || null);
 
-const isHealthOk = computed(() => {
-  const health = healthData.value;
-  if (!health || typeof health !== 'object') return true;
-  const systemKeys = ['ffmpeg', 'node', 'python_env'] as const;
-  return !systemKeys.some(key => {
-    const item = health[key];
-    return item ? item.status !== 'OK' : false;
-  });
-});
+const isHealthOk = computed(() => !hasMissingSystemTools(healthData.value));
 
 const hasValidApiKey = computed(() => {
   const health = healthData.value;
@@ -563,6 +559,8 @@ const nodePath = ref('');
 const savedFfmpegPath = ref('');
 const savedNodePath = ref('');
 const savingTool = ref<'ffmpeg' | 'node' | null>(null);
+const downloadingExporterBrowser = ref(false);
+const exporterBrowserError = ref<string | null>(null);
 
 export interface PathValidationState {
   testing: boolean;
@@ -591,12 +589,7 @@ const firstMissingPrerequisiteSection = computed(() => {
   const health = healthData.value;
   if (!health) return 'settings-system';
 
-  const systemKeys = ['ffmpeg', 'node', 'python_env'] as const;
-  const isSystemMissing = systemKeys.some(key => {
-    const item = health[key];
-    return !item || item.status !== 'OK';
-  });
-  if (isSystemMissing) {
+  if (hasMissingSystemTools(health, { requireCoreKeys: true })) {
     return 'settings-system';
   }
 
@@ -621,7 +614,7 @@ const warningDetails = computed(() => {
   return {
     title: 'System Prerequisites Missing',
     description:
-      'Required local tools (FFmpeg, Node.js, or Python environment) need attention before processing videos.',
+      'Required local tools (FFmpeg, Node.js, Python environment, or Video Exporter Browser) need attention before processing videos.',
     icon: 'ri:alert-fill',
     buttonText: 'Review System Tools'
   };
@@ -639,6 +632,32 @@ const refreshSystemHealth = () => {
   (state.invalidateSystemHealthCache ?? invalidateSystemHealthCache)();
   return state.checkSystemHealth({ force: true });
 };
+
+async function ensureExporterBrowser() {
+  if (downloadingExporterBrowser.value) return;
+  downloadingExporterBrowser.value = true;
+  exporterBrowserError.value = null;
+  try {
+    const res = await $fetch<{ status: string; message?: string }>(
+      `${API_BASE}/api/system/ensure-exporter-browser`,
+      { method: 'POST' }
+    );
+    state.showToast?.(
+      res?.message || 'Video Exporter Browser downloaded and ready.',
+      'success'
+    );
+    await refreshSystemHealth();
+  } catch (e: unknown) {
+    const errMsg = extractFetchErrorMessage(
+      e,
+      'Could not download Video Exporter Browser right now.'
+    );
+    exporterBrowserError.value = errMsg;
+    state.showToast?.(errMsg, 'error');
+  } finally {
+    downloadingExporterBrowser.value = false;
+  }
+}
 
 // Hardware Detection & Recommendation State
 const hardwareProfile = computed(() => state.hardwareProfile?.value || null);

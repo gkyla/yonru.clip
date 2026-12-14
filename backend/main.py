@@ -1,3 +1,4 @@
+import hashlib
 import os
 # Fix for Mac AVFFrameReceiver conflict
 os.environ["OPENCV_VIDEOIO_PRIORITY_BACKEND"] = "FFMPEG"
@@ -78,7 +79,7 @@ from core.tool_runtime_resolver import ToolRuntimeResolver
 tool_runtime_resolver = ToolRuntimeResolver(config_store=config_store)
 
 cookie_path = os.path.abspath(os.path.join(backend_dir, "cookies.txt"))
-from core.system_repository import SystemRepository
+from core.system_repository import ExporterBrowserBusyError, SystemRepository
 system_repository = SystemRepository(
     config_store=config_store,
     cookies_path=cookie_path,
@@ -93,6 +94,7 @@ release_service = ReleaseService(
 
 from core.self_update_service import (
     EnvSupervisorPort,
+    LocalRequestError,
     PlatformArchivePort,
     PlatformGitPort,
     RenderActivityTracker,
@@ -101,6 +103,9 @@ from core.self_update_service import (
     validate_local_request,
 )
 repo_root = os.path.abspath(os.path.join(backend_dir, ".."))
+_WORKSPACE_ID = hashlib.sha256(
+    os.path.normcase(os.path.realpath(repo_root)).encode("utf-8")
+).hexdigest()[:16]
 render_activity_tracker = RenderActivityTracker()
 self_update_service = SelfUpdateService(
     current_version=app.version,
@@ -336,7 +341,14 @@ class OpenFolderRequest(BaseModel):
 
 @app.get("/api")
 def index():
-    return {"status": "ok", "service": "Yonru API v2"}
+    return {
+        "status": "ok",
+        "service": "Yonru API v2",
+        "version": app.version,
+        "workspace_id": _WORKSPACE_ID,
+        "mode": "dev" if os.environ.get("YONRU_SUPERVISOR_DEV") == "1" else "production",
+        "target": os.environ.get("YONRU_SUPERVISOR_TARGET", "all"),
+    }
 
 @app.get("/api/releases")
 async def list_releases(force: bool = False):
@@ -356,12 +368,13 @@ def self_update_preflight(target_version: str):
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
-def _enforce_local_self_update_request(request: Request) -> None:
+def _enforce_local_request(request: Request, *, action_label: str = "Self-update") -> None:
     client_host = request.client.host if request.client else None
     validate_local_request(
         client_host=client_host,
         origin=request.headers.get("origin"),
         referer=request.headers.get("referer"),
+        action_label=action_label,
     )
 
 
@@ -369,7 +382,7 @@ def _enforce_local_self_update_request(request: Request) -> None:
 def trigger_self_update(req: SelfUpdateTriggerRequest, request: Request):
     """Validate loopback trust and pre-flight checks, then signal run.py supervisor to update."""
     try:
-        _enforce_local_self_update_request(request)
+        _enforce_local_request(request, action_label="Self-update")
         return self_update_service.trigger_update(req.targetVersion)
     except SelfUpdateError as exc:
         payload: dict = {"detail": exc.detail}
@@ -388,7 +401,7 @@ def self_update_status():
 def acknowledge_self_update(request: Request):
     """Clear self-update IPC status after the client finishes handling completion or error."""
     try:
-        _enforce_local_self_update_request(request)
+        _enforce_local_request(request, action_label="Self-update")
         return self_update_service.acknowledge()
     except SelfUpdateError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
@@ -873,6 +886,24 @@ def delete_cookies():
 def system_health():
     """Perform a diagnostic check on system dependencies."""
     return system_repository.check_system_health()
+
+
+@app.post("/api/system/ensure-exporter-browser")
+def ensure_exporter_browser(request: Request):
+    """Download and verify the Remotion Video Exporter Browser on demand."""
+    try:
+        _enforce_local_request(request, action_label="Video Exporter Browser download")
+        return system_repository.ensure_exporter_browser()
+    except LocalRequestError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    except ExporterBrowserBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 @app.get("/api/system/hardware-profile")
 def hardware_profile():

@@ -2113,14 +2113,32 @@ def test_os_port_sweeper_skips_shell_when_all_ports_free_posix(mocker, monkeypat
     mock_kill.assert_not_called()
 
 
-def test_os_port_sweeper_sweeps_only_busy_ports_posix(mocker, monkeypatch):
+def test_os_port_sweeper_sweeps_only_busy_ports_posix(mocker, monkeypatch, tmp_path):
     import signal
     import socket
 
     monkeypatch.setattr(run, "IS_WIN", False)
     mocker.patch("run.log_system")
-    mock_check_output = mocker.patch("run.subprocess.check_output", return_value=b"99999\n")
+    workspace = tmp_path / "yonru_ws"
+    other_workspace = tmp_path / "other_yonru"
+    workspace.mkdir()
+    other_workspace.mkdir()
+
+    mock_check_output = mocker.patch("run.subprocess.check_output", return_value=b"11111\n22222\n33333\n44444\n55555\n")
     mock_kill = mocker.patch("run.os.kill")
+
+    cmdlines = {
+        11111: f"{workspace}/backend/venv/bin/python -m uvicorn main:app --port 8765",
+        22222: f"{other_workspace}/backend/venv/bin/python -m uvicorn main:app --port 8765",
+        33333: "/usr/bin/postgres -D /var/lib/postgresql/data",
+        44444: None,  # cmdline lookup unavailable, rescued via known_pids fallback
+        55555: "/Applications/Spotify.app/Contents/MacOS/Spotify",  # recycled PID in known_pids
+    }
+    mocker.patch.object(
+        run.OSPortSweeper,
+        "_get_process_cmdline",
+        side_effect=lambda pid: cmdlines.get(pid),
+    )
 
     free_port = _pick_free_ephemeral_port()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -2128,26 +2146,50 @@ def test_os_port_sweeper_sweeps_only_busy_ports_posix(mocker, monkeypatch):
         listener.listen(1)
         busy_port = int(listener.getsockname()[1])
 
-        run.OSPortSweeper().clean_ports([free_port, busy_port])
+        sweeper = run.OSPortSweeper(
+            workspace_root=str(workspace),
+            known_pids={44444, 55555},
+        )
+        sweeper.clean_ports([free_port, busy_port])
 
-    mock_check_output.assert_called_once_with(["lsof", "-t", "-i", f":{busy_port}"])
-    mock_kill.assert_called_once_with(99999, signal.SIGKILL)
+    mock_check_output.assert_called_once_with(
+        ["lsof", "-t", "-nP", f"-iTCP:{busy_port}", "-sTCP:LISTEN"]
+    )
+    killed = [call.args for call in mock_kill.call_args_list]
+    assert (11111, signal.SIGKILL) in killed
+    assert (44444, signal.SIGKILL) in killed
+    assert all(pid not in (22222, 33333, 55555) for pid, _ in killed)
 
 
-def test_os_port_sweeper_windows_skips_netstat_when_free_and_batches_when_busy(mocker, monkeypatch):
+def test_os_port_sweeper_windows_skips_netstat_when_free_and_batches_when_busy(mocker, monkeypatch, tmp_path):
     import errno
 
     monkeypatch.setattr(run, "IS_WIN", True)
     mocker.patch("run.log_system")
+    workspace = tmp_path / "yonru_win"
+    workspace.mkdir()
+
     netstat_output = "\n".join(
         [
             "  TCP    127.0.0.1:87650        0.0.0.0:0              LISTENING       5555",
             "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       1111",
             "  TCP    [::1]:3765             [::]:0                 LISTENING       2222",
+            "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       3333",
         ]
     ).encode("utf-8")
     mock_check_output = mocker.patch("run.subprocess.check_output", return_value=netstat_output)
     mock_sub_run = mocker.patch("run.subprocess.run")
+
+    win_cmdlines = {
+        1111: f'"{workspace}\\backend\\venv\\Scripts\\python.exe" -m uvicorn main:app --port 8765',
+        2222: f'node "{workspace}\\frontend\\node_modules\\nuxt\\bin\\nuxt.mjs" dev',
+        3333: '"C:\\Program Files\\SomeOtherApp\\server.exe" --port 8765',
+    }
+    mocker.patch.object(
+        run.OSPortSweeper,
+        "_get_process_cmdline",
+        side_effect=lambda pid: win_cmdlines.get(pid),
+    )
 
     class _FreeWinSocket:
         def __enter__(self):
@@ -2167,18 +2209,26 @@ def test_os_port_sweeper_windows_skips_netstat_when_free_and_batches_when_busy(m
             if addr[1] in (8765, 3765):
                 raise OSError(errno.EADDRINUSE, "in use")
 
+    sweeper = run.OSPortSweeper(workspace_root=str(workspace))
+
     mocker.patch("run.socket.socket", return_value=_FreeWinSocket())
-    run.OSPortSweeper().clean_ports([8765, 3765])
+    sweeper.clean_ports([8765, 3765])
     mock_check_output.assert_not_called()
     mock_sub_run.assert_not_called()
 
     mocker.patch("run.socket.socket", side_effect=lambda *_args: _BusyWinSocket())
-    run.OSPortSweeper().clean_ports([8765, 3765])
+    sweeper.clean_ports([8765, 3765])
     mock_check_output.assert_called_once_with("netstat -ano", shell=True)
     taskkill_cmds = [call.args[0] for call in mock_sub_run.call_args_list]
     assert ["taskkill", "/F", "/PID", "1111"] in taskkill_cmds
     assert ["taskkill", "/F", "/PID", "2222"] in taskkill_cmds
+    assert ["taskkill", "/F", "/PID", "3333"] not in taskkill_cmds
     assert ["taskkill", "/F", "/PID", "5555"] not in taskkill_cmds
+
+    # Default sweeper without workspace_root or known_pids refuses blind killing
+    mock_sub_run.reset_mock()
+    run.OSPortSweeper().clean_ports([8765, 3765])
+    mock_sub_run.assert_not_called()
 
 
 def test_os_port_sweeper_probe_cross_platform_edge_cases(mocker, monkeypatch):
@@ -2450,6 +2500,7 @@ def test_silent_env_creation_and_sticky_warnings_on_warm_and_cold_runs(mocker, m
     launcher_warn._log_sink = run.LauncherLogSink(log_dir=str(tmp_path / "logs"))
     launcher_warn._log_sink.open()
 
+    mocker.patch.object(launcher_warn, "_extra_tool_dirs", return_value=[])
     mocker.patch("run.shutil.which", side_effect=lambda name: "/usr/bin/node" if name == "node" else None)
     launcher_warn._check_dependencies()
     assert any(w.code == "missing_ffmpeg" for w in launcher_warn._warnings)
@@ -2482,6 +2533,7 @@ def test_missing_node_shows_failure_card_and_exits_nonzero(mocker, tmp_path):
 
     launcher = run.BootstrappedLauncher(target="all", dev=False, display=disp, log_dir=str(tmp_path / "logs"))
     launcher._display = disp
+    mocker.patch.object(launcher, "_extra_tool_dirs", return_value=[])
     mocker.patch("run.shutil.which", return_value=None)
 
     with pytest.raises(SystemExit) as exc_info:
@@ -2781,6 +2833,626 @@ def test_service_coordinator_verbose_and_dev_skip_clean_display_log_forwarding(m
 
         assert disp.service_logs == []
         assert "[BACKEND]\033[0m INFO: post-ready line" in mock_stdout.getvalue()
+
+
+def test_launcher_instance_store_lifecycle_and_coordinator_cleanup(mocker, tmp_path):
+    """LauncherInstanceStore writes/reads atomically, guards clear by supervisor PID, and syncs across spawn/shutdown/reexec."""
+    mocker.patch("run.log_system")
+    workspace = tmp_path / "ws"
+    (workspace / "backend" / "temp_assets" / "self_update").mkdir(parents=True)
+    (workspace / "frontend").mkdir(parents=True)
+
+    ws_id = run.compute_workspace_id(str(workspace))
+    assert len(ws_id) == 16
+    assert ws_id == run.compute_workspace_id(str(workspace) + os.sep)
+
+    instance_path = workspace / "backend" / "temp_assets" / "launcher_instance.json"
+    store = run.LauncherInstanceStore(str(instance_path))
+    assert store.read() is None
+
+    store.write({"supervisorPid": 1111, "port": 8765, "workspaceId": ws_id})
+    read_record = store.read()
+    assert read_record is not None
+    assert read_record["port"] == 8765
+
+    # Mismatched supervisor PID does not clobber another live launcher's record
+    store.clear(expected_supervisor_pid=2222)
+    assert store.read() is not None
+
+    # Matching supervisor PID clears record
+    store.clear(expected_supervisor_pid=1111)
+    assert store.read() is None
+
+    # ServiceCoordinator writes on spawn and clears on shutdown
+    mock_proc = mocker.MagicMock()
+    mock_proc.pid = 43210
+    mock_proc.poll.return_value = None
+    mock_proc.stdout = iter([])
+    mocker.patch("run.subprocess.Popen", return_value=mock_proc)
+    if run.IS_WIN:
+        mocker.patch("run.subprocess.run")
+    else:
+        mocker.patch("run.os.killpg")
+        mocker.patch("run.os.getpgid", return_value=43210)
+
+    coord = run.ServiceCoordinator(
+        "all",
+        dev=False,
+        port=8766,
+        workspace_root=str(workspace),
+        instance_store=store,
+    )
+    coord.spawn(run.ServiceDef("Backend", ["echo"], str(workspace), "[BACKEND]", "36", "ready"))
+    live_record = store.read()
+    assert live_record is not None
+    assert live_record["supervisorPid"] == os.getpid()
+    assert live_record["backendPid"] == 43210
+    assert live_record["port"] == 8766
+    assert live_record["workspaceId"] == ws_id
+    assert live_record["mode"] == "production"
+
+    coord.shutdown()
+    assert store.read() is None
+
+    # Self-update clears instance record right before re-exec
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    launcher = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        ipc_dir=str(ipc_dir),
+        workspace_root=str(workspace),
+        instance_file=str(instance_path),
+    )
+    store.write({"supervisorPid": os.getpid(), "port": 8766, "workspaceId": ws_id})
+    mocker.patch.object(launcher, "_execute_git_self_update")
+    seen_during_reexec = []
+    launcher._execute_self_update(
+        {
+            "updateId": "u-inst",
+            "installMode": "git",
+            "currentVersion": "0.6.0",
+            "targetVersion": "0.7.0",
+            "targetTag": "v0.7.0",
+            "initialCommit": "abc",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=lambda _argv: seen_during_reexec.append(store.read() is not None),
+    )
+    assert seen_during_reexec == [False]
+
+
+def test_healthy_duplicate_launch_hands_off_to_running_studio_without_setup_or_sweep(mocker, tmp_path):
+    """Healthy same-workspace Yonru running in production skips setup, opens running URL, pauses on TTY, and exits 0."""
+    workspace = tmp_path / "ws"
+    (workspace / "backend" / "temp_assets").mkdir(parents=True)
+    instance_path = workspace / "backend" / "temp_assets" / "launcher_instance.json"
+    ws_id = run.compute_workspace_id(str(workspace))
+    store = run.LauncherInstanceStore(str(instance_path))
+    store.write({"supervisorPid": 99999, "backendPid": 88888, "port": 8766, "workspaceId": ws_id, "mode": "production"})
+
+    mock_opener = run.MockBrowserOpener()
+    mock_sweeper = run.MockPortSweeper(owned_ports={8766})
+    pauses = []
+
+    launcher = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        browser_opener=mock_opener,
+        sweeper=mock_sweeper,
+        workspace_root=str(workspace),
+        instance_file=str(instance_path),
+        log_dir=str(tmp_path / "logs"),
+        ipc_dir=str(tmp_path / "ipc"),
+        tty_pause_fn=pauses.append,
+    )
+    spy_deps = mocker.patch.object(launcher, "_check_dependencies")
+    spy_boot = mocker.patch.object(launcher, "_bootstrap_backend")
+    spy_coord = mocker.patch("run.ServiceCoordinator")
+
+    mocker.patch(
+        "run.probe_yonru_api",
+        side_effect=lambda port, timeout=0.5: (
+            {"status": "ok", "service": "Yonru API v2", "version": "0.6.0", "workspace_id": ws_id}
+            if port == 8766
+            else None
+        ),
+    )
+
+    # Non-TTY should not pause and prints strictly 1 confirmation line
+    import io
+
+    handoff_out = io.StringIO()
+    mocker.patch("run.sys.stdin", mocker.MagicMock(isatty=lambda: False))
+    mocker.patch.object(handoff_out, "isatty", return_value=False)
+    mocker.patch("run.sys.stdout", handoff_out)
+    launcher.run()
+
+    assert handoff_out.getvalue().splitlines() == [
+        "Yonru Clip Studio is already running at http://localhost:8766"
+    ]
+    assert mock_opener.opened_urls == ["http://localhost:8766"]
+    assert pauses == []
+    assert mock_sweeper.swept_ports == []
+    spy_deps.assert_not_called()
+    spy_boot.assert_not_called()
+    spy_coord.assert_not_called()
+    assert store.read() is not None  # Live session record preserved
+
+    # Production OSBrowserOpener handoff quiet=True, wait=True suppresses extra logs and finishes open before exit
+    quiet_log = mocker.patch("run.log_system")
+    opened_tabs = []
+    mocker.patch("webbrowser.open_new_tab", side_effect=opened_tabs.append)
+    os_launcher = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        sweeper=mock_sweeper,
+        workspace_root=str(workspace),
+        instance_file=str(instance_path),
+        log_dir=str(tmp_path / "logs_os"),
+        ipc_dir=str(tmp_path / "ipc_os"),
+        tty_pause_fn=pauses.append,
+    )
+    mocker.patch("run.sys.stdout", mocker.MagicMock(isatty=lambda: False))
+    os_launcher.run()
+    quiet_log.assert_not_called()
+    assert opened_tabs == ["http://localhost:8766"]
+
+    # Interactive TTY triggers brief confirmation pause
+    mocker.patch("run.sys.stdin", mocker.MagicMock(isatty=lambda: True))
+    mocker.patch("run.sys.stdout", mocker.MagicMock(isatty=lambda: True))
+    launcher.run()
+    assert pauses == [2.0]
+
+    # Production launch must NOT hand off to (nor kill) same-workspace --dev or target=backend on 8765
+    for non_prod in (
+        {"mode": "dev", "target": "all"},
+        {"mode": "production", "target": "backend"},
+    ):
+        ws_dev = tmp_path / f"ws_{non_prod['mode']}_{non_prod['target']}"
+        (ws_dev / "backend" / "temp_assets").mkdir(parents=True)
+        ws_dev_id = run.compute_workspace_id(str(ws_dev))
+        inst_dev = ws_dev / "backend" / "temp_assets" / "launcher_instance.json"
+        run.LauncherInstanceStore(str(inst_dev)).write(
+            {
+                "supervisorPid": 77777,
+                "backendPid": 66666,
+                "port": 8765,
+                "workspaceId": ws_dev_id,
+                **non_prod,
+            }
+        )
+        mocker.patch(
+            "run.probe_yonru_api",
+            side_effect=lambda port, timeout=0.5, _np=non_prod, _id=ws_dev_id: (
+                {
+                    "status": "ok",
+                    "service": "Yonru API v2",
+                    "version": "0.6.0",
+                    "workspace_id": _id,
+                    **_np,
+                }
+                if port == 8765
+                else None
+            ),
+        )
+        dev_sweeper = run.MockPortSweeper(owned_ports={8765})
+        dev_opener = run.MockBrowserOpener()
+        l_prod = run.BootstrappedLauncher(
+            target="all",
+            dev=False,
+            port=8765,
+            port_explicit=False,
+            sweeper=dev_sweeper,
+            browser_opener=dev_opener,
+            workspace_root=str(ws_dev),
+            instance_file=str(inst_dev),
+            log_dir=str(tmp_path / f"logs_{non_prod['target']}"),
+            ipc_dir=str(tmp_path / f"ipc_{non_prod['target']}"),
+        )
+        l_prod._inspect_bootstrap_plan = mocker.MagicMock(
+            return_value=(
+                "Starting up",
+                [
+                    run.StageSpec("requirements", "Req", 5),
+                    run.StageSpec("backend", "Backend", 25, cached=True),
+                    run.StageSpec("fonts", "Fonts", 15, cached=True),
+                    run.StageSpec("frontend", "Frontend", 30, cached=True),
+                    run.StageSpec("exporter", "Exporter", 20, cached=True),
+                    run.StageSpec("startup", "Start", 5),
+                ],
+            )
+        )
+        mocker.patch.object(l_prod, "_check_dependencies")
+        mocker.patch.object(l_prod, "_bootstrap_backend", return_value="python")
+        mocker.patch.object(l_prod, "_bootstrap_fonts")
+        mocker.patch.object(l_prod, "_ensure_frontend_build")
+        mocker.patch.object(l_prod, "_bootstrap_node_project")
+        mocker.patch.object(l_prod, "_setup_remotion_browser", return_value=True)
+        mc = mocker.MagicMock()
+        mc.run_loop.side_effect = KeyboardInterrupt
+        mocker.patch("run.ServiceCoordinator", return_value=mc)
+
+        l_prod.run()
+        assert l_prod.port == 8766
+        assert 8765 not in dev_sweeper.swept_ports
+        assert dev_opener.opened_urls == []
+
+
+def test_busy_port_fallback_and_conflict_handling_across_modes(mocker, tmp_path):
+    """Production defaults auto-fallback 8766-8775 without killing foreign apps; explicit --port and --dev fail cleanly."""
+    from launcher_display import TerminalCapabilities, TerminalLauncherDisplay
+
+    workspace = tmp_path / "ws"
+    (workspace / "backend" / "temp_assets").mkdir(parents=True)
+    mocker.patch("run.probe_yonru_api", return_value=None)
+
+    def _stub_boot(launcher):
+        launcher._inspect_bootstrap_plan = mocker.MagicMock(
+            return_value=(
+                "Starting up",
+                [
+                    run.StageSpec("requirements", "Req", 5),
+                    run.StageSpec("backend", "Backend", 25, cached=True),
+                    run.StageSpec("fonts", "Fonts", 15, cached=True),
+                    run.StageSpec("frontend", "Frontend", 30, cached=True),
+                    run.StageSpec("exporter", "Exporter", 20, cached=True),
+                    run.StageSpec("startup", "Start", 5),
+                ],
+            )
+        )
+        mocker.patch.object(launcher, "_check_dependencies")
+        mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+        mocker.patch.object(launcher, "_bootstrap_fonts")
+        mocker.patch.object(launcher, "_ensure_frontend_build")
+        mocker.patch.object(launcher, "_bootstrap_node_project")
+        mocker.patch.object(launcher, "_setup_remotion_browser", return_value=True)
+
+    # 1. Production default on busy 8765 -> picks 8766, preserves unrelated PID, adds sticky warning
+    sweeper_foreign = run.MockPortSweeper(busy_ports={8765})
+    launcher_fb = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        port=8765,
+        port_explicit=False,
+        sweeper=sweeper_foreign,
+        browser_opener=run.MockBrowserOpener(),
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs1"),
+        ipc_dir=str(tmp_path / "ipc1"),
+    )
+    _stub_boot(launcher_fb)
+    spawned_fb = []
+    mock_coord_fb = mocker.MagicMock()
+    mock_coord_fb.spawn.side_effect = spawned_fb.append
+    mock_coord_fb.run_loop.side_effect = KeyboardInterrupt
+    coord_cls_fb = mocker.patch("run.ServiceCoordinator", return_value=mock_coord_fb)
+
+    launcher_fb.run()
+    assert launcher_fb.port == 8766
+    assert 8765 not in sweeper_foreign.swept_ports
+    assert any(w.code == "port_fallback" and "8766" in w.title for w in launcher_fb._warnings)
+    assert coord_cls_fb.call_args.kwargs["port"] == 8766
+    assert spawned_fb[0].cmd[-1] == "8766"
+    assert "--port" in launcher_fb.build_reexec_argv()
+    reexec = launcher_fb.build_reexec_argv()
+    assert reexec[reexec.index("--port") + 1] == "8766"
+
+    # 2. Busy 8765 owned by a DIFFERENT Yonru workspace -> still picks 8766 in production default
+    other_ws_id = run.compute_workspace_id(str(tmp_path / "other_ws"))
+    sweeper_other_yonru = run.MockPortSweeper()
+    mocker.patch(
+        "run.probe_yonru_api",
+        side_effect=lambda port, timeout=0.5: (
+            {"status": "ok", "service": "Yonru API v2", "version": "0.6.0", "workspace_id": other_ws_id}
+            if port == 8765
+            else None
+        ),
+    )
+    launcher_other = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        port=8765,
+        port_explicit=False,
+        sweeper=sweeper_other_yonru,
+        browser_opener=run.MockBrowserOpener(),
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs2"),
+        ipc_dir=str(tmp_path / "ipc2"),
+    )
+    _stub_boot(launcher_other)
+    mock_coord_other = mocker.MagicMock()
+    mock_coord_other.run_loop.side_effect = KeyboardInterrupt
+    mocker.patch("run.ServiceCoordinator", return_value=mock_coord_other)
+    launcher_other.run()
+    assert launcher_other.port == 8766
+    assert 8765 not in sweeper_other_yonru.swept_ports
+
+    # 3. Explicit --port busy by foreign app -> never switches ports, shows conflict error, exits 1
+    mocker.patch("run.probe_yonru_api", return_value=None)
+    buf = _CaptureBuf()
+    disp = TerminalLauncherDisplay(
+        stream=buf,
+        capabilities=TerminalCapabilities(is_tty=False, use_color=False, color_mode="none", use_utf8=True, columns=90),
+        enable_ticker=False,
+    )
+    launcher_explicit = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        port=9000,
+        port_explicit=True,
+        sweeper=run.MockPortSweeper(busy_ports={9000}),
+        display=disp,
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs3"),
+        ipc_dir=str(tmp_path / "ipc3"),
+    )
+    _stub_boot(launcher_explicit)
+    with pytest.raises(SystemExit) as exc_exp:
+        launcher_explicit.run()
+    assert exc_exp.value.code == 1
+    assert "Port 9000 is already in use" in buf.text()
+    assert "python run.py --verbose" not in buf.text()
+    disp.close()
+
+    # 4. --dev mode with busy backend 8765 or frontend 3765 -> fails fast, no silent switch
+    launcher_dev_conflict = run.BootstrappedLauncher(
+        target="all",
+        dev=True,
+        port=8765,
+        frontend_port=3765,
+        sweeper=run.MockPortSweeper(busy_ports={3765}),
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs4"),
+        ipc_dir=str(tmp_path / "ipc4"),
+    )
+    _stub_boot(launcher_dev_conflict)
+    err_lines = []
+    mocker.patch("run.log_error", side_effect=err_lines.append)
+    with pytest.raises(SystemExit) as exc_dev:
+        launcher_dev_conflict.run()
+    assert exc_dev.value.code == 1
+    assert any("3765" in ln for ln in err_lines)
+
+    # 5. Unresponsive same-workspace zombie -> sweeps verified port and stays on 8765
+    sweeper_zombie = run.MockPortSweeper(owned_ports={8765})
+    launcher_zombie = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        port=8765,
+        port_explicit=False,
+        sweeper=sweeper_zombie,
+        browser_opener=run.MockBrowserOpener(),
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs5"),
+        ipc_dir=str(tmp_path / "ipc5"),
+    )
+    _stub_boot(launcher_zombie)
+    mock_coord_zombie = mocker.MagicMock()
+    mock_coord_zombie.run_loop.side_effect = KeyboardInterrupt
+    mocker.patch("run.ServiceCoordinator", return_value=mock_coord_zombie)
+    launcher_zombie.run()
+    assert launcher_zombie.port == 8765
+    assert 8765 in sweeper_zombie.swept_ports
+
+    # 7. --dev --target frontend skips backend port 8765 sweep/conflict check
+    sweeper_fe_only = run.MockPortSweeper(busy_ports={8765})
+    launcher_fe_only = run.BootstrappedLauncher(
+        target="frontend",
+        dev=True,
+        port=8765,
+        frontend_port=3765,
+        sweeper=sweeper_fe_only,
+        browser_opener=run.MockBrowserOpener(),
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs7"),
+        ipc_dir=str(tmp_path / "ipc7"),
+    )
+    _stub_boot(launcher_fe_only)
+    mock_coord_fe = mocker.MagicMock()
+    mock_coord_fe.run_loop.side_effect = KeyboardInterrupt
+    mocker.patch("run.ServiceCoordinator", return_value=mock_coord_fe)
+    launcher_fe_only.run()
+    assert 8765 not in sweeper_fe_only.swept_ports
+    assert launcher_fe_only.port == 8765
+
+    # 6. Full range 8765-8775 busy -> fails cleanly with exit 1
+    full_range = set(range(8765, 8776))
+    launcher_full = run.BootstrappedLauncher(
+        target="all",
+        dev=False,
+        port=8765,
+        port_explicit=False,
+        sweeper=run.MockPortSweeper(busy_ports=full_range),
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs6"),
+        ipc_dir=str(tmp_path / "ipc6"),
+    )
+    _stub_boot(launcher_full)
+    with pytest.raises(SystemExit) as exc_full:
+        launcher_full.run()
+    assert exc_full.value.code == 1
+
+
+def test_dotenv_tool_overrides_stale_warning_version_managers_and_child_path(mocker, monkeypatch, tmp_path):
+    """run.py honors backend/.env overrides first, warns cleanly on stale overrides, discovers version managers, and propagates PATH."""
+    workspace = tmp_path / "ws"
+    (workspace / "backend").mkdir(parents=True)
+    fake_home = tmp_path / "home"
+    volta_bin = fake_home / ".volta" / "bin"
+    volta_bin.mkdir(parents=True)
+    override_dir = tmp_path / "custom_tools"
+    override_dir.mkdir()
+
+    node_name = "node.exe" if run.IS_WIN else "node"
+    ffmpeg_name = "ffmpeg.exe" if run.IS_WIN else "ffmpeg"
+
+    override_node = override_dir / node_name
+    override_node.write_text("#!/bin/sh\necho v20.11.0\n", encoding="utf-8")
+    override_node.chmod(0o755)
+    override_ffmpeg = override_dir / ffmpeg_name
+    override_ffmpeg.write_text("#!/bin/sh\n", encoding="utf-8")
+    override_ffmpeg.chmod(0o755)
+
+    volta_node = volta_bin / node_name
+    volta_node.write_text("#!/bin/sh\necho v20.12.0\n", encoding="utf-8")
+    volta_node.chmod(0o755)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.delenv("NODE_PATH", raising=False)
+    monkeypatch.delenv("FFMPEG_PATH", raising=False)
+    mocker.patch("run._get_node_version", return_value=(20, 11))
+    mocker.patch("run._get_host_python_version", return_value=(3, 12))
+
+    # 1. Valid backend/.env overrides beat PATH and propagate into child env
+    (workspace / "backend" / ".env").write_text(
+        f'NODE_PATH="{override_node}"\nFFMPEG_PATH="{override_dir}"\n',
+        encoding="utf-8",
+    )
+    launcher = run.BootstrappedLauncher(target="all", dev=False, workspace_root=str(workspace))
+    mocker.patch("run.shutil.which", return_value=None)
+    launcher._check_dependencies()
+    assert str(override_dir) in launcher._resolved_tool_dirs
+    child_env = launcher._build_child_env({"CUSTOM_KEY": "1"})
+    assert child_env is not None
+    assert child_env["PATH"].split(os.pathsep)[0] == str(override_dir)
+    assert child_env["CUSTOM_KEY"] == "1"
+    assert not any(w.code.startswith("stale_") for w in launcher._warnings)
+
+    # 2. Stale backend/.env NODE_PATH & FFMPEG_PATH emit sticky warnings and fall back to Volta/version managers
+    missing_node = tmp_path / "deleted" / "node"
+    missing_ffmpeg = tmp_path / "deleted" / "ffmpeg"
+    (workspace / "backend" / ".env").write_text(
+        f'NODE_PATH="{missing_node}"\nFFMPEG_PATH="{missing_ffmpeg}"\n',
+        encoding="utf-8",
+    )
+    launcher_stale = run.BootstrappedLauncher(target="all", dev=False, workspace_root=str(workspace))
+    mocker.patch("run._standard_os_tool_dirs", return_value=[])
+    launcher_stale._check_dependencies()
+    codes = {w.code for w in launcher_stale._warnings}
+    assert "stale_node_path" in codes
+    assert "stale_ffmpeg_path" in codes
+    assert str(volta_bin) in launcher_stale._resolved_tool_dirs
+
+    # 3. Windows _find_uv discovers ~/.cargo/bin/uv.exe even when uv is absent from PATH
+    cargo_bin = fake_home / ".cargo" / "bin"
+    cargo_bin.mkdir(parents=True)
+    cargo_uv = cargo_bin / "uv.exe"
+    cargo_uv.write_text("#!/bin/sh\n", encoding="utf-8")
+    cargo_uv.chmod(0o755)
+    monkeypatch.setattr(run, "IS_WIN", True)
+    mocker.patch("run.shutil.which", return_value=None)
+    win_launcher = run.BootstrappedLauncher(target="all", dev=False, workspace_root=str(workspace))
+    assert win_launcher._find_uv() == str(cargo_uv)
+
+
+def test_python_and_node_version_gates_and_uv_313_rescue(mocker, tmp_path):
+    """_check_dependencies rejects Python <3.10, Python >=3.13 without uv, and Node <18; allows >=3.13 with uv."""
+    from launcher_display import StageSpec, TerminalCapabilities, TerminalLauncherDisplay
+
+    workspace = tmp_path / "ws"
+    (workspace / "backend").mkdir(parents=True)
+
+    def make_launcher(suffix: str):
+        buf = _CaptureBuf()
+        caps = TerminalCapabilities(is_tty=False, use_color=False, color_mode="none", use_utf8=True, columns=90)
+        disp = TerminalLauncherDisplay(stream=buf, capabilities=caps, enable_ticker=False)
+        disp.start_setup("Starting up", [StageSpec("requirements", "Req", 5)], version="v0.6.0")
+        launcher = run.BootstrappedLauncher(
+            target="all",
+            dev=False,
+            display=disp,
+            workspace_root=str(workspace),
+            log_dir=str(tmp_path / f"logs-{suffix}"),
+        )
+        launcher._display = disp
+        return launcher, disp, buf
+
+    # 1. Python 3.9 -> fails with clear instructions
+    l39, d39, b39 = make_launcher("py39")
+    mocker.patch("run._get_host_python_version", return_value=(3, 9))
+    with pytest.raises(SystemExit) as e39:
+        l39._check_dependencies()
+    assert e39.value.code == 1
+    assert "3.10" in b39.text() and "3.12" in b39.text()
+    d39.close()
+
+    # 2. Python 3.13 WITHOUT uv -> fails mentioning Python 3.12 and uv
+    l313_nouv, d313_nouv, b313_nouv = make_launcher("py313_nouv")
+    mocker.patch("run._get_host_python_version", return_value=(3, 13))
+    mocker.patch.object(l313_nouv, "_find_uv", return_value=None)
+    with pytest.raises(SystemExit) as e313:
+        l313_nouv._check_dependencies()
+    assert e313.value.code == 1
+    out_313 = b313_nouv.text()
+    assert "3.12" in out_313
+    assert "uv" in out_313.lower()
+    d313_nouv.close()
+
+    # 3. Python 3.13 WITH uv -> passes _check_dependencies (with healthy Node >= 18)
+    l313_uv, d313_uv, _ = make_launcher("py313_uv")
+    mocker.patch("run._get_host_python_version", return_value=(3, 13))
+    mocker.patch.object(l313_uv, "_find_uv", return_value="/usr/local/bin/uv")
+    mocker.patch.object(l313_uv, "_resolve_runtime_tool", return_value="/usr/local/bin/node")
+    mocker.patch("run._get_node_version", return_value=(20, 11))
+    l313_uv._check_dependencies()
+    d313_uv.close()
+
+    # 4. Node v16 (< 18) -> fails clearly with OS install steps
+    l_old_node, d_old_node, b_old_node = make_launcher("node16")
+    mocker.patch("run._get_host_python_version", return_value=(3, 12))
+    mocker.patch.object(l_old_node, "_resolve_runtime_tool", return_value="/usr/local/bin/node")
+    mocker.patch("run._get_node_version", return_value=(16, 20))
+    with pytest.raises(SystemExit) as e_node:
+        l_old_node._check_dependencies()
+    assert e_node.value.code == 1
+    assert "18" in b_old_node.text()
+    assert "16.20" in b_old_node.text()
+    d_old_node.close()
+
+
+def test_bootstrap_backend_rejects_313_venv_and_uses_uv_python_312(mocker, monkeypatch, tmp_path):
+    """_bootstrap_backend invalidates existing 3.13 venv, creates Python 3.12 venv via uv, and never falls back to 3.13 -m venv."""
+    monkeypatch.chdir(tmp_path)
+    backend_dir = tmp_path / "backend"
+    venv_dir = backend_dir / "venv"
+    venv_sub = "Scripts" if run.IS_WIN else "bin"
+    venv_py_name = "python.exe" if run.IS_WIN else "python"
+    venv_python = venv_dir / venv_sub / venv_py_name
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+    (venv_dir / "pyvenv.cfg").write_text(f"home = /fake\n{venv_dir}\n", encoding="utf-8")
+    (backend_dir / ".env.example").write_text("GEMINI_API_KEY=\n", encoding="utf-8")
+    (backend_dir / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+
+    # Simulate existing Python 3.13 venv on a Python 3.13 host
+    mocker.patch("run._get_host_python_version", return_value=(3, 13))
+    mocker.patch("run.subprocess.run", return_value=mocker.MagicMock(returncode=0, stdout="Python 3.13.1\n", stderr=""))
+
+    launcher = run.BootstrappedLauncher(target="all", dev=False, workspace_root=str(tmp_path))
+    mocker.patch.object(launcher, "_find_uv", return_value="/usr/local/bin/uv")
+    cmds = []
+    mocker.patch.object(launcher, "_run_command", side_effect=lambda cmd, **_kw: cmds.append(list(cmd)) or 0)
+
+    launcher._bootstrap_backend()
+    assert ["/usr/local/bin/uv", "venv", "--python", "3.12", "venv"] in cmds
+
+    # When uv venv --python 3.12 fails on a >= 3.13 host, do NOT fall back to sys.executable -m venv
+    cmds_fail = []
+    launcher_fail = run.BootstrappedLauncher(target="all", dev=False, workspace_root=str(tmp_path))
+    mocker.patch.object(launcher_fail, "_find_uv", return_value="/usr/local/bin/uv")
+
+    def fail_uv_venv(cmd, **kw):
+        cmds_fail.append(list(cmd))
+        raise run.LauncherCommandError(1, cmd, ["Failed to download Python 3.12"])
+
+    mocker.patch.object(launcher_fail, "_run_command", side_effect=fail_uv_venv)
+    mocker.patch("run.log_error")
+    with pytest.raises(SystemExit) as exc_fail:
+        launcher_fail._bootstrap_backend()
+    assert exc_fail.value.code == 1
+    assert not any("-m" in c and "venv" in c for c in cmds_fail)
 
 
 

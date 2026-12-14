@@ -990,5 +990,252 @@ def test_api_extract_and_load_ready_clip_default_to_configured_whisper_model(tem
         assert mock_load_ready.call_args.kwargs["whisper_model"] == "medium"
 
 
+def test_system_repository_exporter_browser_health(temp_workspace):
+    """check_system_health inspects Remotion exporter browser binary and .browser.hash parity."""
+    from core.exporter_browser import compute_remotion_browser_hash
+
+    temp_dir, cookies_file = temp_workspace
+    remotion_dir = os.path.join(temp_dir, "shared", "remotion")
+    os.makedirs(remotion_dir, exist_ok=True)
+    with open(os.path.join(remotion_dir, "package.json"), "w", encoding="utf-8") as f:
+        f.write('{"name": "remotion-test", "dependencies": {"@remotion/renderer": "4.0.0"}}')
+
+    repo = SystemRepository(
+        config_store=InMemoryConfigStore(),
+        cookies_path=cookies_file,
+        remotion_dir=remotion_dir,
+    )
+
+    # 1. Missing binary -> Missing
+    health_missing = repo.check_system_health()
+    assert health_missing["exporter_browser"] == {
+        "status": "Missing",
+        "installed": False,
+        "path": "Not Found",
+        "hash_matches": False,
+        "downloading": False,
+    }
+
+    # 2. Binary present without sentinel -> OK
+    bin_name = "chrome-headless-shell.exe" if sys.platform == "win32" else "chrome-headless-shell"
+    browser_dir = os.path.join(remotion_dir, "node_modules", ".remotion", "chrome-headless-shell", "mac-arm64")
+    os.makedirs(browser_dir, exist_ok=True)
+    browser_bin = os.path.join(browser_dir, bin_name)
+    with open(browser_bin, "wb") as f:
+        f.write(b"headless-binary")
+
+    renderer_pkg_dir = os.path.join(remotion_dir, "node_modules", "@remotion", "renderer")
+    os.makedirs(renderer_pkg_dir, exist_ok=True)
+    with open(os.path.join(renderer_pkg_dir, "package.json"), "w", encoding="utf-8") as f:
+        f.write('{"version": "4.0.0"}')
+
+    health_no_sentinel = repo.check_system_health()
+    assert health_no_sentinel["exporter_browser"]["status"] == "OK"
+    assert health_no_sentinel["exporter_browser"]["installed"] is True
+    assert health_no_sentinel["exporter_browser"]["path"] == browser_bin
+    assert health_no_sentinel["exporter_browser"]["downloading"] is False
+
+    # 3. Matching .browser.hash -> OK
+    sentinel_path = os.path.join(remotion_dir, "node_modules", ".remotion", ".browser.hash")
+    expected_hash = compute_remotion_browser_hash(remotion_dir)
+    with open(sentinel_path, "w", encoding="utf-8") as f:
+        f.write(expected_hash)
+
+    health_ok = repo.check_system_health()
+    assert health_ok["exporter_browser"] == {
+        "status": "OK",
+        "installed": True,
+        "path": browser_bin,
+        "hash_matches": True,
+        "downloading": False,
+    }
+
+    # 4. Stale mismatched .browser.hash (e.g. renderer upgraded) -> Missing
+    with open(sentinel_path, "w", encoding="utf-8") as f:
+        f.write("outdated-hash")
+
+    health_stale = repo.check_system_health()
+    assert health_stale["exporter_browser"]["status"] == "Missing"
+    assert health_stale["exporter_browser"]["installed"] is False
+    assert health_stale["exporter_browser"]["hash_matches"] is False
+
+
+def test_system_repository_ensure_exporter_browser_success_and_error_cases(temp_workspace):
+    """ensure_exporter_browser runs remotion browser ensure, writes .browser.hash, and rejects missing Node or failures."""
+    temp_dir, cookies_file = temp_workspace
+    remotion_dir = os.path.join(temp_dir, "shared", "remotion")
+    local_bin_dir = os.path.join(remotion_dir, "node_modules", ".bin")
+    os.makedirs(local_bin_dir, exist_ok=True)
+    remotion_bin = os.path.join(local_bin_dir, "remotion.cmd" if sys.platform == "win32" else "remotion")
+    with open(remotion_bin, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\n")
+    with open(os.path.join(remotion_dir, "package.json"), "w", encoding="utf-8") as f:
+        f.write('{"name": "remotion-test", "dependencies": {"@remotion/renderer": "4.0.0"}}')
+
+    node_dir = os.path.join(temp_dir, "node_bin")
+    os.makedirs(node_dir, exist_ok=True)
+    node_bin = os.path.join(node_dir, "node.exe" if sys.platform == "win32" else "node")
+    with open(node_bin, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\n")
+    os.chmod(node_bin, 0o755)
+
+    # 1. Missing Node raises ValueError before launching Remotion
+    missing_node_repo = SystemRepository(
+        config_store=InMemoryConfigStore(),
+        cookies_path=cookies_file,
+        remotion_dir=remotion_dir,
+    )
+    with patch.object(missing_node_repo.tool_runtime_resolver, "resolve_binary", return_value=None):
+        with pytest.raises(ValueError, match="Node.js"):
+            missing_node_repo.ensure_exporter_browser()
+
+    # 2. Successful run writes binary + .browser.hash and returns refreshed health
+    repo = SystemRepository(
+        config_store=InMemoryConfigStore({"NODE_PATH": node_bin}),
+        cookies_path=cookies_file,
+        remotion_dir=remotion_dir,
+    )
+    bin_name = "chrome-headless-shell.exe" if sys.platform == "win32" else "chrome-headless-shell"
+    recorded = {}
+
+    def fake_runner(cmd, **kwargs):
+        recorded["cmd"] = cmd
+        recorded["kwargs"] = kwargs
+        bdir = os.path.join(remotion_dir, "node_modules", ".remotion", "chrome-headless-shell", "mac-arm64")
+        os.makedirs(bdir, exist_ok=True)
+        with open(os.path.join(bdir, bin_name), "wb") as bf:
+            bf.write(b"chrome-binary")
+        return SimpleNamespace(returncode=0, stdout="Downloaded", stderr="")
+
+    res = repo.ensure_exporter_browser(runner=fake_runner)
+    assert recorded["cmd"] == [os.path.abspath(remotion_bin), "browser", "ensure"]
+    assert recorded["kwargs"]["cwd"] == os.path.abspath(remotion_dir)
+    assert node_dir in recorded["kwargs"]["env"]["PATH"]
+    assert res["status"] == "ok"
+    assert res["exporter_browser"]["status"] == "OK"
+    assert res["exporter_browser"]["hash_matches"] is True
+    assert res["health"]["exporter_browser"]["installed"] is True
+    refreshed = repo.check_system_health()
+    assert refreshed["exporter_browser"]["status"] == "OK"
+    assert refreshed["exporter_browser"]["hash_matches"] is True
+
+    # 3. Subprocess failure raises RuntimeError
+    def fail_runner(cmd, **kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr="network timeout during download")
+
+    with pytest.raises(RuntimeError, match="network timeout during download"):
+        repo.ensure_exporter_browser(runner=fail_runner)
+
+
+def test_system_repository_ensure_exporter_browser_single_flight(temp_workspace):
+    """Concurrent ensure_exporter_browser calls raise ExporterBrowserBusyError while one is in flight."""
+    import threading
+    from core.system_repository import ExporterBrowserBusyError
+
+    temp_dir, cookies_file = temp_workspace
+    remotion_dir = os.path.join(temp_dir, "shared", "remotion")
+    os.makedirs(remotion_dir, exist_ok=True)
+    node_dir = os.path.join(temp_dir, "node_bin")
+    os.makedirs(node_dir, exist_ok=True)
+    node_bin = os.path.join(node_dir, "node.exe" if sys.platform == "win32" else "node")
+    with open(node_bin, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\n")
+    os.chmod(node_bin, 0o755)
+
+    repo = SystemRepository(
+        config_store=InMemoryConfigStore({"NODE_PATH": node_bin}),
+        cookies_path=cookies_file,
+        remotion_dir=remotion_dir,
+    )
+
+    entered = threading.Event()
+    release = threading.Event()
+    errors = []
+
+    def blocking_runner(cmd, **kwargs):
+        entered.set()
+        release.wait(timeout=3.0)
+        bdir = os.path.join(remotion_dir, "node_modules", ".remotion", "chrome-headless-shell", "mac-arm64")
+        os.makedirs(bdir, exist_ok=True)
+        bin_name = "chrome-headless-shell.exe" if sys.platform == "win32" else "chrome-headless-shell"
+        with open(os.path.join(bdir, bin_name), "wb") as bf:
+            bf.write(b"chrome-binary")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    t = threading.Thread(target=lambda: repo.ensure_exporter_browser(runner=blocking_runner))
+    t.start()
+    try:
+        assert entered.wait(timeout=2.0)
+        with pytest.raises(ExporterBrowserBusyError):
+            repo.ensure_exporter_browser(runner=blocking_runner)
+    except Exception as exc:
+        errors.append(exc)
+    finally:
+        release.set()
+        t.join(timeout=2.0)
+
+    assert not errors
+
+
+@pytest.mark.anyio
+async def test_api_ensure_exporter_browser_loopback_and_status_codes(temp_workspace):
+    """POST /api/system/ensure-exporter-browser enforces loopback/origin checks and maps errors cleanly."""
+    import httpx
+    import main
+    from core.system_repository import ExporterBrowserBusyError
+
+    repo = SystemRepository(config_store=InMemoryConfigStore(), cookies_path=temp_workspace[1])
+
+    with patch.object(main, "system_repository", repo):
+        # 1. Remote client rejected with 403
+        remote_transport = httpx.ASGITransport(app=main.app, client=("192.168.1.44", 51234))
+        async with httpx.AsyncClient(transport=remote_transport, base_url="http://192.168.1.10:8765") as remote_client:
+            remote_res = await remote_client.post(
+                "/api/system/ensure-exporter-browser",
+                headers={"Origin": "http://localhost:3765"},
+            )
+            assert remote_res.status_code == 403
+
+        local_transport = httpx.ASGITransport(app=main.app, client=("127.0.0.1", 51234))
+        async with httpx.AsyncClient(transport=local_transport, base_url="http://localhost:8765") as local_client:
+            # 2. Untrusted or null Origin rejected with 403
+            bad_origin = await local_client.post(
+                "/api/system/ensure-exporter-browser",
+                headers={"Origin": "https://evil.example"},
+            )
+            assert bad_origin.status_code == 403
+            null_origin = await local_client.post(
+                "/api/system/ensure-exporter-browser",
+                headers={"Origin": "null"},
+            )
+            assert null_origin.status_code == 403
+
+            # 3. Single-flight conflict -> 409
+            with patch.object(repo, "ensure_exporter_browser", side_effect=ExporterBrowserBusyError("Download active")):
+                busy_res = await local_client.post(
+                    "/api/system/ensure-exporter-browser",
+                    headers={"Origin": "http://localhost:8765"},
+                )
+                assert busy_res.status_code == 409
+
+            # 4. Success -> 200
+            with patch.object(
+                repo,
+                "ensure_exporter_browser",
+                return_value={
+                    "status": "ok",
+                    "message": "Video Exporter Browser downloaded and ready.",
+                    "exporter_browser": {"status": "OK", "installed": True},
+                    "health": {"exporter_browser": {"status": "OK", "installed": True}},
+                },
+            ):
+                ok_res = await local_client.post(
+                    "/api/system/ensure-exporter-browser",
+                    headers={"Origin": "http://localhost:8765"},
+                )
+                assert ok_res.status_code == 200
+                assert ok_res.json()["status"] == "ok"
+
+
 
 
