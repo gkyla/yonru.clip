@@ -450,8 +450,11 @@
         class="p-4 border border-dashed border-surface-border bg-surface-dark/20 text-center flex flex-col items-center justify-center gap-2.5"
       >
         <p class="text-xs text-slate-300">
-          No API keys configured. Add a Gemini API key to enable AI hook
-          discovery.
+          {{
+            hasUnsavedChanges
+              ? 'All API keys removed. Click Save Changes to clear your saved keys, or add a new key.'
+              : 'No API keys configured. Add a Gemini API key to enable AI hook discovery.'
+          }}
         </p>
         <button
           type="button"
@@ -477,18 +480,37 @@
       </span>
 
       <button
-        v-if="keysList.length > 0"
         type="button"
-        class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] bg-surface-dark hover:bg-surface-card border border-surface-border hover:border-slate-600 text-slate-200 hover:text-white font-medium text-xs transition-colors shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+        data-testid="save-api-keys-btn"
+        :disabled="savingKeys"
+        :aria-busy="savingKeys ? 'true' : undefined"
+        class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] text-xs transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+        :class="
+          keysList.length === 0
+            ? 'bg-accent-500 hover:bg-accent-400 active:bg-accent-600 text-black font-bold'
+            : 'bg-surface-dark hover:bg-surface-card active:bg-surface-panel border border-surface-border hover:border-slate-600 active:border-slate-500 text-slate-200 hover:text-white font-medium'
+        "
         @click="emit('saveApiKeys')"
       >
-        Save Keys
+        <Icon
+          v-if="savingKeys"
+          name="ri:loader-4-line"
+          class="motion-safe:animate-spin text-xs"
+          aria-hidden="true"
+        />
+        <span>{{
+          savingKeys
+            ? 'Saving...'
+            : keysList.length === 0
+              ? 'Save Changes'
+              : 'Save Keys'
+        }}</span>
       </button>
 
       <button
         v-if="keysList.length > 0"
         type="button"
-        :disabled="testingKey || savingModel"
+        :disabled="testingKey || savingModel || savingKeys"
         class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] bg-accent-500 hover:bg-accent-400 text-black font-bold text-xs transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
         @click="emit('testApiKeys')"
       >
@@ -558,6 +580,7 @@ const props = withDefaults(
     savingModel?: boolean;
     modelSaveError?: string;
     hasUnsavedChanges: boolean;
+    savingKeys?: boolean;
     testingKey: boolean;
     testResult: {
       status: GeminiKeyTestResultStatus;
@@ -569,7 +592,8 @@ const props = withDefaults(
     selectedModel: DEFAULT_HOOK_DISCOVERY_MODEL,
     modelOptions: () => HOOK_DISCOVERY_MODELS,
     savingModel: false,
-    modelSaveError: ''
+    modelSaveError: '',
+    savingKeys: false
   }
 );
 

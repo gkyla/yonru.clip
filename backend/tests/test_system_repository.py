@@ -1237,5 +1237,48 @@ async def test_api_ensure_exporter_browser_loopback_and_status_codes(temp_worksp
                 assert ok_res.json()["status"] == "ok"
 
 
+def test_system_repository_sanitizes_and_clears_empty_gemini_api_key_on_update(temp_workspace):
+    """Saving empty or '[]' GEMINI_API_KEY sanitizes config_store to '' and updates system health."""
+    from fastapi.testclient import TestClient
+    import main
+
+    _, cookies_file = temp_workspace
+    config_store = InMemoryConfigStore(
+        {"GEMINI_API_KEY": '[{"title": "Main", "value": "AIzaRealKey"}]'}
+    )
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    repo.update_settings(gemini_api_key="[]")
+    assert config_store.get("GEMINI_API_KEY") == ""
+    assert repo.get_settings()["GEMINI_API_KEY"] == ""
+    health = repo.check_system_health()
+    assert health["gemini_api"]["has_key"] is False
+    assert health["gemini_api"]["status"] == "Not Configured"
+
+    with patch.object(main, "system_repository", repo):
+        client = TestClient(main.app)
+
+        set_res = client.put(
+            "/api/system-settings",
+            json={"GEMINI_API_KEY": '[{"title": "Main", "value": "AIzaRealKey"}]'},
+        )
+        assert set_res.status_code == 200
+        assert set_res.json() == {"status": "ok"}
+        assert repo.check_system_health()["gemini_api"]["has_key"] is True
+
+        clear_empty_res = client.put("/api/system-settings", json={"GEMINI_API_KEY": ""})
+        assert clear_empty_res.status_code == 200
+        assert clear_empty_res.json() == {"status": "ok"}
+        assert config_store.get("GEMINI_API_KEY") == ""
+        assert repo.check_system_health()["gemini_api"]["has_key"] is False
+
+        client.put("/api/system-settings", json={"GEMINI_API_KEY": "AIzaAnotherKey"})
+        clear_array_res = client.put("/api/system-settings", json={"GEMINI_API_KEY": "[]"})
+        assert clear_array_res.status_code == 200
+        assert clear_array_res.json() == {"status": "ok"}
+        assert config_store.get("GEMINI_API_KEY") == ""
+        assert repo.check_system_health()["gemini_api"]["has_key"] is False
+
+
 
 

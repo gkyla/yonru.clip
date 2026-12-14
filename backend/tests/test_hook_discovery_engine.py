@@ -1290,5 +1290,57 @@ def test_sanitize_and_prepare_hooks_updates_duration_seconds_and_reslices_on_cla
     assert cleaned[0]["transcript_quote"] == "Opening premise sentence. Second payoff sentence."
 
 
+def test_client_refreshes_and_clears_when_config_store_changes(
+    sample_transcript, fake_transcoder, monkeypatch
+):
+    """Config store key updates rebuild or clear HookDiscoveryEngine.client without restart."""
+    from core.genai_client import GeminiGenAIClient
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaEnvFallbackKey")
+    store = InMemoryConfigStore({"GEMINI_API_KEY": "AIzaInitialKey"})
+    engine = HookDiscoveryEngine(
+        config_store=store,
+        media_transcoder=fake_transcoder,
+        sleep_fn=lambda _: None,
+    )
+
+    assert isinstance(engine.client, GeminiGenAIClient)
+    assert engine.client.api_keys == ["AIzaInitialKey"]
+
+    store.set("GEMINI_API_KEY", "")
+    assert engine.client is None
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        engine.discover_from_transcript(sample_transcript)
+    assert exc_info.value.detail.origin == "config"
+    assert exc_info.value.detail.code == "missing_api_key"
+
+    store.set("GEMINI_API_KEY", "AIzaReplacementKey")
+    assert isinstance(engine.client, GeminiGenAIClient)
+    assert engine.client.api_keys == ["AIzaReplacementKey"]
+
+
+def test_injected_client_is_preserved_across_config_store_changes(fake_transcoder):
+    """Explicitly injected or assigned clients are not overwritten when config_store changes."""
+    store = InMemoryConfigStore({"GEMINI_API_KEY": "AIzaInitialKey"})
+    injected_client = MockGenAIClient("[]")
+    engine = HookDiscoveryEngine(
+        config_store=store,
+        genai_client=injected_client,
+        media_transcoder=fake_transcoder,
+    )
+
+    store.set("GEMINI_API_KEY", "")
+    assert engine.client is injected_client
+
+    rebound_client = MockGenAIClient("[]")
+    auto_engine = HookDiscoveryEngine(
+        config_store=store,
+        media_transcoder=fake_transcoder,
+    )
+    auto_engine.client = rebound_client
+    store.set("GEMINI_API_KEY", "AIzaNewKey")
+    assert auto_engine.client is rebound_client
+
+
 
 

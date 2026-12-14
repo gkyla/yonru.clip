@@ -78,38 +78,44 @@ class HookDiscoveryEngine:
             base_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "prompts")
             self.repository = FilePromptRepository(base_dir)
 
+        self._uses_injected_client = genai_client is not None
+        self._cached_raw_api_key: Optional[str] = None
         if genai_client is not None:
             self._client: Optional[GenAIClient] = genai_client
         else:
-            self._client = self._build_genai_client()
+            self._cached_raw_api_key = self._resolve_raw_api_key()
+            self._client = self._build_genai_client(self._cached_raw_api_key)
 
     def _resolve_raw_api_key(self) -> Optional[str]:
-        api_key = None
-        if self.config_store:
+        if self.config_store is not None:
             raw_key = self.config_store.get("GEMINI_API_KEY")
             if isinstance(raw_key, str):
-                api_key = raw_key
-            elif raw_key is not None:
-                api_key = str(raw_key)
-        if not api_key:
-            api_key = os.environ.get("GEMINI_API_KEY")
-        return api_key
+                return raw_key
+            if raw_key is not None:
+                return str(raw_key)
+        return os.environ.get("GEMINI_API_KEY")
 
-    def _build_genai_client(self) -> Optional[GenAIClient]:
-        api_key = self._resolve_raw_api_key()
+    def _build_genai_client(self, api_key: Optional[str]) -> Optional[GenAIClient]:
         if api_key and extract_valid_gemini_keys(api_key):
             return GeminiGenAIClient(api_key=api_key)
         return None
 
     @property
     def client(self) -> Optional[GenAIClient]:
-        if self._client is None:
-            self._client = self._build_genai_client()
+        if self._uses_injected_client:
+            return self._client
+        current_raw_key = self._resolve_raw_api_key()
+        if current_raw_key != self._cached_raw_api_key:
+            self._cached_raw_api_key = current_raw_key
+            self._client = self._build_genai_client(current_raw_key)
         return self._client
 
     @client.setter
     def client(self, value: Optional[GenAIClient]) -> None:
         self._client = value
+        self._uses_injected_client = value is not None
+        if value is None:
+            self._cached_raw_api_key = None
 
     def get_active_model_name(self) -> str:
         """Resolve active Hook Discovery Model dynamically from config_store or constructor fallback."""

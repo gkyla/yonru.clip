@@ -519,6 +519,53 @@ describe('GeminiKeysPane Component', () => {
       wrapper.find('[data-testid="hook-model-paid-indicator"]').exists()
     ).toBe(false);
   });
+
+  it('shows Save Changes action when all keys are removed with unsaved changes and hides Test Connections', async () => {
+    const wrapper = mount(GeminiKeysPane, {
+      props: {
+        keysList: [],
+        hasUnsavedChanges: true,
+        testingKey: false,
+        testResult: { status: 'idle' as const, message: '' },
+        draggedIndex: null
+      },
+      global: globalMountOptions
+    });
+
+    expect(wrapper.text()).toContain(
+      'All API keys removed. Click Save Changes to clear your saved keys, or add a new key.'
+    );
+    expect(wrapper.text()).not.toContain('.env');
+    expect(wrapper.text()).toContain('Unsaved changes');
+
+    const saveBtn = wrapper.find('[data-testid="save-api-keys-btn"]');
+    expect(saveBtn.exists()).toBe(true);
+    expect(saveBtn.text()).toContain('Save Changes');
+    expect((saveBtn.element as HTMLButtonElement).disabled).toBe(false);
+
+    const testBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Test Connections'));
+    expect(testBtn).toBeUndefined();
+
+    await saveBtn.trigger('click');
+    expect(wrapper.emitted('saveApiKeys')).toBeTruthy();
+
+    await wrapper.setProps({ savingKeys: true });
+    const busySaveBtn = wrapper.find('[data-testid="save-api-keys-btn"]');
+    expect((busySaveBtn.element as HTMLButtonElement).disabled).toBe(true);
+    expect(busySaveBtn.attributes('aria-busy')).toBe('true');
+    expect(busySaveBtn.text()).toContain('Saving...');
+
+    await wrapper.setProps({ hasUnsavedChanges: false, savingKeys: false });
+    expect(wrapper.find('[data-testid="save-api-keys-btn"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.text()).not.toContain('Unsaved changes');
+    expect(wrapper.text()).toContain(
+      'No API keys configured. Add a Gemini API key to enable AI hook discovery.'
+    );
+  });
 });
 
 describe('TranscriptionEnginePane Component', () => {

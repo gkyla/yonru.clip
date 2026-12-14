@@ -81,7 +81,11 @@ class SystemRepository:
     ) -> None:
         """Update system settings in config store."""
         if gemini_api_key is not None:
-            self.config_store.set("GEMINI_API_KEY", gemini_api_key)
+            from core.genai_client import sanitize_gemini_api_key_config
+
+            self.config_store.set(
+                "GEMINI_API_KEY", sanitize_gemini_api_key_config(gemini_api_key)
+            )
         if gemini_model is not None:
             from core.hook_discovery_engine import validate_gemini_model
 
