@@ -38,7 +38,7 @@ class ProdFontDownloaderClient(FontDownloaderClient):
         return response.json()
 
     def download_file(self, url: str, dest_path: str) -> None:
-        print(f"Downloading {url} to {dest_path}...")
+        print(f"Downloading {url} to {dest_path}...", flush=True)
         response = requests.get(url, stream=True, timeout=30)
         response.raise_for_status()
 
@@ -158,6 +158,8 @@ class FontManager:
             return False
 
         fonts_list = manifest_data.get("fonts", [])
+        total_fonts = sum(1 for f in fonts_list if f.get("id") and f.get("name"))
+        font_index = 0
         ui_css_content = []
         editor_css_content = []
 
@@ -167,12 +169,13 @@ class FontManager:
             if not font_id or not font_name:
                 continue
 
+            font_index += 1
             font_subdir = os.path.join(self.font_dir, font_id)
             if os.path.islink(font_subdir) or not self._is_strictly_inside(self.font_dir, font_subdir):
-                print(f"Skipping unsafe font id path: {font_id}")
+                print(f"Skipping unsafe font id path: {font_id}", flush=True)
                 continue
 
-            print(f"\nProcessing {font_name} ({font_id})...")
+            print(f"\nProcessing [{font_index}/{total_fonts}] {font_name} ({font_id})...", flush=True)
             url = f"{API_BASE}/{font_id}?subsets=latin"
 
             try:

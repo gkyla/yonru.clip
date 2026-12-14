@@ -344,6 +344,14 @@ _Avoid_: Startup script, run script, dev runner, bootstrapper
 An OS-specific double-clickable entrypoint in the repository root (`yonru-clip_windows.bat`, `yonru-clip_macos.command`, `yonru-clip_linux.sh`) that starts the **Unified Launcher** exclusively in production mode without requiring terminal commands.
 _Avoid_: Startup script, shortcut file, app launcher, boot script
 
+**Launcher Setup Screen**:
+The non-scrolling terminal progress display shown by the **Unified Launcher** while verifying requirements, preparing runtimes and assets, running a **Self-Update**, or starting services, tracking active stage progress, elapsed time, and sticky warnings while capturing technical logs to disk.
+_Avoid_: Install screen, CLI spinner, boot progress bar, setup console
+
+**Launcher Ready Dashboard**:
+The pinned terminal summary shown by the **Unified Launcher** once Yonru Clip is ready, keeping the studio URL, **Installed Version**, and any active sticky environment warnings visible above a live rolling server log pane while saving full logs to disk.
+_Avoid_: Startup banner, ready prompt, status box, terminal splash
+
 **Learn View**:
 The dedicated in-app learning workspace (`/learn`) featuring embedded YouTube video tutorials and workflow walkthroughs for Yonru Clip.
 _Avoid_: Docs page, documentation tab, help center, user manual
