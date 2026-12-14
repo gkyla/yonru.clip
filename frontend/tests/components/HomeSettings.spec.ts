@@ -2531,4 +2531,111 @@ describe('HomeSettings Component', () => {
       await flushPromises();
     });
   });
+
+  it('triggers Download now for missing exporter_browser, refreshes health, and surfaces backend errors', async () => {
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      exporter_browser: { status: 'Missing', installed: false },
+      gemini_api: { status: 'Configured', has_key: true },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    let failDownload = false;
+    const ensureCalls: unknown[] = [];
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: mockEnvConfig,
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          });
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        if (urlStr.includes('/api/system/ensure-exporter-browser')) {
+          ensureCalls.push(options);
+          if (failDownload) {
+            return Promise.reject({
+              data: {
+                detail: 'No internet connection during browser download.'
+              }
+            });
+          }
+          return Promise.resolve({
+            status: 'ok',
+            message: 'Video Exporter Browser downloaded and ready.'
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+
+    // Missing exporter_browser triggers alert banner + System badge
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true);
+    const sysNav = wrapper
+      .findAll('nav[aria-label="Settings sections"] button')
+      .find(b => b.text().includes('System'));
+    expect(sysNav?.text()).toContain('Needs fix');
+
+    await sysNav!.trigger('click');
+    await flushPromises();
+
+    // 1. Success flow calls POST /api/system/ensure-exporter-browser and refreshes health
+    const downloadBtn = wrapper
+      .find('[data-testid="system-tool-exporter-browser"]')
+      .findAll('button')
+      .find(b => b.text().includes('Download now'));
+    expect(downloadBtn).toBeDefined();
+    mockCheckSystemHealth.mockClear();
+    mockInvalidateSystemHealthCache.mockClear();
+    await downloadBtn!.trigger('click');
+    await flushPromises();
+
+    expect(ensureCalls).toHaveLength(1);
+    expect((ensureCalls[0] as { method?: string })?.method).toBe('POST');
+    expect(mockInvalidateSystemHealthCache).toHaveBeenCalled();
+    expect(mockCheckSystemHealth).toHaveBeenCalledWith({ force: true });
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Video Exporter Browser downloaded and ready.',
+      'success'
+    );
+
+    // 2. Failure flow surfaces backend detail inline and toast
+    failDownload = true;
+    const downloadBtnRetry = wrapper
+      .find('[data-testid="system-tool-exporter-browser"]')
+      .findAll('button')
+      .find(b => b.text().includes('Download now'));
+    await downloadBtnRetry!.trigger('click');
+    await flushPromises();
+
+    const browserRow = wrapper.find(
+      '[data-testid="system-tool-exporter-browser"]'
+    );
+    expect(browserRow.find('[role="alert"]').text()).toContain(
+      'No internet connection during browser download.'
+    );
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'No internet connection during browser download.',
+      'error'
+    );
+  });
 });

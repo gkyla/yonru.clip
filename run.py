@@ -39,9 +39,14 @@ from launcher_display import (
     read_installed_version,
 )
 
-# --- Port Configuration Constants ---
+# --- Port & Runtime Configuration Constants ---
 DEFAULT_PORT = 8765
 DEFAULT_FRONTEND_PORT = 3765
+PORT_FALLBACK_START = 8766
+PORT_FALLBACK_END = 8775
+MIN_PYTHON_VERSION = (3, 10)
+MAX_PYTHON_EXCLUSIVE = (3, 13)
+MIN_NODE_MAJOR = 18
 
 # --- Release Archive Self-Update Constants ---
 DEFAULT_GITHUB_REPO = "gkyla/yonru.clip"
@@ -171,6 +176,257 @@ class UnexpectedServiceExitError(RuntimeError):
         self.recent_lines = list(recent_lines)
 
 
+class PortConflictError(RuntimeError):
+    """Raised when a requested port is occupied by another application or workspace."""
+
+    def __init__(
+        self,
+        heading: str,
+        action_lines: Sequence[str] = (),
+    ) -> None:
+        super().__init__(heading)
+        self.heading = heading
+        self.action_lines = list(action_lines)
+
+
+def compute_workspace_id(workspace_root: str) -> str:
+    """Return a stable short hash identifying a Yonru workspace directory."""
+    canonical = os.path.normcase(os.path.realpath(workspace_root))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def probe_yonru_api(port: int, timeout: float = 0.5) -> dict[str, Any] | None:
+    """Probe localhost:<port>/api bypassing system proxies and return parsed JSON if Yonru responds."""
+    url = f"http://127.0.0.1:{int(port)}/api"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return None
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return payload if isinstance(payload, dict) else None
+    except Exception:
+        return None
+
+
+def _is_yonru_api_info(info: Any) -> bool:
+    return (
+        isinstance(info, dict)
+        and info.get("status") == "ok"
+        and "yonru" in str(info.get("service", "")).lower()
+    )
+
+
+class LauncherInstanceStore:
+    """File-backed session record tracking active supervisor, service PIDs, port, and workspace."""
+
+    def __init__(self, path: str) -> None:
+        self.path = os.path.abspath(path)
+
+    def read(self) -> dict[str, Any] | None:
+        if not os.path.isfile(self.path):
+            return None
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def write(self, record: dict[str, Any]) -> None:
+        try:
+            _atomic_write_json(self.path, record)
+        except OSError:
+            pass
+
+    def clear(self, *, expected_supervisor_pid: int | None = None) -> None:
+        if expected_supervisor_pid is not None:
+            existing = self.read()
+            if existing is not None:
+                stored_pid = existing.get("supervisorPid")
+                if isinstance(stored_pid, int) and stored_pid != expected_supervisor_pid:
+                    return
+        _remove_file_if_exists(self.path)
+
+
+# --- Runtime Discovery & Version Helpers ---
+_TOOL_ENV_KEYS: dict[str, str] = {
+    "ffmpeg": "FFMPEG_PATH",
+    "node": "NODE_PATH",
+}
+_TOOL_BASENAMES: dict[str, tuple[str, ...]] = {
+    "ffmpeg": ("ffmpeg", "ffmpeg.exe"),
+    "node": ("node", "node.exe"),
+}
+_WIN_DEFAULT_TOOL_DIRS: tuple[str, ...] = (
+    "C:\\Program Files\\ffmpeg\\bin",
+    "C:\\ffmpeg\\bin",
+    "C:\\Program Files\\nodejs",
+)
+_POSIX_DEFAULT_TOOL_DIRS: tuple[str, ...] = (
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+)
+
+
+def _read_dotenv_values(env_path: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not os.path.isfile(env_path):
+        return values
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                values[key.strip()] = val.strip().strip("'\"")
+    except OSError:
+        pass
+    return values
+
+
+def _standard_os_tool_dirs() -> list[str]:
+    return list(_WIN_DEFAULT_TOOL_DIRS if IS_WIN else _POSIX_DEFAULT_TOOL_DIRS)
+
+
+def _parse_semver_tuple(name: str) -> tuple[int, ...]:
+    cleaned = name.strip().lstrip("vV")
+    parts: list[int] = []
+    for chunk in cleaned.split("."):
+        digits = ""
+        for ch in chunk:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def _discover_version_manager_dirs() -> list[str]:
+    home = os.path.expanduser("~")
+    candidates: list[str] = []
+    volta_home = (os.environ.get("VOLTA_HOME") or "").strip()
+    if volta_home:
+        candidates.append(os.path.join(volta_home, "bin"))
+
+    if IS_WIN:
+        candidates.append(os.path.join(home, ".volta", "bin"))
+        nvm_symlink = (os.environ.get("NVM_SYMLINK") or "").strip()
+        if nvm_symlink:
+            candidates.append(nvm_symlink)
+        fnm_dir = (os.environ.get("FNM_DIR") or "").strip()
+        if fnm_dir:
+            candidates.append(os.path.join(fnm_dir, "aliases", "default"))
+        candidates.extend([
+            os.path.join(home, ".fnm", "aliases", "default"),
+            os.path.join(home, "scoop", "shims"),
+        ])
+        local_app_data = (os.environ.get("LOCALAPPDATA") or "").strip()
+        if local_app_data:
+            candidates.append(os.path.join(local_app_data, "Programs", "nodejs"))
+    else:
+        candidates.extend([
+            os.path.join(home, ".volta", "bin"),
+            os.path.join(home, ".fnm", "current", "bin"),
+            os.path.join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+            os.path.join(home, ".fnm", "aliases", "default", "bin"),
+            os.path.join(home, ".nvm", "current", "bin"),
+        ])
+        nvm_versions = os.path.join(home, ".nvm", "versions", "node")
+        if os.path.isdir(nvm_versions):
+            try:
+                version_bins: list[tuple[tuple[int, ...], str]] = []
+                for entry in os.listdir(nvm_versions):
+                    bin_dir = os.path.join(nvm_versions, entry, "bin")
+                    if os.path.isdir(bin_dir):
+                        version_bins.append((_parse_semver_tuple(entry), bin_dir))
+                version_bins.sort(key=lambda item: item[0], reverse=True)
+                if version_bins:
+                    candidates.append(version_bins[0][1])
+            except OSError:
+                pass
+
+    candidates.extend([
+        os.path.join(home, ".bun", "bin"),
+        os.path.join(home, ".local", "bin"),
+    ])
+
+    existing: list[str] = []
+    seen: set[str] = set()
+    for entry in candidates:
+        expanded = os.path.expanduser(entry)
+        if expanded and expanded not in seen and os.path.isdir(expanded):
+            seen.add(expanded)
+            existing.append(expanded)
+    return existing
+
+
+def _tool_candidate_names(tool: str) -> tuple[str, ...]:
+    if IS_WIN:
+        return (f"{tool}.exe", tool)
+    return (tool, f"{tool}.exe")
+
+
+def _find_executable_in_dir(tool: str, dir_path: str) -> str | None:
+    for name in _tool_candidate_names(tool):
+        candidate = os.path.join(dir_path, name)
+        if os.path.isfile(candidate) and (IS_WIN or os.access(candidate, os.X_OK)):
+            return candidate
+    return None
+
+
+def _find_executable_in_dirs(tool: str, dirs: Sequence[str]) -> str | None:
+    for dir_path in dirs:
+        found = _find_executable_in_dir(tool, dir_path)
+        if found:
+            return found
+    return None
+
+
+def _inspect_override_path(tool: str, expanded_path: str) -> tuple[str, str]:
+    if os.path.isfile(expanded_path):
+        basename = os.path.basename(expanded_path).lower()
+        allowed = _TOOL_BASENAMES.get(tool, (tool,))
+        return ("valid_file" if basename in allowed else "wrong_file", expanded_path)
+    if os.path.isdir(expanded_path):
+        found = _find_executable_in_dir(tool, expanded_path)
+        return ("valid_dir", found) if found else ("empty_dir", "")
+    return ("missing", "")
+
+
+def _parse_major_minor(text: str) -> tuple[int, int] | None:
+    match = re.search(r"(\d+)\.(\d+)", text)
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)))
+
+
+def _get_host_python_version() -> tuple[int, int]:
+    return (sys.version_info[0], sys.version_info[1])
+
+
+def _get_node_version(node_bin: str) -> tuple[int, int] | None:
+    try:
+        res = subprocess.run(
+            [node_bin, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode != 0 or not isinstance(res.stdout, str):
+            return None
+        return _parse_major_minor(res.stdout)
+    except Exception:
+        return None
+
+
 # --- Process Execution Modeling ---
 
 class ServiceDef:
@@ -184,14 +440,46 @@ class ServiceDef:
         self.env = env
 
 class PortSweeper(ABC):
-    """Seam for sweeping ports and terminating zombie processes."""
+    """Seam for probing, checking ownership of, and sweeping workspace-owned zombie ports."""
+
     @abstractmethod
     def clean_ports(self, ports: list[int]) -> None:
         pass
 
+    @abstractmethod
+    def is_port_busy(self, port: int) -> bool:
+        pass
+
+    @abstractmethod
+    def port_ownership(self, port: int) -> str:
+        """Return 'free', 'owned', or 'foreign' for the given loopback port."""
+        pass
+
 
 class OSPortSweeper(PortSweeper):
-    """Production adapter probing loopback sockets before sweeping busy OS ports."""
+    """Production adapter verifying process ownership before terminating zombie Yonru listeners."""
+
+    _RUNTIME_MARKERS = (
+        "uvicorn",
+        "main:app",
+        "run.py",
+        "nuxt",
+        "vite",
+        "backend/venv",
+        "backend/venv_win",
+        "backend/.venv",
+        "frontend/node_modules",
+    )
+
+    def __init__(
+        self,
+        workspace_root: str | None = None,
+        known_pids: Sequence[int] | set[int] | None = None,
+    ) -> None:
+        self.workspace_root = os.path.abspath(workspace_root) if workspace_root else None
+        self.known_pids: set[int] = {
+            int(pid) for pid in (known_pids or ()) if isinstance(pid, int) and pid > 0
+        }
 
     @staticmethod
     def _loopback_targets(port: int) -> list[tuple[int, tuple[Any, ...]]]:
@@ -242,15 +530,42 @@ class OSPortSweeper(PortSweeper):
                 return True
         return False
 
+    def is_port_busy(self, port: int) -> bool:
+        if IS_WIN:
+            return self._probe_port_windows(port)
+        return self._probe_port_posix(port)
+
     @staticmethod
-    def _sweep_ports_windows(ports: list[int]) -> None:
+    def _get_listening_pids_posix(port: int) -> list[int]:
+        try:
+            pids_str = subprocess.check_output(
+                ["lsof", "-t", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"]
+            ).decode().strip()
+        except Exception:
+            return []
+        pids: list[int] = []
+        seen: set[int] = set()
+        self_pid = os.getpid()
+        for pid_str in pids_str.split():
+            try:
+                pid = int(pid_str)
+            except ValueError:
+                continue
+            if pid > 0 and pid != self_pid and pid not in seen:
+                seen.add(pid)
+                pids.append(pid)
+        return pids
+
+    @staticmethod
+    def _get_listening_pids_windows(ports: list[int]) -> dict[int, list[int]]:
+        by_port: dict[int, list[int]] = {port: [] for port in ports}
         try:
             output = subprocess.check_output("netstat -ano", shell=True).decode(errors="ignore")
         except Exception:
-            return
+            return by_port
 
         port_patterns = [(port, re.compile(rf":{port}(?:\s|$)")) for port in ports]
-        killed_pids: set[int] = set()
+        self_pid = os.getpid()
         for line in output.splitlines():
             if "LISTENING" not in line:
                 continue
@@ -264,29 +579,103 @@ class OSPortSweeper(PortSweeper):
                 pid = int(parts[-1])
             except ValueError:
                 continue
-            if pid != os.getpid() and pid > 0 and pid not in killed_pids:
-                killed_pids.add(pid)
-                log_system(f"Terminating zombie process {pid} on port {matched_port}...")
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if pid > 0 and pid != self_pid and pid not in by_port[matched_port]:
+                by_port[matched_port].append(pid)
+        return by_port
 
     @staticmethod
-    def _sweep_port_posix(port: int) -> None:
+    def _get_process_cmdline(pid: int) -> str | None:
         try:
-            pids_str = subprocess.check_output(["lsof", "-t", "-i", f":{port}"]).decode().strip()
-            if not pids_str:
-                return
-            for pid_str in pids_str.split():
-                try:
-                    pid = int(pid_str)
-                    if pid != os.getpid():
-                        log_system(f"Terminating zombie process {pid} on port {port}...")
-                        os.kill(pid, signal.SIGKILL)
-                except ValueError:
-                    pass
-        except subprocess.CalledProcessError:
-            pass
+            if IS_WIN:
+                cmd = [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine",
+                ]
+                timeout = 3.0
+            else:
+                cmd = ["ps", "-p", str(int(pid)), "-o", "command="]
+                timeout = 2.0
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            if res.returncode != 0:
+                return None
+            out = (res.stdout or "").strip()
+            return out or None
         except Exception:
-            pass
+            return None
+
+    @classmethod
+    def _cmdline_matches_workspace(cls, cmdline: str, workspace_root: str) -> bool:
+        norm_cmd = cmdline.replace("\\", "/")
+        cmd_cmp = norm_cmd.lower() if IS_WIN else norm_cmd
+        if not any(marker in norm_cmd.lower() for marker in cls._RUNTIME_MARKERS):
+            return False
+
+        raw_roots = {
+            os.path.abspath(workspace_root).replace("\\", "/").rstrip("/"),
+            os.path.realpath(workspace_root).replace("\\", "/").rstrip("/"),
+        }
+        for root in raw_roots:
+            if not root:
+                continue
+            root_cmp = root.lower() if IS_WIN else root
+            pattern = re.compile(re.escape(root_cmp) + r'(?:$|[/"\'\s])')
+            if pattern.search(cmd_cmp):
+                return True
+        return False
+
+    @classmethod
+    def is_owned_yonru_process(
+        cls,
+        pid: int,
+        workspace_root: str | None,
+        known_pids: set[int] | None = None,
+    ) -> bool:
+        if pid <= 0 or pid == os.getpid():
+            return False
+        cmdline = cls._get_process_cmdline(pid)
+        if cmdline is not None:
+            return bool(workspace_root and cls._cmdline_matches_workspace(cmdline, workspace_root))
+        return bool(known_pids and pid in known_pids)
+
+    def port_ownership(self, port: int) -> str:
+        if not self.is_port_busy(port):
+            return "free"
+        if IS_WIN:
+            pids = self._get_listening_pids_windows([port]).get(port, [])
+        else:
+            pids = self._get_listening_pids_posix(port)
+        if not pids:
+            return "foreign"
+        if all(self.is_owned_yonru_process(pid, self.workspace_root, self.known_pids) for pid in pids):
+            return "owned"
+        return "foreign"
+
+    def _sweep_ports_windows(self, ports: list[int]) -> None:
+        pids_by_port = self._get_listening_pids_windows(ports)
+        killed_pids: set[int] = set()
+        for port in ports:
+            for pid in pids_by_port.get(port, []):
+                if pid in killed_pids:
+                    continue
+                if not self.is_owned_yonru_process(pid, self.workspace_root, self.known_pids):
+                    log_system(f"Skipping process {pid} on port {port} (belongs to another app or workspace).")
+                    continue
+                killed_pids.add(pid)
+                log_system(f"Terminating zombie Yonru process {pid} on port {port}...")
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _sweep_port_posix(self, port: int) -> None:
+        for pid in self._get_listening_pids_posix(port):
+            if not self.is_owned_yonru_process(pid, self.workspace_root, self.known_pids):
+                log_system(f"Skipping process {pid} on port {port} (belongs to another app or workspace).")
+                continue
+            try:
+                log_system(f"Terminating zombie Yonru process {pid} on port {port}...")
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
 
     def clean_ports(self, ports: list[int]) -> None:
         if IS_WIN:
@@ -301,11 +690,31 @@ class OSPortSweeper(PortSweeper):
 
 class MockPortSweeper(PortSweeper):
     """Mock adapter recording swept ports without executing OS-level side effects."""
-    def __init__(self):
-        self.swept_ports = []
+
+    def __init__(
+        self,
+        *,
+        busy_ports: Sequence[int] | set[int] = (),
+        owned_ports: Sequence[int] | set[int] = (),
+    ):
+        self.swept_ports: list[int] = []
+        self.busy_ports: set[int] = set(busy_ports)
+        self.owned_ports: set[int] = set(owned_ports)
+
+    def is_port_busy(self, port: int) -> bool:
+        return port in self.busy_ports or port in self.owned_ports
+
+    def port_ownership(self, port: int) -> str:
+        if port in self.owned_ports:
+            return "owned"
+        if port in self.busy_ports:
+            return "foreign"
+        return "free"
 
     def clean_ports(self, ports: list[int]) -> None:
         self.swept_ports.extend(ports)
+        for port in ports:
+            self.owned_ports.discard(port)
 
 
 class BrowserOpener(ABC):
@@ -317,12 +726,15 @@ class BrowserOpener(ABC):
 
 class OSBrowserOpener(BrowserOpener):
     """Production adapter opening browser tabs via Python's webbrowser standard library."""
-    def open_url(self, url: str) -> bool:
+    def open_url(self, url: str, *, quiet: bool = False, wait: bool = False) -> bool:
         import webbrowser
         try:
-            log_system(f"Opening Yonru Studio in your browser: \033[1;36m{url}\033[0m")
+            if not quiet:
+                log_system(f"Opening Yonru Studio in your browser: \033[1;36m{url}\033[0m")
             t = threading.Thread(target=webbrowser.open_new_tab, args=(url,), daemon=True)
             t.start()
+            if wait:
+                t.join(timeout=1.5)
             return True
         except Exception as e:
             log_system(f"Note: Could not automatically open browser ({e}). Please open {url} manually.")
@@ -850,9 +1262,10 @@ class ServiceCoordinator:
         log_sink: LauncherLogSink | None = None,
         verbose: bool = False,
         warnings: Sequence[LauncherWarning] | None = None,
+        workspace_root: str | None = None,
+        instance_store: LauncherInstanceStore | None = None,
     ):
         self.target = target
-        self.sweeper = sweeper or OSPortSweeper()
         self.browser_opener = browser_opener or OSBrowserOpener()
         self.dev = dev
         self.port = port
@@ -863,6 +1276,16 @@ class ServiceCoordinator:
         self.log_sink = log_sink
         self.verbose = verbose
         self.warnings = list(warnings or ())
+        self.workspace_root = os.path.abspath(
+            workspace_root
+            or (
+                os.getcwd()
+                if os.path.isfile(os.path.join(os.getcwd(), "run.py"))
+                else os.path.dirname(os.path.abspath(__file__))
+            )
+        )
+        self.sweeper = sweeper or OSPortSweeper(workspace_root=self.workspace_root)
+        self.instance_store = instance_store
         self._procs = {}
         self._reader_threads: dict[str, threading.Thread] = {}
         self._recent_logs: dict[str, deque[str]] = {}
@@ -982,6 +1405,26 @@ class ServiceCoordinator:
             except Exception:
                 pass
 
+    def _sync_instance_record(self) -> None:
+        if self.instance_store is None:
+            return
+        with self._lock:
+            backend_proc = self._procs.get("Backend")
+            frontend_proc = self._procs.get("Frontend")
+        record = {
+            "supervisorPid": os.getpid(),
+            "backendPid": getattr(backend_proc, "pid", None) if backend_proc is not None else None,
+            "frontendPid": getattr(frontend_proc, "pid", None) if frontend_proc is not None else None,
+            "port": self.port,
+            "frontendPort": self.frontend_port if self.dev else None,
+            "target": self.target,
+            "mode": "dev" if self.dev else "production",
+            "workspaceRoot": self.workspace_root,
+            "workspaceId": compute_workspace_id(self.workspace_root),
+            "startedAt": _utc_now_iso(),
+        }
+        self.instance_store.write(record)
+
     def spawn(self, service: ServiceDef):
         """Spawns a subprocess and starts a reader thread for its output."""
         self._log_info(f"Launching {service.name}...")
@@ -1016,6 +1459,8 @@ class ServiceCoordinator:
         with self._lock:
             self._procs[service.name] = proc
             self._pending_ready.add(service.name)
+
+        self._sync_instance_record()
         
         t = threading.Thread(
             target=self._stream_reader, 
@@ -1072,6 +1517,9 @@ class ServiceCoordinator:
             else:
                 self._log_info(f"{name} (PID {pid}) has already stopped.")
                 
+        if self.instance_store is not None:
+            self.instance_store.clear(expected_supervisor_pid=os.getpid())
+
         self._log_info("\033[32mAll services successfully stopped. Clean exit.\033[0m")
 
     def _read_update_request(self) -> dict | None:
@@ -1175,6 +1623,12 @@ class BootstrappedLauncher:
         verbose: bool = False,
         display: LauncherDisplay | None = None,
         log_dir: str | None = None,
+        workspace_root: str | None = None,
+        instance_file: str | None = None,
+        port_explicit: bool | None = None,
+        frontend_port_explicit: bool | None = None,
+        sweeper: PortSweeper | None = None,
+        tty_pause_fn: Callable[[float], None] | None = None,
     ):
         self.target = target.lower()
         self.force_fonts = force_fonts
@@ -1182,9 +1636,30 @@ class BootstrappedLauncher:
         self.force_build = force_build
         self.port = port
         self.frontend_port = frontend_port
+        self.port_explicit = (port != DEFAULT_PORT) if port_explicit is None else port_explicit
+        self.frontend_port_explicit = (
+            (frontend_port != DEFAULT_FRONTEND_PORT)
+            if frontend_port_explicit is None
+            else frontend_port_explicit
+        )
         self.no_sweep = no_sweep
         self.no_browser = no_browser
         self.verbose = verbose
+        self._injected_sweeper = sweeper
+        self._tty_pause_fn = tty_pause_fn or time.sleep
+        self.workspace_root = os.path.abspath(
+            workspace_root
+            or (
+                os.getcwd()
+                if os.path.isfile(os.path.join(os.getcwd(), "run.py"))
+                else os.path.dirname(os.path.abspath(__file__))
+            )
+        )
+        self.workspace_id = compute_workspace_id(self.workspace_root)
+        self.instance_store = LauncherInstanceStore(
+            instance_file
+            or os.path.join(self.workspace_root, "backend", "temp_assets", "launcher_instance.json")
+        )
         self.ipc_dir = os.path.abspath(
             ipc_dir or os.path.join("backend", "temp_assets", "self_update")
         )
@@ -1200,6 +1675,7 @@ class BootstrappedLauncher:
         self._log_dir = log_dir
         self._warnings: list[LauncherWarning] = []
         self._warning_codes: set[str] = set()
+        self._resolved_tool_dirs: list[str] = []
         self._exporter_browser_failed = False
         self._backend_did_work = False
         self._frontend_did_work = False
@@ -1251,6 +1727,36 @@ class BootstrappedLauncher:
         elif self._log_sink is not None:
             self._log_sink.write_line("WARNING", f"{warning.title}: {warning.detail}")
 
+    def _build_child_path(self) -> str | None:
+        if not self._resolved_tool_dirs:
+            return None
+        sep = ";" if IS_WIN else ":"
+        existing_parts = [p for p in os.environ.get("PATH", "").split(sep) if p]
+        deduped_prefix: list[str] = []
+        for d in self._resolved_tool_dirs:
+            if d and d not in deduped_prefix:
+                deduped_prefix.append(d)
+        rest = [p for p in existing_parts if p not in deduped_prefix]
+        return sep.join(deduped_prefix + rest)
+
+    def _service_env_overrides(self, extra_env: dict[str, str]) -> dict[str, str]:
+        result = dict(extra_env)
+        child_path = self._build_child_path()
+        if child_path is not None:
+            result["PATH"] = child_path
+        return result
+
+    def _build_child_env(self, extra_env: dict[str, str] | None = None) -> dict[str, str] | None:
+        if extra_env is None and not self._resolved_tool_dirs:
+            return None
+        env = os.environ.copy()
+        child_path = self._build_child_path()
+        if child_path is not None:
+            env["PATH"] = child_path
+        if extra_env:
+            env.update(extra_env)
+        return env
+
     def _run_command(
         self,
         cmd: Sequence[Any],
@@ -1262,23 +1768,22 @@ class BootstrappedLauncher:
         source: str = "SETUP",
         on_line: Callable[[str], None] | None = None,
     ) -> int:
+        effective_env = self._build_child_env(env)
         if not self._use_clean_display():
             kwargs: dict[str, Any] = {}
             if cwd is not None:
                 kwargs["cwd"] = cwd
             if shell is not None:
                 kwargs["shell"] = shell
-            if env is not None:
-                kwargs["env"] = env
+            if effective_env is not None:
+                kwargs["env"] = effective_env
             if check:
                 kwargs["check"] = True
             res = subprocess.run(cmd, **kwargs)
             return int(getattr(res, "returncode", 0))
 
-        run_env = os.environ.copy()
+        run_env = effective_env if effective_env is not None else os.environ.copy()
         run_env["PYTHONUNBUFFERED"] = "1"
-        if env:
-            run_env.update(env)
 
         proc = subprocess.Popen(
             cmd,
@@ -1319,6 +1824,50 @@ class BootstrappedLauncher:
         return returncode
 
     @staticmethod
+    def _python_install_lines(host_ver: tuple[int, int]) -> list[str]:
+        detected = f"Python {host_ver[0]}.{host_ver[1]}"
+        if host_ver >= MAX_PYTHON_EXCLUSIVE:
+            if IS_WIN:
+                return [
+                    f"Detected {detected}. Yonru Clip needs Python 3.10 to 3.12 for AI and face-tracking packages.",
+                    "Option 1 (recommended): Install uv so Yonru sets up Python 3.12 automatically:",
+                    "  - winget install astral-sh.uv",
+                    "Option 2: Install Python 3.12 directly:",
+                    "  - winget install Python.Python.3.12",
+                    '  - Or download from https://www.python.org/downloads/ and check "Add Python to PATH".',
+                ]
+            if sys.platform == "darwin":
+                return [
+                    f"Detected {detected}. Yonru Clip needs Python 3.10 to 3.12 for AI and face-tracking packages.",
+                    "Option 1 (recommended): Install uv so Yonru sets up Python 3.12 automatically:",
+                    "  - brew install uv",
+                    "Option 2: Install Python 3.12 directly:",
+                    "  - brew install python@3.12  (or download from https://www.python.org/downloads/)",
+                ]
+            return [
+                f"Detected {detected}. Yonru Clip needs Python 3.10 to 3.12 for AI and face-tracking packages.",
+                "Option 1 (recommended): Install uv so Yonru sets up Python 3.12 automatically:",
+                "  - curl -LsSf https://astral.sh/uv/install.sh | sh",
+                "Option 2: Install Python 3.12 via your system package manager.",
+            ]
+
+        if IS_WIN:
+            return [
+                f"Detected {detected}. Install Python 3.10 to 3.12:",
+                '  - Download Python 3.12 from https://www.python.org/downloads/ and check "Add Python to PATH"',
+                "  - Or run: winget install Python.Python.3.12",
+            ]
+        if sys.platform == "darwin":
+            return [
+                f"Detected {detected}. Install Python 3.10 to 3.12:",
+                "  - Run: brew install python@3.12",
+                "  - Or download from https://www.python.org/downloads/",
+            ]
+        return [
+            f"Detected {detected}. Install Python 3.10 to 3.12 (for example: sudo apt install python3 python3-venv).",
+        ]
+
+    @staticmethod
     def _node_install_lines() -> list[str]:
         if IS_WIN:
             return [
@@ -1345,31 +1894,159 @@ class BootstrappedLauncher:
             return "brew install ffmpeg"
         return "sudo apt install ffmpeg"
 
+    def _extra_tool_dirs(self) -> list[str]:
+        return [
+            d for d in (*_standard_os_tool_dirs(), *_discover_version_manager_dirs())
+            if os.path.isdir(d)
+        ]
+
+    def _record_tool_dir(self, binary_path: str) -> None:
+        parent = os.path.dirname(os.path.abspath(binary_path))
+        if parent and parent not in self._resolved_tool_dirs:
+            self._resolved_tool_dirs.append(parent)
+
+    def _resolve_runtime_tool(self, tool: str) -> str | None:
+        env_key = _TOOL_ENV_KEYS[tool]
+        dotenv_vals = _read_dotenv_values(
+            os.path.join(self.workspace_root, "backend", ".env")
+        )
+        raw_override = (dotenv_vals.get(env_key) or os.environ.get(env_key) or "").strip()
+        if raw_override:
+            expanded = os.path.expanduser(raw_override)
+            status, found = _inspect_override_path(tool, expanded)
+            if status in ("valid_file", "valid_dir") and found:
+                self._record_tool_dir(found)
+                return found
+            tool_label = "FFmpeg" if tool == "ffmpeg" else "Node.js"
+            self._add_warning(
+                LauncherWarning(
+                    code=f"stale_{tool}_path",
+                    title=f"Saved {tool_label} path in backend/.env was not found",
+                    detail=f"Ignoring stale {env_key} ({raw_override}) and searching your system PATH instead.",
+                    action=f"Clear or update the custom {tool_label} path in Settings > System.",
+                )
+            )
+
+        found_path = shutil.which(tool)
+        if found_path:
+            return found_path
+
+        found_extra = _find_executable_in_dirs(tool, self._extra_tool_dirs())
+        if found_extra:
+            self._record_tool_dir(found_extra)
+            return found_extra
+        return None
+
+    def _abort_requirement_check(
+        self,
+        *,
+        heading: str,
+        stage_detail: str,
+        action_lines: Sequence[str],
+        log_summary: str,
+        error_lines: Sequence[str] = (),
+    ) -> None:
+        if self._use_clean_display() and self._display is not None:
+            self._display.mark_stage_failed("requirements", stage_detail)
+            self._display.show_failure(
+                FailureReport(
+                    heading=heading,
+                    stage_id="requirements",
+                    error_lines=error_lines,
+                    action_lines=action_lines,
+                    log_path=self._log_sink.log_path if self._log_sink is not None else None,
+                    show_verbose_hint=False,
+                )
+            )
+        else:
+            self._emit_log(log_summary, source="CHECK", is_error=True)
+            for line in action_lines:
+                self._emit_log(line, source="CHECK", is_error=True)
+        sys.exit(1)
+
+    @staticmethod
+    def _is_existing_venv_valid(venv_dir: str, venv_python: str) -> bool:
+        if not (os.path.exists(venv_dir) and os.path.exists(venv_python)):
+            return False
+        try:
+            cfg_path = os.path.join(venv_dir, "pyvenv.cfg")
+            if not os.path.exists(cfg_path):
+                return False
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                cfg_content = fh.read()
+            norm_venv_dir = os.path.normpath(venv_dir).lower()
+            norm_cfg_content = os.path.normpath(cfg_content).lower()
+            if norm_venv_dir not in norm_cfg_content and "uv =" not in cfg_content:
+                return False
+            res = subprocess.run(
+                [venv_python, "--version"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=2,
+            )
+            if res.returncode != 0:
+                return False
+            stdout_text = res.stdout if isinstance(getattr(res, "stdout", None), str) else ""
+            parsed = _parse_major_minor(stdout_text)
+            if parsed is not None:
+                return MIN_PYTHON_VERSION <= parsed < MAX_PYTHON_EXCLUSIVE
+            return True
+        except Exception:
+            return False
+
+    def _has_compatible_venv_python(self) -> bool:
+        backend_dir = os.path.join(self.workspace_root, "backend")
+        venv_dir = os.path.join(backend_dir, "venv")
+        venv_python = (
+            os.path.join(venv_dir, "Scripts", "python.exe")
+            if IS_WIN
+            else os.path.join(venv_dir, "bin", "python")
+        )
+        return self._is_existing_venv_valid(venv_dir, venv_python)
+
     def _check_dependencies(self):
         self._emit_log("Verifying core dependencies...", source="CHECK")
+        self._resolved_tool_dirs = []
 
-        # 1. Check Node.js
-        if not shutil.which("node"):
-            lines = self._node_install_lines()
-            if self._use_clean_display() and self._display is not None:
-                self._display.mark_stage_failed("requirements", "Node.js not found")
-                self._display.show_failure(
-                    FailureReport(
-                        heading="Node.js is required to run Yonru Clip",
-                        stage_id="requirements",
-                        action_lines=lines,
-                        log_path=self._log_sink.log_path if self._log_sink is not None else None,
-                        show_verbose_hint=False,
-                    )
-                )
-            else:
-                self._emit_log("Node.js (18+) was not detected on this machine.", source="CHECK", is_error=True)
-                for line in lines:
-                    self._emit_log(line, source="CHECK", is_error=True)
-            sys.exit(1)
+        # 1. Check host Python compatibility (3.10 - 3.12, or >= 3.13 with uv/existing 3.10-3.12 venv)
+        host_py = _get_host_python_version()
+        if host_py < MIN_PYTHON_VERSION:
+            self._abort_requirement_check(
+                heading=f"Python 3.10 to 3.12 is required (found Python {host_py[0]}.{host_py[1]})",
+                stage_detail="Unsupported Python version",
+                action_lines=self._python_install_lines(host_py),
+                log_summary=f"Python {host_py[0]}.{host_py[1]} is too old. Install Python 3.10 - 3.12.",
+            )
+        if host_py >= MAX_PYTHON_EXCLUSIVE and not self._find_uv() and not self._has_compatible_venv_python():
+            self._abort_requirement_check(
+                heading=f"Python {host_py[0]}.{host_py[1]} needs Python 3.12 or uv",
+                stage_detail="Python 3.12 or uv needed",
+                action_lines=self._python_install_lines(host_py),
+                log_summary=f"Python {host_py[0]}.{host_py[1]} is not yet supported by video dependencies without uv or Python 3.12.",
+            )
 
-        # 2. Check FFmpeg (non-blocking sticky warning on every launch)
-        if not shutil.which("ffmpeg"):
+        # 2. Check Node.js (.env override -> PATH -> OS defaults -> version managers) & >= 18
+        node_bin = self._resolve_runtime_tool("node")
+        if not node_bin:
+            self._abort_requirement_check(
+                heading="Node.js is required to run Yonru Clip",
+                stage_detail="Node.js not found",
+                action_lines=self._node_install_lines(),
+                log_summary="Node.js (18+) was not detected on this machine.",
+            )
+
+        node_ver = _get_node_version(node_bin)
+        if node_ver is not None and node_ver[0] < MIN_NODE_MAJOR:
+            self._abort_requirement_check(
+                heading=f"Node.js {MIN_NODE_MAJOR}+ is required (found Node.js v{node_ver[0]}.{node_ver[1]})",
+                stage_detail=f"Node.js v{node_ver[0]}.{node_ver[1]} too old",
+                action_lines=self._node_install_lines(),
+                log_summary=f"Node.js v{node_ver[0]}.{node_ver[1]} is older than required Node.js {MIN_NODE_MAJOR}+.",
+            )
+
+        # 3. Check FFmpeg (non-blocking sticky warning on every launch)
+        if not self._resolve_runtime_tool("ffmpeg"):
             hint = self._ffmpeg_install_hint()
             self._add_warning(
                 LauncherWarning(
@@ -1399,10 +2076,22 @@ class BootstrappedLauncher:
         return None
 
     def _find_uv(self):
-        return self._find_tool("uv", ["~/.local/bin/uv", "~/.cargo/bin/uv"])
+        exe = "uv.exe" if IS_WIN else "uv"
+        fallbacks = [
+            os.path.join("~", ".local", "bin", exe),
+            os.path.join("~", ".cargo", "bin", exe),
+            os.path.join("~", "scoop", "shims", exe),
+        ] + [
+            os.path.join(d, exe) for d in self._extra_tool_dirs()
+        ]
+        return self._find_tool("uv", fallbacks)
 
     def _find_bun(self):
-        return self._find_tool("bun", ["~/.bun/bin/bun"])
+        exe = "bun.exe" if IS_WIN else "bun"
+        fallbacks = [os.path.join("~", ".bun", "bin", exe)] + [
+            os.path.join(d, exe) for d in self._extra_tool_dirs()
+        ]
+        return self._find_tool("bun", fallbacks)
 
     def _bootstrap_backend(self):
         self._backend_did_work = False
@@ -1423,28 +2112,12 @@ class BootstrappedLauncher:
             else:
                 self._emit_log("backend/.env is missing and .env.example was not found.", source="BACKEND", is_error=True)
 
-        is_valid_venv = False
-        if os.path.exists(venv_dir) and os.path.exists(venv_python):
-            try:
-                cfg_path = os.path.join(venv_dir, "pyvenv.cfg")
-                if os.path.exists(cfg_path):
-                    with open(cfg_path, "r", encoding="utf-8") as f:
-                        cfg_content = f.read()
-                    
-                    norm_venv_dir = os.path.normpath(venv_dir).lower()
-                    norm_cfg_content = os.path.normpath(cfg_content).lower()
-                    
-                    if norm_venv_dir in norm_cfg_content or "uv =" in cfg_content:
-                        res = subprocess.run([venv_python, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=2)
-                        if res.returncode == 0:
-                            is_valid_venv = True
-            except Exception:
-                pass
+        is_valid_venv = self._is_existing_venv_valid(venv_dir, venv_python)
 
         uv_bin = self._find_uv()
         if not is_valid_venv:
             self._backend_did_work = True
-            self._emit_log("Python virtual environment is missing, moved, or broken. Re-provisioning backend/venv...", source="BACKEND")
+            self._emit_log("Python virtual environment is missing, moved, or incompatible. Re-provisioning backend/venv...", source="BACKEND")
             if self._use_clean_display() and self._display is not None:
                 self._display.mark_stage_running("backend", "Creating Python environment...")
                 self._display.update_stage("backend", sub_progress=0.05, detail="Creating Python environment...")
@@ -1453,15 +2126,53 @@ class BootstrappedLauncher:
                     shutil.rmtree(venv_dir)
                 except Exception:
                     pass
+            host_py = _get_host_python_version()
+            needs_312_via_uv = host_py >= MAX_PYTHON_EXCLUSIVE
             created_venv = False
             if uv_bin:
+                uv_venv_cmd = (
+                    [uv_bin, "venv", "--python", "3.12", "venv"]
+                    if needs_312_via_uv
+                    else [uv_bin, "venv", "venv"]
+                )
                 try:
-                    self._emit_log("uv detected! Rapid-creating backend/venv via uv...", source="BACKEND")
-                    self._run_command([uv_bin, "venv", "venv"], cwd=backend_dir, shell=IS_WIN, check=True, source="BACKEND")
+                    if needs_312_via_uv:
+                        self._emit_log(
+                            f"Host Python {host_py[0]}.{host_py[1]} detected; creating Python 3.12 backend/venv via uv...",
+                            source="BACKEND",
+                        )
+                    else:
+                        self._emit_log("uv detected! Rapid-creating backend/venv via uv...", source="BACKEND")
+                    self._run_command(uv_venv_cmd, cwd=backend_dir, shell=IS_WIN, check=True, source="BACKEND")
                     created_venv = True
-                except Exception:
-                    pass
+                except Exception as uv_exc:
+                    if needs_312_via_uv:
+                        recent = uv_exc.recent_lines if isinstance(uv_exc, LauncherCommandError) else [str(uv_exc)]
+                        hint_lines = self._python_install_lines(host_py)
+                        if self._use_clean_display() and self._display is not None:
+                            self._display.show_failure(
+                                FailureReport(
+                                    heading="Could not create a Python 3.12 environment via uv",
+                                    stage_id="backend",
+                                    error_lines=extract_meaningful_error_lines(recent, max_lines=15),
+                                    action_lines=hint_lines,
+                                    log_path=self._log_sink.log_path if self._log_sink is not None else None,
+                                    show_verbose_hint=True,
+                                )
+                            )
+                        else:
+                            self._emit_log("Failed to provision Python 3.12 environment via uv.", source="BACKEND", is_error=True)
+                            for line in hint_lines:
+                                self._emit_log(line, source="BACKEND", is_error=True)
+                        sys.exit(1)
             if not created_venv:
+                if needs_312_via_uv:
+                    self._abort_requirement_check(
+                        heading=f"Python {host_py[0]}.{host_py[1]} needs Python 3.12 or uv",
+                        stage_detail="Python 3.12 or uv needed",
+                        action_lines=self._python_install_lines(host_py),
+                        log_summary=f"Cannot create backend/venv on Python {host_py[0]}.{host_py[1]} without uv.",
+                    )
                 try:
                     self._run_command([sys.executable, "-m", "venv", "venv"], cwd=backend_dir, check=True, source="BACKEND")
                 except subprocess.CalledProcessError as exc:
@@ -2592,6 +3303,7 @@ class BootstrappedLauncher:
         if self._log_sink is not None:
             self._log_sink.close()
 
+        self.instance_store.clear(expected_supervisor_pid=os.getpid())
         exec_fn = reexec_fn or _reexec_self
         exec_fn(self.build_reexec_argv())
 
@@ -2619,7 +3331,14 @@ class BootstrappedLauncher:
             _atomic_write_json(status_path, interrupted)
 
     def _handle_failure(self, exc: Exception, stage_id: str | None) -> None:
-        if isinstance(exc, UnexpectedServiceExitError):
+        action_lines: list[str] = []
+        show_verbose_hint = True
+        if isinstance(exc, PortConflictError):
+            heading = exc.heading
+            action_lines = list(exc.action_lines)
+            recent: list[str] = []
+            show_verbose_hint = False
+        elif isinstance(exc, UnexpectedServiceExitError):
             heading = f"{exc.service_name} stopped unexpectedly (exit code {exc.returncode})"
             recent = exc.recent_lines
         elif isinstance(exc, LauncherCommandError):
@@ -2644,19 +3363,212 @@ class BootstrappedLauncher:
                     heading=heading,
                     stage_id=stage_id,
                     error_lines=error_lines,
+                    action_lines=action_lines,
                     log_path=log_path,
-                    show_verbose_hint=True,
+                    show_verbose_hint=show_verbose_hint,
                 )
             )
         else:
             log_error(heading)
+            for line in action_lines:
+                log_error(line)
             for line in error_lines:
                 log_error(line)
             if log_path:
                 log_error(f"Full log: {log_path}")
 
+    def _try_handoff_running_instance(self) -> bool:
+        """Open an already-healthy same-workspace Yonru Studio instead of interrupting it."""
+        if self.dev or self.target == "backend":
+            return False
+
+        stored = self.instance_store.read()
+        candidates: list[int] = []
+        if not self.port_explicit and isinstance(stored, dict):
+            if (
+                stored.get("workspaceId") == self.workspace_id
+                and stored.get("mode") != "dev"
+                and stored.get("target") != "backend"
+                and isinstance(stored.get("port"), int)
+            ):
+                candidates.append(stored["port"])
+        if self.port not in candidates:
+            candidates.append(self.port)
+
+        for cand_port in candidates:
+            stored_same_port = (
+                isinstance(stored, dict)
+                and stored.get("workspaceId") == self.workspace_id
+                and stored.get("port") == cand_port
+            )
+            if stored_same_port and (
+                stored.get("mode") == "dev" or stored.get("target") == "backend"
+            ):
+                continue
+
+            info = probe_yonru_api(cand_port, timeout=0.5)
+            if not _is_yonru_api_info(info):
+                continue
+            if info.get("mode") == "dev" or info.get("target") == "backend":
+                continue
+
+            api_ws = info.get("workspace_id")
+            same_ws = (api_ws == self.workspace_id) or (not api_ws and stored_same_port)
+            if not same_ws:
+                continue
+
+            url = f"http://localhost:{cand_port}"
+            _safe_write(sys.stdout, f"Yonru Clip Studio is already running at {url}\n")
+            if not self.no_browser:
+                opener = self.browser_opener or OSBrowserOpener()
+                if isinstance(opener, OSBrowserOpener):
+                    opener.open_url(url, quiet=True, wait=True)
+                else:
+                    opener.open_url(url)
+            is_interactive_tty = bool(
+                getattr(sys.stdin, "isatty", lambda: False)()
+                and getattr(sys.stdout, "isatty", lambda: False)()
+            )
+            if is_interactive_tty:
+                self._tty_pause_fn(2.0)
+            return True
+
+        return False
+
+    def _build_sweeper(self) -> PortSweeper:
+        if self._injected_sweeper is not None:
+            return self._injected_sweeper
+        known_pids: set[int] = set()
+        stored = self.instance_store.read()
+        if isinstance(stored, dict) and stored.get("workspaceId") == self.workspace_id:
+            for key in ("backendPid", "frontendPid"):
+                val = stored.get(key)
+                if isinstance(val, int) and val > 0:
+                    known_pids.add(val)
+        return OSPortSweeper(workspace_root=self.workspace_root, known_pids=known_pids)
+
+    def _inspect_port_ownership(
+        self, sweeper: PortSweeper, port: int
+    ) -> tuple[str, dict[str, Any] | None]:
+        ownership = sweeper.port_ownership(port)
+        if ownership == "foreign":
+            return "foreign", probe_yonru_api(port, timeout=0.5)
+
+        api_info = probe_yonru_api(port, timeout=0.5)
+        if _is_yonru_api_info(api_info):
+            api_ws = api_info.get("workspace_id")
+            if api_ws and api_ws != self.workspace_id:
+                return "foreign", api_info
+            if not self.dev:
+                stored = self.instance_store.read()
+                stored_dev_or_backend = (
+                    isinstance(stored, dict)
+                    and stored.get("workspaceId") == self.workspace_id
+                    and stored.get("port") == port
+                    and (stored.get("mode") == "dev" or stored.get("target") == "backend")
+                )
+                if (
+                    api_info.get("mode") == "dev"
+                    or api_info.get("target") == "backend"
+                    or stored_dev_or_backend
+                ):
+                    return "foreign", api_info
+
+        if ownership == "owned":
+            return "owned", api_info
+        return "free", None
+
+    def _resolve_launch_ports(self, sweeper: PortSweeper) -> None:
+        if self.target in ("all", "backend") or not self.dev:
+            state, api_info = self._inspect_port_ownership(sweeper, self.port)
+            if state == "owned" and not self.no_sweep:
+                sweeper.clean_ports([self.port])
+                if isinstance(sweeper, OSPortSweeper):
+                    _wait_port_free(self.port, timeout=2.0)
+            elif state == "foreign":
+                is_other_yonru = bool(
+                    isinstance(api_info, dict)
+                    and api_info.get("workspace_id")
+                    and api_info.get("workspace_id") != self.workspace_id
+                )
+                is_same_ws_nonprod = bool(
+                    _is_yonru_api_info(api_info)
+                    and not is_other_yonru
+                )
+                if is_other_yonru:
+                    occupant = "another Yonru Clip workspace"
+                elif is_same_ws_nonprod:
+                    occupant = "a running Yonru Clip dev/backend session"
+                else:
+                    occupant = "another application"
+
+                if self.dev or self.port_explicit:
+                    hint = (
+                        [
+                            f"Port {self.port} is currently used by {occupant}.",
+                            "--dev mode keeps fixed ports and will not switch automatically.",
+                            f"Stop that process or run: python run.py --dev --port <port>",
+                        ]
+                        if self.dev
+                        else [
+                            f"Requested port {self.port} is currently used by {occupant}.",
+                            "Choose another port with --port <port> or close that application first.",
+                        ]
+                    )
+                    raise PortConflictError(f"Port {self.port} is already in use", hint)
+
+                fallback_port: int | None = None
+                for candidate in range(PORT_FALLBACK_START, PORT_FALLBACK_END + 1):
+                    cand_state, _ = self._inspect_port_ownership(sweeper, candidate)
+                    if cand_state == "free":
+                        fallback_port = candidate
+                        break
+
+                if fallback_port is None:
+                    raise PortConflictError(
+                        f"Ports {DEFAULT_PORT} through {PORT_FALLBACK_END} are all busy",
+                        [
+                            f"All default Yonru Studio ports ({DEFAULT_PORT}-{PORT_FALLBACK_END}) are occupied.",
+                            "Close an unused application or choose a custom port: python run.py --port 8780",
+                        ],
+                    )
+
+                original_port = self.port
+                self.port = fallback_port
+                self._add_warning(
+                    LauncherWarning(
+                        code="port_fallback",
+                        title=f"Port {original_port} is busy, so Yonru started on port {fallback_port}",
+                        detail=f"Port {original_port} is being used by {occupant}, so Yonru left it untouched.",
+                        action=f"Studio URL for this session: http://localhost:{fallback_port}",
+                    )
+                )
+                self._emit_log(
+                    f"Port {original_port} is busy ({occupant}). Switching to free port {fallback_port}.",
+                    source="LAUNCHER",
+                )
+
+        if self.dev and self.target in ("all", "frontend"):
+            fe_state, _ = self._inspect_port_ownership(sweeper, self.frontend_port)
+            if fe_state == "owned" and not self.no_sweep:
+                sweeper.clean_ports([self.frontend_port])
+                if isinstance(sweeper, OSPortSweeper):
+                    _wait_port_free(self.frontend_port, timeout=2.0)
+            elif fe_state == "foreign":
+                raise PortConflictError(
+                    f"Frontend dev port {self.frontend_port} is already in use",
+                    [
+                        f"Port {self.frontend_port} is currently used by another application.",
+                        "--dev mode keeps fixed ports and will not switch automatically.",
+                        f"Stop that process or run: python run.py --dev --frontend-port <port>",
+                    ],
+                )
+
     def run(self):
         global coordinator, active_display
+
+        if self._try_handoff_running_instance():
+            return
 
         request_path = os.path.join(self.ipc_dir, "request.json")
         self._recover_interrupted_update_ipc(request_path)
@@ -2736,7 +3648,14 @@ class BootstrappedLauncher:
                     elif not stage_map["exporter"].cached:
                         self._display.mark_stage_done("exporter")
 
-            # 3. Execution Commands Configuration
+            # 3. Port Ownership Verification & Service Command Configuration
+            current_stage = "startup"
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_running("startup")
+
+            sweeper = self._build_sweeper()
+            self._resolve_launch_ports(sweeper)
+
             backend_cmd = [
                 self.venv_python, "-m", "uvicorn", "main:app", 
                 "--env-file", ".env", 
@@ -2752,20 +3671,18 @@ class BootstrappedLauncher:
 
             frontend_cmd = ["npm", "run", "dev"]
 
-            backend_env = {
+            backend_env = self._service_env_overrides({
                 "PYTHONUNBUFFERED": "1",
                 "YONRU_SUPERVISOR_PID": str(os.getpid()),
                 "YONRU_UPDATE_IPC_DIR": self.ipc_dir,
                 "YONRU_SUPERVISOR_DEV": "1" if self.dev else "0",
-            }
+                "YONRU_SUPERVISOR_TARGET": self.target,
+            })
 
             # 4. Spawn Active Services
-            current_stage = "startup"
-            if self._use_clean_display() and self._display is not None:
-                self._display.mark_stage_running("startup")
-
             self.coordinator = ServiceCoordinator(
                 self.target, 
+                sweeper=sweeper,
                 browser_opener=self.browser_opener,
                 dev=self.dev, 
                 port=self.port, 
@@ -2776,6 +3693,8 @@ class BootstrappedLauncher:
                 log_sink=self._log_sink,
                 verbose=self.verbose,
                 warnings=self._warnings,
+                workspace_root=self.workspace_root,
+                instance_store=self.instance_store,
             )
             coordinator = self.coordinator # Maintain global reference for signals and testing
             self.coordinator.clean_ports()
@@ -2816,10 +3735,10 @@ class BootstrappedLauncher:
                         prefix="[FRONTEND]",
                         color_code="32",
                         ready_signal=["ready in", "local:", "http://localhost"],
-                        env={
+                        env=self._service_env_overrides({
                             "PORT": str(self.frontend_port),
                             "NUXT_PUBLIC_API_BASE": f"http://localhost:{self.port}"
-                        }
+                        })
                     )
                     self.coordinator.spawn(frontend_def)
 
@@ -2918,13 +3837,13 @@ def main():
     parser.add_argument(
         "--port",
         type=int,
-        default=DEFAULT_PORT,
+        default=None,
         help=f"Backend/production server port (default: {DEFAULT_PORT})"
     )
     parser.add_argument(
         "--frontend-port",
         type=int,
-        default=DEFAULT_FRONTEND_PORT,
+        default=None,
         help=f"Frontend dev server port in --dev mode (default: {DEFAULT_FRONTEND_PORT})"
     )
     parser.add_argument(
@@ -2970,11 +3889,13 @@ def main():
         force_fonts=args.force_fonts,
         dev=args.dev,
         force_build=args.build,
-        port=args.port,
-        frontend_port=args.frontend_port,
+        port=DEFAULT_PORT if args.port is None else args.port,
+        frontend_port=DEFAULT_FRONTEND_PORT if args.frontend_port is None else args.frontend_port,
         no_sweep=args.no_sweep,
         no_browser=args.no_browser,
         verbose=args.verbose,
+        port_explicit=(args.port is not None),
+        frontend_port_explicit=(args.frontend_port is not None),
     )
     launcher.run()
 

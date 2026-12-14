@@ -36,13 +36,16 @@ resolve_script_path() {
 
 is_valid_python() {
     local candidate="$1"
+    local allow_313_plus="${2:-0}"
     [ -n "$candidate" ] && [ -x "$candidate" ] || return 1
     "$candidate" -c 'import os, sys
 root = os.path.abspath(sys.argv[1])
+allow_new = sys.argv[2] == "1"
 prefix = os.path.abspath(sys.prefix)
 venvs = [os.path.join(root, "backend", n) for n in ("venv", "venv_win", ".venv")]
 in_managed_venv = any(os.path.commonpath([v, prefix]) == v for v in venvs)
-raise SystemExit(0 if (sys.version_info >= (3, 10) and not in_managed_venv) else 1)' "$SCRIPT_DIR" >/dev/null 2>&1
+ver_ok = (sys.version_info >= (3, 10)) if allow_new else ((3, 10) <= sys.version_info < (3, 13))
+raise SystemExit(0 if (ver_ok and not in_managed_venv) else 1)' "$SCRIPT_DIR" "$allow_313_plus" >/dev/null 2>&1
 }
 
 relaunch_in_terminal() {
@@ -118,24 +121,60 @@ fi
 
 unset VIRTUAL_ENV
 add_to_path_if_missing "$HOME/.local/bin"
+add_to_path_if_missing "$HOME/.cargo/bin"
 add_to_path_if_missing "$HOME/.bun/bin"
+add_to_path_if_missing "$HOME/.volta/bin"
+add_to_path_if_missing "$HOME/.fnm/current/bin"
+add_to_path_if_missing "$HOME/.local/share/fnm/aliases/default/bin"
+add_to_path_if_missing "$HOME/.fnm/aliases/default/bin"
+add_to_path_if_missing "$HOME/.nvm/current/bin"
 export PATH
 
 PYTHON_BIN=""
-for candidate in \
-    "$(command -v python3 2>/dev/null || true)" \
-    "$(command -v python 2>/dev/null || true)" \
-    "/usr/local/bin/python3" \
-    "/usr/bin/python3"; do
-    if is_valid_python "$candidate"; then
+CANDIDATES=(
+    "$(command -v python3.12 2>/dev/null || true)"
+    "$(command -v python3.11 2>/dev/null || true)"
+    "$(command -v python3.10 2>/dev/null || true)"
+    "/usr/local/bin/python3.12"
+    "/usr/bin/python3.12"
+    "/usr/local/bin/python3.11"
+    "/usr/bin/python3.11"
+    "/usr/local/bin/python3.10"
+    "/usr/bin/python3.10"
+    "$(command -v python3 2>/dev/null || true)"
+    "$(command -v python 2>/dev/null || true)"
+    "/usr/local/bin/python3"
+    "/usr/bin/python3"
+)
+
+for candidate in "${CANDIDATES[@]}"; do
+    if is_valid_python "$candidate" 0; then
         PYTHON_BIN="$candidate"
         break
     fi
 done
 
+FOUND_313=""
 if [ -z "$PYTHON_BIN" ]; then
-    printf '[Yonru Clip] Python 3.10 or newer was not found on this machine.\n' >&2
-    printf '[Yonru Clip] Install Python 3.10+ (for example: sudo apt install python3 python3-venv) or visit https://www.python.org/downloads/\n' >&2
+    for candidate in "${CANDIDATES[@]}"; do
+        if is_valid_python "$candidate" 1; then
+            FOUND_313="$candidate"
+            if command -v uv >/dev/null 2>&1; then
+                PYTHON_BIN="$candidate"
+            fi
+            break
+        fi
+    done
+fi
+
+if [ -z "$PYTHON_BIN" ]; then
+    if [ -n "$FOUND_313" ]; then
+        printf '[Yonru Clip] Detected Python 3.13+, which needs uv (to auto-install Python 3.12) or Python 3.10-3.12.\n' >&2
+        printf '[Yonru Clip] Install uv: curl -LsSf https://astral.sh/uv/install.sh | sh\n' >&2
+    else
+        printf '[Yonru Clip] Python 3.10 to 3.12 was not found on this machine.\n' >&2
+        printf '[Yonru Clip] Install Python 3.10-3.12 (for example: sudo apt install python3 python3-venv) or visit https://www.python.org/downloads/\n' >&2
+    fi
     pause_on_error
     exit 1
 fi

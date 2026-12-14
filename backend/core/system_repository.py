@@ -2,12 +2,22 @@ import importlib.util
 import os
 import sys
 import subprocess
+import threading
 import json
 import datetime
 from typing import Optional, Dict, Any, List
 from core.config_store import ConfigStore
+from core.exporter_browser import (
+    find_remotion_browser_binary,
+    inspect_exporter_browser,
+    write_remotion_browser_hash,
+)
 from core.hardware_profiler import HardwareProfiler
 from core.tool_runtime_resolver import ToolRuntimeResolver
+
+
+class ExporterBrowserBusyError(RuntimeError):
+    """Raised when an exporter browser download is already running in this backend."""
 
 
 class SystemRepository:
@@ -19,6 +29,7 @@ class SystemRepository:
         cookies_path: Optional[str] = None,
         hardware_profiler: Optional[HardwareProfiler] = None,
         tool_runtime_resolver: Optional[ToolRuntimeResolver] = None,
+        remotion_dir: Optional[str] = None,
     ):
         self.config_store = config_store
         self.cookies_path = os.path.abspath(
@@ -28,6 +39,11 @@ class SystemRepository:
         self.tool_runtime_resolver = tool_runtime_resolver or ToolRuntimeResolver(
             config_store=config_store
         )
+        self.remotion_dir = os.path.abspath(
+            remotion_dir or os.path.join(os.path.dirname(__file__), "..", "..", "shared", "remotion")
+        )
+        self._exporter_browser_lock = threading.Lock()
+        self._exporter_browser_downloading = False
 
     def get_whisper_model(self) -> str:
         """Retrieve the configured Whisper transcription model, falling back to default if unset or invalid."""
@@ -254,6 +270,10 @@ class SystemRepository:
         # 5. Check cookies.txt
         cookies_configured = os.path.exists(self.cookies_path)
 
+        # 6. Check Video Exporter Browser (Remotion chrome-headless-shell)
+        exporter_browser = inspect_exporter_browser(self.remotion_dir)
+        exporter_browser["downloading"] = self._exporter_browser_downloading
+
         return {
             "ffmpeg": {
                 "status": "OK" if ffmpeg_ok else "Missing",
@@ -267,6 +287,7 @@ class SystemRepository:
                 "status": "OK" if venv_ok else "Degraded",
                 "active": True,
             },
+            "exporter_browser": exporter_browser,
             "gemini_api": {
                 "status": "Configured" if has_key else "Not Configured",
                 "has_key": has_key,
@@ -286,6 +307,74 @@ class SystemRepository:
     def validate_binary_path(self, tool: str, path: str) -> Dict[str, Any]:
         """Validate whether a path contains a usable binary for the specified tool ('ffmpeg' or 'node')."""
         return self.tool_runtime_resolver.validate_binary_path(tool, path)
+
+    def ensure_exporter_browser(self, *, runner: Any = None) -> Dict[str, Any]:
+        """Download and verify the Remotion Video Exporter Browser with single-flight locking."""
+        if not self._exporter_browser_lock.acquire(blocking=False):
+            raise ExporterBrowserBusyError("Video Exporter Browser download is already in progress.")
+
+        try:
+            self._exporter_browser_downloading = True
+            if not self.tool_runtime_resolver.resolve_binary("node", refresh=True):
+                raise ValueError(
+                    "Node.js (18+) is required before downloading the Video Exporter Browser."
+                )
+            if not os.path.isdir(self.remotion_dir):
+                raise ValueError("Video exporter directory is missing in this workspace.")
+
+            env = self.tool_runtime_resolver.resolve_env(refresh=True)
+            remotion_cmd = self.tool_runtime_resolver.resolve_remotion_command(
+                self.remotion_dir,
+                env_path=env.get("PATH"),
+            )
+            cmd = [*remotion_cmd, "browser", "ensure"]
+            use_shell = (
+                sys.platform.startswith("win")
+                and bool(cmd)
+                and cmd[0].lower().endswith((".cmd", ".bat"))
+            )
+            exec_runner = runner or subprocess.run
+
+            try:
+                result = exec_runner(
+                    cmd,
+                    cwd=self.remotion_dir,
+                    env=env,
+                    shell=use_shell,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=300,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError("Timed out while downloading the Video Exporter Browser.") from exc
+            except OSError as exc:
+                raise RuntimeError(f"Could not start Video Exporter Browser download: {exc}") from exc
+
+            if int(getattr(result, "returncode", 1)) != 0:
+                raw_out = (getattr(result, "stderr", "") or getattr(result, "stdout", "") or "").strip()
+                last_lines = [ln.strip() for ln in raw_out.splitlines() if ln.strip()][-3:]
+                detail = " | ".join(last_lines) if last_lines else f"exit code {result.returncode}"
+                raise RuntimeError(f"Video Exporter Browser download failed ({detail}).")
+
+            if not find_remotion_browser_binary(self.remotion_dir):
+                raise RuntimeError(
+                    "Video Exporter Browser download finished, but the executable was not found."
+                )
+
+            write_remotion_browser_hash(self.remotion_dir)
+            self._exporter_browser_downloading = False
+            health = self.check_system_health()
+            return {
+                "status": "ok",
+                "message": "Video Exporter Browser downloaded and ready.",
+                "exporter_browser": health["exporter_browser"],
+                "health": health,
+            }
+        finally:
+            self._exporter_browser_downloading = False
+            self._exporter_browser_lock.release()
 
     def detect_hardware_profile(self, *, refresh: bool = True) -> Dict[str, Any]:
         """Detect local CPU, physical RAM, and GPU capability to recommend an optimal Whisper model."""

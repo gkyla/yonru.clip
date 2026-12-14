@@ -199,6 +199,154 @@ describe('SystemEnvironmentPane Component', () => {
     await retryBtn!.trigger('click');
     expect(errorWrapper.emitted('recheck')).toBeTruthy();
   });
+
+  it('renders Video Exporter Browser status, one-click Download now action, downloading state, Node gate, and retryable error', async () => {
+    // 1. Healthy exporter_browser
+    const okWrapper = mount(SystemEnvironmentPane, {
+      props: {
+        ffmpegPath: '',
+        nodePath: '',
+        ffmpegValidation: { ...emptyValidation },
+        nodeValidation: { ...emptyValidation },
+        healthData: {
+          ffmpeg: { status: 'OK', path: '/usr/local/bin/ffmpeg' },
+          node: { status: 'OK', path: '/usr/local/bin/node' },
+          python_env: { status: 'OK' },
+          exporter_browser: {
+            status: 'OK',
+            installed: true,
+            path: '/ws/shared/remotion/node_modules/.remotion/chrome-headless-shell/mac-arm64/chrome-headless-shell'
+          }
+        },
+        checkingHealth: false,
+        healthError: null
+      },
+      global: globalMountOptions
+    });
+    const okRow = okWrapper.find(
+      '[data-testid="system-tool-exporter-browser"]'
+    );
+    expect(okRow.exists()).toBe(true);
+    expect(okRow.text()).toContain('Video Exporter Browser');
+    expect(okRow.text()).toContain('OK');
+    expect(okRow.text()).toContain('Ready');
+    expect(okRow.text()).not.toContain('chrome-headless-shell');
+
+    // 2. Missing exporter_browser with healthy Node -> Download now emits ensureExporterBrowser
+    const missingWrapper = mount(SystemEnvironmentPane, {
+      props: {
+        ffmpegPath: '',
+        nodePath: '',
+        ffmpegValidation: { ...emptyValidation },
+        nodeValidation: { ...emptyValidation },
+        healthData: {
+          ffmpeg: { status: 'OK', path: '/usr/local/bin/ffmpeg' },
+          node: { status: 'OK', path: '/usr/local/bin/node' },
+          python_env: { status: 'OK' },
+          exporter_browser: { status: 'Missing', installed: false }
+        },
+        checkingHealth: false,
+        healthError: null
+      },
+      global: globalMountOptions
+    });
+    const missingRow = missingWrapper.find(
+      '[data-testid="system-tool-exporter-browser"]'
+    );
+    expect(missingRow.text()).toContain('Needs attention');
+    const downloadBtn = missingRow
+      .findAll('button')
+      .find(b => b.text().includes('Download now'));
+    expect(downloadBtn).toBeDefined();
+    expect(downloadBtn!.attributes('disabled')).toBeUndefined();
+    await downloadBtn!.trigger('click');
+    expect(missingWrapper.emitted('ensureExporterBrowser')).toBeTruthy();
+
+    // 3. Downloading state -> polite live region + disabled button
+    const downloadingWrapper = mount(SystemEnvironmentPane, {
+      props: {
+        ffmpegPath: '',
+        nodePath: '',
+        ffmpegValidation: { ...emptyValidation },
+        nodeValidation: { ...emptyValidation },
+        healthData: {
+          ffmpeg: { status: 'OK', path: '/usr/local/bin/ffmpeg' },
+          node: { status: 'OK', path: '/usr/local/bin/node' },
+          python_env: { status: 'OK' },
+          exporter_browser: { status: 'Missing', installed: false }
+        },
+        checkingHealth: false,
+        downloadingExporterBrowser: true
+      },
+      global: globalMountOptions
+    });
+    const dlRow = downloadingWrapper.find(
+      '[data-testid="system-tool-exporter-browser"]'
+    );
+    expect(dlRow.text()).toContain('Downloading...');
+    expect(dlRow.find('[aria-live="polite"]').exists()).toBe(true);
+    const dlBtn = dlRow
+      .findAll('button')
+      .find(b => b.text().includes('Downloading'));
+    expect(dlBtn?.attributes('disabled')).toBeDefined();
+
+    // 4. Node.js missing -> Download now disabled with Node guidance
+    const noNodeWrapper = mount(SystemEnvironmentPane, {
+      props: {
+        ffmpegPath: '',
+        nodePath: '',
+        ffmpegValidation: { ...emptyValidation },
+        nodeValidation: { ...emptyValidation },
+        healthData: {
+          ffmpeg: { status: 'OK', path: '/usr/local/bin/ffmpeg' },
+          node: { status: 'Missing', path: '' },
+          python_env: { status: 'OK' },
+          exporter_browser: { status: 'Missing', installed: false }
+        },
+        checkingHealth: false
+      },
+      global: globalMountOptions
+    });
+    const noNodeRow = noNodeWrapper.find(
+      '[data-testid="system-tool-exporter-browser"]'
+    );
+    expect(noNodeRow.text()).toContain('Node.js');
+    const disabledBtn = noNodeRow
+      .findAll('button')
+      .find(b => b.text().includes('Download now'));
+    expect(disabledBtn?.attributes('disabled')).toBeDefined();
+
+    // 5. Error state -> role="alert" + Retry download button
+    const errorBrowserWrapper = mount(SystemEnvironmentPane, {
+      props: {
+        ffmpegPath: '',
+        nodePath: '',
+        ffmpegValidation: { ...emptyValidation },
+        nodeValidation: { ...emptyValidation },
+        healthData: {
+          ffmpeg: { status: 'OK', path: '/usr/local/bin/ffmpeg' },
+          node: { status: 'OK', path: '/usr/local/bin/node' },
+          python_env: { status: 'OK' },
+          exporter_browser: { status: 'Missing', installed: false }
+        },
+        checkingHealth: false,
+        exporterBrowserError: 'Download timed out.'
+      },
+      global: globalMountOptions
+    });
+    const errRow = errorBrowserWrapper.find(
+      '[data-testid="system-tool-exporter-browser"]'
+    );
+    expect(errRow.find('[role="alert"]').text()).toContain(
+      'Download timed out.'
+    );
+    const retryDlBtn = errRow
+      .findAll('button')
+      .find(b => b.text().includes('Retry download'));
+    expect(retryDlBtn).toBeDefined();
+    await retryDlBtn!.trigger('click');
+    expect(errorBrowserWrapper.emitted('ensureExporterBrowser')).toBeTruthy();
+  });
 });
 
 describe('GeminiKeysPane Component', () => {

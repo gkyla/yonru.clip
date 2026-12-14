@@ -61,13 +61,20 @@ def build_archive_manual_steps(tag_or_version: str) -> List[str]:
     ]
 
 
-class SelfUpdateError(Exception):
-    """Domain error raised when self-update validation or triggering cannot proceed."""
+class LocalRequestError(Exception):
+    """Domain error raised when request origin or client address fails local trust validation."""
 
-    def __init__(self, status_code: int, detail: str, preflight: Optional[Dict[str, Any]] = None):
+    def __init__(self, status_code: int, detail: str):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+
+
+class SelfUpdateError(LocalRequestError):
+    """Domain error raised when self-update validation or triggering cannot proceed."""
+
+    def __init__(self, status_code: int, detail: str, preflight: Optional[Dict[str, Any]] = None):
+        super().__init__(status_code, detail)
         self.preflight = preflight
 
 
@@ -602,17 +609,19 @@ def validate_local_request(
     client_host: Optional[str],
     origin: Optional[str],
     referer: Optional[str],
+    *,
+    action_label: str = "Self-update",
 ) -> None:
-    """Enforce loopback client IP and local Origin/Referer before mutating update state."""
+    """Enforce loopback client IP and local Origin/Referer before mutating local runtime state."""
     if not is_loopback_host(client_host):
         raise SelfUpdateError(
             403,
-            "Self-update can only be triggered locally from the host machine.",
+            f"{action_label} can only be triggered locally from the host machine.",
         )
     if not is_local_origin(origin) or not is_local_origin(referer):
         raise SelfUpdateError(
             403,
-            "Self-update requests from non-local origins are not allowed.",
+            f"{action_label} requests from non-local origins are not allowed.",
         )
 
 

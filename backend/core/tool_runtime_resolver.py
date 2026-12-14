@@ -27,6 +27,83 @@ _POSIX_DEFAULT_PATHS: Tuple[str, ...] = (
 )
 
 
+def _parse_semver_tuple(name: str) -> Tuple[int, ...]:
+    cleaned = name.strip().lstrip("vV")
+    parts: List[int] = []
+    for chunk in cleaned.split("."):
+        digits = ""
+        for ch in chunk:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def discover_version_manager_dirs() -> List[str]:
+    """Return existing Node/tool version-manager binary directories in preference order."""
+    is_win = sys.platform.startswith("win")
+    candidates: List[str] = []
+
+    if is_win:
+        volta_home = (os.environ.get("VOLTA_HOME") or "").strip()
+        if volta_home:
+            candidates.append(os.path.join(volta_home, "bin"))
+        candidates.append(os.path.join(os.path.expanduser("~"), ".volta", "bin"))
+        nvm_symlink = (os.environ.get("NVM_SYMLINK") or "").strip()
+        if nvm_symlink:
+            candidates.append(nvm_symlink)
+        fnm_dir = (os.environ.get("FNM_DIR") or "").strip()
+        if fnm_dir:
+            candidates.append(os.path.join(fnm_dir, "aliases", "default"))
+        candidates.append(os.path.join(os.path.expanduser("~"), ".fnm", "aliases", "default"))
+        candidates.append(os.path.join(os.path.expanduser("~"), "scoop", "shims"))
+        local_app_data = (os.environ.get("LOCALAPPDATA") or "").strip()
+        if local_app_data:
+            candidates.append(os.path.join(local_app_data, "Programs", "nodejs"))
+        candidates.append(os.path.join(os.path.expanduser("~"), ".bun", "bin"))
+        candidates.append(os.path.join(os.path.expanduser("~"), ".local", "bin"))
+    else:
+        volta_home = (os.environ.get("VOLTA_HOME") or "").strip()
+        if volta_home:
+            candidates.append(os.path.join(volta_home, "bin"))
+        home = os.path.expanduser("~")
+        candidates.extend([
+            os.path.join(home, ".volta", "bin"),
+            os.path.join(home, ".fnm", "current", "bin"),
+            os.path.join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+            os.path.join(home, ".fnm", "aliases", "default", "bin"),
+            os.path.join(home, ".nvm", "current", "bin"),
+        ])
+        nvm_versions = os.path.join(home, ".nvm", "versions", "node")
+        if os.path.isdir(nvm_versions):
+            try:
+                version_bins: List[Tuple[Tuple[int, ...], str]] = []
+                for entry in os.listdir(nvm_versions):
+                    bin_dir = os.path.join(nvm_versions, entry, "bin")
+                    if os.path.isdir(bin_dir):
+                        version_bins.append((_parse_semver_tuple(entry), bin_dir))
+                version_bins.sort(key=lambda item: item[0], reverse=True)
+                if version_bins:
+                    candidates.append(version_bins[0][1])
+            except OSError:
+                pass
+        candidates.append(os.path.join(home, ".bun", "bin"))
+        candidates.append(os.path.join(home, ".local", "bin"))
+
+    existing: List[str] = []
+    seen = set()
+    for entry in candidates:
+        expanded = os.path.expanduser(entry)
+        if expanded and expanded not in seen and os.path.isdir(expanded):
+            seen.add(expanded)
+            existing.append(expanded)
+    return existing
+
+
 @dataclass(frozen=True)
 class _ResolvedPathSpec:
     computed_path: str
@@ -121,6 +198,11 @@ class ToolRuntimeResolver:
             *config_vals,
             os.environ.get("PATH", ""),
             *env_vals,
+            os.environ.get("HOME", ""),
+            os.environ.get("VOLTA_HOME", ""),
+            os.environ.get("NVM_SYMLINK", ""),
+            os.environ.get("FNM_DIR", ""),
+            os.environ.get("LOCALAPPDATA", ""),
             sys.platform,
         )
 
@@ -139,7 +221,7 @@ class ToolRuntimeResolver:
         middle_parts = [p for p in existing_parts if p not in deduped_prefix]
         seen = set(deduped_prefix) | set(middle_parts)
         suffix_parts: List[str] = []
-        for path_entry in default_paths:
+        for path_entry in (*default_paths, *discover_version_manager_dirs()):
             if os.path.exists(path_entry) and path_entry not in seen:
                 suffix_parts.append(path_entry)
                 seen.add(path_entry)

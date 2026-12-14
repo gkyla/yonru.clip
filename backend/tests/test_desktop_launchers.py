@@ -209,10 +209,16 @@ def test_windows_launcher_static_contract():
     assert 'if not exist "run.py" goto :missing_runpy' in content
     assert 'set "VIRTUAL_ENV="' in content
     assert "sys.version_info >= (3, 10)" in content
+    assert "sys.version_info < (3, 13)" in content
     assert "os.path.splitdrive" in content
+    assert "py -3.12 -c" in content
+    assert "py -3.11 -c" in content
+    assert "py -3.10 -c" in content
     assert "py -3 -c" in content
     assert "python -c" in content
     assert "python3 -c" in content
+    assert "PY_CHECK_313" in content
+    assert "uv" in content
     assert "%PYTHON_CMD% run.py" in content
     assert "%*" not in content
     assert 'if not "%EXIT_CODE%"=="0"' in content
@@ -220,18 +226,23 @@ def test_windows_launcher_static_contract():
 
 
 def test_windows_python_probe_handles_cross_drive_paths():
-    """Windows PY_CHECK snippet accepts system Python on another drive without raising ValueError in commonpath."""
+    """Windows PY_CHECK and PY_CHECK_313 handle cross-drive paths and 3.10-3.12 vs 3.13+ bounds."""
     import ntpath
     import types
 
     content = (REPO_ROOT / "yonru-clip_windows.bat").read_text(encoding="utf-8")
-    prefix = 'set "PY_CHECK='
-    line = next(ln for ln in content.splitlines() if ln.startswith(prefix))
-    snippet = line[len(prefix) : -1]
-    assert snippet.startswith("import os, sys; ")
-    body = snippet[len("import os, sys; ") :]
 
-    def _eval_probe(repo_dir: str, sys_prefix: str) -> int:
+    def _extract_body(var_name: str) -> str:
+        prefix = f'set "{var_name}='
+        line = next(ln for ln in content.splitlines() if ln.startswith(prefix))
+        snippet = line[len(prefix) : -1]
+        assert snippet.startswith("import os, sys; ")
+        return snippet[len("import os, sys; ") :]
+
+    body = _extract_body("PY_CHECK")
+    body_313 = _extract_body("PY_CHECK_313")
+
+    def _eval_probe(script_body: str, repo_dir: str, sys_prefix: str, version_tuple=(3, 12, 6)) -> int:
         ns_os = types.SimpleNamespace(
             path=types.SimpleNamespace(
                 abspath=lambda p: repo_dir if p == "." else p,
@@ -241,16 +252,120 @@ def test_windows_python_probe_handles_cross_drive_paths():
                 commonpath=ntpath.commonpath,
             )
         )
-        ns_sys = types.SimpleNamespace(prefix=sys_prefix, version_info=(3, 12, 6))
+        ns_sys = types.SimpleNamespace(prefix=sys_prefix, version_info=version_tuple)
         try:
-            exec(compile(body, "PY_CHECK", "exec"), {"os": ns_os, "sys": ns_sys})
+            exec(compile(script_body, "PY_CHECK", "exec"), {"os": ns_os, "sys": ns_sys})
         except SystemExit as exc:
             assert isinstance(exc.code, int)
             return exc.code
         raise AssertionError("PY_CHECK must exit via SystemExit")
 
-    # Cross-drive system Python (repo on D:\, Python on C:\) must succeed
-    assert _eval_probe(r"D:\yonru.clip", r"C:\Program Files\Python312") == 0
+    # Cross-drive system Python 3.12 (repo on D:\, Python on C:\) must succeed
+    assert _eval_probe(body, r"D:\yonru.clip", r"C:\Program Files\Python312", (3, 12, 6)) == 0
+    # Python 3.13 rejected by PY_CHECK, accepted by PY_CHECK_313 (used only when uv is present)
+    assert _eval_probe(body, r"D:\yonru.clip", r"C:\Program Files\Python313", (3, 13, 0)) == 1
+    assert _eval_probe(body_313, r"D:\yonru.clip", r"C:\Program Files\Python313", (3, 13, 0)) == 0
     # Managed backend\venv on same drive must be rejected
-    assert _eval_probe(r"D:\yonru.clip", r"D:\yonru.clip\backend\venv") == 1
-    assert _eval_probe(r"D:\yonru.clip", r"D:\yonru.clip\backend\venv_win") == 1
+    assert _eval_probe(body, r"D:\yonru.clip", r"D:\yonru.clip\backend\venv", (3, 12, 6)) == 1
+    assert _eval_probe(body, r"D:\yonru.clip", r"D:\yonru.clip\backend\venv_win", (3, 12, 6)) == 1
+
+
+def _write_fake_python_shim(path: Path, version_tuple: tuple[int, int, int], label: str) -> None:
+    """Create a shell executable simulating a specific Python version for launcher selection tests."""
+    import sys as _sys
+
+    path.write_text(
+        f"""#!{_sys.executable}
+import os, sys
+if len(sys.argv) >= 2 and sys.argv[1] == "-c":
+    code = sys.argv[2]
+    sys.argv = ["-c"] + sys.argv[3:]
+    sys.version_info = {version_tuple!r}
+    sys.prefix = "/usr/local/fake_python/{label}"
+    exec(compile(code, "<probe>", "exec"), {{"__name__": "__main__"}})
+elif len(sys.argv) >= 2 and sys.argv[1] == "run.py":
+    print("CHOSEN=" + {label!r})
+    sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="POSIX shell execution runs on macOS/Linux")
+@pytest.mark.parametrize("launcher_name", POSIX_LAUNCHERS)
+def test_posix_launchers_prefer_312_and_gate_313_on_uv(tmp_path: Path, launcher_name: str):
+    """POSIX launchers pick 3.12 over 3.13/3.11, reject 3.13 without uv, and allow 3.13 when uv is present."""
+    workspace = tmp_path / "ws"
+    launcher = _copy_launcher(workspace, launcher_name)
+    (workspace / "run.py").write_text("print('stub')\n", encoding="utf-8")
+
+    # 1. With python3 -> 3.13, python3.11 -> 3.11, python3.12 -> 3.12: picks 3.12
+    bin_multi = tmp_path / "bin_multi"
+    bin_multi.mkdir()
+    _write_fake_python_shim(bin_multi / "python3", (3, 13, 1), "py313")
+    _write_fake_python_shim(bin_multi / "python3.11", (3, 11, 9), "py311")
+    _write_fake_python_shim(bin_multi / "python3.12", (3, 12, 6), "py312")
+
+    res_multi = subprocess.run(
+        [str(launcher)],
+        env=_clean_posix_env(PATH=f"{bin_multi}:/usr/bin:/bin", HOME=str(tmp_path / "empty_home")),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert res_multi.returncode == 0, res_multi.stderr
+    assert "CHOSEN=py312" in res_multi.stdout
+
+    # 2. Directly verify isolated selection logic with hardcoded system python paths neutralized in a temp copy
+    rewritten = workspace / f"isolated_{launcher_name}"
+    raw_text = launcher.read_text(encoding="utf-8")
+    for fixed_dir in (
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin/python",
+        "/Library/Frameworks/Python.framework/Versions",
+    ):
+        raw_text = raw_text.replace(fixed_dir, str(tmp_path / "nonexistent" / fixed_dir.lstrip("/")))
+    rewritten.write_text(raw_text, encoding="utf-8")
+    rewritten.chmod(0o755)
+
+    bin_313_nouv = tmp_path / "bin_313_nouv"
+    bin_313_nouv.mkdir()
+    _write_fake_python_shim(bin_313_nouv / "python3", (3, 13, 2), "py313_only")
+
+    res_blocked = subprocess.run(
+        [str(rewritten)],
+        env=_clean_posix_env(PATH=f"{bin_313_nouv}:/usr/bin:/bin", HOME=str(tmp_path / "empty_home")),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert res_blocked.returncode == 1
+    assert "3.13+" in res_blocked.stderr and "uv" in res_blocked.stderr.lower()
+
+    (bin_313_nouv / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_313_nouv / "uv").chmod(0o755)
+    res_rescued = subprocess.run(
+        [str(rewritten)],
+        env=_clean_posix_env(PATH=f"{bin_313_nouv}:/usr/bin:/bin", HOME=str(tmp_path / "empty_home")),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert res_rescued.returncode == 0, res_rescued.stderr
+    assert "CHOSEN=py313_only" in res_rescued.stdout
+
+    # 3. Unversioned `python` pointing to 3.12 succeeds without uv
+    bin_unver_python = tmp_path / "bin_unver_python"
+    bin_unver_python.mkdir()
+    _write_fake_python_shim(bin_unver_python / "python", (3, 12, 6), "unver_py312")
+    res_unver = subprocess.run(
+        [str(rewritten)],
+        env=_clean_posix_env(PATH=f"{bin_unver_python}:/usr/bin:/bin", HOME=str(tmp_path / "empty_home")),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert res_unver.returncode == 0, res_unver.stderr
+    assert "CHOSEN=unver_py312" in res_unver.stdout

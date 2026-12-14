@@ -168,3 +168,83 @@ def test_validate_binary_path_and_remotion_command_resolution(tmp_path):
     expected_npx = str(saved_dir / ("npx.cmd" if sys.platform == "win32" else "npx"))
     assert npx_cmd == [expected_npx, "--package=@remotion/cli", "remotion"]
     assert seen_paths and seen_paths[0] is not None and str(saved_dir) in seen_paths[0]
+
+
+def test_tool_runtime_resolver_discovers_version_managers_with_correct_precedence(
+    tmp_path, monkeypatch
+):
+    """Discovery appends Volta, highest nvm semver, fnm, and Windows Scoop/nvm after PATH and OS defaults."""
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.delenv("VOLTA_HOME", raising=False)
+    monkeypatch.delenv("NVM_SYMLINK", raising=False)
+    monkeypatch.delenv("FNM_DIR", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("FFMPEG_PATH", raising=False)
+    monkeypatch.delenv("NODE_PATH", raising=False)
+
+    volta_bin = fake_home / ".volta" / "bin"
+    volta_bin.mkdir(parents=True)
+    node_volta = volta_bin / "node"
+    node_volta.write_text("#!/bin/sh\n")
+    node_volta.chmod(0o755)
+
+    nvm_v18 = fake_home / ".nvm" / "versions" / "node" / "v18.19.0" / "bin"
+    nvm_v20 = fake_home / ".nvm" / "versions" / "node" / "v20.11.0" / "bin"
+    nvm_v9 = fake_home / ".nvm" / "versions" / "node" / "v9.9.0" / "bin"
+    for d in (nvm_v18, nvm_v20, nvm_v9):
+        d.mkdir(parents=True)
+    fnm_bin = fake_home / ".fnm" / "current" / "bin"
+    fnm_bin.mkdir(parents=True)
+
+    override_dir = tmp_path / "explicit_node"
+    override_dir.mkdir()
+    override_bin = override_dir / "node"
+    override_bin.write_text("#!/bin/sh\n")
+    override_bin.chmod(0o755)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("PATH", "/custom/user/bin:/usr/bin")
+
+    import core.tool_runtime_resolver as trr
+
+    os_default = tmp_path / "os_default"
+    os_default.mkdir()
+    monkeypatch.setattr(trr, "_POSIX_DEFAULT_PATHS", (str(os_default),))
+
+    cfg = InMemoryConfigStore({"FFMPEG_PATH": "", "NODE_PATH": ""})
+    resolver = ToolRuntimeResolver(config_store=cfg)
+
+    env_posix = resolver.resolve_env(refresh=True)
+    parts_posix = env_posix["PATH"].split(":")
+    assert str(volta_bin) in parts_posix
+    assert str(fnm_bin) in parts_posix
+    assert str(nvm_v20) in parts_posix
+    assert str(nvm_v18) not in parts_posix
+    assert parts_posix.index("/custom/user/bin") < parts_posix.index(str(os_default))
+    assert parts_posix.index(str(os_default)) < parts_posix.index(str(volta_bin))
+    assert resolver.resolve_binary("node", refresh=True) == str(node_volta)
+
+    # Explicit ConfigStore override still outranks PATH and version managers
+    cfg.set("NODE_PATH", str(override_bin))
+    assert resolver.resolve_binary("node", refresh=True) == str(override_bin)
+    parts_override = resolver.resolve_env(refresh=True)["PATH"].split(":")
+    assert parts_override[0] == str(override_dir)
+
+    # Windows version manager discovery (Scoop + NVM_SYMLINK)
+    scoop_shims = fake_home / "scoop" / "shims"
+    scoop_shims.mkdir(parents=True)
+    nvm_symlink = tmp_path / "nvm_symlink"
+    nvm_symlink.mkdir()
+    monkeypatch.setenv("NVM_SYMLINK", str(nvm_symlink))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PATH", "C:\\Windows\\System32")
+
+    cfg_win = InMemoryConfigStore({"FFMPEG_PATH": "", "NODE_PATH": ""})
+    resolver_win = ToolRuntimeResolver(config_store=cfg_win)
+    parts_win = resolver_win.resolve_env(refresh=True)["PATH"].split(";")
+    assert str(nvm_symlink) in parts_win
+    assert str(scoop_shims) in parts_win
+    assert parts_win.index("C:\\Windows\\System32") < parts_win.index(str(scoop_shims))

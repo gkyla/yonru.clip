@@ -333,7 +333,7 @@ The backend aggregate store responsible for cutting Ready Clips from source vide
 _Avoid_: Asset repository, clip manager, clip file handler
 
 **Home Settings & Preference Panes**:
-The modular configuration workspace (`HomeSettings`) and dedicated preference pane components (`GeminiKeysPane`, `TranscriptionEnginePane`, `YouTubeCookiesPane`, `SystemEnvironmentPane`) responsible for **Hook Discovery Model** selection and API failover key pools, Whisper transcription models, optional YouTube authentication cookies, and required local system tools and binary paths (FFmpeg, Node.js, and the Python environment).
+The modular configuration workspace (`HomeSettings`) and dedicated preference pane components (`GeminiKeysPane`, `TranscriptionEnginePane`, `YouTubeCookiesPane`, `SystemEnvironmentPane`) responsible for **Hook Discovery Model** selection and API failover key pools, Whisper transcription models, optional YouTube authentication cookies, and required local system tools and binary paths (FFmpeg, Node.js, Python environment, and the **Video Exporter Browser**).
 _Avoid_: Settings modal, monolith config, options tab
 
 **Unified Launcher**:
@@ -351,6 +351,14 @@ _Avoid_: Install screen, CLI spinner, boot progress bar, setup console
 **Launcher Ready Dashboard**:
 The pinned terminal summary shown by the **Unified Launcher** once Yonru Clip is ready, keeping the studio URL, **Installed Version**, and any active sticky environment warnings visible above a live rolling server log pane while saving full logs to disk.
 _Avoid_: Startup banner, ready prompt, status box, terminal splash
+
+**Launcher Instance Record**:
+The per-workspace session file maintained by the **Unified Launcher** recording the active supervisor, backend process, listening port, workspace identity, and launch mode so duplicate launches can safely hand off to a running Studio or verify ownership before terminating unresponsive listeners.
+_Avoid_: PID file, lock file, port cache, session marker
+
+**Video Exporter Browser**:
+The locally cached Chromium headless shell managed for Remotion video rendering, verified by the **Unified Launcher** and surfaced with one-click download recovery in Settings -> System.
+_Avoid_: Headless chrome, Remotion browser cache, chromium binary, export browser
 
 **Learn View**:
 The dedicated in-app learning workspace (`/learn`) featuring embedded YouTube video tutorials and workflow walkthroughs for Yonru Clip.
