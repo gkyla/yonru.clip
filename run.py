@@ -18,10 +18,26 @@ import urllib.error
 import urllib.request
 import zipfile
 from abc import ABC, abstractmethod
+from collections import deque
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Callable, Sequence
 from urllib.parse import urlparse
+
+from launcher_display import (
+    FailureReport,
+    LauncherDisplay,
+    LauncherLogSink,
+    LauncherWarning,
+    StageSpec,
+    TerminalLauncherDisplay,
+    extract_meaningful_error_lines,
+    format_ready_dashboard,
+    parse_font_progress,
+    parse_python_install_progress,
+    parse_remotion_progress,
+    read_installed_version,
+)
 
 # --- Port Configuration Constants ---
 DEFAULT_PORT = 8765
@@ -101,35 +117,58 @@ def clear_console():
     else:
         os.system("clear")
 
-def print_dashboard(target, dev: bool = False, port: int = DEFAULT_PORT, frontend_port: int = DEFAULT_FRONTEND_PORT):
-    """Prints a beautiful neon-lime green Doom-style Yonru.Clip ASCII logo and target-specific entrypoint links."""
+def print_dashboard(
+    target,
+    dev: bool = False,
+    port: int = DEFAULT_PORT,
+    frontend_port: int = DEFAULT_FRONTEND_PORT,
+    *,
+    warnings: Sequence[LauncherWarning] | None = None,
+    version: str | None = None,
+    stream_logs: bool = True,
+):
+    """Print the Brand Gold Yonru Clip Launcher Ready Dashboard."""
     clear_console()
-    
-    logo = r"""
-__   __                      _____ _ _       
-\ \ / /                     /  __ \ (_)      
- \ V /___  _ __  _ __ _   _ | /  \/ |_ _ __  
-  \ // _ \| '_ \| '__| | | || |   | | | '_ \ 
-  | | (_) | | | | |  | |_| || \__/\ | | |_) |
-  \_/\___/|_| |_|_|   \__,_(_)____/_|_| .__/ 
-                                      | |    
-                                      |_|    """
-    print(f"\033[92m{logo}\033[0m")
+    rendered = format_ready_dashboard(
+        target=target,
+        dev=dev,
+        port=port,
+        frontend_port=frontend_port,
+        browser_opened=False,
+        version=version or read_installed_version(),
+        warnings=warnings or (),
+        stream_logs=stream_logs,
+    )
+    _safe_write(sys.stdout, rendered)
 
-    print("\033[1;30m ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m")
-    print(" 🚀 \033[1;32mYonru Clip Studio is active and ready!\033[0m")
-    if dev:
-        print(" \033[93m[DEVELOPMENT MODE]\033[0m \033[90mHot Module Replacement (HMR) & Reload Active:\033[0m\n")
-        if target in ["all", "frontend"]:
-            print(f"  • \033[1mWeb App (Frontend):\033[0m  \033[1;36mhttp://localhost:{frontend_port}\033[0m  \033[1;33m👈 🌟 access Yonru UI\033[0m")
-        if target in ["all", "backend"]:
-            print(f"  • \033[1mAPI Server (Backend):\033[0m \033[1;36mhttp://localhost:{port}\033[0m")
-    else:
-        print(" \033[92m[PRODUCTION MODE]\033[0m \033[90mSingle-server optimized build active:\033[0m\n")
-        print(f"  • \033[1mYonru Studio & API:\033[0m   \033[1;36mhttp://localhost:{port}\033[0m  \033[1;33m👈 🌟 access Yonru UI\033[0m")
-        
-    print("\033[1;30m ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m")
-    print(" \033[90mBackground logs will stream below. Press Ctrl+C to terminate.\033[0m\n")
+
+class LauncherCommandError(subprocess.CalledProcessError):
+    """Subprocess failure carrying the recent output lines for error display."""
+
+    def __init__(
+        self,
+        returncode: int,
+        cmd: Any,
+        recent_lines: Sequence[str] = (),
+        stderr: str | None = None,
+    ) -> None:
+        super().__init__(returncode=returncode, cmd=cmd, stderr=stderr)
+        self.recent_lines = list(recent_lines)
+
+
+class UnexpectedServiceExitError(RuntimeError):
+    """Raised when a supervised backend or frontend process exits unexpectedly."""
+
+    def __init__(
+        self,
+        service_name: str,
+        returncode: int,
+        recent_lines: Sequence[str] = (),
+    ) -> None:
+        super().__init__(f"{service_name} stopped unexpectedly (exit code {returncode}).")
+        self.service_name = service_name
+        self.returncode = returncode
+        self.recent_lines = list(recent_lines)
 
 
 # --- Process Execution Modeling ---
@@ -805,7 +844,12 @@ class ServiceCoordinator:
         port: int = DEFAULT_PORT,
         frontend_port: int = DEFAULT_FRONTEND_PORT,
         no_sweep: bool = False,
-        update_request_file: str | None = None
+        update_request_file: str | None = None,
+        *,
+        display: LauncherDisplay | None = None,
+        log_sink: LauncherLogSink | None = None,
+        verbose: bool = False,
+        warnings: Sequence[LauncherWarning] | None = None,
     ):
         self.target = target
         self.sweeper = sweeper or OSPortSweeper()
@@ -815,11 +859,27 @@ class ServiceCoordinator:
         self.frontend_port = frontend_port
         self.no_sweep = no_sweep
         self.update_request_file = update_request_file
+        self.display = display
+        self.log_sink = log_sink
+        self.verbose = verbose
+        self.warnings = list(warnings or ())
         self._procs = {}
+        self._reader_threads: dict[str, threading.Thread] = {}
+        self._recent_logs: dict[str, deque[str]] = {}
         self._shutdown_initiated = False
         self._pending_ready = set()
         self._dashboard_printed = False
+        self._ready_display_active = False
         self._lock = threading.Lock()
+
+    def _use_clean_display(self) -> bool:
+        return self.display is not None and not self.dev and not self.verbose
+
+    def _log_info(self, msg: str, *, source: str = "LAUNCHER") -> None:
+        if self.log_sink is not None:
+            self.log_sink.write_line(source, msg)
+        if not self._use_clean_display():
+            log_system(msg)
 
     def get_browser_url(self) -> str | None:
         """Determines the UI URL to open in the browser based on target and mode."""
@@ -836,14 +896,31 @@ class ServiceCoordinator:
                 return
             self._dashboard_printed = True
 
+        url = self.get_browser_url()
+        if self._use_clean_display() and self.display is not None:
+            self.display.mark_stage_done("startup")
+            browser_opened = bool(url and self.browser_opener.open_url(url))
+            self.display.show_ready(
+                target=self.target,
+                dev=self.dev,
+                port=self.port,
+                frontend_port=self.frontend_port,
+                browser_opened=browser_opened,
+                version=read_installed_version(),
+            )
+            with self._lock:
+                self._ready_display_active = True
+            return
+
         print_dashboard(
             self.target, 
             dev=self.dev, 
             port=self.port, 
-            frontend_port=self.frontend_port
+            frontend_port=self.frontend_port,
+            warnings=self.warnings,
+            stream_logs=True,
         )
 
-        url = self.get_browser_url()
         if url:
             self.browser_opener.open_url(url)
 
@@ -851,7 +928,7 @@ class ServiceCoordinator:
     def clean_ports(self):
         """Scan and kill any zombie processes listening on core Yonru ports to ensure self-healing boots."""
         if self.no_sweep:
-            log_system("Port sweeping skipped (--no-sweep active).")
+            self._log_info("Port sweeping skipped (--no-sweep active).")
             return
 
         ports = []
@@ -860,11 +937,12 @@ class ServiceCoordinator:
         if self.dev and self.target in ["all", "frontend"]:
             ports.append(self.frontend_port)
 
-        log_system("Sweeping ports " + ", ".join(map(str, ports)) + " for any active zombie processes...")
+        self._log_info("Sweeping ports " + ", ".join(map(str, ports)) + " for any active zombie processes...")
         self.sweeper.clean_ports(ports)
 
     def _stream_reader(self, pipe, service: ServiceDef):
-        """Reads lines from a subprocess pipe and outputs them with a colored prefix. Triggers dashboard when ready."""
+        """Reads lines from a subprocess pipe, records logs, and streams or forwards post-ready output."""
+        recent = self._recent_logs.setdefault(service.name, deque(maxlen=60))
         try:
             for line in iter(pipe.readline, ''):
                 if self._shutdown_initiated:
@@ -872,8 +950,13 @@ class ServiceCoordinator:
                 if not line:
                     continue
                 stripped = line.rstrip('\r\n')
-                sys.stdout.write(f"\033[{service.color_code}m{service.prefix}\033[0m {stripped}\n")
-                sys.stdout.flush()
+                recent.append(stripped)
+                if self.log_sink is not None:
+                    self.log_sink.write_line(service.name, stripped)
+                if not self._use_clean_display():
+                    _safe_write(sys.stdout, f"\033[{service.color_code}m{service.prefix}\033[0m {stripped}\n")
+                elif self._ready_display_active and self.display is not None:
+                    self.display.append_service_log(service.prefix, service.color_code, stripped)
                 
                 # Check for ready pattern if dashboard has not been printed yet
                 if not self._dashboard_printed:
@@ -901,7 +984,7 @@ class ServiceCoordinator:
 
     def spawn(self, service: ServiceDef):
         """Spawns a subprocess and starts a reader thread for its output."""
-        log_system(f"Launching {service.name}...")
+        self._log_info(f"Launching {service.name}...")
         
         creation_flags = 0
         if IS_WIN:
@@ -939,6 +1022,8 @@ class ServiceCoordinator:
             args=(proc.stdout, service), 
             daemon=True
         )
+        with self._lock:
+            self._reader_threads[service.name] = t
         t.start()
 
     def shutdown(self):
@@ -947,13 +1032,14 @@ class ServiceCoordinator:
             if self._shutdown_initiated:
                 return
             self._shutdown_initiated = True
+            self._ready_display_active = False
         
-        log_system("Initiating graceful shutdown of all active services...")
+        self._log_info("Initiating graceful shutdown of all active services...")
         
         for name, proc in list(self._procs.items()):
             pid = proc.pid
             if proc.poll() is None: # Still running
-                log_system(f"Sending termination signal to {name} (PID {pid})...")
+                self._log_info(f"Sending termination signal to {name} (PID {pid})...")
                 if IS_WIN:
                     try:
                         subprocess.run(
@@ -961,22 +1047,22 @@ class ServiceCoordinator:
                             stdout=subprocess.DEVNULL, 
                             stderr=subprocess.DEVNULL
                         )
-                        log_system(f"Successfully stopped {name} and its child process tree via taskkill.")
+                        self._log_info(f"Successfully stopped {name} and its child process tree via taskkill.")
                     except Exception:
                         proc.terminate()
                 else:
                     try:
                         os.killpg(os.getpgid(pid), signal.SIGTERM)
                         proc.wait(timeout=3)
-                        log_system(f"Successfully stopped {name} and its child process group tree cleanly.")
+                        self._log_info(f"Successfully stopped {name} and its child process group tree cleanly.")
                     except subprocess.TimeoutExpired:
-                        log_system(f"Warning: {name} (PID {pid}) did not stop within 3 seconds. Force-killing process group...")
+                        self._log_info(f"Warning: {name} (PID {pid}) did not stop within 3 seconds. Force-killing process group...")
                         try:
                             os.killpg(os.getpgid(pid), signal.SIGKILL)
                             proc.wait()
                         except Exception:
                             pass
-                        log_system(f"Force-killed process group for {name} successfully.")
+                        self._log_info(f"Force-killed process group for {name} successfully.")
                     except Exception:
                         try:
                             proc.terminate()
@@ -984,9 +1070,9 @@ class ServiceCoordinator:
                         except Exception:
                             proc.kill()
             else:
-                log_system(f"{name} (PID {pid}) has already stopped.")
+                self._log_info(f"{name} (PID {pid}) has already stopped.")
                 
-        log_system("\033[32mAll services successfully stopped. Clean exit.\033[0m")
+        self._log_info("\033[32mAll services successfully stopped. Clean exit.\033[0m")
 
     def _read_update_request(self) -> dict | None:
         if not self.update_request_file or not os.path.isfile(self.update_request_file):
@@ -1000,7 +1086,7 @@ class ServiceCoordinator:
 
     def run_loop(self):
         """Monitor running processes and handle unexpected exit status or supervised self-update IPC."""
-        log_system("All requested services launched! Waiting for initialization...")
+        self._log_info("All requested services launched! Waiting for initialization...")
         
         def fallback_timer():
             time.sleep(5.0)
@@ -1012,15 +1098,23 @@ class ServiceCoordinator:
             time.sleep(0.25)
             update_req = self._read_update_request()
             if update_req is not None:
-                log_system(f"Self-update signal received for {update_req.get('targetTag', 'release')}.")
+                self._log_info(f"Self-update signal received for {update_req.get('targetTag', 'release')}.")
                 return update_req
             with self._lock:
                 procs = list(self._procs.items())
             for name, proc in procs:
                 ret = proc.poll()
                 if ret is not None:
-                    log_system(f"\033[31mProcess {name} exited unexpectedly with code {ret}.\033[0m")
-                    raise KeyboardInterrupt
+                    with self._lock:
+                        reader = self._reader_threads.get(name)
+                    if reader is not None and reader is not threading.current_thread():
+                        reader.join(timeout=0.5)
+                    self._log_info(f"\033[31mProcess {name} exited unexpectedly with code {ret}.\033[0m")
+                    raise UnexpectedServiceExitError(
+                        service_name=name,
+                        returncode=ret,
+                        recent_lines=list(self._recent_logs.get(name, ())),
+                    )
 
 
 # --- Deep Orchestration Engine ---
@@ -1076,7 +1170,11 @@ class BootstrappedLauncher:
         no_sweep: bool = False,
         no_browser: bool = False,
         ipc_dir: str | None = None,
-        browser_opener: BrowserOpener | None = None
+        browser_opener: BrowserOpener | None = None,
+        *,
+        verbose: bool = False,
+        display: LauncherDisplay | None = None,
+        log_dir: str | None = None,
     ):
         self.target = target.lower()
         self.force_fonts = force_fonts
@@ -1086,6 +1184,7 @@ class BootstrappedLauncher:
         self.frontend_port = frontend_port
         self.no_sweep = no_sweep
         self.no_browser = no_browser
+        self.verbose = verbose
         self.ipc_dir = os.path.abspath(
             ipc_dir or os.path.join("backend", "temp_assets", "self_update")
         )
@@ -1095,6 +1194,16 @@ class BootstrappedLauncher:
             self.browser_opener = NoopBrowserOpener()
         else:
             self.browser_opener = None
+        self._injected_display = display
+        self._display: LauncherDisplay | None = None
+        self._log_sink: LauncherLogSink | None = None
+        self._log_dir = log_dir
+        self._warnings: list[LauncherWarning] = []
+        self._warning_codes: set[str] = set()
+        self._exporter_browser_failed = False
+        self._backend_did_work = False
+        self._frontend_did_work = False
+        self._in_self_update = False
         self.coordinator = None
         self.venv_python = None
 
@@ -1115,41 +1224,167 @@ class BootstrappedLauncher:
             argv.append("--no-sweep")
         if self.force_fonts:
             argv.append("--force-fonts")
+        if self.verbose:
+            argv.append("--verbose")
         argv.append("--no-browser")
         return argv
 
+    def _use_clean_display(self) -> bool:
+        return self._display is not None and not self.dev and not self.verbose
+
+    def _emit_log(self, msg: str, *, source: str = "LAUNCHER", is_error: bool = False) -> None:
+        if self._log_sink is not None:
+            self._log_sink.write_line(source, msg)
+        if not self._use_clean_display():
+            if is_error:
+                log_error(msg)
+            else:
+                log_system(msg)
+
+    def _add_warning(self, warning: LauncherWarning) -> None:
+        if warning.code in self._warning_codes:
+            return
+        self._warning_codes.add(warning.code)
+        self._warnings.append(warning)
+        if self._display is not None:
+            self._display.add_warning(warning)
+        elif self._log_sink is not None:
+            self._log_sink.write_line("WARNING", f"{warning.title}: {warning.detail}")
+
+    def _run_command(
+        self,
+        cmd: Sequence[Any],
+        *,
+        cwd: str | None = None,
+        shell: bool | None = None,
+        check: bool = True,
+        env: dict[str, str] | None = None,
+        source: str = "SETUP",
+        on_line: Callable[[str], None] | None = None,
+    ) -> int:
+        if not self._use_clean_display():
+            kwargs: dict[str, Any] = {}
+            if cwd is not None:
+                kwargs["cwd"] = cwd
+            if shell is not None:
+                kwargs["shell"] = shell
+            if env is not None:
+                kwargs["env"] = env
+            if check:
+                kwargs["check"] = True
+            res = subprocess.run(cmd, **kwargs)
+            return int(getattr(res, "returncode", 0))
+
+        run_env = os.environ.copy()
+        run_env["PYTHONUNBUFFERED"] = "1"
+        if env:
+            run_env.update(env)
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=run_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            shell=bool(shell),
+        )
+        recent: deque[str] = deque(maxlen=60)
+        if proc.stdout is not None:
+            try:
+                for raw_line in iter(proc.stdout.readline, ""):
+                    if not raw_line:
+                        continue
+                    clean = raw_line.rstrip("\r\n")
+                    recent.append(clean)
+                    if self._log_sink is not None:
+                        self._log_sink.write_line(source, clean)
+                    if on_line is not None:
+                        on_line(clean)
+            finally:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+        returncode = proc.wait()
+        if check and returncode != 0:
+            raise LauncherCommandError(
+                returncode=returncode,
+                cmd=cmd,
+                recent_lines=list(recent),
+            )
+        return returncode
+
+    @staticmethod
+    def _node_install_lines() -> list[str]:
+        if IS_WIN:
+            return [
+                "To install Node.js on Windows:",
+                "  - Download and run the installer from: https://nodejs.org/",
+                "  - Or use winget: winget install OpenJS.NodeJS",
+            ]
+        if sys.platform == "darwin":
+            return [
+                "To install Node.js on macOS:",
+                "  - Run: brew install node",
+                "  - Or download the installer from: https://nodejs.org/",
+            ]
+        return [
+            "To install Node.js on Linux (Debian/Ubuntu):",
+            "  - Run: curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt-get install -y nodejs",
+        ]
+
+    @staticmethod
+    def _ffmpeg_install_hint() -> str:
+        if sys.platform.startswith("win") or IS_WIN:
+            return "winget install Gyan.FFmpeg  (or choco install ffmpeg / scoop install ffmpeg)"
+        if sys.platform == "darwin":
+            return "brew install ffmpeg"
+        return "sudo apt install ffmpeg"
+
     def _check_dependencies(self):
-        log_system("Verifying core dependencies...")
+        self._emit_log("Verifying core dependencies...", source="CHECK")
 
         # 1. Check Node.js
         if not shutil.which("node"):
-            log_error("Node.js (18+) was not detected on this machine.")
-            if IS_WIN:
-                log_error("To install Node.js on Windows:")
-                log_error("  - Download and run the installer from: https://nodejs.org/")
-                log_error("  - Or use winget: 'winget install OpenJS.NodeJS'")
-            elif sys.platform == "darwin":
-                log_error("To install Node.js on macOS:")
-                log_error("  - Run: 'brew install node'")
+            lines = self._node_install_lines()
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_failed("requirements", "Node.js not found")
+                self._display.show_failure(
+                    FailureReport(
+                        heading="Node.js is required to run Yonru Clip",
+                        stage_id="requirements",
+                        action_lines=lines,
+                        log_path=self._log_sink.log_path if self._log_sink is not None else None,
+                        show_verbose_hint=False,
+                    )
+                )
             else:
-                log_error("To install Node.js on Linux (Debian/Ubuntu):")
-                log_error("  - Run: 'curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt-get install -y nodejs'")
+                self._emit_log("Node.js (18+) was not detected on this machine.", source="CHECK", is_error=True)
+                for line in lines:
+                    self._emit_log(line, source="CHECK", is_error=True)
             sys.exit(1)
 
-        # 2. Check FFmpeg
+        # 2. Check FFmpeg (non-blocking sticky warning on every launch)
         if not shutil.which("ffmpeg"):
-            log_system("\033[31mFriendly Alert: FFmpeg was not detected in your system PATH.\033[0m")
-            if sys.platform.startswith("win") or IS_WIN:
-                log_system("To install FFmpeg on Windows:")
-                log_system("  - Use Chocolatey: 'choco install ffmpeg'")
-                log_system("  - Use Scoop: 'scoop install ffmpeg'")
-                log_system("  - Or download manually and add it to system Environment Variables.")
-            elif sys.platform == "darwin":
-                log_system("To install FFmpeg on macOS:")
-                log_system("  - Run: 'brew install ffmpeg'")
-            else:
-                log_system("To install FFmpeg on Linux:")
-                log_system("  - Run: 'sudo apt install ffmpeg' (Debian/Ubuntu) or equivalent.")
+            hint = self._ffmpeg_install_hint()
+            self._add_warning(
+                LauncherWarning(
+                    code="missing_ffmpeg",
+                    title="FFmpeg not found",
+                    detail="Video cutting & export need FFmpeg to work properly.",
+                    action=hint,
+                )
+            )
+            if not self._use_clean_display():
+                self._emit_log(
+                    "\033[33mFriendly Alert: FFmpeg was not detected in your system PATH.\033[0m",
+                    source="CHECK",
+                )
+                self._emit_log(f"Install FFmpeg: {hint}", source="CHECK")
 
     @staticmethod
     def _find_tool(name, fallback_paths=None):
@@ -1170,6 +1405,7 @@ class BootstrappedLauncher:
         return self._find_tool("bun", ["~/.bun/bin/bun"])
 
     def _bootstrap_backend(self):
+        self._backend_did_work = False
         backend_dir = os.path.abspath("backend")
         venv_dir = os.path.join(backend_dir, "venv")
         
@@ -1182,11 +1418,10 @@ class BootstrappedLauncher:
         env_example = os.path.join(backend_dir, ".env.example")
         if not os.path.exists(env_file):
             if os.path.exists(env_example):
-                log_system("Creating backend/.env from .env.example...")
                 shutil.copy2(env_example, env_file)
-                log_system("\033[33mACTION REQUIRED: Please open backend/.env and set your GEMINI_API_KEY.\033[0m")
+                self._emit_log("Created backend/.env from .env.example.", source="BACKEND")
             else:
-                log_error("backend/.env is missing and .env.example was not found.")
+                self._emit_log("backend/.env is missing and .env.example was not found.", source="BACKEND", is_error=True)
 
         is_valid_venv = False
         if os.path.exists(venv_dir) and os.path.exists(venv_python):
@@ -1208,7 +1443,11 @@ class BootstrappedLauncher:
 
         uv_bin = self._find_uv()
         if not is_valid_venv:
-            log_system("Python virtual environment is missing, moved, or broken. Re-provisioning backend/venv...")
+            self._backend_did_work = True
+            self._emit_log("Python virtual environment is missing, moved, or broken. Re-provisioning backend/venv...", source="BACKEND")
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_running("backend", "Creating Python environment...")
+                self._display.update_stage("backend", sub_progress=0.05, detail="Creating Python environment...")
             if os.path.exists(venv_dir):
                 try:
                     shutil.rmtree(venv_dir)
@@ -1217,21 +1456,36 @@ class BootstrappedLauncher:
             created_venv = False
             if uv_bin:
                 try:
-                    log_system("uv detected! Rapid-creating backend/venv via uv...")
-                    subprocess.run([uv_bin, "venv", "venv"], cwd=backend_dir, shell=IS_WIN, check=True)
+                    self._emit_log("uv detected! Rapid-creating backend/venv via uv...", source="BACKEND")
+                    self._run_command([uv_bin, "venv", "venv"], cwd=backend_dir, shell=IS_WIN, check=True, source="BACKEND")
                     created_venv = True
                 except Exception:
                     pass
             if not created_venv:
                 try:
-                    subprocess.run([sys.executable, "-m", "venv", "venv"], cwd=backend_dir, check=True)
-                except subprocess.CalledProcessError:
-                    log_error("Failed to create Python virtual environment.")
-                    if not IS_WIN and sys.platform != "darwin":
-                        log_error("On Ubuntu/Debian, you may need to install python3-venv first:")
-                        log_error("  - Run: 'sudo apt install python3-venv'")
+                    self._run_command([sys.executable, "-m", "venv", "venv"], cwd=backend_dir, check=True, source="BACKEND")
+                except subprocess.CalledProcessError as exc:
+                    hint_lines = (
+                        ["On Ubuntu/Debian, install python3-venv first: sudo apt install python3-venv"]
+                        if not IS_WIN and sys.platform != "darwin"
+                        else ["Make sure the standard 'venv' module is installed in your Python interpreter."]
+                    )
+                    if self._use_clean_display() and self._display is not None:
+                        recent = exc.recent_lines if isinstance(exc, LauncherCommandError) else []
+                        self._display.show_failure(
+                            FailureReport(
+                                heading="Could not create the Python environment",
+                                stage_id="backend",
+                                error_lines=extract_meaningful_error_lines(recent, max_lines=15),
+                                action_lines=hint_lines,
+                                log_path=self._log_sink.log_path if self._log_sink is not None else None,
+                                show_verbose_hint=True,
+                            )
+                        )
                     else:
-                        log_error("Please make sure you have the 'venv' standard module installed in your Python interpreter.")
+                        self._emit_log("Failed to create Python virtual environment.", source="BACKEND", is_error=True)
+                        for line in hint_lines:
+                            self._emit_log(line, source="BACKEND", is_error=True)
                     sys.exit(1)
 
         req_file = os.path.join(backend_dir, "requirements.txt")
@@ -1248,21 +1502,40 @@ class BootstrappedLauncher:
         need_install = (not is_valid_venv) or (not sentinel.matches(current_hash))
 
         if need_install:
+            self._backend_did_work = True
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_running("backend", "Installing AI & video packages...")
+            def _on_py_line(line: str) -> None:
+                if not self._use_clean_display() or self._display is None:
+                    return
+                sub, detail = parse_python_install_progress(line)
+                if sub is not None or detail is not None:
+                    scaled = (0.1 + 0.85 * sub) if sub is not None else None
+                    self._display.update_stage("backend", sub_progress=scaled, detail=detail)
+
             if uv_bin:
-                log_system("uv detected! Rapid-verifying Python dependencies via uv pip...")
-                subprocess.run(
+                self._emit_log("uv detected! Rapid-verifying Python dependencies via uv pip...", source="BACKEND")
+                if self._use_clean_display() and self._display is not None:
+                    self._display.update_stage("backend", sub_progress=0.1, detail="Installing AI & video packages...")
+                self._run_command(
                     [uv_bin, "pip", "install", "--python", venv_python, "-r", "requirements.txt"],
                     cwd=backend_dir,
                     shell=IS_WIN,
-                    check=True
+                    check=True,
+                    source="BACKEND",
+                    on_line=_on_py_line,
                 )
             else:
-                log_system("Verifying Python backend dependencies (this may take a moment)...")
-                subprocess.run(
+                self._emit_log("Verifying Python backend dependencies (this may take a moment)...", source="BACKEND")
+                if self._use_clean_display() and self._display is not None:
+                    self._display.update_stage("backend", sub_progress=0.1, detail="Installing AI & video packages...")
+                self._run_command(
                     [venv_python, "-m", "pip", "install", "-r", "requirements.txt"],
                     cwd=backend_dir,
                     shell=IS_WIN,
-                    check=True
+                    check=True,
+                    source="BACKEND",
+                    on_line=_on_py_line,
                 )
             if os.path.exists(venv_dir):
                 sentinel.write(current_hash)
@@ -1307,6 +1580,128 @@ class BootstrappedLauncher:
                         pass
         return removed
 
+    @staticmethod
+    def _count_manifest_fonts(manifest_path: str = "shared/fonts_manifest.json") -> int | None:
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            fonts = data.get("fonts", []) if isinstance(data, dict) else []
+            count = sum(1 for f in fonts if isinstance(f, dict) and f.get("id") and f.get("name"))
+            return count if count > 0 else None
+        except Exception:
+            return None
+
+    def _is_backend_ready(self) -> bool:
+        try:
+            backend_dir = os.path.abspath("backend")
+            venv_dir = os.path.join(backend_dir, "venv")
+            venv_python = os.path.join(venv_dir, "Scripts", "python.exe") if IS_WIN else os.path.join(venv_dir, "bin", "python")
+            if not (os.path.isdir(venv_dir) and os.path.isfile(venv_python)):
+                return False
+            cfg_path = os.path.join(venv_dir, "pyvenv.cfg")
+            if not os.path.isfile(cfg_path):
+                return False
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                cfg_content = fh.read()
+            norm_venv_dir = os.path.normpath(venv_dir).lower()
+            if norm_venv_dir not in os.path.normpath(cfg_content).lower() and "uv =" not in cfg_content:
+                return False
+            req_file = os.path.join(backend_dir, "requirements.txt")
+            if not os.path.isfile(req_file):
+                return False
+            with open(req_file, "rb") as fh:
+                current_hash = hashlib.sha256(fh.read()).hexdigest()
+            return BootstrapSentinel(os.path.join(venv_dir, ".requirements.hash")).matches(current_hash)
+        except Exception:
+            return False
+
+    def _is_fonts_ready(self) -> bool:
+        if self.force_fonts:
+            return False
+        try:
+            remotion_font_dir = "shared/remotion/src/assets/fonts"
+            if not os.path.isdir(remotion_font_dir):
+                return False
+            woff2_count = sum(
+                len([f for f in files if f.endswith(".woff2") and not f.endswith("-italic.woff2")])
+                for _, _, files in os.walk(remotion_font_dir)
+            )
+            return (
+                woff2_count >= 10
+                and os.path.isfile("shared/remotion/src/ui-fonts.css")
+                and os.path.isfile("shared/remotion/src/editor-fonts.css")
+            )
+        except Exception:
+            return False
+
+    def _is_node_project_ready(self, directory: str) -> bool:
+        try:
+            node_modules = os.path.join(directory, "node_modules")
+            if not os.path.isdir(node_modules):
+                return False
+            current_hash = self._compute_node_deps_hash(directory)
+            stored_hash = BootstrapSentinel(os.path.join(node_modules, ".deps.hash")).read()
+            return not (bool(current_hash) and current_hash != stored_hash)
+        except Exception:
+            return False
+
+    def _is_frontend_ready(self) -> bool:
+        try:
+            frontend_dir = os.path.abspath("frontend")
+            if self.dev:
+                return self._is_node_project_ready(frontend_dir)
+            if self.force_build:
+                return False
+            index_file = os.path.join(frontend_dir, ".output", "public", "index.html")
+            if not os.path.isfile(index_file):
+                return False
+            current_hash = self._compute_frontend_hash(frontend_dir)
+            return BootstrapSentinel(os.path.join(frontend_dir, ".output", ".build.hash")).matches(current_hash)
+        except Exception:
+            return False
+
+    def _is_exporter_ready(self) -> bool:
+        try:
+            remotion_dir = os.path.abspath("shared/remotion")
+            if not self._is_node_project_ready(remotion_dir):
+                return False
+            sentinel = BootstrapSentinel(
+                os.path.join(remotion_dir, "node_modules", ".remotion", ".browser.hash")
+            )
+            current_hash = self._compute_remotion_browser_hash(remotion_dir)
+            return self._has_remotion_browser_binary(remotion_dir) and sentinel.matches(current_hash)
+        except Exception:
+            return False
+
+    def _inspect_bootstrap_plan(self) -> tuple[str, list[StageSpec]]:
+        backend_ready = self._is_backend_ready()
+        stages: list[StageSpec] = [
+            StageSpec("requirements", "Checking system requirements", weight=5),
+            StageSpec("backend", "Setting up AI & video engine", weight=25, cached=backend_ready),
+        ]
+        bootstrap_states = [backend_ready]
+        frontend_ready = True
+        if self.target in ("all", "frontend"):
+            fonts_ready = self._is_fonts_ready()
+            frontend_ready = self._is_frontend_ready()
+            stages.append(StageSpec("fonts", "Downloading studio fonts", weight=15, cached=fonts_ready))
+            stages.append(StageSpec("frontend", "Preparing studio interface", weight=30, cached=frontend_ready))
+            bootstrap_states.extend([fonts_ready, frontend_ready])
+        if self.target in ("all", "backend"):
+            exporter_ready = self._is_exporter_ready()
+            stages.append(StageSpec("exporter", "Preparing video exporter", weight=20, cached=exporter_ready))
+            bootstrap_states.append(exporter_ready)
+        stages.append(StageSpec("startup", "Starting Yonru Clip", weight=5))
+
+        needed = sum(1 for ready in bootstrap_states if not ready)
+        if needed == 0:
+            subtitle = "Starting up"
+        elif needed == len(bootstrap_states) or (not backend_ready and not frontend_ready):
+            subtitle = "First-time setup"
+        else:
+            subtitle = "Updating workspace"
+        return subtitle, stages
+
     def _bootstrap_fonts(self):
         remotion_font_dir = "shared/remotion/src/assets/fonts"
         legacy_frontend_font_dir = "frontend/app/assets/fonts"
@@ -1314,20 +1709,20 @@ class BootstrappedLauncher:
         editor_css_path = "shared/remotion/src/editor-fonts.css"
 
         if self.force_fonts:
-            log_system("Force-redownload flag detected. Deleting existing offline fonts...")
+            self._emit_log("Force-redownload flag detected. Deleting existing offline fonts...", source="FONTS")
             for path in [remotion_font_dir, legacy_frontend_font_dir]:
                 if os.path.exists(path):
                     try:
                         shutil.rmtree(path)
-                        log_system(f"Cleaned {path} directory.")
+                        self._emit_log(f"Cleaned {path} directory.", source="FONTS")
                     except Exception as e:
-                        log_error(f"Failed to clean {path} directory: {e}")
+                        self._emit_log(f"Failed to clean {path} directory: {e}", source="FONTS", is_error=True)
 
         has_canonical_fonts = False
         if os.path.exists(remotion_font_dir) and not self.force_fonts:
             pruned_italics = self._prune_unused_italic_fonts(remotion_font_dir)
             if pruned_italics > 0:
-                log_system(f"Removed {pruned_italics} unused italic font file(s) from {remotion_font_dir}.")
+                self._emit_log(f"Removed {pruned_italics} unused italic font file(s) from {remotion_font_dir}.", source="FONTS")
             woff2_count = sum(
                 len([f for f in files if f.endswith(".woff2")])
                 for _, _, files in os.walk(remotion_font_dir)
@@ -1339,8 +1734,26 @@ class BootstrappedLauncher:
             )
 
         if not has_canonical_fonts:
-            log_system("Canonical offline fonts or split CSS missing. Downloading automatically...")
-            subprocess.run([self.venv_python, "download_fonts.py"], check=True)
+            self._emit_log("Canonical offline fonts or split CSS missing. Downloading automatically...", source="FONTS")
+            total_fonts = self._count_manifest_fonts()
+            seen_fonts = [0]
+
+            def _on_font_line(line: str) -> None:
+                if not self._use_clean_display() or self._display is None:
+                    return
+                sub, detail, updated_seen = parse_font_progress(
+                    line, total_fonts=total_fonts, seen_count=seen_fonts[0]
+                )
+                seen_fonts[0] = updated_seen
+                if sub is not None or detail is not None:
+                    self._display.update_stage("fonts", sub_progress=sub, detail=detail)
+
+            self._run_command(
+                [self.venv_python, "download_fonts.py"],
+                check=True,
+                source="FONTS",
+                on_line=_on_font_line,
+            )
 
     _BUN_LOCK_FILENAMES = ("bun.lock", "bun.lockb")
 
@@ -1512,31 +1925,35 @@ class BootstrappedLauncher:
 
         bun_bin = self._find_bun()
         installed_with_bun = False
+        source = "EXPORTER" if "remotion" in name.lower() else "FRONTEND"
         if bun_bin:
-            log_system(f"Bun detected! Rapid-installing packages for {name} via bun...")
+            self._emit_log(f"Bun detected! Rapid-installing packages for {name} via bun...", source=source)
             # Skip lifecycle scripts under Bun: Bun ignores "gypfile": false on
             # better-sqlite3 and runs a synthetic node-gyp rebuild even though
             # prebuilt binaries are bundled, and Nuxt/Husky scripts belong on Node.js.
             try:
                 with self._aligned_bun_lock_migration(directory):
-                    subprocess.run(
+                    self._run_command(
                         [bun_bin, "install", "--ignore-scripts"],
                         cwd=directory,
                         shell=IS_WIN,
                         check=True,
+                        source=source,
                     )
                 installed_with_bun = True
             except (subprocess.CalledProcessError, OSError) as exc:
-                log_system(
-                    f"Bun install failed for {name} ({exc}); falling back to npm install..."
+                self._emit_log(
+                    f"Bun install failed for {name} ({exc}); falling back to npm install...",
+                    source=source,
                 )
 
         if not installed_with_bun:
             if not bun_bin:
-                log_system(
-                    f"Installing packages for {name} via npm (tip: install Bun for 10x faster installs)..."
+                self._emit_log(
+                    f"Installing packages for {name} via npm (tip: install Bun for 10x faster installs)...",
+                    source=source,
                 )
-            subprocess.run(["npm", "install"], cwd=directory, shell=IS_WIN, check=True)
+            self._run_command(["npm", "install"], cwd=directory, shell=IS_WIN, check=True, source=source)
 
         self._reconcile_node_package_caches(
             directory, node_modules, installed_with_bun=installed_with_bun
@@ -1602,17 +2019,17 @@ class BootstrappedLauncher:
         hasher.update(installed_version.encode("utf-8"))
         return hasher.hexdigest()
 
-    def _setup_remotion_browser(self):
+    def _setup_remotion_browser(self) -> bool:
         remotion_dir = os.path.abspath("shared/remotion")
         sentinel = BootstrapSentinel(
             os.path.join(remotion_dir, "node_modules", ".remotion", ".browser.hash")
         )
         current_hash = self._compute_remotion_browser_hash(remotion_dir)
         if self._has_remotion_browser_binary(remotion_dir) and sentinel.matches(current_hash):
-            log_system("Remotion browser cache is up to date.")
-            return
+            self._emit_log("Remotion browser cache is up to date.", source="EXPORTER")
+            return True
 
-        log_system("Verifying Remotion browser configuration (Chrome Headless Shell)...")
+        self._emit_log("Verifying Remotion browser configuration (Chrome Headless Shell)...", source="EXPORTER")
         bin_name = "remotion.cmd" if IS_WIN else "remotion"
         local_bin = os.path.join(remotion_dir, "node_modules", ".bin", bin_name)
 
@@ -1622,18 +2039,46 @@ class BootstrappedLauncher:
             npx_bin = "npx.cmd" if IS_WIN else "npx"
             cmd = [npx_bin, "--package=@remotion/cli", "remotion", "browser", "ensure"]
 
+        if self._use_clean_display() and self._display is not None:
+            self._display.update_stage("exporter", sub_progress=0.45, detail="Preparing exporter engine...")
+
+        def _on_remotion_line(line: str) -> None:
+            if not self._use_clean_display() or self._display is None:
+                return
+            sub, detail = parse_remotion_progress(line)
+            if sub is not None or detail is not None:
+                scaled = (0.45 + 0.50 * sub) if sub is not None else None
+                self._display.update_stage("exporter", sub_progress=scaled, detail=detail)
+
         try:
-            subprocess.run(
+            self._run_command(
                 cmd,
                 cwd=remotion_dir,
                 shell=IS_WIN,
                 check=True,
+                source="EXPORTER",
+                on_line=_on_remotion_line,
             )
             post_hash = self._compute_remotion_browser_hash(remotion_dir)
             sentinel.write(post_hash, create_parent=True, label="Remotion browser hash sentinel")
-            log_system("Remotion browser check complete.")
+            self._emit_log("Remotion browser check complete.", source="EXPORTER")
+            self._exporter_browser_failed = False
+            return True
         except Exception as e:
-            log_system(f"\033[33m[WARNING] Remotion browser verification failed: {e}. Proceeding...\033[0m")
+            self._exporter_browser_failed = True
+            self._add_warning(
+                LauncherWarning(
+                    code="exporter_browser_missing",
+                    title="Video exporter browser didn't finish downloading",
+                    detail="No reinstall needed - restart Yonru Clip to retry this step automatically (it will also retry when you export).",
+                    action="Check your internet connection and restart Yonru Clip when ready.",
+                )
+            )
+            self._emit_log(
+                f"\033[33m[WARNING] Remotion browser verification failed: {e}. Proceeding...\033[0m",
+                source="EXPORTER",
+            )
+            return False
 
     def _compute_frontend_hash(self, frontend_dir: str) -> str:
         """
@@ -1695,6 +2140,7 @@ class BootstrappedLauncher:
         Ensures the production SPA bundle exists in frontend/.output/public.
         Rebuilds if .output/public is missing, hash sentinel differs, or force_build is True.
         """
+        self._frontend_did_work = False
         frontend_dir = os.path.abspath("frontend")
         output_dir = os.path.join(frontend_dir, ".output", "public")
         index_file = os.path.join(output_dir, "index.html")
@@ -1709,17 +2155,23 @@ class BootstrappedLauncher:
         )
 
         if build_needed:
-            log_system("Frontend production bundle missing or changes detected. Building frontend...")
+            self._frontend_did_work = True
+            self._emit_log("Frontend production bundle missing or changes detected. Building frontend...", source="FRONTEND")
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_running("frontend", "Installing interface packages...")
+                self._display.update_stage("frontend", sub_progress=0.05, detail="Installing interface packages...")
             self._bootstrap_node_project(frontend_dir, "Frontend")
             cmd = ["npm", "run", "generate"]
-            log_system("Executing 'npm run generate' under Node.js LTS...")
-            subprocess.run(cmd, cwd=frontend_dir, shell=IS_WIN, check=True)
+            self._emit_log("Executing 'npm run generate' under Node.js LTS...", source="FRONTEND")
+            if self._use_clean_display() and self._display is not None:
+                self._display.update_stage("frontend", sub_progress=0.45, detail="Building studio interface...")
+            self._run_command(cmd, cwd=frontend_dir, shell=IS_WIN, check=True, source="FRONTEND")
 
             sentinel.write(current_hash, create_parent=True, label="frontend build hash sentinel")
 
-            log_system("\033[32mFrontend production bundle generated successfully.\033[0m")
+            self._emit_log("\033[32mFrontend production bundle generated successfully.\033[0m", source="FRONTEND")
         else:
-            log_system("Frontend production bundle is up to date (<1s instant start).")
+            self._emit_log("Frontend production bundle is up to date (<1s instant start).", source="FRONTEND")
 
     def _restore_prompt_backup(self, backup_path: str, prompt_path: str, *, remove_backup: bool = False) -> None:
         if not os.path.isfile(backup_path):
@@ -1798,8 +2250,8 @@ class BootstrappedLauncher:
             )
         except Exception as exc:
             err_msg = _format_update_error(exc)
-            log_error(f"Self-update to {target_tag} failed during '{active_step}': {err_msg}")
-            log_system(f"Rolling back repository to {initial_commit[:8]}...")
+            self._emit_log(f"Self-update to {target_tag} failed during '{active_step}': {err_msg}", source="UPDATE", is_error=True)
+            self._emit_log(f"Rolling back repository to {initial_commit[:8]}...", source="UPDATE")
             run_git(["merge", "--abort"], check=False)
             run_git(["reset", "--hard", initial_commit], check=False)
             self._restore_prompt_backup(prompt_backup_path, prompt_path, remove_backup=True)
@@ -1927,11 +2379,11 @@ class BootstrappedLauncher:
             )
         except Exception as exc:
             err_msg = _format_update_error(exc)
-            log_error(f"Archive self-update to {target_tag} failed during '{active_step}': {err_msg}")
+            self._emit_log(f"Archive self-update to {target_tag} failed during '{active_step}': {err_msg}", source="UPDATE", is_error=True)
             rollback_ok = False
             preserve_backup = False
             if applied_started:
-                log_system("Rolling back modified archive files from snapshot...")
+                self._emit_log("Rolling back modified archive files from snapshot...", source="UPDATE")
                 backup_files_root = os.path.join(backup_dir, "files")
                 try:
                     for rel in created_files:
@@ -1949,7 +2401,7 @@ class BootstrappedLauncher:
                     rollback_ok = True
                 except Exception as rb_exc:
                     rb_msg = _format_update_error(rb_exc)
-                    log_error(f"Rollback encountered an error; backup preserved at '{backup_dir}': {rb_msg}")
+                    self._emit_log(f"Rollback encountered an error; backup preserved at '{backup_dir}': {rb_msg}", source="UPDATE", is_error=True)
                     err_msg = f"{err_msg} | Rollback failed (backup preserved in self_update folder): {rb_msg}"
                     preserve_backup = True
                     rollback_ok = False
@@ -2016,6 +2468,7 @@ class BootstrappedLauncher:
 
         status_lock = threading.Lock()
         current_status: dict = {}
+        display_started = False
 
         def get_live_status() -> dict:
             with status_lock:
@@ -2030,6 +2483,7 @@ class BootstrappedLauncher:
             error: str | None = None,
             failed_step: str | None = None,
         ) -> None:
+            nonlocal display_started
             payload = {
                 "updateId": update_id,
                 "state": state,
@@ -2057,6 +2511,26 @@ class BootstrappedLauncher:
                 current_status.clear()
                 current_status.update(payload)
             _atomic_write_json(status_path, payload)
+            if self._use_clean_display() and self._display is not None:
+                if not display_started:
+                    display_started = True
+                    self._display.start_self_update(
+                        target_tag=target_tag,
+                        steps=payload["steps"],
+                        version=current_version,
+                    )
+                self._display.sync_self_update_steps(payload["steps"], message=message)
+                if state == "failed":
+                    err_lines = extract_meaningful_error_lines(error.splitlines() if error else (), max_lines=15)
+                    self._display.show_failure(
+                        FailureReport(
+                            heading=message,
+                            stage_id=failed_step or step,
+                            error_lines=err_lines,
+                            log_path=self._log_sink.log_path if self._log_sink is not None else None,
+                            show_verbose_hint=True,
+                        )
+                    )
 
         status_server: UpdateStatusHttpServer | None = None
         if install_mode == "archive":
@@ -2113,6 +2587,11 @@ class BootstrappedLauncher:
             if status_server is not None:
                 status_server.stop()
 
+        if self._display is not None:
+            self._display.close()
+        if self._log_sink is not None:
+            self._log_sink.close()
+
         exec_fn = reexec_fn or _reexec_self
         exec_fn(self.build_reexec_argv())
 
@@ -2139,122 +2618,246 @@ class BootstrappedLauncher:
             }
             _atomic_write_json(status_path, interrupted)
 
+    def _handle_failure(self, exc: Exception, stage_id: str | None) -> None:
+        if isinstance(exc, UnexpectedServiceExitError):
+            heading = f"{exc.service_name} stopped unexpectedly (exit code {exc.returncode})"
+            recent = exc.recent_lines
+        elif isinstance(exc, LauncherCommandError):
+            heading = "Setup stopped before finishing"
+            recent = exc.recent_lines
+        elif isinstance(exc, subprocess.CalledProcessError):
+            heading = "Setup stopped before finishing"
+            detail = (exc.stderr or exc.stdout or str(exc) or "").strip()
+            recent = detail.splitlines() if detail else []
+        else:
+            heading = "Yonru Clip ran into an unexpected error"
+            recent = str(exc).splitlines() if str(exc) else [exc.__class__.__name__]
+
+        error_lines = extract_meaningful_error_lines(recent, max_lines=15)
+        log_path = self._log_sink.log_path if self._log_sink is not None else None
+        if self._log_sink is not None:
+            self._log_sink.write_line("ERROR", f"{heading}: {exc}")
+
+        if self._use_clean_display() and self._display is not None:
+            self._display.show_failure(
+                FailureReport(
+                    heading=heading,
+                    stage_id=stage_id,
+                    error_lines=error_lines,
+                    log_path=log_path,
+                    show_verbose_hint=True,
+                )
+            )
+        else:
+            log_error(heading)
+            for line in error_lines:
+                log_error(line)
+            if log_path:
+                log_error(f"Full log: {log_path}")
+
     def run(self):
-        global coordinator
+        global coordinator, active_display
 
         request_path = os.path.join(self.ipc_dir, "request.json")
         self._recover_interrupted_update_ipc(request_path)
-        
-        # 1. Dependency and Environment Checks
-        self._check_dependencies()
-        
-        # 2. Bootstrapping
-        self.venv_python = self._bootstrap_backend()
-        
-        if self.target in ["all", "frontend"]:
-            self._bootstrap_fonts()
-            if self.dev:
-                self._bootstrap_node_project("frontend", "Frontend")
-            else:
-                self._ensure_frontend_build()
-            
-        if self.target in ["all", "backend"]:
-            self._bootstrap_node_project("shared/remotion", "Shared Remotion")
-            self._setup_remotion_browser()
 
-        # 3. Execution Commands Configuration
-        backend_cmd = [
-            self.venv_python, "-m", "uvicorn", "main:app", 
-            "--env-file", ".env", 
-            "--host", "0.0.0.0", 
-            "--port", str(self.port)
-        ]
-        if self.dev:
-            backend_cmd.extend([
-                "--reload",
-                "--reload-exclude", "temp_assets",
-                "--reload-exclude", "static"
-            ])
-
-        frontend_cmd = ["npm", "run", "dev"]
-
-        backend_env = {
-            "PYTHONUNBUFFERED": "1",
-            "YONRU_SUPERVISOR_PID": str(os.getpid()),
-            "YONRU_UPDATE_IPC_DIR": self.ipc_dir,
-            "YONRU_SUPERVISOR_DEV": "1" if self.dev else "0",
-        }
-
-        # 4. Spawn Active Services
-        self.coordinator = ServiceCoordinator(
-            self.target, 
-            browser_opener=self.browser_opener,
-            dev=self.dev, 
-            port=self.port, 
-            frontend_port=self.frontend_port, 
-            no_sweep=self.no_sweep,
-            update_request_file=request_path
-        )
-        coordinator = self.coordinator # Maintain global reference for signals and testing
-        self.coordinator.clean_ports()
-        
-        mode_label = "development" if self.dev else "production"
-        log_system(f"Starting services in {mode_label} mode (target: '{self.target}')")
-        
-        update_req = None
+        self._log_sink = LauncherLogSink(log_dir=self._log_dir)
         try:
+            self._log_sink.open()
+        except OSError:
+            self._log_sink = None
+
+        if not self.dev and not self.verbose:
+            self._display = self._injected_display or TerminalLauncherDisplay(log_sink=self._log_sink)
+            active_display = self._display
+        else:
+            self._display = None
+            active_display = None
+
+        current_stage: str | None = None
+        update_req = None
+        self._in_self_update = False
+
+        try:
+            subtitle, stages = self._inspect_bootstrap_plan()
+            stage_map = {stage.id: stage for stage in stages}
+            if self._use_clean_display() and self._display is not None:
+                self._display.start_setup(
+                    subtitle=subtitle,
+                    stages=stages,
+                    version=read_installed_version(),
+                )
+
+            # 1. Dependency and Environment Checks
+            current_stage = "requirements"
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_running("requirements")
+            self._check_dependencies()
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_done("requirements")
+
+            # 2. Bootstrapping
+            current_stage = "backend"
+            if self._use_clean_display() and self._display is not None and not stage_map["backend"].cached:
+                self._display.mark_stage_running("backend")
+            self.venv_python = self._bootstrap_backend()
+            if self._use_clean_display() and self._display is not None:
+                if not stage_map["backend"].cached or self._backend_did_work:
+                    self._display.mark_stage_done("backend")
+
+            if self.target in ["all", "frontend"]:
+                current_stage = "fonts"
+                if self._use_clean_display() and self._display is not None and not stage_map["fonts"].cached:
+                    self._display.mark_stage_running("fonts")
+                self._bootstrap_fonts()
+                if self._use_clean_display() and self._display is not None and not stage_map["fonts"].cached:
+                    self._display.mark_stage_done("fonts")
+
+                current_stage = "frontend"
+                if self._use_clean_display() and self._display is not None and not stage_map["frontend"].cached:
+                    self._display.mark_stage_running("frontend")
+                if self.dev:
+                    self._bootstrap_node_project("frontend", "Frontend")
+                else:
+                    self._ensure_frontend_build()
+                if self._use_clean_display() and self._display is not None:
+                    if not stage_map["frontend"].cached or self._frontend_did_work:
+                        self._display.mark_stage_done("frontend")
+
             if self.target in ["all", "backend"]:
-                backend_def = ServiceDef(
-                    name="Backend",
-                    cmd=backend_cmd,
-                    cwd="backend",
-                    prefix="[BACKEND]",
-                    color_code="36",
-                    ready_signal="Application startup complete",
-                    env=backend_env
-                )
-                self.coordinator.spawn(backend_def)
+                current_stage = "exporter"
+                if self._use_clean_display() and self._display is not None and not stage_map["exporter"].cached:
+                    self._display.mark_stage_running("exporter")
+                self._bootstrap_node_project("shared/remotion", "Shared Remotion")
+                browser_ok = self._setup_remotion_browser()
+                if self._use_clean_display() and self._display is not None:
+                    if browser_ok is False:
+                        self._display.mark_stage_warning("exporter", "Retry on next launch")
+                    elif not stage_map["exporter"].cached:
+                        self._display.mark_stage_done("exporter")
 
-            if not self.dev and self.target == "frontend":
-                backend_def = ServiceDef(
-                    name="Backend",
-                    cmd=backend_cmd,
-                    cwd="backend",
-                    prefix="[SERVER]",
-                    color_code="32",
-                    ready_signal="Application startup complete",
-                    env=backend_env
-                )
-                self.coordinator.spawn(backend_def)
-                
-            if self.dev and self.target in ["all", "frontend"]:
-                frontend_def = ServiceDef(
-                    name="Frontend",
-                    cmd=frontend_cmd,
-                    cwd="frontend",
-                    prefix="[FRONTEND]",
-                    color_code="32",
-                    ready_signal=["ready in", "local:", "http://localhost"],
-                    env={
-                        "PORT": str(self.frontend_port),
-                        "NUXT_PUBLIC_API_BASE": f"http://localhost:{self.port}"
-                    }
-                )
-                self.coordinator.spawn(frontend_def)
+            # 3. Execution Commands Configuration
+            backend_cmd = [
+                self.venv_python, "-m", "uvicorn", "main:app", 
+                "--env-file", ".env", 
+                "--host", "0.0.0.0", 
+                "--port", str(self.port)
+            ]
+            if self.dev:
+                backend_cmd.extend([
+                    "--reload",
+                    "--reload-exclude", "temp_assets",
+                    "--reload-exclude", "static"
+                ])
 
-            update_req = self.coordinator.run_loop()
-                        
-        except KeyboardInterrupt:
-            log_system("Shutting down...")
+            frontend_cmd = ["npm", "run", "dev"]
+
+            backend_env = {
+                "PYTHONUNBUFFERED": "1",
+                "YONRU_SUPERVISOR_PID": str(os.getpid()),
+                "YONRU_UPDATE_IPC_DIR": self.ipc_dir,
+                "YONRU_SUPERVISOR_DEV": "1" if self.dev else "0",
+            }
+
+            # 4. Spawn Active Services
+            current_stage = "startup"
+            if self._use_clean_display() and self._display is not None:
+                self._display.mark_stage_running("startup")
+
+            self.coordinator = ServiceCoordinator(
+                self.target, 
+                browser_opener=self.browser_opener,
+                dev=self.dev, 
+                port=self.port, 
+                frontend_port=self.frontend_port, 
+                no_sweep=self.no_sweep,
+                update_request_file=request_path,
+                display=self._display,
+                log_sink=self._log_sink,
+                verbose=self.verbose,
+                warnings=self._warnings,
+            )
+            coordinator = self.coordinator # Maintain global reference for signals and testing
+            self.coordinator.clean_ports()
+            
+            mode_label = "development" if self.dev else "production"
+            self._emit_log(f"Starting services in {mode_label} mode (target: '{self.target}')")
+            
+            try:
+                if self.target in ["all", "backend"]:
+                    backend_def = ServiceDef(
+                        name="Backend",
+                        cmd=backend_cmd,
+                        cwd="backend",
+                        prefix="[BACKEND]",
+                        color_code="36",
+                        ready_signal="Application startup complete",
+                        env=backend_env
+                    )
+                    self.coordinator.spawn(backend_def)
+
+                if not self.dev and self.target == "frontend":
+                    backend_def = ServiceDef(
+                        name="Backend",
+                        cmd=backend_cmd,
+                        cwd="backend",
+                        prefix="[SERVER]",
+                        color_code="32",
+                        ready_signal="Application startup complete",
+                        env=backend_env
+                    )
+                    self.coordinator.spawn(backend_def)
+                    
+                if self.dev and self.target in ["all", "frontend"]:
+                    frontend_def = ServiceDef(
+                        name="Frontend",
+                        cmd=frontend_cmd,
+                        cwd="frontend",
+                        prefix="[FRONTEND]",
+                        color_code="32",
+                        ready_signal=["ready in", "local:", "http://localhost"],
+                        env={
+                            "PORT": str(self.frontend_port),
+                            "NUXT_PUBLIC_API_BASE": f"http://localhost:{self.port}"
+                        }
+                    )
+                    self.coordinator.spawn(frontend_def)
+
+                update_req = self.coordinator.run_loop()
+                            
+            except KeyboardInterrupt:
+                if self._use_clean_display() and self._display is not None:
+                    self._display.show_shutdown()
+                else:
+                    log_system("Shutting down...")
+            finally:
+                self.coordinator.shutdown()
+
+            if isinstance(update_req, dict) and update_req:
+                self._in_self_update = True
+                self._execute_self_update(update_req)
+        except (
+            LauncherCommandError,
+            subprocess.CalledProcessError,
+            UnexpectedServiceExitError,
+            RuntimeError,
+            OSError,
+        ) as exc:
+            self._handle_failure(exc, current_stage)
+            sys.exit(1)
         finally:
-            self.coordinator.shutdown()
+            if not self._in_self_update:
+                if self._display is not None:
+                    self._display.close()
+                if self._log_sink is not None:
+                    self._log_sink.close()
+                if active_display is self._display:
+                    active_display = None
 
-        if isinstance(update_req, dict) and update_req:
-            self._execute_self_update(update_req)
 
-
-# --- Global Coordinator Instance for Signal Handlers ---
+# --- Global Coordinator & Display Instances for Signal Handlers ---
 coordinator = None
+active_display: LauncherDisplay | None = None
 
 
 def _handled_signals() -> tuple[signal.Signals, ...]:
@@ -2273,7 +2876,14 @@ def _install_signal_handlers() -> None:
 def handle_signal(sig, frame):
     for handled_sig in _handled_signals():
         signal.signal(handled_sig, signal.SIG_IGN)
-    log_system("Interruption signal received. Cleaning up services safely (do not force quit)...")
+    if active_display is not None:
+        try:
+            active_display.show_shutdown()
+            active_display.restore_terminal()
+        except Exception:
+            pass
+    else:
+        log_system("Interruption signal received. Cleaning up services safely (do not force quit)...")
     if coordinator:
         coordinator.shutdown()
     sys.exit(0)
@@ -2333,6 +2943,11 @@ def main():
         help="Force redownload of offline fonts"
     )
     parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Show full live setup and server logs in production mode"
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Perform a dry run of the release process (no files will be modified)"
@@ -2358,7 +2973,8 @@ def main():
         port=args.port,
         frontend_port=args.frontend_port,
         no_sweep=args.no_sweep,
-        no_browser=args.no_browser
+        no_browser=args.no_browser,
+        verbose=args.verbose,
     )
     launcher.run()
 

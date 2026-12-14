@@ -2379,6 +2379,413 @@ def test_setup_remotion_browser_does_not_write_sentinel_on_failure(mocker, monke
     assert not sentinel_path.exists()
 
 
+def test_build_reexec_argv_preserves_verbose_and_main_parses_verbose(mocker, monkeypatch):
+    """CLI parses --verbose into BootstrappedLauncher and build_reexec_argv preserves it."""
+    launcher = run.BootstrappedLauncher(target="all", dev=False, verbose=True)
+    assert "--verbose" in launcher.build_reexec_argv()
+
+    launcher_quiet = run.BootstrappedLauncher(target="all", dev=False, verbose=False)
+    assert "--verbose" not in launcher_quiet.build_reexec_argv()
+
+    monkeypatch.setattr(sys, "argv", ["run.py", "--verbose"])
+    mocker.patch("run.enable_colors")
+    mocker.patch("run.signal.signal")
+    mock_launcher_cls = mocker.patch("run.BootstrappedLauncher")
+    run.main()
+    assert mock_launcher_cls.call_args.kwargs.get("verbose") is True
+
+
+class _CaptureBuf:
+    encoding = "utf-8"
+
+    def __init__(self):
+        self.parts = []
+
+    def isatty(self):
+        return False
+
+    def write(self, s):
+        self.parts.append(s)
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def text(self):
+        return "".join(self.parts)
+
+
+def test_silent_env_creation_and_sticky_warnings_on_warm_and_cold_runs(mocker, monkeypatch, tmp_path):
+    """Creating .env never logs ACTION REQUIRED / GEMINI_API_KEY; missing FFmpeg and failed Remotion browser register sticky warnings."""
+    from launcher_display import TerminalCapabilities, TerminalLauncherDisplay
+
+    # 1. Silent .env creation
+    backend_dir = tmp_path / "backend"
+    backend_dir.mkdir()
+    (backend_dir / ".env.example").write_text("GEMINI_API_KEY=\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    logged = []
+    mocker.patch("run.log_system", side_effect=logged.append)
+    mocker.patch("run.log_error", side_effect=logged.append)
+    mocker.patch("run.subprocess.run", return_value=mocker.MagicMock(returncode=0))
+
+    launcher = run.BootstrappedLauncher(target="all", dev=False, log_dir=str(tmp_path / "logs"))
+    mocker.patch.object(launcher, "_find_uv", return_value=None)
+    launcher._bootstrap_backend()
+
+    assert (backend_dir / ".env").is_file()
+    combined = "\n".join(logged)
+    assert "ACTION REQUIRED" not in combined
+    assert "GEMINI_API_KEY" not in combined
+
+    # 2. Sticky warnings via clean display (missing FFmpeg + missing Remotion browser)
+    buf = _CaptureBuf()
+    caps = TerminalCapabilities(is_tty=False, use_color=False, color_mode="none", use_utf8=True, columns=90)
+    disp = TerminalLauncherDisplay(stream=buf, capabilities=caps, enable_ticker=False)
+    launcher_warn = run.BootstrappedLauncher(
+        target="all", dev=False, display=disp, log_dir=str(tmp_path / "logs")
+    )
+    launcher_warn._display = disp
+    launcher_warn._log_sink = run.LauncherLogSink(log_dir=str(tmp_path / "logs"))
+    launcher_warn._log_sink.open()
+
+    mocker.patch("run.shutil.which", side_effect=lambda name: "/usr/bin/node" if name == "node" else None)
+    launcher_warn._check_dependencies()
+    assert any(w.code == "missing_ffmpeg" for w in launcher_warn._warnings)
+    assert "FFmpeg not found" in buf.text()
+
+    _prepare_fake_remotion_workspace(tmp_path)
+    mocker.patch.object(launcher_warn, "_run_command", side_effect=run.LauncherCommandError(1, ["remotion"], ["download failed"]))
+    ok = launcher_warn._setup_remotion_browser()
+    assert ok is False
+    assert any(w.code == "exporter_browser_missing" for w in launcher_warn._warnings)
+    assert "No reinstall needed" in buf.text()
+
+    disp.show_ready(
+        target="all", dev=False, port=8765, frontend_port=3765, browser_opened=False
+    )
+    assert "FFmpeg not found" in buf.text()
+    assert "Video exporter browser didn't finish downloading" in buf.text()
+    launcher_warn._log_sink.close()
+    disp.close()
+
+
+def test_missing_node_shows_failure_card_and_exits_nonzero(mocker, tmp_path):
+    """Missing Node.js marks requirements failed, shows OS install card, and exits 1."""
+    from launcher_display import StageSpec, TerminalCapabilities, TerminalLauncherDisplay
+
+    buf = _CaptureBuf()
+    caps = TerminalCapabilities(is_tty=False, use_color=False, color_mode="none", use_utf8=True, columns=90)
+    disp = TerminalLauncherDisplay(stream=buf, capabilities=caps, enable_ticker=False)
+    disp.start_setup("Starting up", [StageSpec("requirements", "Checking system requirements", weight=5)], version="v0.6.0")
+
+    launcher = run.BootstrappedLauncher(target="all", dev=False, display=disp, log_dir=str(tmp_path / "logs"))
+    launcher._display = disp
+    mocker.patch("run.shutil.which", return_value=None)
+
+    with pytest.raises(SystemExit) as exc_info:
+        launcher._check_dependencies()
+    assert exc_info.value.code == 1
+    out = buf.text()
+    assert "Node.js is required to run Yonru Clip" in out
+    assert "python run.py --verbose" not in out
+    disp.close()
+
+
+def test_run_command_captured_mode_streams_to_log_and_raises_recent_lines(tmp_path):
+    """In clean production display mode, _run_command streams lines to log sink, invokes on_line, and captures errors."""
+    from launcher_display import TerminalCapabilities, TerminalLauncherDisplay
+
+    log_dir = tmp_path / "logs"
+    sink = run.LauncherLogSink(log_dir=str(log_dir))
+    sink.open()
+    caps = TerminalCapabilities(is_tty=False, use_color=False, color_mode="none", use_utf8=True, columns=80)
+    disp = TerminalLauncherDisplay(stream=_CaptureBuf(), capabilities=caps, enable_ticker=False)
+    launcher = run.BootstrappedLauncher(target="all", dev=False, display=disp, log_dir=str(log_dir))
+    launcher._display = disp
+    launcher._log_sink = sink
+
+    seen_lines = []
+    rc = launcher._run_command(
+        [sys.executable, "-c", "print('hello'); print('world')"],
+        source="SETUP",
+        on_line=seen_lines.append,
+    )
+    assert rc == 0
+    assert seen_lines == ["hello", "world"]
+
+    with pytest.raises(run.LauncherCommandError) as exc_info:
+        launcher._run_command(
+            [sys.executable, "-c", "import sys; print('boom-detail'); sys.exit(3)"],
+            source="SETUP",
+        )
+    assert exc_info.value.returncode == 3
+    assert "boom-detail" in exc_info.value.recent_lines
+    sink.close()
+    log_text = (log_dir / "launcher.log").read_text(encoding="utf-8")
+    assert "[SETUP] hello" in log_text
+    assert "[SETUP] boom-detail" in log_text
+
+
+def test_service_coordinator_quiet_mode_logs_without_stdout_and_raises_on_crash(mocker, tmp_path):
+    """With a clean display attached, ServiceCoordinator logs backend lines to disk, suppresses stdout, and reports crashes."""
+    import io
+    from launcher_display import TerminalCapabilities, TerminalLauncherDisplay
+
+    log_dir = tmp_path / "logs"
+    sink = run.LauncherLogSink(log_dir=str(log_dir))
+    sink.open()
+    buf = _CaptureBuf()
+    caps = TerminalCapabilities(is_tty=False, use_color=False, color_mode="none", use_utf8=True, columns=90)
+    disp = TerminalLauncherDisplay(stream=buf, capabilities=caps, enable_ticker=False)
+    mock_stdout = mocker.patch("run.sys.stdout", new_callable=io.StringIO)
+    mock_opener = run.MockBrowserOpener()
+
+    coord = run.ServiceCoordinator(
+        "all",
+        browser_opener=mock_opener,
+        dev=False,
+        port=8765,
+        display=disp,
+        log_sink=sink,
+        verbose=False,
+    )
+    service = run.ServiceDef("Backend", ["mock"], ".", "[BACKEND]", "36", "Application startup complete")
+    fake_pipe = io.StringIO("INFO: boot\nINFO: Application startup complete\n")
+    coord._pending_ready.add("Backend")
+    coord._stream_reader(fake_pipe, service)
+
+    assert mock_stdout.getvalue() == ""
+    assert mock_opener.opened_urls == ["http://localhost:8765"]
+    assert "http://localhost:8765" in buf.text()
+    assert "opened in your browser" in buf.text()
+
+    # Simulate unexpected exit -> raises UnexpectedServiceExitError carrying recent lines
+    mock_proc = mocker.MagicMock()
+    mock_proc.poll.return_value = 2
+    coord._procs["Backend"] = mock_proc
+    with pytest.raises(run.UnexpectedServiceExitError) as exc_info:
+        coord.run_loop()
+    assert exc_info.value.service_name == "Backend"
+    assert exc_info.value.returncode == 2
+    assert any("Application startup complete" in ln for ln in exc_info.value.recent_lines)
+    sink.close()
+    assert "[BACKEND] INFO: boot" in (log_dir / "launcher.log").read_text(encoding="utf-8")
+    disp.close()
+
+
+def test_launcher_run_inspects_plan_shows_failure_card_and_handles_signal(mocker, tmp_path):
+    """BootstrappedLauncher.run() uses clean display, catches setup failure with log path + --verbose hint, and handle_signal restores display."""
+    from launcher_display import TerminalCapabilities, TerminalLauncherDisplay
+
+    buf = _CaptureBuf()
+    caps = TerminalCapabilities(is_tty=False, use_color=False, color_mode="none", use_utf8=True, columns=90)
+    disp = TerminalLauncherDisplay(stream=buf, capabilities=caps, enable_ticker=False)
+    log_dir = tmp_path / "logs"
+
+    launcher = run.BootstrappedLauncher(
+        target="all", dev=False, ipc_dir=str(tmp_path / "ipc"), display=disp, log_dir=str(log_dir)
+    )
+    mocker.patch.object(launcher, "_check_dependencies")
+    mocker.patch.object(
+        launcher,
+        "_bootstrap_backend",
+        side_effect=run.LauncherCommandError(1, ["pip"], ["ERROR: Could not find package"]),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        launcher.run()
+    assert exc_info.value.code == 1
+    out = buf.text()
+    assert "ERROR: Could not find package" in out
+    assert "launcher.log" in out
+    assert "python run.py --verbose" in out
+    assert (log_dir / "launcher.log").is_file()
+
+    # handle_signal calls active_display.show_shutdown and restore_terminal
+    mock_disp = mocker.MagicMock()
+    mock_coord = mocker.MagicMock()
+    mocker.patch("run.active_display", mock_disp)
+    mocker.patch("run.coordinator", mock_coord)
+    mocker.patch("run.signal.signal")
+    mocker.patch("run.sys.exit")
+    run.handle_signal(run.signal.SIGINT, None)
+    mock_disp.show_shutdown.assert_called_once()
+    mock_disp.restore_terminal.assert_called_once()
+    mock_coord.shutdown.assert_called_once()
+
+
+def test_self_update_drives_clean_display_and_closes_before_reexec(mocker, tmp_path):
+    """During supervised self-update with an active display, steps render through LauncherDisplay and close before re-exec."""
+    from launcher_display import MockLauncherDisplay
+
+    workspace = tmp_path / "ws"
+    (workspace / "backend").mkdir(parents=True)
+    (workspace / "frontend").mkdir(parents=True)
+    ipc_dir = workspace / "backend" / "temp_assets" / "self_update"
+    ipc_dir.mkdir(parents=True)
+
+    events = []
+
+    class _TrackingDisplay(MockLauncherDisplay):
+        def close(self) -> None:
+            super().close()
+            events.append("display_close")
+
+    mock_disp = _TrackingDisplay()
+    launcher = run.BootstrappedLauncher(target="all", dev=False, ipc_dir=str(ipc_dir), display=mock_disp)
+    launcher._display = mock_disp
+    launcher._log_sink = run.LauncherLogSink(log_dir=str(tmp_path / "logs"))
+    launcher._log_sink.open()
+
+    mocker.patch.object(launcher, "_execute_git_self_update")
+
+    launcher._execute_self_update(
+        {
+            "updateId": "upd-disp",
+            "installMode": "git",
+            "currentVersion": "0.6.0",
+            "targetVersion": "0.7.0",
+            "targetTag": "v0.7.0",
+            "initialCommit": "abc1234",
+        },
+        repo_root=str(workspace),
+        start_status_server=False,
+        reexec_fn=lambda _argv: events.append("reexec"),
+    )
+
+    assert mock_disp.self_update_started is not None
+    assert mock_disp.self_update_started["target_tag"] == "v0.7.0"
+    assert len(mock_disp.self_update_syncs) >= 1
+    assert mock_disp.closed is True
+    assert events == ["display_close", "reexec"]
+
+
+def test_cached_frontend_stage_transitions_to_running_and_done_when_rebuild_triggers(mocker, monkeypatch, tmp_path):
+    """If frontend starts cached but font sync invalidates its build hash, display transitions frontend running -> done."""
+    from launcher_display import MockLauncherDisplay, StageSpec
+
+    monkeypatch.chdir(tmp_path)
+    frontend_dir = tmp_path / "frontend"
+    output_dir = frontend_dir / ".output" / "public"
+    output_dir.mkdir(parents=True)
+    (output_dir / "index.html").write_text("ok", encoding="utf-8")
+    (frontend_dir / ".output" / ".build.hash").write_text("old_hash", encoding="utf-8")
+
+    disp = MockLauncherDisplay()
+    launcher = run.BootstrappedLauncher(
+        target="frontend",
+        dev=False,
+        display=disp,
+        log_dir=str(tmp_path / "logs"),
+        ipc_dir=str(tmp_path / "ipc"),
+    )
+
+    mocker.patch.object(
+        launcher,
+        "_inspect_bootstrap_plan",
+        return_value=(
+            "Updating workspace",
+            [
+                StageSpec("requirements", "Checking system requirements", weight=5),
+                StageSpec("backend", "Setting up AI & video engine", weight=25, cached=True),
+                StageSpec("fonts", "Downloading studio fonts", weight=15, cached=False),
+                StageSpec("frontend", "Preparing studio interface", weight=30, cached=True),
+                StageSpec("startup", "Starting Yonru Clip", weight=5),
+            ],
+        ),
+    )
+    mocker.patch.object(launcher, "_check_dependencies")
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_compute_frontend_hash", return_value="new_hash")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(launcher, "_run_command", return_value=0)
+
+    mock_coord = mocker.MagicMock()
+    mock_coord.run_loop.side_effect = KeyboardInterrupt
+    mocker.patch("run.ServiceCoordinator", return_value=mock_coord)
+
+    launcher.run()
+
+    assert ("running", ("frontend", "Installing interface packages...")) in disp.events
+    assert ("done", ("frontend", "")) in disp.events
+
+
+def test_service_coordinator_forwards_only_post_ready_logs_to_clean_display(mocker, tmp_path):
+    """In clean production mode, pre-ready and ready-signal lines stay disk-only while post-ready lines forward to display."""
+    import io
+    from launcher_display import MockLauncherDisplay
+
+    for target, prefix, color in [("all", "[BACKEND]", "36"), ("frontend", "[SERVER]", "32")]:
+        log_dir = tmp_path / f"logs-{target}"
+        sink = run.LauncherLogSink(log_dir=str(log_dir))
+        sink.open()
+        disp = MockLauncherDisplay()
+        mock_stdout = mocker.patch("run.sys.stdout", new_callable=io.StringIO)
+        coord = run.ServiceCoordinator(
+            target,
+            browser_opener=run.MockBrowserOpener(),
+            dev=False,
+            port=8765,
+            display=disp,
+            log_sink=sink,
+            verbose=False,
+        )
+        service = run.ServiceDef("Backend", ["mock"], ".", prefix, color, "Application startup complete")
+        fake_pipe = io.StringIO(
+            "INFO: pre-ready boot\n"
+            "INFO: Application startup complete\n"
+            "INFO: GET /api/health 200 OK\n"
+            "WARNING: slow request\n"
+        )
+        coord._pending_ready.add("Backend")
+        coord._stream_reader(fake_pipe, service)
+
+        assert mock_stdout.getvalue() == ""
+        assert disp.service_logs == [
+            (prefix, color, "INFO: GET /api/health 200 OK"),
+            (prefix, color, "WARNING: slow request"),
+        ]
+        sink.close()
+        log_text = (log_dir / "launcher.log").read_text(encoding="utf-8")
+        assert "[BACKEND] INFO: pre-ready boot" in log_text
+        assert "[BACKEND] INFO: Application startup complete" in log_text
+        assert "[BACKEND] INFO: GET /api/health 200 OK" in log_text
+
+
+def test_service_coordinator_verbose_and_dev_skip_clean_display_log_forwarding(mocker):
+    """In --verbose and --dev modes, logs stream directly to stdout and never route through append_service_log."""
+    import io
+    from launcher_display import MockLauncherDisplay
+
+    for dev_flag, verbose_flag in [(False, True), (True, False)]:
+        disp = MockLauncherDisplay()
+        mock_stdout = mocker.patch("run.sys.stdout", new_callable=io.StringIO)
+        coord = run.ServiceCoordinator(
+            "all",
+            browser_opener=run.MockBrowserOpener(),
+            dev=dev_flag,
+            port=8765,
+            display=disp,
+            verbose=verbose_flag,
+        )
+        service = run.ServiceDef("Backend", ["mock"], ".", "[BACKEND]", "36", "Application startup complete")
+        fake_pipe = io.StringIO(
+            "INFO: Application startup complete\n"
+            "INFO: post-ready line\n"
+        )
+        coord._pending_ready.add("Backend")
+        coord._stream_reader(fake_pipe, service)
+
+        assert disp.service_logs == []
+        assert "[BACKEND]\033[0m INFO: post-ready line" in mock_stdout.getvalue()
+
+
+
+
+
 
 
 

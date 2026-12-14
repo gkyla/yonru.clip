@@ -320,3 +320,39 @@ def test_font_manager_sync_blocks_font_id_path_traversal_and_preserves_symlink_t
     assert not any(str(outside_dir) in p for p in workspace["downloader"].written_files)
     assert "font-family: 'Montserrat';" in workspace["editor_css"].read_text(encoding="utf-8")
     assert "font-family: 'Outfit';" in workspace["ui_css"].read_text(encoding="utf-8")
+
+
+def test_font_manager_sync_prints_indexed_progress(tmp_path, capsys):
+    """FontManager.sync emits [i/N] progress lines for live launcher sub-progress tracking."""
+    mock_responses = {
+        "bebas-neue": {
+            "variants": [
+                {
+                    "fontWeight": "400",
+                    "fontStyle": "normal",
+                    "woff2": "https://fonts.gwfh.com/bebas-neue-400.woff2",
+                }
+            ]
+        },
+        "outfit": {
+            "variants": [
+                {
+                    "fontWeight": "400",
+                    "fontStyle": "normal",
+                    "woff2": "https://fonts.gwfh.com/outfit-400.woff2",
+                }
+            ]
+        },
+    }
+    workspace = _setup_font_workspace(
+        tmp_path,
+        fonts=[
+            {"name": "Bebas Neue", "id": "bebas-neue"},
+            {"name": "Outfit", "id": "outfit"},
+        ],
+        mock_responses=mock_responses,
+    )
+    assert workspace["manager"].sync() is True
+    out = capsys.readouterr().out
+    assert "Processing [1/2] Bebas Neue (bebas-neue)..." in out
+    assert "Processing [2/2] Outfit (outfit)..." in out
