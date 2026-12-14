@@ -1,0 +1,6 @@
+# Skip package lifecycle scripts under Bun.
+# Bun ignores "gypfile": false on better-sqlite3@13.0.3 and tries to run
+# node-gyp rebuild even though prebuilt binaries are already bundled.
+# Node.js and npm ignore this file completely.
+[install]
+ignoreScripts = true

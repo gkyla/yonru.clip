@@ -1412,9 +1412,9 @@ class BootstrappedLauncher:
 
     @classmethod
     @contextmanager
-    def _aligned_bun_lock_migration(cls, directory: str, *, enabled: bool):
+    def _aligned_bun_lock_migration(cls, directory: str):
         """Remove stale bun locks before bun install when package-lock.json exists, restoring on failure."""
-        if not enabled or not os.path.isfile(os.path.join(directory, "package-lock.json")):
+        if not os.path.isfile(os.path.join(directory, "package-lock.json")):
             yield
             return
 
@@ -1436,12 +1436,11 @@ class BootstrappedLauncher:
             yield
         except Exception:
             for lock_path, content in stashed.items():
-                if not os.path.exists(lock_path):
-                    try:
-                        with open(lock_path, "wb") as f:
-                            f.write(content)
-                    except OSError:
-                        pass
+                try:
+                    with open(lock_path, "wb") as f:
+                        f.write(content)
+                except OSError:
+                    pass
             raise
 
     @classmethod
@@ -1512,16 +1511,35 @@ class BootstrappedLauncher:
             return
 
         bun_bin = self._find_bun()
+        installed_with_bun = False
         if bun_bin:
             log_system(f"Bun detected! Rapid-installing packages for {name} via bun...")
-            cmd = [bun_bin, "install"]
-        else:
-            log_system(f"Installing packages for {name} via npm (tip: install Bun for 10x faster installs)...")
-            cmd = ["npm", "install"]
-        with self._aligned_bun_lock_migration(directory, enabled=bool(bun_bin)):
-            subprocess.run(cmd, cwd=directory, shell=IS_WIN, check=True)
+            # Skip lifecycle scripts under Bun: Bun ignores "gypfile": false on
+            # better-sqlite3 and runs a synthetic node-gyp rebuild even though
+            # prebuilt binaries are bundled, and Nuxt/Husky scripts belong on Node.js.
+            try:
+                with self._aligned_bun_lock_migration(directory):
+                    subprocess.run(
+                        [bun_bin, "install", "--ignore-scripts"],
+                        cwd=directory,
+                        shell=IS_WIN,
+                        check=True,
+                    )
+                installed_with_bun = True
+            except (subprocess.CalledProcessError, OSError) as exc:
+                log_system(
+                    f"Bun install failed for {name} ({exc}); falling back to npm install..."
+                )
+
+        if not installed_with_bun:
+            if not bun_bin:
+                log_system(
+                    f"Installing packages for {name} via npm (tip: install Bun for 10x faster installs)..."
+                )
+            subprocess.run(["npm", "install"], cwd=directory, shell=IS_WIN, check=True)
+
         self._reconcile_node_package_caches(
-            directory, node_modules, installed_with_bun=bool(bun_bin)
+            directory, node_modules, installed_with_bun=installed_with_bun
         )
 
         if os.path.isdir(node_modules):
