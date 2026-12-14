@@ -1,7 +1,7 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import HomeSettings from '../../app/components/HomeSettings.vue';
 import { HOOK_DISCOVERY_MODELS } from '../../app/utils/hookDiscoveryModels';
 import { isPrerequisiteMissing } from '../../app/utils/systemDiagnostics';
@@ -2779,5 +2779,681 @@ describe('HomeSettings Component', () => {
       false
     );
     expect(wrapper.text()).not.toContain('Unsaved changes');
+  });
+
+  it('auto-adds a single key row, opens setup guide, focuses input, and reuses empty row on repeat Configure API Key clicks', async () => {
+    await useRouter().replace({ query: {} });
+    mockEnvConfig = '';
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: { status: 'Missing', has_key: false },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        attachTo: document.body,
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      expect(wrapper.find('#settings-api').exists()).toBe(true);
+      expect(wrapper.findAll('input[name^="key_value_"]')).toHaveLength(0);
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+
+      const guide = wrapper.find('[data-testid="gemini-key-guide"]');
+      const guideEl = guide.element as HTMLDetailsElement;
+      expect(guideEl.open).toBe(false);
+
+      // Clicking the banner container itself must not trigger the action
+      await wrapper.find('[role="alert"]').trigger('click');
+      await flushPromises();
+      expect(wrapper.findAll('input[name^="key_value_"]')).toHaveLength(0);
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(guideEl.open).toBe(false);
+
+      const actionBtn = wrapper.find('[data-testid="prerequisite-action-btn"]');
+      expect(actionBtn.exists()).toBe(true);
+      expect(actionBtn.text()).toContain('Configure API Key');
+      expect(actionBtn.classes()).toContain('active:bg-amber-500/40');
+
+      await actionBtn.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      const keyInputsAfterFirst = wrapper.findAll('input[name^="key_value_"]');
+      expect(keyInputsAfterFirst).toHaveLength(1);
+      expect((keyInputsAfterFirst[0]!.element as HTMLInputElement).value).toBe(
+        ''
+      );
+      expect(wrapper.text()).toContain('Unsaved changes');
+
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(wrapper.text()).not.toContain(
+        'Paste your Gemini API key into the field below, then click Save Keys.'
+      );
+      expect(guideEl.open).toBe(true);
+      expect(
+        wrapper.find('[data-testid="gemini-api-keys-section"]').classes()
+      ).toContain('gemini-keys-spotlight');
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+
+      const firstKeyInput = keyInputsAfterFirst[0]!.element as HTMLInputElement;
+      expect(document.activeElement).toBe(firstKeyInput);
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+      // Move focus away and click Configure API Key again: must reuse empty row
+      (actionBtn.element as HTMLButtonElement).focus();
+      await actionBtn.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(wrapper.findAll('input[name^="key_value_"]')).toHaveLength(1);
+      expect(document.activeElement).toBe(firstKeyInput);
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper?.unmount();
+      focusSpy.mockRestore();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('switches from System tab via Configure API Key, opens setup guide, handles async mount focus, and stays closed without re-focusing on normal tab switches', async () => {
+    await useRouter().replace({ query: { tab: 'system' } });
+    mockEnvConfig = '';
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: { status: 'Missing', has_key: false },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        attachTo: document.body,
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      expect(wrapper.find('#settings-system').exists()).toBe(true);
+      expect(wrapper.find('#settings-api').exists()).toBe(false);
+
+      await wrapper
+        .find('[data-testid="prerequisite-action-btn"]')
+        .trigger('click');
+      await flushPromises();
+      await nextTick();
+      await flushPromises();
+
+      expect(wrapper.find('#settings-api').exists()).toBe(true);
+      const firstInput = wrapper.find('input[name="key_value_0"]');
+      expect(firstInput.exists()).toBe(true);
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(
+        (
+          wrapper.find('[data-testid="gemini-key-guide"]')
+            .element as HTMLDetailsElement
+        ).open
+      ).toBe(true);
+      expect(
+        wrapper.find('[data-testid="gemini-api-keys-section"]').classes()
+      ).toContain('gemini-keys-spotlight');
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(firstInput.element);
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+      scrollIntoViewSpy.mockClear();
+      focusSpy.mockClear();
+
+      const navButtons = wrapper.findAll(
+        'nav[aria-label="Settings sections"] button'
+      );
+      const whisperNav = navButtons.find(b =>
+        b.text().includes('Transcription')
+      );
+      const apiNav = navButtons.find(b => b.text().includes('AI Model'));
+      expect(whisperNav).toBeDefined();
+      expect(apiNav).toBeDefined();
+
+      await whisperNav!.trigger('click');
+      await flushPromises();
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.find('#settings-whisper').exists()).toBe(true);
+
+      (apiNav!.element as HTMLButtonElement).focus();
+      focusSpy.mockClear();
+
+      await apiNav!.trigger('click');
+      await flushPromises();
+      await nextTick();
+      await flushPromises();
+
+      expect(wrapper.find('#settings-api').exists()).toBe(true);
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(
+        (
+          wrapper.find('[data-testid="gemini-key-guide"]')
+            .element as HTMLDetailsElement
+        ).open
+      ).toBe(false);
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+      expect(
+        wrapper.find('[data-testid="gemini-api-keys-section"]').classes()
+      ).not.toContain('gemini-keys-spotlight');
+      const remountedInput = wrapper.find('input[name="key_value_0"]').element;
+      expect(document.activeElement).not.toBe(remountedInput);
+      expect(focusSpy).not.toHaveBeenCalled();
+    } finally {
+      wrapper?.unmount();
+      focusSpy.mockRestore();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('focuses Save Keys for unsaved non-empty key, collapses setup guide on save, and keeps guide closed after clearing back to 0 keys', async () => {
+    await useRouter().replace({ query: {} });
+    mockEnvConfig = '';
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: { status: 'Missing', has_key: false },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    const putBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/system-settings')) {
+          if (options?.method === 'PUT') {
+            putBodies.push((options.body as Record<string, unknown>) ?? {});
+            return Promise.resolve({ status: 'ok' });
+          }
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: mockEnvConfig,
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          });
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        attachTo: document.body,
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      const actionBtn = wrapper.find('[data-testid="prerequisite-action-btn"]');
+      const guideEl = () =>
+        wrapper!.find('[data-testid="gemini-key-guide"]')
+          .element as HTMLDetailsElement;
+
+      // 1. Start guided flow with empty row -> opens guide, no inline hint
+      expect(guideEl().open).toBe(false);
+      await actionBtn.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(wrapper.text()).not.toContain(
+        'Paste your Gemini API key into the field below, then click Save Keys.'
+      );
+      expect(guideEl().open).toBe(true);
+
+      await wrapper
+        .find('input[name="key_value_0"]')
+        .setValue('AIzaSyUnsavedKey1');
+      await nextTick();
+
+      // 2. Clicking Configure API Key with unsaved non-empty key focuses Save Keys
+      (actionBtn.element as HTMLButtonElement).focus();
+      await actionBtn.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      const saveBtn = wrapper.find('[data-testid="save-api-keys-btn"]');
+      expect(wrapper.findAll('input[name^="key_value_"]')).toHaveLength(1);
+      expect(document.activeElement).toBe(saveBtn.element);
+      expect(guideEl().open).toBe(true);
+
+      // 3. Saving non-empty key collapses setup guide
+      await wrapper.find('[data-testid="save-api-keys-btn"]').trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(putBodies[0]).toEqual({
+        GEMINI_API_KEY: JSON.stringify([
+          { title: '', value: 'AIzaSyUnsavedKey1' }
+        ])
+      });
+      expect(guideEl().open).toBe(false);
+
+      // 4. Removing all keys and saving empty list keeps setup guide closed
+      await wrapper.find('button[aria-label="Remove key 1"]').trigger('click');
+      await nextTick();
+      await wrapper.find('[data-testid="save-api-keys-btn"]').trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(putBodies[1]).toEqual({ GEMINI_API_KEY: '' });
+      expect(guideEl().open).toBe(false);
+
+      // 5. Clicking Configure API Key again opens the setup guide
+      await actionBtn.trigger('click');
+      await flushPromises();
+      await nextTick();
+      expect(guideEl().open).toBe(true);
+    } finally {
+      wrapper?.unmount();
+      focusSpy.mockRestore();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('does not flash setup guide open before fetchSettings completes when saved keys exist', async () => {
+    await useRouter().replace({ query: {} });
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: { status: 'Configured', has_key: true },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    let resolveSettings!: (val: unknown) => void;
+    const deferredSettings = new Promise(resolve => {
+      resolveSettings = resolve;
+    });
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/system-settings')) {
+          return deferredSettings;
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await nextTick();
+
+      const guideEl = wrapper.find('[data-testid="gemini-key-guide"]')
+        .element as HTMLDetailsElement;
+      expect(guideEl.open).toBe(false);
+
+      resolveSettings({
+        settings: {
+          GEMINI_API_KEY: '[{"title":"Main","value":"AIzaSySavedKey"}]',
+          FFMPEG_PATH: '',
+          NODE_PATH: ''
+        }
+      });
+      await flushPromises();
+      await nextTick();
+
+      expect(guideEl.open).toBe(false);
+      expect(wrapper.find('input[name="key_value_0"]').exists()).toBe(true);
+    } finally {
+      wrapper?.unmount();
+    }
+  });
+
+  it('keeps Review System Tools scoped to System tab without adding a key row or opening the setup guide', async () => {
+    await useRouter().replace({ query: {} });
+    mockEnvConfig = '';
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'Missing', path: '' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: { status: 'Missing', has_key: false },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      const actionBtn = wrapper.find('[data-testid="prerequisite-action-btn"]');
+      expect(actionBtn.text()).toContain('Review System Tools');
+
+      await actionBtn.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(wrapper.find('#settings-system').exists()).toBe(true);
+
+      const apiNav = wrapper
+        .findAll('nav[aria-label="Settings sections"] button')
+        .find(b => b.text().includes('AI Model'));
+      await apiNav!.trigger('click');
+      await flushPromises();
+      await nextTick();
+
+      expect(wrapper.findAll('input[name^="key_value_"]')).toHaveLength(0);
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(
+        (
+          wrapper.find('[data-testid="gemini-key-guide"]')
+            .element as HTMLDetailsElement
+        ).open
+      ).toBe(false);
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    } finally {
+      wrapper?.unmount();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('clears pending guided focus when switching away to whisper before GeminiKeysPane mounts', async () => {
+    await useRouter().replace({ query: { tab: 'system' } });
+    mockEnvConfig = '';
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: { status: 'Missing', has_key: false },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        attachTo: document.body,
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      const actionBtn = wrapper.find('[data-testid="prerequisite-action-btn"]')
+        .element as HTMLButtonElement;
+      const navButtons = wrapper.findAll(
+        'nav[aria-label="Settings sections"] button'
+      );
+      const whisperNav = navButtons.find(b =>
+        b.text().includes('Transcription')
+      );
+      const apiNav = navButtons.find(b => b.text().includes('AI Model'));
+      expect(whisperNav).toBeDefined();
+      expect(apiNav).toBeDefined();
+
+      // Trigger guided action from System, then cancel immediately before GeminiKeysPane mounts
+      actionBtn.click();
+      (whisperNav!.element as HTMLButtonElement).click();
+      await flushPromises();
+      await nextTick();
+      await flushPromises();
+
+      expect(wrapper.find('#settings-whisper').exists()).toBe(true);
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+      focusSpy.mockClear();
+      await apiNav!.trigger('click');
+      await flushPromises();
+      await nextTick();
+      await flushPromises();
+
+      expect(wrapper.find('#settings-api').exists()).toBe(true);
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+      expect(
+        wrapper.find('[data-testid="gemini-api-keys-section"]').classes()
+      ).not.toContain('gemini-keys-spotlight');
+      expect(
+        (
+          wrapper.find('[data-testid="gemini-key-guide"]')
+            .element as HTMLDetailsElement
+        ).open
+      ).toBe(false);
+      const inputEl = wrapper.find('input[name="key_value_0"]').element;
+      expect(document.activeElement).not.toBe(inputEl);
+      expect(focusSpy).not.toHaveBeenCalled();
+    } finally {
+      wrapper?.unmount();
+      focusSpy.mockRestore();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('preserves guided empty row if Configure API Key is clicked before deferred fetchSettings resolves empty', async () => {
+    await useRouter().replace({ query: {} });
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: { status: 'Missing', has_key: false },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    let resolveSettings!: (val: unknown) => void;
+    const deferredSettings = new Promise(resolve => {
+      resolveSettings = resolve;
+    });
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/system-settings')) {
+          return deferredSettings;
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await nextTick();
+
+      await wrapper
+        .find('[data-testid="prerequisite-action-btn"]')
+        .trigger('click');
+      await nextTick();
+
+      expect(wrapper.findAll('input[name^="key_value_"]')).toHaveLength(1);
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(
+        (
+          wrapper.find('[data-testid="gemini-key-guide"]')
+            .element as HTMLDetailsElement
+        ).open
+      ).toBe(true);
+
+      resolveSettings({
+        settings: {
+          GEMINI_API_KEY: '',
+          FFMPEG_PATH: '',
+          NODE_PATH: ''
+        }
+      });
+      await flushPromises();
+      await nextTick();
+
+      expect(wrapper.findAll('input[name^="key_value_"]')).toHaveLength(1);
+      expect(wrapper.find('[data-testid="api-key-guide-hint"]').exists()).toBe(
+        false
+      );
+      expect(
+        (
+          wrapper.find('[data-testid="gemini-key-guide"]')
+            .element as HTMLDetailsElement
+        ).open
+      ).toBe(true);
+      expect(wrapper.text()).toContain('Unsaved changes');
+    } finally {
+      wrapper?.unmount();
+    }
+  });
+
+  it('keeps setup guide closed when fetchSettings fails and healthData lacks gemini_api', async () => {
+    await useRouter().replace({ query: {} });
+    mockSystemHealth.value = {
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      cookies: { status: 'Not Configured', exists: false }
+    };
+
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation(url => {
+        const urlStr = String(url);
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.reject(new Error('Network error'));
+        }
+        if (urlStr.includes('/api/cookies-status')) {
+          return Promise.resolve({
+            exists: false,
+            size_bytes: 0,
+            last_modified: null
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    let wrapper: ReturnType<typeof mount<typeof HomeSettings>> | null = null;
+    try {
+      wrapper = mount(HomeSettings, {
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+      await nextTick();
+
+      const guideEl = wrapper.find('[data-testid="gemini-key-guide"]')
+        .element as HTMLDetailsElement;
+      expect(guideEl.open).toBe(false);
+    } finally {
+      wrapper?.unmount();
+      consoleErrorSpy.mockRestore();
+    }
   });
 });
