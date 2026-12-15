@@ -124,12 +124,12 @@
 </template>
 
 <script setup lang="ts">
-import { useEditor, EditorContent } from '@tiptap/vue-3';
+import { Editor, EditorContent } from '@tiptap/vue-3';
 import StarterKit from '@tiptap/starter-kit';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import { watch, onBeforeUnmount } from 'vue';
+import { watch, onMounted, onBeforeUnmount, shallowRef } from 'vue';
 
 const props = defineProps<{
   modelValue: string;
@@ -270,28 +270,32 @@ const VariableHighlight = Extension.create({
   }
 });
 
-const editor = useEditor({
-  content: props.modelValue,
-  extensions: [
-    StarterKit.configure({
-      codeBlock: {
-        HTMLAttributes: {
-          class:
-            'bg-surface-dark p-3 rounded-md font-mono text-xs my-2 border border-surface-border'
+const editor = shallowRef<Editor | undefined>();
+
+onMounted(() => {
+  editor.value = new Editor({
+    content: props.modelValue,
+    extensions: [
+      StarterKit.configure({
+        codeBlock: {
+          HTMLAttributes: {
+            class:
+              'bg-surface-dark p-3 rounded-md font-mono text-xs my-2 border border-surface-border'
+          }
         }
+      }),
+      VariableHighlight
+    ],
+    editorProps: {
+      attributes: {
+        class:
+          'prose prose-invert max-w-none focus:outline-none text-sm leading-relaxed min-h-full flex-1 flex flex-col cursor-text outline-none'
       }
-    }),
-    VariableHighlight
-  ],
-  editorProps: {
-    attributes: {
-      class:
-        'prose prose-invert max-w-none focus:outline-none text-sm leading-relaxed min-h-full flex-1 flex flex-col cursor-text outline-none'
+    },
+    onUpdate: ({ editor }) => {
+      emit('update:modelValue', editor.getHTML());
     }
-  },
-  onUpdate: ({ editor }) => {
-    emit('update:modelValue', editor.getHTML());
-  }
+  });
 });
 
 function focusEditor(event?: MouseEvent) {
@@ -330,7 +334,32 @@ defineExpose({
 });
 
 onBeforeUnmount(() => {
-  editor.value?.destroy();
+  const currentEditor = editor.value;
+  if (!currentEditor) return;
+
+  // Keep a static snapshot of the editor DOM on the leaving node so a parent
+  // <Transition mode="out-in"> fade-out does not flash an empty editor box.
+  const editorDom =
+    !currentEditor.isDestroyed && currentEditor.view?.dom instanceof HTMLElement
+      ? currentEditor.view.dom
+      : null;
+  const host = editorDom?.parentNode ?? null;
+  const staticClone =
+    editorDom && host ? (editorDom.cloneNode(true) as HTMLElement) : null;
+  if (staticClone) {
+    staticClone.removeAttribute('contenteditable');
+    staticClone.setAttribute('aria-hidden', 'true');
+  }
+
+  currentEditor.destroy();
+
+  if (staticClone && host && host.isConnected) {
+    if (editorDom && editorDom.parentNode === host) {
+      host.replaceChild(staticClone, editorDom);
+    } else {
+      host.appendChild(staticClone);
+    }
+  }
 });
 </script>
 

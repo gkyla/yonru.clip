@@ -40,20 +40,19 @@
         :editing-id="editingId"
         :is-creating-new="isCreatingNew"
         :prompt-name="promptName"
-        :suitable-for="suitableFor"
+        :description="promptDescription"
         :prompt-text="promptText"
         :is-dirty="isDirty"
-        :is-switching-prompt="isSwitchingPrompt"
-        :suggested-tags="suggestedTags"
+        :transition-key="canvasTransitionKey"
+        :enable-transition="isCanvasTransitionReady"
         @update:prompt-name="promptName = $event"
+        @update:description="promptDescription = $event"
         @update:prompt-text="promptText = $event"
         @start-new="onStartNewPrompt"
         @delete="showDeleteModal = true"
         @revert="onRevertClick"
         @cancel="onCancelNewPrompt"
         @save="handleSaveButtonClick"
-        @add-tag="addTag"
-        @remove-tag="removeTag"
       />
     </div>
 
@@ -108,7 +107,7 @@ const editingId = ref<string | null>(null);
 const isCreatingNew = ref(false);
 
 const promptName = ref('');
-const suitableFor = ref<string[]>([]);
+const promptDescription = ref('');
 const promptText = ref('');
 const numHooks = ref(10);
 const autoHooks = ref(true);
@@ -116,7 +115,7 @@ const autoHooks = ref(true);
 // Baseline Snapshot & Dirty State Tracking
 interface PromptSnapshot {
   name: string;
-  suitableFor: string[];
+  description: string;
   prompt: string;
 }
 
@@ -134,10 +133,14 @@ type PendingAction =
 
 const pendingAction = ref<PendingAction | null>(null);
 
+function normalizeDescription(text: string): string {
+  return (text || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+}
+
 function updateBaselineSnapshot() {
   baselineSnapshot.value = {
     name: promptName.value,
-    suitableFor: [...suitableFor.value],
+    description: promptDescription.value,
     prompt: promptText.value
   };
 }
@@ -155,19 +158,11 @@ const isDirty = computed(() => {
   const textChanged =
     normalizePromptText(promptText.value) !==
     normalizePromptText(baselineSnapshot.value.prompt);
-  const currentTags = [...suitableFor.value]
-    .map(t => t.trim())
-    .filter(Boolean)
-    .sort()
-    .join(',');
-  const baselineTags = [...baselineSnapshot.value.suitableFor]
-    .map(t => t.trim())
-    .filter(Boolean)
-    .sort()
-    .join(',');
-  const tagsChanged = currentTags !== baselineTags;
+  const descriptionChanged =
+    normalizeDescription(promptDescription.value) !==
+    normalizeDescription(baselineSnapshot.value.description);
 
-  return nameChanged || textChanged || tagsChanged;
+  return nameChanged || textChanged || descriptionChanged;
 });
 
 const pendingActionDescription = computed(() => {
@@ -190,36 +185,9 @@ const pendingActionDescription = computed(() => {
 // Search State
 const searchQuery = ref('');
 
-// Switch Animation State
-const isSwitchingPrompt = ref(false);
-let switchTimer: ReturnType<typeof setTimeout> | null = null;
-
-function triggerSwitchAnimation() {
-  isSwitchingPrompt.value = false;
-  nextTick(() => {
-    isSwitchingPrompt.value = true;
-    if (switchTimer) clearTimeout(switchTimer);
-    switchTimer = setTimeout(() => {
-      isSwitchingPrompt.value = false;
-    }, 280);
-  });
-}
-
-// Suggested tags from other templates
-const suggestedTags = computed(() => {
-  const allTags = new Set<string>();
-  (state.promptsList.value as PromptTemplateItem[]).forEach(
-    (p: PromptTemplateItem) => {
-      (p.suitableFor || []).forEach((t: string) => {
-        const clean = t.trim();
-        if (clean && !suitableFor.value.includes(clean)) {
-          allTags.add(clean);
-        }
-      });
-    }
-  );
-  return Array.from(allTags).slice(0, 8);
-});
+// Canvas Switch Transition State
+const canvasTransitionKey = ref(0);
+const isCanvasTransitionReady = ref(false);
 
 // Browser Unload Guard
 function handleBeforeUnload(e: BeforeUnloadEvent) {
@@ -259,32 +227,26 @@ function handleKeyDown(e: KeyboardEvent) {
 }
 
 onMounted(async () => {
-  if (state.promptsList.value.length === 0) {
-    await state.fetchPrompts();
+  try {
+    if (state.promptsList.value.length === 0) {
+      await state.fetchPrompts();
+    }
+    const firstPrompt = state.promptsList.value[0];
+    if (!editingId.value && !isCreatingNew.value && firstPrompt) {
+      editExistingPrompt(firstPrompt);
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('keydown', handleKeyDown);
+  } finally {
+    await nextTick();
+    isCanvasTransitionReady.value = true;
   }
-  const firstPrompt = state.promptsList.value[0];
-  if (!editingId.value && !isCreatingNew.value && firstPrompt) {
-    editExistingPrompt(firstPrompt);
-  }
-  window.addEventListener('beforeunload', handleBeforeUnload);
-  window.addEventListener('keydown', handleKeyDown);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload);
   window.removeEventListener('keydown', handleKeyDown);
 });
-
-function addTag(tag: string) {
-  const clean = tag.trim();
-  if (clean && !suitableFor.value.includes(clean)) {
-    suitableFor.value.push(clean);
-  }
-}
-
-function removeTag(index: number) {
-  suitableFor.value.splice(index, 1);
-}
 
 // Guarded Interaction Handlers
 function onSelectPrompt(p: PromptTemplateItem) {
@@ -315,10 +277,9 @@ function onRevertClick() {
 function executeRevertPrompt() {
   if (!baselineSnapshot.value) return;
   promptName.value = baselineSnapshot.value.name;
-  suitableFor.value = [...baselineSnapshot.value.suitableFor];
+  promptDescription.value = baselineSnapshot.value.description;
   promptText.value = baselineSnapshot.value.prompt;
   showRevertModal.value = false;
-  triggerSwitchAnimation();
 }
 
 function onCancelNewPrompt() {
@@ -338,24 +299,24 @@ function editExistingPrompt(p: PromptTemplateItem) {
   editingId.value = p.id;
   isCreatingNew.value = false;
   promptName.value = p.name;
-  suitableFor.value = [...(p.suitableFor || [])];
+  promptDescription.value = normalizeDescription(p.description || '');
   promptText.value = p.prompt || '';
   numHooks.value = p.numHooks ?? 10;
   autoHooks.value = p.autoHooks ?? true;
   updateBaselineSnapshot();
-  triggerSwitchAnimation();
+  canvasTransitionKey.value += 1;
 }
 
 function startNewPrompt() {
   editingId.value = null;
   isCreatingNew.value = true;
   promptName.value = '';
-  suitableFor.value = [];
+  promptDescription.value = '';
   promptText.value = '';
   numHooks.value = 10;
   autoHooks.value = true;
   updateBaselineSnapshot();
-  triggerSwitchAnimation();
+  canvasTransitionKey.value += 1;
 }
 
 function cancelEdit() {
@@ -412,18 +373,19 @@ function handleSaveButtonClick() {
 async function savePrompt(keepEditingActive: boolean = true): Promise<boolean> {
   if (!promptName.value || !promptText.value) return false;
 
-  const tags = [...suitableFor.value];
+  const cleanedDescription = normalizeDescription(promptDescription.value);
 
   if (editingId.value) {
     const success = await state.editPrompt(
       editingId.value,
       promptName.value,
-      tags,
+      cleanedDescription,
       promptText.value,
       10,
       true
     );
     if (success) {
+      promptDescription.value = cleanedDescription;
       updateBaselineSnapshot();
       return true;
     }
@@ -432,7 +394,7 @@ async function savePrompt(keepEditingActive: boolean = true): Promise<boolean> {
     const createFn = state.createPrompt ?? state.addPrompt;
     const success = await createFn(
       promptName.value,
-      tags,
+      cleanedDescription,
       promptText.value,
       10,
       true,
@@ -448,6 +410,7 @@ async function savePrompt(keepEditingActive: boolean = true): Promise<boolean> {
     if (!success) {
       return false;
     }
+    promptDescription.value = cleanedDescription;
     updateBaselineSnapshot();
     if (!keepEditingActive) {
       cancelEdit();
@@ -465,7 +428,7 @@ async function executeDeletePrompt() {
     showDeleteModal.value = false;
     promptName.value = '';
     promptText.value = '';
-    suitableFor.value = [];
+    promptDescription.value = '';
     numHooks.value = 10;
     autoHooks.value = false;
     baselineSnapshot.value = null;
@@ -487,6 +450,7 @@ defineExpose({
   editingId,
   isCreatingNew,
   promptName,
+  promptDescription,
   autoHooks,
   promptText,
   pendingActionDescription,
@@ -499,19 +463,6 @@ defineExpose({
 </script>
 
 <style scoped>
-@keyframes templateFade {
-  0% {
-    opacity: 0.15;
-  }
-  100% {
-    opacity: 1;
-  }
-}
-
-.animate-template-crossfade {
-  animation: templateFade 280ms ease-out forwards;
-}
-
 /* Dialog Modal Transitions */
 .modal-fade-enter-active,
 .modal-fade-leave-active {

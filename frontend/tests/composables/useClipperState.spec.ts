@@ -726,7 +726,7 @@ describe('useClipperState Composable', () => {
                 {
                   id: 'facade-test.json',
                   name: 'Facade Test',
-                  suitableFor: ['test']
+                  description: 'Test prompt description'
                 }
               ]
             });
@@ -741,7 +741,7 @@ describe('useClipperState Composable', () => {
 
       const created = await state.createPrompt(
         'New Facade Prompt',
-        ['facade'],
+        'Facade test summary',
         'Prompt text'
       );
       expect(created).toBe(true);

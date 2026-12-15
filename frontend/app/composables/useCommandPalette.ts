@@ -613,10 +613,14 @@ function createCommandPaletteState() {
           !seenCustomPromptIds.has(customP.id)
         ) {
           seenCustomPromptIds.add(customP.id);
+          const trimmedDesc = (customP.description || '').trim();
+          const descKeywords = trimmedDesc
+            ? trimmedDesc.toLowerCase().split(/\s+/).filter(Boolean)
+            : [];
           items.push({
             id: `custom-prompt-${customP.id}`,
             title: customP.name,
-            subtitle: `Custom prompt template (${customP.id})`,
+            subtitle: trimmedDesc || 'Custom prompt template',
             category: 'prompts',
             subcategory: 'custom',
             groupLabel: 'Custom Prompt',
@@ -627,7 +631,8 @@ function createCommandPaletteState() {
               'prompt',
               'custom',
               'template',
-              ...customP.name.toLowerCase().split(' ')
+              ...customP.name.toLowerCase().split(/\s+/).filter(Boolean),
+              ...descKeywords
             ],
             handler: () => {
               state.extractionMode.value = 'custom';

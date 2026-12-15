@@ -201,7 +201,7 @@ export interface DeepAuditResult {
 export interface PromptTemplate {
   id: string;
   name: string;
-  suitableFor: string[];
+  description: string;
   prompt?: string;
   numHooks?: number;
   autoHooks?: boolean;

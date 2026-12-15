@@ -268,6 +268,10 @@ _Avoid_: Blacklist popup, censor dialog, safety modal monolith
 The dedicated template workspace in Yonru Clip (`/prompts`) for creating, organizing, and editing AI hook detection prompts and extraction instructions.
 _Avoid_: Prompt settings, AI config, template screen
 
+**Prompt Description**:
+A short, single-paragraph, creator-written summary explaining when to choose a **Prompt Template** across pickers, lists, and the **Command Palette**. Strictly human-facing metadata for browsing and searching, never sent to the **Hook Discovery Engine**.
+_Avoid_: Suitable for, category tags, prompt tags, template note
+
 **Hook Results Gallery**:
 The responsive grid workspace displaying AI-curated Hook cards sorted by virality score, with category filters, thumbnail previews, and transcript quotes.
 _Avoid_: Hook list, results screen, card grid, clip browser

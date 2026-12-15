@@ -19,7 +19,7 @@ Following the introduction of the [Modular Composite Prompt Builder](file:///Use
 2. **Universal Dynamic Constraint Injection**: User selections for Duration (`min_duration`, `max_duration`) and Topic Focus (`focus_topic`) in the Unified Analyzer Panel apply uniformly across both Smart Presets and Custom Templates.
 3. **100% Natural AI Hook Detection**: The system universally adopts `auto_hooks = true` ("Quality over quantity"). Fixed hook count limits (`num_hooks`) are removed from template configuration and UI editors.
 4. **Clean Content-Only Template Storage**: All technical boilerplate (JSON schema, timestamp math, sentence continuity rules, language rules) is stripped from `backend/prompts/prompt.json` and future templates, leaving 100% pure content criteria and tone triggers.
-5. **Simplified Template Editor**: The `/prompts` template editor UI is streamlined to focus solely on prompt name, category tags, and content guidelines without technical template variables (`{num_hooks}`, `{duration_constraint}`).
+5. **Simplified Template Editor**: The `/prompts` template editor UI is streamlined to focus solely on prompt name, category tags *(later replaced by a single short **Prompt Description**)*, and content guidelines without technical template variables (`{num_hooks}`, `{duration_constraint}`).
 
 ## Consequences
 

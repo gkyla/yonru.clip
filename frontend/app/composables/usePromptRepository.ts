@@ -65,7 +65,7 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
 
   async function createPrompt(
     name: string,
-    suitableFor: string[],
+    description: string,
     prompt: string,
     numHooks: number = 10,
     autoHooks: boolean = false,
@@ -76,7 +76,7 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
         method: 'POST',
         body: {
           promptName: name,
-          suitableFor,
+          description,
           prompt,
           numHooks,
           autoHooks
@@ -96,7 +96,7 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
   async function editPrompt(
     id: string,
     name: string,
-    suitableFor: string[],
+    description: string,
     prompt: string,
     numHooks: number = 10,
     autoHooks: boolean = false
@@ -107,7 +107,7 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
         body: {
           id,
           promptName: name,
-          suitableFor,
+          description,
           prompt,
           numHooks,
           autoHooks

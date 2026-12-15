@@ -307,7 +307,7 @@ class UploadCookiesRequest(BaseModel):
 
 class AddPromptRequest(BaseModel):
     promptName: str
-    suitableFor: list[str]
+    description: Optional[str] = ""
     prompt: str
     numHooks: Optional[int] = 10
     autoHooks: Optional[bool] = False
@@ -315,7 +315,7 @@ class AddPromptRequest(BaseModel):
 class EditPromptRequest(BaseModel):
     id: str
     promptName: str
-    suitableFor: list[str]
+    description: Optional[str] = ""
     prompt: str
     numHooks: Optional[int] = 10
     autoHooks: Optional[bool] = False
@@ -418,7 +418,7 @@ def add_prompt(req: AddPromptRequest):
     try:
         prompt_repository.add_prompt(
             name=req.promptName,
-            suitable_for=req.suitableFor,
+            description=req.description or "",
             prompt=req.prompt,
             num_hooks=req.numHooks or 10,
             auto_hooks=req.autoHooks or False
@@ -435,7 +435,7 @@ def edit_prompt(req: EditPromptRequest):
         prompt_repository.edit_prompt(
             id=req.id,
             name=req.promptName,
-            suitable_for=req.suitableFor,
+            description=req.description or "",
             prompt=req.prompt,
             num_hooks=req.numHooks or 10,
             auto_hooks=req.autoHooks or False
