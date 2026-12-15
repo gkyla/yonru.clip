@@ -37,9 +37,13 @@ const mockState = {
     {
       id: 'prompt.json',
       name: 'Default Viral Short',
-      suitableFor: ['Podcast', 'Talkshow']
+      description: 'Balanced viral hooks for casual podcast conversations'
     },
-    { id: 'custom.json', name: 'Custom Clip Archetype', suitableFor: ['Vlog'] }
+    {
+      id: 'custom.json',
+      name: 'Custom Clip Archetype',
+      description: ''
+    }
   ]),
   extractionMode: ref('preset'),
   selectedPresetId: ref('auto'),
@@ -216,7 +220,7 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     expect(vm.isPresetDropdownOpen).toBe(false);
   });
 
-  it('switches to custom prompt mode when custom template is selected in dropdown', async () => {
+  it('switches to custom prompt mode when custom template is selected in dropdown and renders inline description without hover footer', async () => {
     const wrapper = mount(UnifiedAnalyzerPanel, {
       global: {
         stubs: {
@@ -233,6 +237,12 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     const vm = wrapper.vm as any;
     vm.isPresetDropdownOpen = true;
     await wrapper.vm.$nextTick();
+
+    // Renders inline description directly without hover, and omits old Suitable For footer
+    expect(wrapper.text()).toContain(
+      'Balanced viral hooks for casual podcast conversations'
+    );
+    expect(wrapper.text()).not.toContain('Suitable For:');
 
     const customBtn = wrapper
       .findAll('button')

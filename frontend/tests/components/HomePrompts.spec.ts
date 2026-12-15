@@ -3,12 +3,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import HomePrompts from '../../app/components/HomePrompts.vue';
+import PromptDetailCanvas from '../../app/components/prompts/PromptDetailCanvas.vue';
 
 const mockPromptsList = ref<any[]>([
   {
     id: 'prompt.json::0',
     name: 'Podcast Hooks',
-    suitableFor: ['podcast', 'comedy'],
+    description: 'Candid banter and bold podcast moments',
     prompt: 'Podcast prompt {num_hooks}',
     numHooks: 5,
     autoHooks: false
@@ -16,7 +17,7 @@ const mockPromptsList = ref<any[]>([
   {
     id: 'prompt.json::1',
     name: 'Education Explainer',
-    suitableFor: ['education', 'science'],
+    description: 'Clear health facts and science myth busting',
     prompt: 'Explainer prompt {duration_constraint}',
     numHooks: 10,
     autoHooks: true
@@ -27,7 +28,7 @@ const mockFetchPrompts = vi.fn().mockResolvedValue({});
 const mockCreatePrompt = vi.fn(
   async (
     _name: string,
-    _suitableFor: string[],
+    _description: string,
     _prompt: string,
     _numHooks?: number,
     _autoHooks?: boolean,
@@ -59,7 +60,7 @@ describe('HomePrompts Component', () => {
       {
         id: 'prompt.json::0',
         name: 'Podcast Hooks',
-        suitableFor: ['podcast', 'comedy'],
+        description: 'Candid banter and bold podcast moments',
         prompt: 'Podcast prompt {num_hooks}',
         numHooks: 5,
         autoHooks: false
@@ -67,7 +68,7 @@ describe('HomePrompts Component', () => {
       {
         id: 'prompt.json::1',
         name: 'Education Explainer',
-        suitableFor: ['education', 'science'],
+        description: 'Clear health facts and science myth busting',
         prompt: 'Explainer prompt {duration_constraint}',
         numHooks: 10,
         autoHooks: true
@@ -182,7 +183,7 @@ describe('HomePrompts Component', () => {
           PromptEditor: {
             props: ['modelValue'],
             template:
-              '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
+              '<textarea data-testid="prompt-editor-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
           }
         }
       }
@@ -195,7 +196,7 @@ describe('HomePrompts Component', () => {
     await firstCard!.trigger('click');
     await wrapper.vm.$nextTick();
 
-    const textarea = wrapper.find('textarea');
+    const textarea = wrapper.find('[data-testid="prompt-editor-stub"]');
     expect(textarea.exists()).toBe(true);
 
     // Set updated prompt text
@@ -217,7 +218,7 @@ describe('HomePrompts Component', () => {
     expect(mockEditPrompt).toHaveBeenCalledWith(
       'prompt.json::0',
       'Podcast Hooks',
-      ['podcast', 'comedy'],
+      'Candid banter and bold podcast moments',
       'Updated archetype criteria for podcast',
       10,
       true
@@ -313,18 +314,7 @@ describe('HomePrompts Component', () => {
     expect(wrapper.text()).not.toContain('100% Natural AI Detection');
   });
 
-  it('limits visible tags to max 2 in list cards and provides native title for overflow tags', async () => {
-    mockPromptsList.value = [
-      {
-        id: 'prompt.json::multi',
-        name: 'Multi Tag Prompt',
-        suitableFor: ['podcast', 'comedy', 'humor', 'talkshow'],
-        prompt: 'Multi tag test',
-        numHooks: 10,
-        autoHooks: true
-      }
-    ];
-
+  it('displays descriptions in list cards, filters by description, and tracks description dirty/revert/save state', async () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
@@ -336,12 +326,64 @@ describe('HomePrompts Component', () => {
 
     await wrapper.vm.$nextTick();
 
-    // Card should render first 2 flat chips and +2 overflow count
-    expect(wrapper.text()).toContain('podcast');
-    expect(wrapper.text()).toContain('comedy');
-    expect(wrapper.text()).toContain('+2');
-    const overflow = wrapper.find('[title="humor, talkshow"]');
-    expect(overflow.exists()).toBe(true);
+    // Sidebar displays description and filters by it
+    expect(wrapper.text()).toContain('Candid banter and bold podcast moments');
+    const searchInput = wrapper.find('input[placeholder*="Search prompts"]');
+    await searchInput.setValue('science myth');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('Education Explainer');
+    expect(wrapper.text()).not.toContain('Podcast Hooks');
+
+    await searchInput.setValue('');
+    await wrapper.vm.$nextTick();
+
+    // Editing description shows Unsaved indicator and UI Revert restores baseline
+    const descInput = wrapper.find('[data-testid="prompt-description-input"]');
+    expect(descInput.exists()).toBe(true);
+    await descInput.setValue('  Revised description text  ');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-testid="prompt-unsaved-status"]').exists()).toBe(
+      true
+    );
+
+    const revertBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Revert'));
+    expect(revertBtn).toBeDefined();
+    await revertBtn!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    const confirmRevertBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Yes, Revert'));
+    expect(confirmRevertBtn).toBeDefined();
+    await confirmRevertBtn!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="prompt-unsaved-status"]').exists()).toBe(
+      false
+    );
+    expect((descInput.element as HTMLTextAreaElement).value).toBe(
+      'Candid banter and bold podcast moments'
+    );
+
+    // Edit again and save trimmed description
+    await descInput.setValue('  Revised description text  ');
+    await wrapper.vm.$nextTick();
+    const saveBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Update Prompt'));
+    await saveBtn!.trigger('click');
+    await flushPromises();
+
+    expect(mockEditPrompt).toHaveBeenCalledWith(
+      'prompt.json::0',
+      'Podcast Hooks',
+      'Revised description text',
+      'Podcast prompt {num_hooks}',
+      10,
+      true
+    );
   });
 
   it('triggers Unsaved Changes modal when switching templates with unsaved modifications', async () => {
@@ -581,7 +623,7 @@ describe('HomePrompts Component', () => {
           PromptEditor: {
             props: ['modelValue'],
             template:
-              '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
+              '<textarea data-testid="prompt-editor-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
           }
         }
       }
@@ -599,7 +641,7 @@ describe('HomePrompts Component', () => {
       'input[placeholder*="Comedy Podcast Hooks"]'
     );
     await nameInput.setValue('New Viral Hook');
-    const textarea = wrapper.find('textarea');
+    const textarea = wrapper.find('[data-testid="prompt-editor-stub"]');
     await textarea.setValue('Focus on dramatic tension.');
     await wrapper.vm.$nextTick();
 
@@ -613,7 +655,7 @@ describe('HomePrompts Component', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mockCreatePrompt).toHaveBeenCalledWith(
       'New Viral Hook',
-      [],
+      '',
       'Focus on dramatic tension.',
       10,
       true,
@@ -632,5 +674,105 @@ describe('HomePrompts Component', () => {
       .findAll('button')
       .find(b => b.text().includes('Revert'));
     expect(revertBtn?.attributes('disabled')).toBeDefined();
+  });
+
+  it('enables canvas transition after mount, bumps transitionKey on template switch, and preserves it on new-prompt save', async () => {
+    const wrapper = mount(HomePrompts, {
+      global: {
+        stubs: {
+          Icon: true,
+          PromptEditor: {
+            props: ['modelValue'],
+            template:
+              '<textarea data-testid="prompt-editor-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
+          }
+        }
+      }
+    });
+
+    await flushPromises();
+
+    const canvas = wrapper.findComponent(PromptDetailCanvas);
+    expect(canvas.exists()).toBe(true);
+    expect(canvas.props('enableTransition')).toBe(true);
+    const initialKey = canvas.props('transitionKey');
+
+    const explainerCard = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Education Explainer'));
+    expect(explainerCard).toBeDefined();
+    await explainerCard!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    const switchedKey = canvas.props('transitionKey');
+    expect(switchedKey).toBe((initialKey as number) + 1);
+
+    const createBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Create New'));
+    await createBtn!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    const createKey = canvas.props('transitionKey');
+    expect(createKey).toBe((switchedKey as number) + 1);
+
+    await wrapper
+      .find('input[placeholder*="Comedy Podcast Hooks"]')
+      .setValue('Smooth Prompt');
+    await wrapper
+      .find('[data-testid="prompt-editor-stub"]')
+      .setValue('Keep focus smooth.');
+    await wrapper.vm.$nextTick();
+
+    const saveBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Save Prompt');
+    await saveBtn!.trigger('click');
+    await flushPromises();
+
+    expect(canvas.props('transitionKey')).toBe(createKey);
+  });
+
+  it('renders selected template and switches prompts with real Transition without errors', async () => {
+    const errors: string[] = [];
+    const wrapper = mount(HomePrompts, {
+      global: {
+        config: {
+          errorHandler: err => {
+            errors.push(err instanceof Error ? err.message : String(err));
+          }
+        },
+        stubs: {
+          Icon: true,
+          PromptEditor: true,
+          transition: false
+        }
+      }
+    });
+
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(errors).toEqual([]);
+      const input = wrapper.find('input[name="promptName"]');
+      expect(input.exists()).toBe(true);
+      expect((input.element as HTMLInputElement).value).toBe('Podcast Hooks');
+    });
+
+    const explainerCard = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Education Explainer'));
+    expect(explainerCard).toBeDefined();
+    await explainerCard!.trigger('click');
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(errors).toEqual([]);
+      const input = wrapper.find('input[name="promptName"]');
+      expect(input.exists()).toBe(true);
+      expect((input.element as HTMLInputElement).value).toBe(
+        'Education Explainer'
+      );
+    });
+
+    wrapper.unmount();
   });
 });

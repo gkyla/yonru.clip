@@ -9,12 +9,12 @@ const mockState = {
     {
       id: 'prompt.json',
       name: 'Standard Viral Hook',
-      suitableFor: ['Podcast', 'Talk Show']
+      description: 'Casual podcast conversations and talk shows'
     },
     {
       id: 'funny.json',
       name: 'Comedy Punchlines',
-      suitableFor: ['Standup', 'Vlog']
+      description: 'Rapid standup jokes and candid vlog humor'
     }
   ]),
   selectedPrompt: ref('prompt.json'),
@@ -109,6 +109,9 @@ describe('HomeReanalyzeModal Component', () => {
 
     expect(vm.dropdownTab).toBe('custom');
     expect(wrapper.text()).toContain('Comedy Punchlines');
+    expect(wrapper.text()).toContain(
+      'Rapid standup jokes and candid vlog humor'
+    );
 
     // Select Comedy Punchlines
     const comedyBtn = wrapper

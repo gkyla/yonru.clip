@@ -36,6 +36,7 @@ import type {
   CachedAnalysisOptions,
   LastAnalysisRequest,
   PipelineErrorDetail,
+  PromptTemplate,
   TimelineTrackItem,
   HydratedClipSessionRef
 } from '../types/clipper';
@@ -138,16 +139,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   const currentTime = useState<number>('currentTime', () => 0);
 
   // Settings/prompts
-  const promptsList = useState<
-    {
-      id: string;
-      name: string;
-      suitableFor: string[];
-      prompt?: string;
-      numHooks?: number;
-      autoHooks?: boolean;
-    }[]
-  >('promptsList', () => []);
+  const promptsList = useState<PromptTemplate[]>('promptsList', () => []);
   const selectedPrompt = useState<string>(
     'selectedPrompt',
     () => 'prompt.json'

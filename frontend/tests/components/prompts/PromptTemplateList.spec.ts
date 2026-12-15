@@ -8,12 +8,12 @@ describe('PromptTemplateList Component', () => {
     {
       id: 'p-1',
       name: 'Podcast Intro Hooks',
-      suitableFor: ['podcast', 'comedy', 'humor', 'talkshow']
+      description: 'Candid banter, hot takes, and funny guest stories'
     },
     {
       id: 'p-2',
       name: 'Tutorial Explainer',
-      suitableFor: ['tech', 'education']
+      description: ''
     }
   ];
 
@@ -60,8 +60,8 @@ describe('PromptTemplateList Component', () => {
     expect(wrapper.emitted('update:searchQuery')![0]).toEqual(['Tutorial']);
   });
 
-  it('filters prompt cards according to searchQuery prop', () => {
-    const wrapper = mount(PromptTemplateList, {
+  it('filters prompt cards matching either name or description according to searchQuery prop', () => {
+    const byName = mount(PromptTemplateList, {
       props: {
         prompts: samplePrompts,
         selectedId: 'p-1',
@@ -74,9 +74,26 @@ describe('PromptTemplateList Component', () => {
       }
     });
 
-    expect(wrapper.text()).toContain('Tutorial Explainer');
-    expect(wrapper.text()).not.toContain('Podcast Intro Hooks');
-    expect(wrapper.text()).toContain('1 items');
+    expect(byName.text()).toContain('Tutorial Explainer');
+    expect(byName.text()).not.toContain('Podcast Intro Hooks');
+    expect(byName.text()).toContain('1 items');
+
+    const byDescription = mount(PromptTemplateList, {
+      props: {
+        prompts: samplePrompts,
+        selectedId: 'p-1',
+        searchQuery: 'banter'
+      },
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    });
+
+    expect(byDescription.text()).toContain('Podcast Intro Hooks');
+    expect(byDescription.text()).not.toContain('Tutorial Explainer');
+    expect(byDescription.text()).toContain('1 items');
   });
 
   it('displays empty state message when no prompts match', () => {
@@ -120,7 +137,7 @@ describe('PromptTemplateList Component', () => {
     expect(wrapper.emitted('select')?.[0]?.[0]).toEqual(samplePrompts[1]);
   });
 
-  it('renders max 2 tags and +N count badge with tooltips', () => {
+  it('renders single-row truncated description when present and omits it cleanly when empty', () => {
     const wrapper = mount(PromptTemplateList, {
       props: {
         prompts: samplePrompts,
@@ -134,9 +151,13 @@ describe('PromptTemplateList Component', () => {
       }
     });
 
-    expect(wrapper.text()).toContain('podcast');
-    expect(wrapper.text()).toContain('comedy');
-    expect(wrapper.text()).toContain('+2');
-    expect(wrapper.find('[title="humor, talkshow"]').exists()).toBe(true);
+    const descParagraphs = wrapper.findAll('p');
+    expect(descParagraphs).toHaveLength(1);
+    expect(descParagraphs[0]!.text()).toBe(
+      'Candid banter, hot takes, and funny guest stories'
+    );
+    expect(descParagraphs[0]!.classes()).toContain('truncate');
+    expect(descParagraphs[0]!.classes()).not.toContain('line-clamp-2');
+    expect(wrapper.text()).not.toContain('#');
   });
 });

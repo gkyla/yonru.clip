@@ -238,7 +238,7 @@
                     <button
                       v-for="p in state.promptsList.value"
                       :key="p.id"
-                      class="w-full px-2.5 py-2 rounded-xl text-left transition-all flex items-center justify-between hover:bg-white/[0.04] cursor-pointer group"
+                      class="w-full px-2.5 py-2 rounded-xl text-left transition-all flex items-start gap-2.5 hover:bg-white/[0.04] cursor-pointer group"
                       :class="{
                         'bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold':
                           state.extractionMode.value === 'custom' &&
@@ -249,30 +249,35 @@
                         state.selectedPrompt.value = p.id;
                         isPresetDropdownOpen = false;
                       "
-                      @mouseenter="hoveredPrompt = p"
-                      @mouseleave="hoveredPrompt = null"
                     >
-                      <div class="flex items-center gap-2 truncate">
-                        <Icon
-                          name="ri:code-s-slash-line"
-                          class="text-xs shrink-0"
-                          :class="
-                            state.extractionMode.value === 'custom' &&
-                            state.selectedPrompt.value === p.id
-                              ? 'text-purple-400'
-                              : 'text-slate-500 group-hover:text-slate-300'
-                          "
-                        />
-                        <span
-                          class="text-xs truncate"
+                      <Icon
+                        name="ri:code-s-slash-line"
+                        class="text-sm mt-0.5 shrink-0"
+                        :class="
+                          state.extractionMode.value === 'custom' &&
+                          state.selectedPrompt.value === p.id
+                            ? 'text-purple-400'
+                            : 'text-slate-500 group-hover:text-slate-300'
+                        "
+                      />
+                      <div class="flex-1 min-w-0">
+                        <div
+                          class="text-xs font-semibold leading-snug truncate"
                           :class="
                             state.extractionMode.value === 'custom' &&
                             state.selectedPrompt.value === p.id
                               ? 'text-purple-300'
                               : 'text-slate-200 group-hover:text-white'
                           "
-                          >{{ p.name }}</span
                         >
+                          {{ p.name }}
+                        </div>
+                        <div
+                          v-if="p.description?.trim()"
+                          class="text-[10px] text-slate-400 leading-tight mt-0.5 font-normal line-clamp-2"
+                        >
+                          {{ p.description.trim() }}
+                        </div>
                       </div>
                       <Icon
                         v-if="
@@ -280,24 +285,9 @@
                           state.selectedPrompt.value === p.id
                         "
                         name="ri:check-line"
-                        class="text-purple-400 text-xs shrink-0"
+                        class="text-purple-400 text-xs shrink-0 mt-0.5"
                       />
                     </button>
-                  </div>
-
-                  <!-- Hover Tooltip preview for custom template -->
-                  <div
-                    v-if="hoveredPrompt && hoveredPrompt.suitableFor?.length"
-                    class="mt-auto p-2 bg-surface-dark border border-surface-border rounded-xl text-[10px] text-slate-400"
-                  >
-                    <div
-                      class="font-bold text-accent-500 uppercase tracking-wider mb-1"
-                    >
-                      Suitable For:
-                    </div>
-                    <div class="line-clamp-2 text-slate-300 leading-tight">
-                      {{ hoveredPrompt.suitableFor.join(', ') }}
-                    </div>
                   </div>
                 </div>
               </div>
@@ -810,7 +800,7 @@
             <button
               v-for="p in state.promptsList.value"
               :key="p.id"
-              class="w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer"
+              class="w-full p-3 rounded-xl border text-left transition-all flex items-start justify-between cursor-pointer"
               :class="
                 state.extractionMode.value === 'custom' &&
                 state.selectedPrompt.value === p.id
@@ -822,14 +812,22 @@
                 state.selectedPrompt.value = p.id;
               "
             >
-              <span class="text-xs">{{ p.name }}</span>
+              <div class="flex-1 min-w-0 pr-2">
+                <div class="text-xs font-semibold truncate">{{ p.name }}</div>
+                <div
+                  v-if="p.description?.trim()"
+                  class="text-[10px] text-slate-400 font-normal leading-tight mt-0.5 line-clamp-2"
+                >
+                  {{ p.description.trim() }}
+                </div>
+              </div>
               <Icon
                 v-if="
                   state.extractionMode.value === 'custom' &&
                   state.selectedPrompt.value === p.id
                 "
                 name="ri:check-line"
-                class="text-purple-400 text-base shrink-0"
+                class="text-purple-400 text-base shrink-0 mt-0.5"
               />
             </button>
           </div>
@@ -942,7 +940,6 @@ const presetDropdownRef = ref<HTMLElement | null>(null);
 
 const isPromptDropdownOpen = ref(false);
 const promptDropdownRef = ref<HTMLElement | null>(null);
-const hoveredPrompt = ref<PromptTemplate | null>(null);
 
 const isLangDropdownOpen = ref(false);
 const langDropdownRef = ref<HTMLElement | null>(null);

@@ -160,7 +160,12 @@ describe('useCommandPalette Composable', () => {
       {
         id: 'custom_tech.json',
         name: 'Tech Deep Dive',
-        suitableFor: ['podcasts']
+        description: 'Architectural breakdowns and engineering debates'
+      },
+      {
+        id: '78204419-c347-4df2-8a72-bb6cdf2ef134',
+        name: 'Untitled Custom Prompt',
+        description: '   '
       }
     ];
 
@@ -190,8 +195,25 @@ describe('useCommandPalette Composable', () => {
 
     expect(customSubgroup).toBeDefined();
     expect(customSubgroup?.label).toBe('Custom Prompt');
+    const techItem = customSubgroup?.items.find(
+      i => i.id === 'custom-prompt-custom_tech.json'
+    );
+    expect(techItem).toBeDefined();
+    expect(techItem?.subtitle).toBe(
+      'Architectural breakdowns and engineering debates'
+    );
+
+    const emptyDescItem = customSubgroup?.items.find(
+      i => i.id === 'custom-prompt-78204419-c347-4df2-8a72-bb6cdf2ef134'
+    );
+    expect(emptyDescItem?.subtitle).toBe('Custom prompt template');
+
+    // Search matches words inside custom prompt description
+    palette.searchQuery.value = 'engineering';
     expect(
-      customSubgroup?.items.some(i => i.id === 'custom-prompt-custom_tech.json')
+      palette.filteredItems.value.some(
+        i => i.id === 'custom-prompt-custom_tech.json'
+      )
     ).toBe(true);
   });
 

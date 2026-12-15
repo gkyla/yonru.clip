@@ -335,9 +335,9 @@
                             >{{ p.name }}</span
                           >
                           <span
-                            v-if="p.suitableFor?.length"
-                            class="text-[9px] text-slate-400 truncate"
-                            >{{ p.suitableFor.join(', ') }}</span
+                            v-if="p.description?.trim()"
+                            class="text-[10px] text-slate-400 font-normal truncate"
+                            >{{ p.description.trim() }}</span
                           >
                         </div>
                       </div>

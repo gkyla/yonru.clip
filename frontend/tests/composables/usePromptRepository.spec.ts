@@ -36,8 +36,16 @@ describe('usePromptRepository Composable', () => {
   describe('fetchPrompts', () => {
     it('fetches prompt templates from /api/prompts and updates promptsList', async () => {
       const mockPrompts: PromptTemplate[] = [
-        { id: 'custom-1.json', name: 'Tech Breakdown', suitableFor: ['tech'] },
-        { id: 'custom-2.json', name: 'Humor Clip', suitableFor: ['comedy'] }
+        {
+          id: 'custom-1.json',
+          name: 'Tech Breakdown',
+          description: 'Deep tech insights'
+        },
+        {
+          id: 'custom-2.json',
+          name: 'Humor Clip',
+          description: 'Funny clips and punchlines'
+        }
       ];
       vi.stubGlobal(
         '$fetch',
@@ -54,8 +62,16 @@ describe('usePromptRepository Composable', () => {
 
     it('preserves selectedPrompt if it exists in the fetched list', async () => {
       const mockPrompts: PromptTemplate[] = [
-        { id: 'custom-1.json', name: 'Tech Breakdown', suitableFor: ['tech'] },
-        { id: 'prompt.json', name: 'Default Prompt', suitableFor: ['general'] }
+        {
+          id: 'custom-1.json',
+          name: 'Tech Breakdown',
+          description: 'Deep tech insights'
+        },
+        {
+          id: 'prompt.json',
+          name: 'Default Prompt',
+          description: 'Balanced general clips'
+        }
       ];
       vi.stubGlobal(
         '$fetch',
@@ -99,7 +115,11 @@ describe('usePromptRepository Composable', () => {
 
       resolveFetch({
         prompts: [
-          { id: 'p1.json', name: 'Cached Prompt', suitableFor: ['tech'] }
+          {
+            id: 'p1.json',
+            name: 'Cached Prompt',
+            description: 'Cached tech summary'
+          }
         ]
       });
       await Promise.all([p1, p2]);
@@ -113,8 +133,16 @@ describe('usePromptRepository Composable', () => {
       // Force bypasses TTL
       mockFetch.mockResolvedValueOnce({
         prompts: [
-          { id: 'p1.json', name: 'Cached Prompt', suitableFor: ['tech'] },
-          { id: 'p2.json', name: 'Fresh Prompt', suitableFor: ['news'] }
+          {
+            id: 'p1.json',
+            name: 'Cached Prompt',
+            description: 'Cached tech summary'
+          },
+          {
+            id: 'p2.json',
+            name: 'Fresh Prompt',
+            description: 'Fresh news stories'
+          }
         ]
       });
       await repo.fetchPrompts({ force: true });
@@ -130,7 +158,7 @@ describe('usePromptRepository Composable', () => {
         .fn()
         .mockRejectedValueOnce(new Error('Prompts offline'))
         .mockResolvedValueOnce({
-          prompts: [{ id: 'ok.json', name: 'Recovered', suitableFor: [] }]
+          prompts: [{ id: 'ok.json', name: 'Recovered', description: '' }]
         });
       vi.stubGlobal('$fetch', mockFetch);
 
@@ -161,7 +189,7 @@ describe('usePromptRepository Composable', () => {
                 {
                   id: 'new-prompt.json',
                   name: 'New Template',
-                  suitableFor: ['test'],
+                  description: 'Testing template description',
                   prompt: 'Test'
                 }
               ]
@@ -180,7 +208,7 @@ describe('usePromptRepository Composable', () => {
 
       const success = await repo.createPrompt(
         'New Template',
-        ['test'],
+        'Testing template description',
         'Test content',
         10,
         true
@@ -193,7 +221,7 @@ describe('usePromptRepository Composable', () => {
           method: 'POST',
           body: {
             promptName: 'New Template',
-            suitableFor: ['test'],
+            description: 'Testing template description',
             prompt: 'Test content',
             numHooks: 10,
             autoHooks: true
@@ -222,7 +250,7 @@ describe('usePromptRepository Composable', () => {
 
       const success = await repo.createPrompt(
         'Fail Template',
-        ['test'],
+        'Testing failure case',
         'Test'
       );
 
@@ -248,10 +276,10 @@ describe('usePromptRepository Composable', () => {
         return Promise.resolve({
           prompts:
             getCount === 1
-              ? [{ id: 'old.json', name: 'Old', suitableFor: [] }]
+              ? [{ id: 'old.json', name: 'Old', description: '' }]
               : [
-                  { id: 'old.json', name: 'Old', suitableFor: [] },
-                  { id: 'created-99.json', name: 'Created', suitableFor: [] }
+                  { id: 'old.json', name: 'Old', description: '' },
+                  { id: 'created-99.json', name: 'Created', description: '' }
                 ]
         });
       });
@@ -264,7 +292,7 @@ describe('usePromptRepository Composable', () => {
       const onCreated = vi.fn();
       const ok = await repo.createPrompt(
         'Created',
-        ['tech'],
+        'Fresh tech commentary',
         'body',
         10,
         true,
@@ -292,7 +320,7 @@ describe('usePromptRepository Composable', () => {
                 {
                   id: 'p1.json',
                   name: 'Updated Template',
-                  suitableFor: ['updated'],
+                  description: 'Updated summary',
                   prompt: 'Updated'
                 }
               ]
@@ -309,13 +337,13 @@ describe('usePromptRepository Composable', () => {
       };
       const repo = usePromptRepository(mockNotifier);
       getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
-        { id: 'p1.json', name: 'Stale Name', suitableFor: [] }
+        { id: 'p1.json', name: 'Stale Name', description: '' }
       ]);
 
       const success = await repo.editPrompt(
         'p1.json',
         'Updated Template',
-        ['updated'],
+        'Updated summary',
         'Updated prompt',
         15,
         false
@@ -329,7 +357,7 @@ describe('usePromptRepository Composable', () => {
           body: {
             id: 'p1.json',
             promptName: 'Updated Template',
-            suitableFor: ['updated'],
+            description: 'Updated summary',
             prompt: 'Updated prompt',
             numHooks: 15,
             autoHooks: false
@@ -356,13 +384,13 @@ describe('usePromptRepository Composable', () => {
       };
       const repo = usePromptRepository(mockNotifier);
       getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
-        { id: 'p1.json', name: 'Stale Name', suitableFor: [] }
+        { id: 'p1.json', name: 'Stale Name', description: '' }
       ]);
 
       const success = await repo.editPrompt(
         'invalid.json',
         'Invalid',
-        [],
+        '',
         'content'
       );
 
@@ -396,7 +424,7 @@ describe('usePromptRepository Composable', () => {
       };
       const repo = usePromptRepository(mockNotifier);
       getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
-        { id: 'custom.json', name: 'To Delete', suitableFor: [] }
+        { id: 'custom.json', name: 'To Delete', description: '' }
       ]);
 
       const success = await repo.deletePrompt('custom.json');
@@ -428,7 +456,7 @@ describe('usePromptRepository Composable', () => {
       };
       const repo = usePromptRepository(mockNotifier);
       getWorkspaceCatalogCache().prime(CATALOG_KEYS.prompts, [
-        { id: 'custom.json', name: 'To Delete', suitableFor: [] }
+        { id: 'custom.json', name: 'To Delete', description: '' }
       ]);
 
       const success = await repo.deletePrompt('custom.json');

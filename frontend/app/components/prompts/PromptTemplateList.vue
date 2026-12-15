@@ -88,43 +88,13 @@
             />
           </div>
 
-          <!-- Borderless Tag Row with # Prefix + Middle Dots -->
-          <div
-            v-if="p.suitableFor && p.suitableFor.length"
-            class="flex items-center gap-1 min-w-0 text-[11px] text-slate-400 leading-snug"
+          <!-- Single-Row Truncated Description -->
+          <p
+            v-if="p.description?.trim()"
+            class="text-[11px] text-slate-400 leading-snug truncate w-full"
           >
-            <span
-              aria-hidden="true"
-              class="font-semibold shrink-0 transition-colors"
-              :class="
-                selectedId === p.id
-                  ? 'text-accent-500/80'
-                  : 'text-slate-500 group-hover:text-slate-400'
-              "
-              >#</span
-            >
-            <span class="min-w-0 flex items-center overflow-hidden">
-              <template
-                v-for="(tag, idx) in p.suitableFor.slice(0, 2)"
-                :key="tag"
-              >
-                <span
-                  v-if="idx > 0"
-                  aria-hidden="true"
-                  class="mx-1.5 w-[3px] h-[3px] rounded-full bg-slate-400 shrink-0"
-                ></span>
-                <span class="truncate">{{ tag }}</span>
-              </template>
-            </span>
-
-            <span
-              v-if="p.suitableFor.length > 2"
-              :title="p.suitableFor.slice(2).join(', ')"
-              class="text-slate-500 shrink-0"
-            >
-              +{{ p.suitableFor.length - 2 }}
-            </span>
-          </div>
+            {{ p.description.trim() }}
+          </p>
         </button>
       </div>
     </div>
@@ -137,7 +107,7 @@ import { computed } from 'vue';
 export interface PromptTemplateItem {
   id: string;
   name: string;
-  suitableFor?: string[];
+  description?: string;
   prompt?: string;
   numHooks?: number;
   autoHooks?: boolean;
@@ -159,9 +129,12 @@ const emit = defineEmits<{
 }>();
 
 const filteredPrompts = computed(() => {
-  const query = (props.searchQuery || '').toLowerCase();
+  const query = (props.searchQuery || '').trim().toLowerCase();
+  if (!query) return props.prompts || [];
   return (props.prompts || []).filter((p: PromptTemplateItem) => {
-    return (p.name || '').toLowerCase().includes(query);
+    const nameMatch = (p.name || '').toLowerCase().includes(query);
+    const descMatch = (p.description || '').toLowerCase().includes(query);
+    return nameMatch || descMatch;
   });
 });
 

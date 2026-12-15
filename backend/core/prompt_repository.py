@@ -1,15 +1,28 @@
 import os
 import json
+import re
 import shutil
 import uuid
 from abc import ABC, abstractmethod
 from typing import List, Dict, Optional, Any
 
+MAX_PROMPT_DESCRIPTION_LENGTH = 160
+
+
+def normalize_prompt_description(description: Optional[str]) -> str:
+    """Normalize a template description into a single trimmed paragraph."""
+    if description is None:
+        return ""
+    if not isinstance(description, str):
+        raise ValueError("Prompt description must be a string.")
+    return re.sub(r"\s*[\r\n]+\s*", " ", description).strip()
+
+
 class PromptDTO:
-    def __init__(self, id: str, name: str, suitable_for: List[str], prompt: str, num_hooks: int = 10, auto_hooks: bool = False):
+    def __init__(self, id: str, name: str, description: str = "", prompt: str = "", num_hooks: int = 10, auto_hooks: bool = False):
         self.id = id
         self.name = name
-        self.suitable_for = suitable_for
+        self.description = description
         self.prompt = prompt
         self.num_hooks = num_hooks
         self.auto_hooks = auto_hooks
@@ -18,7 +31,7 @@ class PromptDTO:
         return {
             "id": self.id,
             "name": self.name,
-            "suitableFor": self.suitable_for,
+            "description": self.description,
             "prompt": self.prompt,
             "numHooks": self.num_hooks,
             "autoHooks": self.auto_hooks
@@ -56,23 +69,28 @@ class PromptRepository(ABC):
             formatted = formatted.replace(f"{{{k}}}", str(v))
         return formatted
 
-    def validate_prompt(self, name: str, prompt: str, num_hooks: int = 10) -> bool:
+    def validate_prompt(self, name: str, prompt: str, num_hooks: int = 10, description: str = "") -> bool:
         """Validate that prompt parameters conform to requirements."""
         if not name or not str(name).strip():
             raise ValueError("Prompt name cannot be empty.")
         if not prompt or not str(prompt).strip():
             raise ValueError("Prompt template text cannot be empty.")
+        normalized_desc = normalize_prompt_description(description)
+        if len(normalized_desc) > MAX_PROMPT_DESCRIPTION_LENGTH:
+            raise ValueError(
+                f"Prompt description must be {MAX_PROMPT_DESCRIPTION_LENGTH} characters or fewer."
+            )
         if not isinstance(num_hooks, int) or num_hooks <= 0 or num_hooks > 50:
             raise ValueError("num_hooks must be between 1 and 50.")
         return True
 
     @abstractmethod
-    def add_prompt(self, name: str, suitable_for: List[str], prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
+    def add_prompt(self, name: str, description: str, prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
         """Add a new prompt template to the default prompt store file."""
         pass
 
     @abstractmethod
-    def edit_prompt(self, id: str, name: str, suitable_for: List[str], prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
+    def edit_prompt(self, id: str, name: str, description: str, prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
         """Edit an existing prompt template by its unique ID."""
         pass
 
@@ -122,6 +140,54 @@ class FilePromptRepository(PromptRepository):
         return target
 
 
+    @staticmethod
+    def _coerce_entry_to_dto(entry: Dict[str, Any], fallback_name: str) -> tuple[PromptDTO, bool]:
+        """Build a PromptDTO from a raw JSON dict while stripping legacy fields cleanly."""
+        entry_modified = False
+        p_id = entry.get("id")
+        if not p_id:
+            p_id = str(uuid.uuid4())
+            entry["id"] = p_id
+            entry_modified = True
+
+        if "suitableFor" in entry:
+            entry.pop("suitableFor", None)
+            entry_modified = True
+
+        raw_desc = entry.get("description")
+        desc = normalize_prompt_description(raw_desc) if isinstance(raw_desc, str) else ""
+        if "description" not in entry or entry.get("description") != desc:
+            entry["description"] = desc
+            entry_modified = True
+
+        name = entry.get("promptName", fallback_name)
+        dto = PromptDTO(
+            id=p_id,
+            name=name,
+            description=desc,
+            prompt=entry.get("prompt", ""),
+            num_hooks=entry.get("numHooks", 10),
+            auto_hooks=entry.get("autoHooks", False),
+        )
+        return dto, entry_modified
+
+    @staticmethod
+    def _write_entry_fields(
+        entry: Dict[str, Any],
+        name: str,
+        normalized_desc: str,
+        prompt: str,
+        num_hooks: int,
+        auto_hooks: bool,
+    ) -> None:
+        """Apply validated prompt fields onto a JSON entry dict and strip legacy keys."""
+        entry["promptName"] = name
+        entry["description"] = normalized_desc
+        entry["prompt"] = prompt
+        entry["numHooks"] = num_hooks
+        entry["autoHooks"] = auto_hooks
+        entry.pop("suitableFor", None)
+
     def list_prompts(self) -> List[PromptDTO]:
         prompt_list = []
         for f in self._iter_prompt_files():
@@ -136,39 +202,13 @@ class FilePromptRepository(PromptRepository):
                     for idx, item in enumerate(data):
                         if not isinstance(item, dict):
                             continue
-                        p_id = item.get("id")
-                        if not p_id:
-                            p_id = str(uuid.uuid4())
-                            item["id"] = p_id
+                        dto, item_modified = self._coerce_entry_to_dto(item, f"{f} - {idx + 1}")
+                        prompt_list.append(dto)
+                        if item_modified:
                             modified = True
-
-                        name = item.get("promptName", f"{f} - {idx + 1}")
-                        suitable = item.get("suitableFor", [])
-                        prompt_list.append(PromptDTO(
-                            id=p_id,
-                            name=name,
-                            suitable_for=suitable,
-                            prompt=item.get("prompt", ""),
-                            num_hooks=item.get("numHooks", 10),
-                            auto_hooks=item.get("autoHooks", False)
-                        ))
                 elif isinstance(data, dict):
-                    p_id = data.get("id")
-                    if not p_id:
-                        p_id = str(uuid.uuid4())
-                        data["id"] = p_id
-                        modified = True
-
-                    name = data.get("promptName", f)
-                    suitable = data.get("suitableFor", [])
-                    prompt_list.append(PromptDTO(
-                        id=p_id,
-                        name=name,
-                        suitable_for=suitable,
-                        prompt=data.get("prompt", ""),
-                        num_hooks=data.get("numHooks", 10),
-                        auto_hooks=data.get("autoHooks", False)
-                    ))
+                    dto, modified = self._coerce_entry_to_dto(data, f)
+                    prompt_list.append(dto)
 
                 if modified:
                     with open(path_str, "w", encoding="utf-8") as file:
@@ -230,8 +270,9 @@ class FilePromptRepository(PromptRepository):
                 return p
         return None
 
-    def add_prompt(self, name: str, suitable_for: List[str], prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
-        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks)
+    def add_prompt(self, name: str, description: str, prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
+        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks, description=description)
+        normalized_desc = normalize_prompt_description(description)
         os.makedirs(self.base_dir, exist_ok=True)
         prompt_file = self._get_file_path("prompt.json")
         
@@ -249,7 +290,7 @@ class FilePromptRepository(PromptRepository):
         data.append({
             "id": new_uuid,
             "promptName": name,
-            "suitableFor": suitable_for,
+            "description": normalized_desc,
             "prompt": prompt,
             "numHooks": num_hooks,
             "autoHooks": auto_hooks
@@ -258,8 +299,9 @@ class FilePromptRepository(PromptRepository):
         with open(prompt_file, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
 
-    def edit_prompt(self, id: str, name: str, suitable_for: List[str], prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
-        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks)
+    def edit_prompt(self, id: str, name: str, description: str, prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
+        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks, description=description)
+        normalized_desc = normalize_prompt_description(description)
         found = False
         for f in self._iter_prompt_files():
             path_str = os.path.join(self.base_dir, f)
@@ -271,22 +313,13 @@ class FilePromptRepository(PromptRepository):
                 if isinstance(data, list):
                     for item in data:
                         if isinstance(item, dict) and item.get("id") == id:
-                            item["promptName"] = name
-                            item["suitableFor"] = suitable_for
-                            item["prompt"] = prompt
-                            item["numHooks"] = num_hooks
-                            item["autoHooks"] = auto_hooks
+                            self._write_entry_fields(item, name, normalized_desc, prompt, num_hooks, auto_hooks)
                             modified = True
-
                             found = True
                             break
                 elif isinstance(data, dict):
                     if data.get("id") == id:
-                        data["promptName"] = name
-                        data["suitableFor"] = suitable_for
-                        data["prompt"] = prompt
-                        data["numHooks"] = num_hooks
-                        data["autoHooks"] = auto_hooks
+                        self._write_entry_fields(data, name, normalized_desc, prompt, num_hooks, auto_hooks)
                         modified = True
                         found = True
 
@@ -316,17 +349,9 @@ class FilePromptRepository(PromptRepository):
                 data = json.load(f)
 
             if isinstance(data, list) and 0 <= idx < len(data):
-                data[idx]["promptName"] = name
-                data[idx]["suitableFor"] = suitable_for
-                data[idx]["prompt"] = prompt
-                data[idx]["numHooks"] = num_hooks
-                data[idx]["autoHooks"] = auto_hooks
+                self._write_entry_fields(data[idx], name, normalized_desc, prompt, num_hooks, auto_hooks)
             elif isinstance(data, dict) and idx == -1:
-                data["promptName"] = name
-                data["suitableFor"] = suitable_for
-                data["prompt"] = prompt
-                data["numHooks"] = num_hooks
-                data["autoHooks"] = auto_hooks
+                self._write_entry_fields(data, name, normalized_desc, prompt, num_hooks, auto_hooks)
             else:
                 raise IndexError("Prompt index not found in file")
 
@@ -430,24 +455,25 @@ class InMemoryPromptRepository(PromptRepository):
     def get_prompt(self, id: str) -> Optional[PromptDTO]:
         return self.prompts.get(id)
 
-    def add_prompt(self, name: str, suitable_for: List[str], prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
-        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks)
+    def add_prompt(self, name: str, description: str, prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
+        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks, description=description)
+        normalized_desc = normalize_prompt_description(description)
         new_uuid = str(uuid.uuid4())
         self.prompts[new_uuid] = PromptDTO(
             id=new_uuid,
             name=name,
-            suitable_for=suitable_for,
+            description=normalized_desc,
             prompt=prompt,
             num_hooks=num_hooks,
             auto_hooks=auto_hooks
         )
 
-    def edit_prompt(self, id: str, name: str, suitable_for: List[str], prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
-        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks)
+    def edit_prompt(self, id: str, name: str, description: str, prompt: str, num_hooks: int = 10, auto_hooks: bool = False) -> None:
+        self.validate_prompt(name=name, prompt=prompt, num_hooks=num_hooks, description=description)
         if id not in self.prompts:
             raise KeyError("Prompt not found")
         self.prompts[id].name = name
-        self.prompts[id].suitable_for = suitable_for
+        self.prompts[id].description = normalize_prompt_description(description)
         self.prompts[id].prompt = prompt
         self.prompts[id].num_hooks = num_hooks
         self.prompts[id].auto_hooks = auto_hooks
