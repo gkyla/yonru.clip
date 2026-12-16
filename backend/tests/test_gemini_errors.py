@@ -1,5 +1,6 @@
 import os
 import sys
+import httpx
 import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -11,6 +12,8 @@ from core.gemini_errors import (
     classify_validation_exception,
     is_5xx_or_overload_error,
     is_auth_error,
+    is_deadline_timeout_error,
+    is_invalid_request_error,
     is_network_error,
     is_quota_error,
     validate_api_key_characters,
@@ -233,4 +236,71 @@ def test_classify_validation_exception_429_across_billing_groups_avoids_free_tie
     assert "free tier" not in detail.message.lower()
     if model_id == "gemini-3.5-flash-lite":
         assert "Switch to" not in user_msg
+
+
+def test_deadline_timeout_504_and_httpx_read_timeout_classification():
+    """504 DEADLINE_EXCEEDED and httpx.ReadTimeout classify as retryable provider timeout, while TimeoutError/ConnectionError stay network_error."""
+    class Status504Error(Exception):
+        def __init__(self, msg: str):
+            super().__init__(msg)
+            self.code = 504
+
+    exc_with_code = Status504Error("504 DEADLINE_EXCEEDED. Deadline expired before operation could complete.")
+    exc_str_only = RuntimeError("504 DEADLINE_EXCEEDED. {'error': {'code': 504, 'status': 'DEADLINE_EXCEEDED'}}")
+    exc_read_timeout = httpx.ReadTimeout("The read operation timed out")
+
+    for exc in (exc_with_code, exc_str_only, exc_read_timeout):
+        assert is_deadline_timeout_error(exc) is True
+        err = classify_gemini_exception(exc, model_name="gemini-4-hydrogen")
+        assert err.detail.origin == "provider"
+        assert err.detail.code == "provider_error"
+        assert err.detail.retryable is True
+        assert err.detail.title == "Gemini timed out analyzing transcript"
+        assert "gemini-4-hydrogen" in err.detail.message
+        assert "504" in err.detail.message or "timed out" in err.detail.message.lower()
+        assert "Gemini 3.6 Flash" in err.detail.hint
+        assert "Gemini 3.5 Flash-Lite" in err.detail.hint
+        assert "Settings > AI Model" in err.detail.hint
+
+        status, _, detail = classify_validation_exception(exc, model_name="gemini-4-hydrogen")
+        assert status == "unavailable"
+        assert detail.code == "provider_error"
+
+    conn_err = ConnectionError("Connection timed out while contacting generativelanguage.googleapis.com")
+    timeout_err = TimeoutError("Read timed out after 5000ms")
+    for net_exc in (conn_err, timeout_err):
+        assert is_deadline_timeout_error(net_exc) is False
+        net_classified = classify_gemini_exception(net_exc, model_name="gemini-4-hydrogen")
+        assert net_classified.detail.origin == "network"
+        assert net_classified.detail.code == "network_error"
+
+
+def test_non_key_400_invalid_argument_separates_from_auth_errors():
+    """Non-key 400 INVALID_ARGUMENT classifies as non-retryable provider_error, while key/401/403 errors remain config/auth_error."""
+    for config_msg in (
+        "400 INVALID_ARGUMENT. Thinking level MINIMAL is not supported for this model.",
+        "400 INVALID_ARGUMENT. Requested feature is unavailable for this model.",
+    ):
+        config_400 = RuntimeError(config_msg)
+        assert is_auth_error(config_400) is False
+        assert is_invalid_request_error(config_400) is True
+        classified_400 = classify_gemini_exception(config_400, model_name="gemini-4-hydrogen")
+        assert classified_400.detail.origin == "provider"
+        assert classified_400.detail.code == "provider_error"
+        assert classified_400.detail.retryable is False
+        assert classified_400.detail.title == "Gemini rejected the request configuration"
+
+    for auth_msg in (
+        "400 API_KEY_INVALID",
+        "400 INVALID_ARGUMENT. API key not valid. Please pass a valid API key.",
+        "401 UNAUTHENTICATED",
+        "403 PERMISSION_DENIED",
+    ):
+        auth_exc = RuntimeError(auth_msg)
+        assert is_auth_error(auth_exc) is True
+        assert is_invalid_request_error(auth_exc) is False
+        classified_auth = classify_gemini_exception(auth_exc, model_name="gemini-4-hydrogen")
+        assert classified_auth.detail.origin == "config"
+        assert classified_auth.detail.code == "auth_error"
+        assert classified_auth.detail.retryable is False
 

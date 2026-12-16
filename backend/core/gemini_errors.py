@@ -256,25 +256,51 @@ def is_auth_error(exc: Exception) -> bool:
     if _is_invalid_api_key_format_error(exc):
         return True
     code = _extract_status_code(exc)
-    if code in (400, 401, 403):
+    if code in (401, 403):
         return True
     lower = str(exc).lower()
-    if (
-        _has_status_code(lower, 400)
-        or _has_status_code(lower, 401)
-        or _has_status_code(lower, 403)
-    ):
+    if _has_status_code(lower, 401) or _has_status_code(lower, 403):
         return True
     return any(
         token in lower
         for token in (
             "api_key_invalid",
-            "invalid_argument",
+            "api key not valid",
+            "api_key_expired",
+            "api key expired",
+            "invalid api key",
+            "key expired",
+            "key not valid",
             "unauthenticated",
             "permission_denied",
-            "invalid api key",
         )
     )
+
+
+def is_invalid_request_error(exc: Exception) -> bool:
+    """Return True for non-auth 400 INVALID_ARGUMENT request/config errors."""
+    if isinstance(exc, json.JSONDecodeError) or _is_invalid_api_key_format_error(exc):
+        return False
+    if is_auth_error(exc):
+        return False
+    if _extract_status_code(exc) == 400:
+        return True
+    lower = str(exc).lower()
+    return _has_status_code(lower, 400) or "invalid_argument" in lower
+
+
+def is_deadline_timeout_error(exc: Exception) -> bool:
+    """Return True for Gemini 504 DEADLINE_EXCEEDED or httpx ReadTimeout errors."""
+    if _is_invalid_api_key_format_error(exc):
+        return False
+    if isinstance(exc, (json.JSONDecodeError, ConnectionError, TimeoutError)):
+        return False
+    if _extract_status_code(exc) == 504:
+        return True
+    if type(exc).__name__ == "ReadTimeout":
+        return True
+    lower = str(exc).lower()
+    return _has_status_code(lower, 504) or "deadline_exceeded" in lower
 
 
 def is_5xx_or_overload_error(exc: Exception) -> bool:
@@ -461,7 +487,24 @@ def classify_gemini_exception(
     if isinstance(exc, (TimeoutError, ConnectionError)) and code is None:
         return _network_error(model_name=model_name, raw_text=raw_text)
 
-    # 4. Quota / rate limit (429)
+    # 4b. Non-key 400 INVALID_ARGUMENT (check before substring scans like "unavailable" / "not_found")
+    if is_invalid_request_error(exc):
+        return HookDiscoveryError(
+            ErrorDetail(
+                origin="provider",
+                code="provider_error",
+                title="Gemini rejected the request configuration",
+                message=(
+                    f"{label} ({model_name}) rejected the request configuration (400 INVALID_ARGUMENT)."
+                ),
+                hint="Switch to another Hook Discovery Model in Settings > AI Model or inspect Technical details below.",
+                model=model_name,
+                raw_error=raw_text or None,
+                retryable=False,
+            )
+        )
+
+    # 5. Quota / rate limit (429)
     if is_quota_error(exc):
         return HookDiscoveryQuotaError(
             model_name=model_name,
@@ -493,13 +536,34 @@ def classify_gemini_exception(
             )
         )
 
-    # 6. Other temporary Gemini 5xx server errors
+    # 6. Gemini 504 DEADLINE_EXCEEDED or streaming ReadTimeout
+    if is_deadline_timeout_error(exc):
+        is_read_timeout = type(exc).__name__ == "ReadTimeout" and code != 504 and "504" not in lower
+        reason_label = "before completing transcript analysis" if is_read_timeout else "(504 DEADLINE_EXCEEDED) before completing transcript analysis"
+        return HookDiscoveryError(
+            ErrorDetail(
+                origin="provider",
+                code="provider_error",
+                title="Gemini timed out analyzing transcript",
+                message=(
+                    f"{label} ({model_name}) timed out {reason_label}. "
+                    "This is a timeout on Gemini's side, not a bug in Yonru Clip."
+                ),
+                hint=(
+                    "Retry analysis, or switch to a faster Hook Discovery Model such as "
+                    "Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model."
+                ),
+                model=model_name,
+                raw_error=raw_text or None,
+                retryable=True,
+            )
+        )
+
+    # 7. Other temporary Gemini 5xx server errors
     if (
-        code in (500, 502, 504)
+        code in (500, 502)
         or _has_status_code(lower, 500)
         or _has_status_code(lower, 502)
-        or _has_status_code(lower, 504)
-        or "deadline_exceeded" in lower
         or "internal server error" in lower
         or ("internal" in lower and "error" in lower)
     ):
@@ -536,7 +600,7 @@ def classify_gemini_exception(
             )
         )
 
-    # 8. Auth / permission errors (403, then 400/401)
+    # 8. Auth / permission errors (403, then 401/key rejection)
     if code == 403 or _has_status_code(lower, 403) or "permission_denied" in lower:
         return HookDiscoveryError(
             ErrorDetail(

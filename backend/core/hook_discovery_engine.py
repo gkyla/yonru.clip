@@ -14,6 +14,7 @@ from core.genai_client import (
     GeminiGenAIClient,
     extract_valid_gemini_keys,
     get_hook_discovery_response_schema,
+    resolve_gemini_thinking_level,
 )
 from core.gemini_errors import (
     HookDiscoveryCancelledError,
@@ -21,6 +22,7 @@ from core.gemini_errors import (
     HookDiscoveryQuotaError,
     classify_gemini_exception,
     invalid_response_error,
+    is_deadline_timeout_error,
     missing_api_key_error,
 )
 from core.gemini_models import (
@@ -328,6 +330,8 @@ class HookDiscoveryEngine:
         model_name: str,
         response_schema: Any,
         temperature: float,
+        thinking_level: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
         """Call client.generate_json while staying compatible with 2-arg client doubles."""
         kwargs: Dict[str, Any] = {}
@@ -340,6 +344,10 @@ class HookDiscoveryEngine:
             kwargs["response_schema"] = response_schema
         if accepts_kwargs or "temperature" in params:
             kwargs["temperature"] = temperature
+        if accepts_kwargs or "thinking_level" in params:
+            kwargs["thinking_level"] = thinking_level
+        if accepts_kwargs or "cancel_event" in params:
+            kwargs["cancel_event"] = cancel_event
         generate_fn: Any = client.generate_json
         return generate_fn(prompt, model_name, **kwargs)
 
@@ -605,6 +613,8 @@ class HookDiscoveryEngine:
         effective_max_dur = max(float(opts.max_duration), effective_min_dur)
 
         max_retries = 3
+        effective_max_retries = max_retries
+        current_thinking_level = resolve_gemini_thinking_level(active_model, step_down=False)
         last_error: Optional[HookDiscoveryError] = None
 
         def _notify_attempt(attempt_num: int, state: str) -> None:
@@ -613,17 +623,22 @@ class HookDiscoveryEngine:
             if cancel_event is not None and cancel_event.is_set():
                 return
             try:
-                on_attempt(attempt_num, max_retries, state)
+                on_attempt(
+                    attempt_num,
+                    effective_max_retries,
+                    state,
+                )
             except Exception as exc:
                 print(f"[hook-discovery-engine] Attempt callback error: {exc}")
 
-        for attempt in range(max_retries):
+        attempt = 0
+        while attempt < effective_max_retries:
             if cancel_event is not None and cancel_event.is_set():
                 raise HookDiscoveryCancelledError("Hook discovery cancelled.")
             _notify_attempt(attempt + 1, "running")
             print(
                 f"[hook-discovery-engine] Requesting text analysis with model={active_model} "
-                f"(Attempt {attempt + 1}/{max_retries})..."
+                f"(Attempt {attempt + 1}/{effective_max_retries})..."
             )
             try:
                 raw_json = self._call_generate_json(
@@ -632,6 +647,8 @@ class HookDiscoveryEngine:
                     active_model,
                     response_schema=get_hook_discovery_response_schema(),
                     temperature=0.2,
+                    thinking_level=current_thinking_level,
+                    cancel_event=cancel_event,
                 )
                 if cancel_event is not None and cancel_event.is_set():
                     raise HookDiscoveryCancelledError("Hook discovery cancelled.")
@@ -701,11 +718,15 @@ class HookDiscoveryEngine:
                     )
                     raise classified from e
 
+                if is_deadline_timeout_error(e):
+                    effective_max_retries = min(effective_max_retries, attempt + 2)
+                    current_thinking_level = resolve_gemini_thinking_level(active_model, step_down=True)
+
                 print(
                     f"[hook-discovery-engine] Transient error ({classified.detail.origin}/{classified.detail.code}) "
-                    f"on attempt {attempt + 1}/{max_retries}: {e}"
+                    f"on attempt {attempt + 1}/{effective_max_retries}: {e}"
                 )
-                if attempt + 1 < max_retries:
+                if attempt + 1 < effective_max_retries:
                     _notify_attempt(attempt + 1, "retrying")
                     delay = (
                         2.0 * (2 ** attempt)
@@ -719,6 +740,7 @@ class HookDiscoveryEngine:
                         self._sleep(delay)
                         if cancel_event is not None and cancel_event.is_set():
                             raise HookDiscoveryCancelledError("Hook discovery cancelled.")
+            attempt += 1
 
         if last_error is not None:
             raise last_error
