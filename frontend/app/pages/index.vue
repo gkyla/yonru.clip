@@ -99,6 +99,7 @@
         :progress-percent="progressPercent"
         :loading-label="loadingLabel"
         :is-reanalyzing-cached="isReanalyzingCached"
+        :pipeline-started-at="state.pipelineStartedAt?.value ?? null"
         @cancel="resetToStart"
       />
 
@@ -152,11 +153,24 @@ import {
   findMatchingClip,
   resolveClipHookLocation
 } from '../utils/hookClipMatcher';
+import {
+  formatPipelineStatusLabel,
+  isAnalysisStatus,
+  isProcessingStatus,
+  PIPELINE_PROCESSING_STATUSES
+} from '../utils/pipelineStatus';
+import {
+  isPlainCacheLookupStages,
+  resolvePipelineOverallSummary
+} from '../utils/pipelineProgress';
 import type {
   CachedAnalysisOptions,
   CachedVideo,
   Hook,
   HookIntentPreset,
+  PipelineStageStatus,
+  PipelineStageTelemetry,
+  PipelineStepperStage,
   ReadyClip
 } from '../types/clipper';
 
@@ -232,27 +246,11 @@ let processingTimeout: ReturnType<typeof setTimeout> | null = null;
 let scrollTimeout: ReturnType<typeof setTimeout> | null = null;
 
 const isProcessing = computed(() => {
-  return [
-    'queued',
-    'checking_transcript',
-    'downloading_video',
-    'downloading_ai_models',
-    'transcribing',
-    'generating_hooks',
-    'cutting',
-    'extracting_video'
-  ].includes(state.jobStatus.value);
+  return isProcessingStatus(state.jobStatus.value);
 });
 
 const isAnalyzing = computed(() => {
-  return [
-    'queued',
-    'checking_transcript',
-    'downloading_video',
-    'downloading_ai_models',
-    'transcribing',
-    'generating_hooks'
-  ].includes(state.jobStatus.value);
+  return isAnalysisStatus(state.jobStatus.value);
 });
 
 const previewVideoUrl = computed(() => {
@@ -312,7 +310,53 @@ watch(
   { immediate: true }
 );
 
-const stages = computed(() => {
+const STAGE_ICONS: Record<string, string> = {
+  ingestion: 'ri:link-m',
+  cache_lookup: 'ri:database-2-line',
+  preview_download: 'ri:download-cloud-2-line',
+  analysis: 'ri:file-search-line',
+  previews: 'ri:film-line'
+};
+
+function resolveStageStateFromStatuses(
+  currentStatus: string,
+  allStatuses: string[],
+  statuses: string[]
+): PipelineStageStatus {
+  if (statuses.includes(currentStatus)) return 'active';
+  const currentIndex = allStatuses.indexOf(currentStatus);
+  const stageFirstIndex = allStatuses.indexOf(statuses[0] ?? '');
+  if (currentIndex !== -1 && currentIndex < stageFirstIndex) {
+    return 'pending';
+  }
+  return 'completed';
+}
+
+const stages = computed<PipelineStepperStage[]>(() => {
+  const backendStages = state.pipelineStages?.value;
+  if (Array.isArray(backendStages) && backendStages.length > 0) {
+    return backendStages.map((stg: PipelineStageTelemetry) => ({
+      id: stg.id,
+      name: stg.label,
+      description: stg.detail || stg.label,
+      icon: STAGE_ICONS[stg.id] ?? 'ri:loader-4-line',
+      state: stg.status,
+      percent: stg.percent,
+      etaSeconds: stg.eta_seconds ?? null,
+      estimatedSeconds: stg.estimated_seconds ?? null,
+      isEstimated: Boolean(stg.is_estimated),
+      parallelGroup: stg.parallel_group ?? null,
+      detail: stg.detail ?? null,
+      attempt: stg.attempt,
+      maxAttempts: stg.max_attempts,
+      completedItems: stg.completed_items,
+      totalItems: stg.total_items,
+      startedAt: stg.started_at ?? null,
+      completedAt: stg.completed_at ?? null,
+      durationSeconds: stg.duration_seconds ?? null
+    }));
+  }
+
   const currentStatus = state.jobStatus.value;
   const isCached = state.isCachedAnalysis.value;
 
@@ -323,162 +367,209 @@ const stages = computed(() => {
       'downloading_video',
       'downloading_ai_models',
       'generating_hooks',
+      'extracting_previews',
       'cutting',
       'extracting_video'
     ];
-    const allStatuses = stage1Statuses;
-    const currentIndex = allStatuses.indexOf(currentStatus);
-
-    const getStageState = (statuses: string[]) => {
-      if (statuses.includes(currentStatus)) return 'active';
-      const stageFirstIndex = allStatuses.indexOf(statuses[0]!);
-      if (currentIndex !== -1 && currentIndex < stageFirstIndex) {
-        return 'pending';
-      }
-      return 'completed';
-    };
-
     return [
       {
         id: 'cache_lookup',
         name: 'Cache Lookup',
         description: 'Verifying local video assets & transcripts',
-        icon: 'ri:database-2-line',
-        state: getStageState(stage1Statuses)
+        icon: STAGE_ICONS.cache_lookup ?? 'ri:database-2-line',
+        state: resolveStageStateFromStatuses(
+          currentStatus,
+          stage1Statuses,
+          stage1Statuses
+        ),
+        isEstimated: false
       }
     ];
-  } else if (isCached) {
-    const stage1Statuses = [
-      'queued',
-      'checking_transcript',
-      'downloading_video',
-      'downloading_ai_models'
-    ];
-    const stage2Statuses = ['generating_hooks', 'cutting', 'extracting_video'];
-    const allStatuses = [...stage1Statuses, ...stage2Statuses];
-    const currentIndex = allStatuses.indexOf(currentStatus);
+  }
 
-    const getStageState = (statuses: string[]) => {
-      if (statuses.includes(currentStatus)) return 'active';
-      const stageFirstIndex = allStatuses.indexOf(statuses[0]!);
-      if (currentIndex !== -1 && currentIndex < stageFirstIndex) {
-        return 'pending';
-      }
-      return 'completed';
-    };
-
-    return [
-      {
-        id: 'cache_lookup',
-        name: 'Cache Lookup',
-        description: 'Verifying local video assets & transcripts',
-        icon: 'ri:database-2-line',
-        state: getStageState(stage1Statuses)
-      },
-      {
-        id: 'analysis',
-        name: 'AI Analysis',
-        description: 'AI Model generating hooks',
-        icon: 'ri:magic-line',
-        state: getStageState(stage2Statuses)
-      }
-    ];
-  } else {
+  if (isCached) {
     const stage1Statuses = ['queued', 'checking_transcript'];
-    const stage2Statuses = ['downloading_video', 'downloading_ai_models'];
-    const stage3Statuses = ['transcribing', 'generating_hooks'];
-    const stage4Statuses = ['cutting', 'extracting_video'];
+    const stage2Statuses = [
+      'downloading_video',
+      'downloading_ai_models',
+      'generating_hooks'
+    ];
+    const stage3Statuses = [
+      'extracting_previews',
+      'cutting',
+      'extracting_video'
+    ];
     const allStatuses = [
       ...stage1Statuses,
       ...stage2Statuses,
-      ...stage3Statuses,
-      ...stage4Statuses
+      ...stage3Statuses
     ];
-    const currentIndex = allStatuses.indexOf(currentStatus);
-
-    const getStageState = (statuses: string[]) => {
-      if (statuses.includes(currentStatus)) return 'active';
-      const stageFirstIndex = allStatuses.indexOf(statuses[0]!);
-      if (currentIndex !== -1 && currentIndex < stageFirstIndex) {
-        return 'pending';
-      }
-      return 'completed';
-    };
 
     return [
       {
-        id: 'ingestion',
-        name: 'Ingestion',
-        description: 'Verifying URL & transcript',
-        icon: 'ri:link-m',
-        state: getStageState(stage1Statuses)
-      },
-      {
-        id: 'preview_download',
-        name: 'Fast Preview',
-        description: 'Fetching preview video',
-        icon: 'ri:download-cloud-2-line',
-        state: getStageState(stage2Statuses)
+        id: 'cache_lookup',
+        name: 'Cache Lookup',
+        description: 'Verifying local video assets & transcripts',
+        icon: STAGE_ICONS.cache_lookup ?? 'ri:database-2-line',
+        state: resolveStageStateFromStatuses(
+          currentStatus,
+          allStatuses,
+          stage1Statuses
+        ),
+        isEstimated: false
       },
       {
         id: 'analysis',
         name: 'AI Analysis',
-        description: 'AI Model generating hooks',
-        icon: 'ri:magic-line',
-        state: getStageState(stage3Statuses)
+        description: 'Analyzing transcript for hooks',
+        icon: STAGE_ICONS.analysis ?? 'ri:file-search-line',
+        state: resolveStageStateFromStatuses(
+          currentStatus,
+          allStatuses,
+          stage2Statuses
+        ),
+        estimatedSeconds: 15,
+        isEstimated: true
       },
       {
         id: 'previews',
         name: 'Visual Previews',
-        description: 'Generating sharp hook thumbnails',
-        icon: 'ri:image-line',
-        state: getStageState(stage4Statuses)
+        description: 'Extracting hook thumbnails',
+        icon: STAGE_ICONS.previews ?? 'ri:film-line',
+        state: resolveStageStateFromStatuses(
+          currentStatus,
+          allStatuses,
+          stage3Statuses
+        ),
+        isEstimated: false
       }
     ];
   }
+
+  const stage1Statuses = ['queued', 'checking_transcript'];
+  const stage2Statuses = ['downloading_video', 'downloading_ai_models'];
+  const stage3Statuses = ['transcribing', 'generating_hooks'];
+  const stage4Statuses = ['extracting_previews', 'cutting', 'extracting_video'];
+  const allStatuses = [
+    ...stage1Statuses,
+    ...stage2Statuses,
+    ...stage3Statuses,
+    ...stage4Statuses
+  ];
+
+  return [
+    {
+      id: 'ingestion',
+      name: 'Ingestion',
+      description: 'Checking transcript & video info',
+      icon: STAGE_ICONS.ingestion ?? 'ri:link-m',
+      state: resolveStageStateFromStatuses(
+        currentStatus,
+        allStatuses,
+        stage1Statuses
+      ),
+      estimatedSeconds: 6,
+      isEstimated: true
+    },
+    {
+      id: 'preview_download',
+      name: 'Fast Preview',
+      description: 'Downloading 360p preview',
+      icon: STAGE_ICONS.preview_download ?? 'ri:download-cloud-2-line',
+      state: resolveStageStateFromStatuses(
+        currentStatus,
+        allStatuses,
+        stage2Statuses
+      ),
+      isEstimated: false,
+      parallelGroup: 'download_and_analyze'
+    },
+    {
+      id: 'analysis',
+      name: 'AI Analysis',
+      description: 'Analyzing transcript for hooks',
+      icon: STAGE_ICONS.analysis ?? 'ri:file-search-line',
+      state: resolveStageStateFromStatuses(
+        currentStatus,
+        allStatuses,
+        stage3Statuses
+      ),
+      estimatedSeconds: 15,
+      isEstimated: true,
+      parallelGroup: 'download_and_analyze'
+    },
+    {
+      id: 'previews',
+      name: 'Visual Previews',
+      description: 'Extracting hook thumbnails',
+      icon: STAGE_ICONS.previews ?? 'ri:film-line',
+      state: resolveStageStateFromStatuses(
+        currentStatus,
+        allStatuses,
+        stage4Statuses
+      ),
+      isEstimated: false
+    }
+  ];
 });
 
 const progressPercent = computed(() => {
   const currentStatus = state.jobStatus.value;
   if (['hooks_ready', 'ready'].includes(currentStatus)) return 100;
+
+  let fallback = 0;
   if (state.isCachedAnalysis.value) {
     const map: Record<string, number> = {
-      queued: 20,
-      checking_transcript: 50,
-      downloading_video: 50,
-      downloading_ai_models: 50,
-      generating_hooks: 85,
+      queued: 15,
+      checking_transcript: 35,
+      downloading_video: 55,
+      downloading_ai_models: 55,
+      generating_hooks: 70,
+      extracting_previews: 90,
       cutting: 95,
       extracting_video: 95
     };
-    return map[currentStatus] || 0;
+    fallback = map[currentStatus] || 0;
   } else {
     const map: Record<string, number> = {
-      queued: 12.5,
-      checking_transcript: 25,
+      queued: 10,
+      checking_transcript: 20,
       downloading_video: 40,
       downloading_ai_models: 50,
-      transcribing: 75,
-      generating_hooks: 90,
+      transcribing: 70,
+      generating_hooks: 82,
+      extracting_previews: 92,
       cutting: 95,
       extracting_video: 98
     };
-    return map[currentStatus] || 0;
+    fallback = map[currentStatus] || 0;
   }
+
+  const backendStages = state.pipelineStages?.value;
+  if (Array.isArray(backendStages) && backendStages.length > 0) {
+    const summary = resolvePipelineOverallSummary(
+      stages.value,
+      fallback,
+      state.pipelineStartedAt?.value ?? null,
+      Date.now() / 1000,
+      isPlainCacheLookupStages(
+        stages.value,
+        state.isCachedAnalysis.value,
+        isReanalyzingCached.value
+      )
+    );
+    return summary.overallPercent;
+  }
+
+  return fallback;
 });
 
 const loadingLabel = computed(() => {
-  const map: Record<string, string> = {
-    queued: 'STARTING PIPELINE...',
-    checking_transcript: 'VERIFYING TRANSCRIPT ACCESSIBILITY...',
-    downloading_video: 'DOWNLOADING 1080p VIDEO...',
-    downloading_ai_models: 'FETCHING AI MODELS (FIRST RUN)...',
-    transcribing: `TRANSCRIBING WITH WHISPER (${(state.whisperModel.value || 'base').toUpperCase()})...`,
-    generating_hooks: 'GEMINI AI ANALYZING...',
-    cutting: 'CUTTING SEGMENT...',
-    extracting_video: 'EXTRACTING VIDEO FRAME...'
-  };
-  return map[state.jobStatus.value] || 'PROCESSING...';
+  return formatPipelineStatusLabel(
+    state.jobStatus.value,
+    state.whisperModel.value || 'base',
+    { previewMode: true }
+  );
 });
 
 function extractYoutubeId(url: string): string | null {
@@ -894,17 +985,7 @@ async function selectHook(hook: Hook) {
 async function initDashboard() {
   isNavigatingToEditor.value = false;
 
-  const processingStatuses = [
-    'queued',
-    'checking_transcript',
-    'downloading_video',
-    'downloading_ai_models',
-    'transcribing',
-    'generating_hooks',
-    'cutting',
-    'extracting_video'
-  ];
-  if (!processingStatuses.includes(state.jobStatus.value)) {
+  if (!PIPELINE_PROCESSING_STATUSES.includes(state.jobStatus.value)) {
     state.hooks.value = [];
     state.jobStatus.value = 'idle';
     state.jobId.value = null;

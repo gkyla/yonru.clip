@@ -11,6 +11,7 @@ import { useClipperJob } from './useClipperJob';
 import { useClipperCover } from './useClipperCover';
 import { useClipperExport } from './useClipperExport';
 import type { RenderSpec } from '../types/render';
+import { resetPipelineTelemetryRefs } from '../utils/pipelineStatus';
 import { useSubtitleStyle } from './useSubtitleStyle';
 import { useAppNotifier } from './useAppNotifier';
 import { usePromptRepository } from './usePromptRepository';
@@ -182,7 +183,11 @@ function createClipperState() {
     downloadPercent,
     hdReady,
     hdPrefetchError,
-    lastPollingStopReason
+    lastPollingStopReason,
+    videoChannel,
+    videoThumbnailUrl,
+    pipelineStages,
+    pipelineStartedAt
   } = job;
 
   // Cover & Thumbnail state delegated from useClipperCover sub-composable
@@ -304,7 +309,7 @@ function createClipperState() {
     redo
   } = editorSession;
 
-  // Video info
+  // Video info (videoChannel, videoThumbnailUrl, pipelineStages, pipelineStartedAt delegated from job)
   const videoTitle = useState<string>('videoTitle', () => '');
   const videoDuration = useState<number>('videoDuration', () => 0);
   const hasHeatmap = useState<boolean>('hasHeatmap', () => false);
@@ -485,6 +490,14 @@ function createClipperState() {
     hdReady.value = false;
     hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
+    resetPipelineTelemetryRefs({
+      videoTitle,
+      videoChannel,
+      videoDuration,
+      videoThumbnailUrl,
+      pipelineStages,
+      pipelineStartedAt
+    });
     splitFraming.exitSplitFramingMode();
     resetThumbnailState();
   }
@@ -554,7 +567,11 @@ function createClipperState() {
     lastPollingStopReason,
     startSafetyBuffer,
     videoTitle,
+    videoChannel,
     videoDuration,
+    videoThumbnailUrl,
+    pipelineStages,
+    pipelineStartedAt,
     hasHeatmap,
     hasPreview,
     videoUrl,

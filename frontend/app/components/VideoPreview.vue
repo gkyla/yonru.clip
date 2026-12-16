@@ -940,6 +940,7 @@ import {
   resolveCoverOverlayShadow
 } from '../utils/coverEngine';
 import { hexToRgba, transformText } from '../utils/styleHelpers';
+import { isProcessingStatus } from '../utils/pipelineStatus';
 import type { CoverTextOverlay } from '../types/clipper';
 import {
   getCropEntryAtMediaTime,
@@ -1525,16 +1526,7 @@ const {
 const ROTATE_CURSOR = buildImageRotateCursor();
 
 const isProcessing = computed(() => {
-  return [
-    'queued',
-    'checking_transcript',
-    'downloading_video',
-    'downloading_ai_models',
-    'transcribing',
-    'generating_hooks',
-    'cutting',
-    'extracting_video'
-  ].includes(state.jobStatus.value);
+  return isProcessingStatus(state.jobStatus.value);
 });
 
 const cropState = useCropDrag(

@@ -10,7 +10,7 @@ from core.gemini_models import (
     is_paid_only_gemini_model,
 )
 
-ErrorOrigin = Literal["provider", "config", "network", "output", "pipeline"]
+ErrorOrigin = Literal["provider", "config", "network", "output", "pipeline", "youtube"]
 ErrorCode = Literal[
     "high_demand",
     "quota_exceeded",
@@ -22,6 +22,10 @@ ErrorCode = Literal[
     "invalid_response",
     "no_hooks_found",
     "pipeline_error",
+    "youtube_forbidden",
+    "youtube_auth_required",
+    "youtube_unavailable",
+    "youtube_download_error",
 ]
 
 _API_KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{10,}")
@@ -80,6 +84,10 @@ class ErrorDetail:
             "raw_error": self.raw_error,
             "retryable": self.retryable,
         }
+
+
+class HookDiscoveryCancelledError(RuntimeError):
+    """Raised when cooperative cancellation aborts an in-flight Hook Discovery run."""
 
 
 class HookDiscoveryError(RuntimeError):
@@ -300,7 +308,7 @@ def is_network_error(exc: Exception) -> bool:
         return False
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
-    lower = str(exc).lower()
+    lower = f"{type(exc).__name__} {exc}".lower()
     return any(
         token in lower
         for token in (

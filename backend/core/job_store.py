@@ -17,6 +17,7 @@ ACTIVE_JOB_STATUSES: frozenset[str] = frozenset({
     "processing",
     "extracting_audio",
     "generating_hooks",
+    "extracting_previews",
     "cutting",
     "transcribing",
     "tracking_face",
@@ -219,6 +220,77 @@ class JobStore(ABC):
                 return
             job["download_percent"] = round(float(percent), 1)
             job["updated_at"] = float(self._clock())
+
+    def init_stages(
+        self,
+        job_id: str,
+        stages: List[Dict[str, Any]],
+        *,
+        started_at: Optional[float] = None,
+    ) -> None:
+        """Initialize per-stage telemetry on a job purely in memory (zero disk writes)."""
+        self._validate_job_id(job_id)
+        with self.lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            now = float(self._clock())
+            pipeline_started = (
+                float(started_at)
+                if started_at is not None and not isinstance(started_at, bool)
+                else now
+            )
+            job["pipeline_started_at"] = pipeline_started
+            job["stages"] = copy.deepcopy(stages)
+            job["updated_at"] = now
+
+    def update_stage(self, job_id: str, stage_id: str, **fields: Any) -> None:
+        """Update one pipeline stage's telemetry in memory without writing to disk."""
+        self._validate_job_id(job_id)
+        with self.lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            if _normalized_status(job) in ("error", "cancelled") and fields.get("status") == "active":
+                return
+            stages = job.get("stages")
+            if not isinstance(stages, list):
+                return
+            target = next(
+                (item for item in stages if isinstance(item, dict) and item.get("id") == stage_id),
+                None,
+            )
+            if target is None:
+                return
+
+            now = float(self._clock())
+            for key, value in copy.deepcopy(fields).items():
+                if key == "percent" and value is not None and not isinstance(value, bool):
+                    clamped = max(0.0, min(100.0, float(value)))
+                    target[key] = round(clamped, 1)
+                elif key == "eta_seconds":
+                    if value is None:
+                        target[key] = None
+                    elif not isinstance(value, bool):
+                        target[key] = round(max(0.0, float(value)), 1)
+                else:
+                    target[key] = value
+
+            next_status = fields.get("status")
+            if next_status == "active" and target.get("started_at") is None:
+                target["started_at"] = now
+            elif next_status == "completed":
+                target["completed_at"] = target.get("completed_at") or now
+                if "percent" not in fields:
+                    target["percent"] = 100.0
+                if "eta_seconds" not in fields:
+                    target["eta_seconds"] = 0.0
+                if "duration_seconds" not in fields and isinstance(target.get("started_at"), (int, float)):
+                    target["duration_seconds"] = round(max(0.0, now - float(target["started_at"])), 1)
+            elif next_status == "error" and "eta_seconds" not in fields:
+                target["eta_seconds"] = None
+
+            job["updated_at"] = now
 
     def delete_job(self, job_id: str) -> None:
         """Delete a single job from memory and storage thread-safely."""

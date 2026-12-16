@@ -191,7 +191,7 @@ describe('Text Selection and Smart Selection Guard Unit Tests', () => {
   });
 
   describe('PipelineProgressStepper Selection Compatibility', () => {
-    it('does not apply select-none to the stages grid container', () => {
+    it('does not apply select-none to the stages list container', () => {
       const wrapper = mount(PipelineProgressStepper, {
         props: {
           stages: [
@@ -211,9 +211,10 @@ describe('Text Selection and Smart Selection Guard Unit Tests', () => {
         }
       });
 
-      const grid = wrapper.find('.grid.gap-4.w-full');
-      expect(grid.exists()).toBe(true);
-      expect(grid.classes()).not.toContain('select-none');
+      const list = wrapper.find('[data-testid="pipeline-stages-list"]');
+      expect(list.exists()).toBe(true);
+      expect(list.classes()).not.toContain('select-none');
+      expect(wrapper.classes()).not.toContain('select-none');
     });
   });
 

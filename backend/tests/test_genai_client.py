@@ -376,5 +376,44 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(string_array_client.api_keys, ["key1", "key2"])
         self.assertEqual(string_array_client.key_titles, {"key1": "Key #1", "key2": "Key #2"})
 
+    @patch('core.genai_client._create_genai_client')
+    def test_gemini_client_sets_model_tier_http_timeout_and_closes_client(self, mock_sdk_client):
+        GeminiGenAIClient._degradation_cache.clear()
+        mock_instance = MagicMock()
+        mock_response = MagicMock()
+        mock_response.text = "[]"
+        mock_instance.models.generate_content.return_value = mock_response
+        mock_sdk_client.return_value = mock_instance
+
+        client = GeminiGenAIClient(api_key="timeout-key")
+
+        for model_id in (
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+        ):
+            mock_instance.close.reset_mock()
+            client.generate_json("p", model_id)
+            cfg = mock_instance.models.generate_content.call_args.kwargs["config"]
+            self.assertIsNotNone(cfg.http_options)
+            self.assertEqual(cfg.http_options.timeout, 120_000)
+            mock_instance.close.assert_called_once()
+
+        for flagship_id in ("gemini-4-carbon", "gemini-4-neon"):
+            mock_instance.close.reset_mock()
+            client.generate_json("p", flagship_id)
+            cfg = mock_instance.models.generate_content.call_args.kwargs["config"]
+            self.assertIsNotNone(cfg.http_options)
+            self.assertEqual(cfg.http_options.timeout, 180_000)
+            mock_instance.close.assert_called_once()
+
+        # Client is also closed when generate_content raises
+        mock_instance.close.reset_mock()
+        mock_instance.models.generate_content.side_effect = RuntimeError("503 UNAVAILABLE")
+        with self.assertRaises(RuntimeError):
+            client.generate_json("p", "gemini-4-hydrogen")
+        mock_instance.close.assert_called_once()
+
 if __name__ == '__main__':
     unittest.main()

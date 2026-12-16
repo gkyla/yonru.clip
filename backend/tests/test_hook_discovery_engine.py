@@ -1342,5 +1342,146 @@ def test_injected_client_is_preserved_across_config_store_changes(fake_transcode
     assert auto_engine.client is rebound_client
 
 
+def test_discover_from_transcript_reports_attempt_retries_via_on_attempt(
+    sample_transcript, sample_gemini_response, fake_transcoder
+):
+    class TransientClient(GenAIClient):
+        def __init__(self):
+            self.calls = 0
+
+        def generate_json(self, prompt, model_name):
+            self.calls += 1
+            if self.calls == 1:
+                raise MockAPIError("503 UNAVAILABLE. This model is currently experiencing high demand.", 503)
+            return sample_gemini_response
+
+    attempts = []
+    engine = HookDiscoveryEngine(
+        genai_client=TransientClient(),
+        media_transcoder=fake_transcoder,
+        sleep_fn=lambda _: None,
+    )
+    hooks = engine.discover_from_transcript(
+        sample_transcript,
+        on_attempt=lambda attempt, max_attempts, status: attempts.append((attempt, max_attempts, status)),
+    )
+
+    assert len(hooks) == 2
+    assert attempts == [
+        (1, 3, "running"),
+        (1, 3, "retrying"),
+        (2, 3, "running"),
+    ]
+
+
+def test_finalize_discovered_hooks_forwards_frame_progress_and_reports_cached_thumbs(tmp_path):
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+
+    video_dir = tmp_path / "video_thumbs"
+    video_dir.mkdir()
+    video_file = video_dir / "preview.mp4"
+    video_file.write_text("video")
+
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter(default_duration=120.0))
+    engine = HookDiscoveryEngine(media_transcoder=transcoder)
+    raw_hooks = [
+        {"start": 10.0, "end": 40.0, "theme": "First"},
+        {"start": 50.0, "end": 85.0, "theme": "Second"},
+    ]
+
+    progress_events = []
+    finalized = engine.finalize_discovered_hooks(
+        raw_hooks,
+        {"file_path": str(video_file), "duration": 120.0, "folder_name": "video_thumbs"},
+        on_frame_progress=lambda done, total: progress_events.append((done, total)),
+    )
+    assert len(finalized) == 2
+    assert progress_events == [(1, 2), (2, 2)]
+
+    # Second pass when all thumbnails already exist still emits (2, 2)
+    cached_events = []
+    engine.finalize_discovered_hooks(
+        raw_hooks,
+        {"file_path": str(video_file), "duration": 120.0, "folder_name": "video_thumbs"},
+        on_frame_progress=lambda done, total: cached_events.append((done, total)),
+    )
+    assert cached_events == [(2, 2)]
+
+
+def test_discover_from_transcript_respects_cancel_event_and_aborts_backoff(
+    sample_transcript, fake_transcoder
+):
+    import threading
+    import time
+    from core.gemini_errors import HookDiscoveryCancelledError
+
+    # 1. Already cancelled before starting -> zero calls, zero on_attempt events
+    pre_cancel = threading.Event()
+    pre_cancel.set()
+    calls = []
+    attempts = []
+
+    class CountingClient(GenAIClient):
+        def generate_json(self, prompt, model_name):
+            calls.append(model_name)
+            return "[]"
+
+    engine = HookDiscoveryEngine(genai_client=CountingClient(), media_transcoder=fake_transcoder)
+    with pytest.raises(HookDiscoveryCancelledError):
+        engine.discover_from_transcript(
+            sample_transcript,
+            on_attempt=lambda a, m, s: attempts.append((a, m, s)),
+            cancel_event=pre_cancel,
+        )
+    assert calls == []
+    assert attempts == []
+
+    # 2. Cancel during retry backoff interrupts real wait immediately (well under 0.5s vs 2.0s backoff)
+    mid_cancel = threading.Event()
+    mid_attempts = []
+    backoff_started = threading.Event()
+
+    class FailingOnceClient(GenAIClient):
+        def __init__(self):
+            self.n = 0
+
+        def generate_json(self, prompt, model_name):
+            self.n += 1
+            if self.n == 1:
+                raise MockAPIError("503 UNAVAILABLE. high demand", 503)
+            return "[]"
+
+    def on_attempt(attempt, max_attempts, state):
+        mid_attempts.append((attempt, max_attempts, state))
+        if state == "retrying":
+            backoff_started.set()
+
+    def trigger_cancel():
+        assert backoff_started.wait(timeout=1.0)
+        time.sleep(0.02)
+        mid_cancel.set()
+
+    cancel_thread = threading.Thread(target=trigger_cancel)
+    cancel_thread.start()
+    engine_real_sleep = HookDiscoveryEngine(
+        genai_client=FailingOnceClient(),
+        media_transcoder=fake_transcoder,
+    )
+    started = time.monotonic()
+    with pytest.raises(HookDiscoveryCancelledError):
+        engine_real_sleep.discover_from_transcript(
+            sample_transcript,
+            on_attempt=on_attempt,
+            cancel_event=mid_cancel,
+        )
+    elapsed = time.monotonic() - started
+    cancel_thread.join(timeout=1.0)
+
+    assert elapsed < 0.5
+    assert mid_attempts == [(1, 3, "running"), (1, 3, "retrying")]
+
+
+
+
 
 

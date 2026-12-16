@@ -1,5 +1,6 @@
 // jobCoordinator.ts - Ingestion Job Coordinator domain engine
 import { resolveApiBase } from './apiBase';
+import { resolveSourceThumbnailUrl } from './pipelineStatus';
 import {
   ClipSessionClient,
   executeSessionFetch,
@@ -24,6 +25,7 @@ import type {
   ThumbnailConfig,
   JobApiResponse,
   PipelineErrorDetail,
+  PipelineStageTelemetry,
   TimelineTrack,
   HistorySnapshot,
   HookExtractionMode,
@@ -121,7 +123,9 @@ export interface HydratedClipBundle {
 
 export interface VideoMetadataUpdate {
   title?: string;
+  channel?: string | null;
   duration?: number;
+  thumbnailUrl?: string | null;
   fps?: number;
   hasHeatmap?: boolean;
   hasPreview?: boolean;
@@ -134,6 +138,10 @@ export interface JobUpdateCallbacks {
   onStatusChange?: (status: string) => void;
   onDownloadProgress?: (percent: number) => void;
   onVideoMetadata?: (metadata: VideoMetadataUpdate) => void;
+  onStageProgress?: (
+    stages: PipelineStageTelemetry[],
+    pipelineStartedAt?: number | null
+  ) => void;
   onHooksDiscovered?: (hooks: Hook[], activeHook?: Hook | null) => void;
   onSavedHooksDiscovered?: (savedHooks: Hook[]) => void;
   onClipReady?: (bundle: HydratedClipBundle) => void;
@@ -150,7 +158,9 @@ interface AnalyzeUrlResponse {
 
 interface CachedVideoPayload {
   title?: string;
+  channel?: string | null;
   duration?: number;
+  thumbnail_url?: string | null;
   fps?: number;
   heatmap?: number[];
   has_heatmap?: boolean;
@@ -165,6 +175,8 @@ interface CachedAnalyzeResponse {
   status: string;
   fps?: number;
   folder_name?: string;
+  pipeline_started_at?: number | null;
+  stages?: PipelineStageTelemetry[];
   video?: CachedVideoPayload;
   video_info?: CachedVideoPayload;
   hooks?: Hook[];
@@ -300,7 +312,9 @@ export class IngestionJobCoordinator {
   private buildVideoMetaSignature(meta: VideoMetadataUpdate): string {
     return JSON.stringify([
       meta.title ?? '',
+      meta.channel ?? '',
       meta.duration ?? 0,
+      meta.thumbnailUrl ?? '',
       meta.fps ?? 0,
       meta.hasHeatmap ?? false,
       meta.hasPreview ?? false,
@@ -319,7 +333,12 @@ export class IngestionJobCoordinator {
       resolvedFolder ?? res.folder_name ?? res.video.folder_name ?? null;
     return {
       title: res.video.title,
+      channel: res.video.channel ?? null,
       duration: res.video.duration,
+      thumbnailUrl: resolveSourceThumbnailUrl(
+        res.video.thumbnail_url,
+        this.apiBase
+      ),
       fps: res.video.fps,
       hasHeatmap: res.video.has_heatmap || false,
       hasPreview: res.video.has_preview,
@@ -352,6 +371,7 @@ export class IngestionJobCoordinator {
     callbacks.onStatusChange?.('queued');
     callbacks.onDownloadProgress?.(0);
     callbacks.onHdPrefetchError?.(null);
+    callbacks.onStageProgress?.([], null);
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
@@ -402,6 +422,7 @@ export class IngestionJobCoordinator {
     const sessionToken = ++this.jobSessionToken;
     callbacks.onStatusChange?.('queued');
     callbacks.onHdPrefetchError?.(null);
+    callbacks.onStageProgress?.([], null);
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
@@ -428,6 +449,12 @@ export class IngestionJobCoordinator {
 
       this.activeJobId = res.job_id;
       callbacks.onStatusChange?.(res.status);
+      if (Array.isArray(res.stages)) {
+        callbacks.onStageProgress?.(
+          res.stages,
+          res.pipeline_started_at ?? null
+        );
+      }
 
       if (res.status === 'ready' || res.status === 'hooks_ready') {
         const videoData = res.video || res.video_info;
@@ -440,7 +467,12 @@ export class IngestionJobCoordinator {
         if (videoData) {
           callbacks.onVideoMetadata?.({
             title: videoData.title,
+            channel: videoData.channel ?? null,
             duration: videoData.duration,
+            thumbnailUrl: resolveSourceThumbnailUrl(
+              videoData.thumbnail_url,
+              this.apiBase
+            ),
             fps: videoData.fps || res.fps || 30,
             hasHeatmap: Array.isArray(videoData.heatmap)
               ? videoData.heatmap.length > 0
@@ -600,6 +632,7 @@ export class IngestionJobCoordinator {
     let lastStatus: string | null = context.initialStatus ?? null;
     let lastDownloadPercent: number | null = null;
     let lastVideoMetaSig: string | null = null;
+    let lastStagesSig: string | null = null;
     let lastHooksSig: string | null = Array.isArray(context.initialHooks)
       ? this.buildHooksSignature(context.initialHooks)
       : null;
@@ -702,6 +735,20 @@ export class IngestionJobCoordinator {
           if (metaSig !== lastVideoMetaSig) {
             lastVideoMetaSig = metaSig;
             callbacks.onVideoMetadata?.(metaPayload);
+          }
+        }
+
+        if (Array.isArray(res.stages)) {
+          const stageSig = JSON.stringify([
+            res.pipeline_started_at ?? null,
+            res.stages
+          ]);
+          if (stageSig !== lastStagesSig) {
+            lastStagesSig = stageSig;
+            callbacks.onStageProgress?.(
+              res.stages,
+              res.pipeline_started_at ?? null
+            );
           }
         }
 
@@ -981,6 +1028,10 @@ export class IngestionJobCoordinator {
 
     if (Array.isArray(res.hooks)) {
       callbacks.onHooksDiscovered?.(res.hooks, res.hooks[0] ?? null);
+    }
+
+    if (Array.isArray(res.stages)) {
+      callbacks.onStageProgress?.(res.stages, res.pipeline_started_at ?? null);
     }
 
     if (res.status === 'error') {

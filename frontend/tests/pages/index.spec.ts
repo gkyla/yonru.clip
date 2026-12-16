@@ -11,6 +11,8 @@ import type {
   CachedVideo,
   LastAnalysisRequest,
   PipelineErrorDetail,
+  PipelineStageTelemetry,
+  PipelineStepperStage,
   PromptTemplate,
   ReadyClip
 } from '../../app/types/clipper';
@@ -103,6 +105,10 @@ const mockState = {
   outputUrl: ref<string | null>(null),
   startSafetyBuffer: ref(2.0),
   videoDuration: ref(100),
+  videoChannel: ref(''),
+  videoThumbnailUrl: ref<string | null>(null),
+  pipelineStages: ref<PipelineStageTelemetry[]>([]),
+  pipelineStartedAt: ref<number | null>(null),
   folderName: ref<string | null>('test-folder'),
   isMediaLoading: ref(false),
   isNavigatingToEditor: ref(false),
@@ -210,6 +216,10 @@ describe('Index Page & Sub-Modules', () => {
     mockState.hooks.value = [];
     mockState.savedHooks.value = [];
     mockState.isCachedAnalysis.value = false;
+    mockState.videoChannel.value = '';
+    mockState.videoThumbnailUrl.value = null;
+    mockState.pipelineStages.value = [];
+    mockState.pipelineStartedAt.value = null;
     mockState.isNavigatingToEditor.value = false;
     mockState.downloadPercent.value = 0;
     mockState.hdReady.value = false;
@@ -645,7 +655,7 @@ describe('Index Page & Sub-Modules', () => {
     // 1. Test status: queued
     mockState.jobStatus.value = 'queued';
     await wrapper.vm.$nextTick();
-    expect(vm.progressPercent).toBe(12.5);
+    expect(vm.progressPercent).toBe(10);
     expect(vm.stages[0].state).toBe('active');
     expect(vm.stages[1].state).toBe('pending');
     expect(vm.stages[2].state).toBe('pending');
@@ -654,7 +664,7 @@ describe('Index Page & Sub-Modules', () => {
     // 2. Test status: transcribing
     mockState.jobStatus.value = 'transcribing';
     await wrapper.vm.$nextTick();
-    expect(vm.progressPercent).toBe(75);
+    expect(vm.progressPercent).toBe(70);
     expect(vm.stages[0].state).toBe('completed');
     expect(vm.stages[1].state).toBe('completed');
     expect(vm.stages[2].state).toBe('active');
@@ -668,7 +678,7 @@ describe('Index Page & Sub-Modules', () => {
     expect(vm.stages).toHaveLength(1);
     expect(vm.stages[0].id).toBe('cache_lookup');
     expect(vm.stages[0].state).toBe('active');
-    expect(vm.progressPercent).toBe(20);
+    expect(vm.progressPercent).toBe(15);
 
     mockState.jobStatus.value = 'ready';
     await wrapper.vm.$nextTick();
@@ -679,20 +689,23 @@ describe('Index Page & Sub-Modules', () => {
     vm.isReanalyzingCached = true;
     mockState.jobStatus.value = 'queued';
     await wrapper.vm.$nextTick();
-    expect(vm.stages).toHaveLength(2);
-    expect(vm.progressPercent).toBe(20);
+    expect(vm.stages).toHaveLength(3);
+    expect(vm.progressPercent).toBe(15);
     expect(vm.stages[0].id).toBe('cache_lookup');
     expect(vm.stages[0].state).toBe('active');
     expect(vm.stages[1].state).toBe('pending');
+    expect(vm.stages[2].id).toBe('previews');
+    expect(vm.stages[2].state).toBe('pending');
 
     mockState.jobStatus.value = 'generating_hooks';
     await wrapper.vm.$nextTick();
-    expect(vm.progressPercent).toBe(85);
+    expect(vm.progressPercent).toBe(70);
     expect(vm.stages[0].state).toBe('completed');
     expect(vm.stages[1].state).toBe('active');
+    expect(vm.stages[2].state).toBe('pending');
   });
 
-  it('renders cancel button that resets status to idle when clicked', async () => {
+  it('renders Return to Library button that resets status to idle when clicked', async () => {
     const wrapper = mount(index, {
       global: {
         stubs: {
@@ -705,15 +718,14 @@ describe('Index Page & Sub-Modules', () => {
       }
     });
 
-    const vm = wrapper.vm as any;
     mockState.jobStatus.value = 'queued';
     mockState.hooks.value = [];
     await wrapper.vm.$nextTick();
 
-    // Find the cancel button containing "Cancel & Return to Library"
+    // Find the escape button containing "Return to Library"
     const btn = wrapper
       .findAll('button')
-      .find(b => b.text().includes('Cancel & Return to Library'));
+      .find(b => b.text().includes('Return to Library'));
     expect(btn).toBeDefined();
 
     await btn!.trigger('click');
@@ -1706,6 +1718,83 @@ describe('Index Page & Sub-Modules', () => {
       } finally {
         confirmSpy.mockRestore();
       }
+    });
+
+    it('keeps PipelineProgressStepper visible during extracting_previews, uses 3 stages for cached re-analysis, and forwards backend pipelineStages', async () => {
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      // Trigger cached re-analysis so isReanalyzingCached becomes true
+      const cachedLib = wrapper.findComponent({
+        name: 'HomeCachedVideoLibrary'
+      });
+      cachedLib.vm.$emit('analyze-cached', 'vid-reanalyze', true);
+      await flushPromises();
+
+      mockState.isCachedAnalysis.value = true;
+      mockState.jobStatus.value = 'extracting_previews';
+      await wrapper.vm.$nextTick();
+
+      const stepper = wrapper.findComponent({
+        name: 'HomePipelineProgressStepper'
+      });
+      expect(stepper.exists()).toBe(true);
+      expect(stepper.props('isReanalyzingCached')).toBe(true);
+      expect(
+        stepper.props('stages').map((s: PipelineStepperStage) => s.id)
+      ).toEqual(['cache_lookup', 'analysis', 'previews']);
+      expect(stepper.props('stages')[2].state).toBe('active');
+
+      // Backend stages telemetry overrides fallback list and forwards pipelineStartedAt
+      mockState.pipelineStartedAt.value = 1700000100;
+      mockState.pipelineStages.value = [
+        {
+          id: 'cache_lookup',
+          label: 'Cache Lookup',
+          status: 'completed',
+          percent: 100,
+          eta_seconds: 0,
+          duration_seconds: 1.2
+        },
+        {
+          id: 'analysis',
+          label: 'AI Analysis',
+          status: 'completed',
+          percent: 100,
+          eta_seconds: 0,
+          duration_seconds: 9.4
+        },
+        {
+          id: 'previews',
+          label: 'Visual Previews',
+          status: 'active',
+          percent: 60,
+          eta_seconds: 2.5,
+          completed_items: 3,
+          total_items: 5,
+          detail: 'Extracted 3/5 thumbnails'
+        }
+      ];
+      await wrapper.vm.$nextTick();
+
+      expect(stepper.props('pipelineStartedAt')).toBe(1700000100);
+      expect(stepper.props('stages')[2]).toMatchObject({
+        id: 'previews',
+        state: 'active',
+        percent: 60,
+        etaSeconds: 2.5,
+        completedItems: 3,
+        totalItems: 5
+      });
     });
   });
 });

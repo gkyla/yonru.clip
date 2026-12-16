@@ -1,11 +1,15 @@
 import os
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.youtube_client import MockYouTubeClient, YouTubeClient
+from core.youtube_errors import YouTubeDownloadCancelledError, YouTubeDownloadError
 
 
 def _make_fake_ydl_cls(
@@ -361,4 +365,275 @@ def test_download_video_configures_mp4_remux_postprocessor(tmp_path):
 
     assert created_opts
     assert {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"} in created_opts[0].get("postprocessors", [])
+
+
+def test_get_video_info_fast_reuses_info_cache_on_repeated_calls():
+    url = "https://www.youtube.com/watch?v=dup12345678"
+    extract_calls = []
+
+    def extract_fn(_opts, target_url, download, process):
+        extract_calls.append((target_url, download, process))
+        return {
+            "id": "dup12345678",
+            "title": "Cached Fast Info",
+            "channel": "Studio Channel",
+            "duration": 312,
+            "formats": [{"format_id": "18", "ext": "mp4", "height": 360}],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn)
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        first = client.get_video_info_fast(url)
+        second = client.get_video_info_fast("https://youtu.be/dup12345678")
+
+    assert extract_calls == [(url, False, False)]
+    expected = {
+        "title": "Cached Fast Info",
+        "id": "dup12345678",
+        "channel": "Studio Channel",
+        "duration": 312.0,
+    }
+    assert first == expected
+    assert second == expected
+
+
+def test_download_video_forwards_rich_eta_detail_to_two_arg_callbacks_only(tmp_path):
+    url = "https://www.youtube.com/watch?v=eta12345678"
+    rich_events = []
+    one_arg_events = []
+
+    def two_arg_cb(percent, detail):
+        rich_events.append((percent, detail))
+
+    def one_arg_cb(percent):
+        one_arg_events.append(percent)
+
+    def download_fn(opts, _urls):
+        hook = opts["progress_hooks"][0]
+        hook({
+            "status": "downloading",
+            "filename": "preview.mp4",
+            "downloaded_bytes": 500_000,
+            "total_bytes": 1_000_000,
+            "eta": 8.4,
+            "speed": 60_000.0,
+        })
+        # Missing explicit eta -> derived from (total - downloaded) / speed
+        hook({
+            "status": "downloading",
+            "filename": "preview.mp4",
+            "downloaded_bytes": 750_000,
+            "total_bytes": 1_000_000,
+            "speed": 50_000.0,
+        })
+        hook({
+            "status": "finished",
+            "filename": "preview.mp4",
+        })
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=download_fn,
+    )
+
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.download_video(url, str(tmp_path), quality="360p", progress_callback=two_arg_cb)
+        client.download_video(url, str(tmp_path), quality="360p", progress_callback=one_arg_cb)
+
+    assert len(rich_events) == 3
+    assert rich_events[0][0] == 45.0
+    assert rich_events[0][1]["eta_seconds"] == 8.4
+    assert rich_events[0][1]["downloaded_bytes"] == 500_000
+    assert rich_events[0][1]["total_bytes"] == 1_000_000
+    assert rich_events[1][0] == 67.5
+    assert rich_events[1][1]["eta_seconds"] == 5.0
+    assert rich_events[2][0] == 90.0
+    assert rich_events[2][1]["eta_seconds"] == 0.0
+    assert one_arg_events == [45.0, 67.5, 90.0]
+
+
+def test_download_video_cached_403_evicts_cache_and_reextracts_once(tmp_path):
+    url = "https://www.youtube.com/watch?v=c4031234567"
+    process_calls = 0
+    download_calls = []
+
+    def process_fn(_opts, _ie_result, _download):
+        nonlocal process_calls
+        process_calls += 1
+        raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {
+            "id": "c4031234567",
+            "title": "Cached 403",
+            "channel": "Chan",
+            "duration": 60,
+            "formats": [{"format_id": "18"}],
+        },
+        process_fn=process_fn,
+        download_fn=lambda opts, urls: download_calls.append((opts.get("cookiefile"), list(urls))),
+    )
+
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.get_video_info_fast(url)
+        client.download_video(url, str(tmp_path), quality="360p")
+        # Cache should now be evicted so second download goes straight to ydl.download
+        client.download_video(url, str(tmp_path), quality="360p")
+
+    assert process_calls == 1
+    assert download_calls == [(None, [url]), (None, [url])]
+
+
+@pytest.mark.parametrize("quality", ["360p", "1080p"])
+def test_download_video_403_with_cookies_retries_cookieless_once_and_keeps_cookie_file(
+    tmp_path, capsys, quality
+):
+    url = "https://www.youtube.com/watch?v=ck403123456"
+    cookie_file = tmp_path / "cookies.txt"
+    original_cookie_content = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstale"
+    cookie_file.write_text(original_cookie_content, encoding="utf-8")
+
+    attempts = []
+
+    def download_fn(opts, urls):
+        attempts.append((opts.get("cookiefile"), list(urls)))
+        if opts.get("cookiefile") is not None:
+            raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=download_fn,
+    )
+
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.download_video(url, str(tmp_path), quality=quality)
+
+    assert attempts == [(str(cookie_file), [url]), (None, [url])]
+    assert cookie_file.exists()
+    assert cookie_file.read_text(encoding="utf-8") == original_cookie_content
+    captured = capsys.readouterr()
+    assert "cookies.txt" in captured.out
+    assert "stale" in captured.out.lower() or "expired" in captured.out.lower()
+
+
+def test_download_video_403_after_cookieless_retry_raises_structured_error(tmp_path):
+    url = "https://www.youtube.com/watch?v=both4031234"
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    attempts = []
+
+    def download_fn(opts, urls):
+        attempts.append((opts.get("cookiefile"), list(urls)))
+        raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=download_fn,
+    )
+
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        with pytest.raises(YouTubeDownloadError) as exc_info:
+            client.download_video(url, str(tmp_path), quality="360p")
+
+    assert attempts == [(str(cookie_file), [url]), (None, [url])]
+    err = exc_info.value
+    assert err.detail.origin == "youtube"
+    assert err.detail.code == "youtube_forbidden"
+    assert "retrying without saved cookies" in err.detail.message
+    assert "HTTP Error 403: Forbidden" in (err.detail.raw_error or "")
+    assert cookie_file.exists()
+    assert cookie_file.read_text(encoding="utf-8") == "# Netscape HTTP Cookie File\n"
+
+
+def test_download_video_non_403_with_cookies_does_not_retry_cookieless(tmp_path):
+    url = "https://www.youtube.com/watch?v=priv1234567"
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    attempts = []
+
+    def download_fn(opts, urls):
+        attempts.append((opts.get("cookiefile"), list(urls)))
+        raise RuntimeError("ERROR: [youtube] priv1234567: Private video")
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=download_fn,
+    )
+
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        with pytest.raises(YouTubeDownloadError) as exc_info:
+            client.download_video(url, str(tmp_path), quality="1080p")
+
+    assert attempts == [(str(cookie_file), [url])]
+    assert exc_info.value.detail.origin == "youtube"
+    assert exc_info.value.detail.code == "youtube_unavailable"
+
+
+def test_download_video_cancel_event_aborts_before_start_and_in_progress_hook(tmp_path):
+    url = "https://www.youtube.com/watch?v=cncl1234567"
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    download_calls = []
+
+    fake_ydl_never = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=lambda _opts, urls: download_calls.append(list(urls)),
+    )
+
+    # 1. Pre-cancelled event never calls yt-dlp
+    pre_cancel = threading.Event()
+    pre_cancel.set()
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl_never):
+        with pytest.raises(YouTubeDownloadCancelledError):
+            client.download_video(url, str(tmp_path), quality="360p", cancel_event=pre_cancel)
+    assert download_calls == []
+
+    # 2. Mid-download cancel with progress_callback=None still attaches progress_hooks and aborts cleanly
+    hook_cancel = threading.Event()
+    hook_attempts = []
+
+    def download_with_hook(opts, urls):
+        hook_attempts.append(opts.get("cookiefile"))
+        assert opts.get("progress_hooks"), "progress_hooks must be attached when cancel_event is provided"
+        hook_cancel.set()
+        opts["progress_hooks"][0]({"status": "downloading", "downloaded_bytes": 100, "total_bytes": 1000})
+        raise AssertionError("yt-dlp download should have been aborted by DownloadCancelled")
+
+    fake_ydl_hook = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=download_with_hook,
+    )
+
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl_hook):
+        with pytest.raises(YouTubeDownloadCancelledError):
+            client.download_video(url, str(tmp_path), quality="360p", progress_callback=None, cancel_event=hook_cancel)
+    assert hook_attempts == [str(cookie_file)]
+
+    # 3. Mid-download cancel with progress_callback stops emitting callbacks
+    cb_cancel = threading.Event()
+    emitted = []
+
+    def download_with_cb(opts, _urls):
+        opts["progress_hooks"][0]({"status": "downloading", "filename": "p.mp4", "downloaded_bytes": 100, "total_bytes": 1000})
+        cb_cancel.set()
+        opts["progress_hooks"][0]({"status": "downloading", "filename": "p.mp4", "downloaded_bytes": 200, "total_bytes": 1000})
+
+    fake_ydl_cb = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=download_with_cb,
+    )
+
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl_cb):
+        with pytest.raises(YouTubeDownloadCancelledError):
+            client.download_video(url, str(tmp_path), quality="360p", progress_callback=emitted.append, cancel_event=cb_cancel)
+    assert emitted == [9.0]
+
+
 

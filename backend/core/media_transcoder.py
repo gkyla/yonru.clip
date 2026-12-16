@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 import base64
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import math
 import os
 import re
@@ -1182,6 +1182,7 @@ class MediaTranscoder:
         video_duration: Optional[float] = None,
         overwrite: bool = False,
         max_workers: Optional[int] = None,
+        on_frame_complete: Optional[Callable[[int, int], None]] = None,
     ) -> Dict[str, bool]:
         """
         Batch-extract multiple frames with single duration clamping, target deduplication,
@@ -1215,6 +1216,20 @@ class MediaTranscoder:
                 abs_results[abs_out] = True
             else:
                 pending.append((req_ts, abs_out, out_path))
+
+        total_frames = len(abs_to_caller_keys)
+        completed_count = len(abs_results)
+
+        def _notify_progress(done: int) -> None:
+            if on_frame_complete is None:
+                return
+            try:
+                on_frame_complete(done, total_frames)
+            except Exception as exc:
+                print(f"[media_transcoder] Frame progress callback error: {exc}")
+
+        if completed_count > 0:
+            _notify_progress(completed_count)
 
         if pending:
             dur = 0.0
@@ -1261,10 +1276,16 @@ class MediaTranscoder:
                 for task in tasks:
                     abs_out_path, ok = _extract_one(task)
                     abs_results[abs_out_path] = ok
+                    completed_count += 1
+                    _notify_progress(completed_count)
             else:
                 with ThreadPoolExecutor(max_workers=workers) as executor:
-                    for abs_out_path, ok in executor.map(_extract_one, tasks):
+                    futures = [executor.submit(_extract_one, task) for task in tasks]
+                    for fut in as_completed(futures):
+                        abs_out_path, ok = fut.result()
                         abs_results[abs_out_path] = ok
+                        completed_count += 1
+                        _notify_progress(completed_count)
 
         return {
             caller_key: abs_results.get(abs_out, False)

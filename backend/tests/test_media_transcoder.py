@@ -616,5 +616,51 @@ def test_media_specs_persisted_dict_roundtrip_and_strict_has_audio_validation():
         ) is None
 
 
+def test_extract_frames_reports_monotonic_progress_and_isolates_callback_errors(tmp_path):
+    video = tmp_path / "source.mp4"
+    video.write_text("video")
+
+    existing_out = tmp_path / "thumb_0.jpg"
+    existing_out.write_bytes(b"already-here")
+    new_outs = [tmp_path / f"thumb_{i}.jpg" for i in range(1, 4)]
+
+    adapter = FakeMediaAdapter(default_duration=60.0)
+    transcoder = MediaTranscoder(adapter=adapter)
+    requests = [FrameExtractionRequest(timestamp=0.0, output_path=str(existing_out))] + [
+        FrameExtractionRequest(timestamp=float(i * 5), output_path=str(path))
+        for i, path in enumerate(new_outs, start=1)
+    ]
+
+    recorded = []
+
+    def faulty_cb(done, total):
+        recorded.append((done, total))
+        if done == 2:
+            raise RuntimeError("boom in progress callback")
+
+    results = transcoder.extract_frames(
+        str(video),
+        requests,
+        video_duration=60.0,
+        max_workers=3,
+        on_frame_complete=faulty_cb,
+    )
+
+    assert all(results.values())
+    assert recorded == [(1, 4), (2, 4), (3, 4), (4, 4)]
+
+    seq_recorded = []
+    transcoder.extract_frames(
+        str(video),
+        requests,
+        video_duration=60.0,
+        overwrite=True,
+        max_workers=1,
+        on_frame_complete=lambda d, t: seq_recorded.append((d, t)),
+    )
+    assert seq_recorded == [(1, 4), (2, 4), (3, 4), (4, 4)]
+
+
+
 
 
