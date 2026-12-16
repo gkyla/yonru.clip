@@ -308,4 +308,59 @@ describe('PipelineErrorCard Component', () => {
       bare403Wrapper.find('a[href="/settings?tab=cookies"]').exists()
     ).toBe(true);
   });
+
+  it('renders GEMINI SERVICE badge, Retry, and AI Model Settings link for structured and fallback 504 timeout errors', () => {
+    const detail: PipelineErrorDetail = {
+      origin: 'provider',
+      code: 'provider_error',
+      title: 'Gemini timed out analyzing transcript',
+      message:
+        "Gemini 4 Hydrogen (gemini-4-hydrogen) timed out (504 DEADLINE_EXCEEDED) before completing transcript analysis. This is a timeout on Gemini's side, not a bug in Yonru Clip.",
+      hint: 'Retry analysis, or switch to a faster Hook Discovery Model such as Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model.',
+      model: 'gemini-4-hydrogen',
+      raw_error: '504 DEADLINE_EXCEEDED',
+      retryable: true
+    };
+
+    const structuredWrapper = mount(PipelineErrorCard, {
+      props: {
+        error: detail.message,
+        errorDetail: detail,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(structuredWrapper.text()).toContain('GEMINI SERVICE');
+    expect(structuredWrapper.text()).toContain(
+      'Gemini timed out analyzing transcript'
+    );
+    expect(structuredWrapper.find('a[href="/settings?tab=api"]').exists()).toBe(
+      true
+    );
+    expect(
+      structuredWrapper.findAll('button').some(b => b.text().includes('Retry'))
+    ).toBe(true);
+
+    const fallbackWrapper = mount(PipelineErrorCard, {
+      props: {
+        error:
+          "504 DEADLINE_EXCEEDED. {'error': {'code': 504, 'message': 'Deadline expired before operation could complete.', 'status': 'DEADLINE_EXCEEDED'}}",
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(fallbackWrapper.text()).toContain('GEMINI SERVICE');
+    expect(fallbackWrapper.text()).toContain(
+      'Gemini timed out analyzing transcript'
+    );
+    expect(fallbackWrapper.find('a[href="/settings?tab=api"]').exists()).toBe(
+      true
+    );
+    expect(
+      fallbackWrapper.findAll('button').some(b => b.text().includes('Retry'))
+    ).toBe(true);
+  });
 });

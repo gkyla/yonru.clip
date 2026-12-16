@@ -455,7 +455,7 @@ def test_system_repository_validate_gemini_keys_clears_permanent_auth_but_preser
     quota_runtime.models.get.return_value = valid_metadata
     backup_runtime = MagicMock()
     backup_runtime.models.get.return_value = valid_metadata
-    backup_runtime.models.generate_content.return_value = MagicMock(text='{"status": "backup_ok"}')
+    backup_runtime.models.generate_content_stream.return_value = [MagicMock(text='{"status": "backup_ok"}')]
 
     def client_side_effect(api_key=None):
         if api_key == "repo_perm_key":
@@ -470,21 +470,21 @@ def test_system_repository_validate_gemini_keys_clears_permanent_auth_but_preser
 
     try:
         # 1. Permanent auth degradation is cleared by a passing models.get check
-        perm_runtime.models.generate_content.side_effect = Exception("400 API_KEY_INVALID")
+        perm_runtime.models.generate_content_stream.side_effect = Exception("400 API_KEY_INVALID")
         perm_client = GeminiGenAIClient(api_key="repo_perm_key, repo_backup_key")
         assert perm_client.generate_json("p1", "gemini-4-hydrogen") == '{"status": "backup_ok"}'
 
         val_perm = repo.validate_gemini_keys("repo_perm_key")
         assert val_perm["status"] == "valid"
 
-        perm_runtime.models.generate_content.side_effect = None
-        perm_runtime.models.generate_content.return_value = MagicMock(text='{"status": "perm_restored"}')
-        backup_runtime.models.generate_content.reset_mock()
+        perm_runtime.models.generate_content_stream.side_effect = None
+        perm_runtime.models.generate_content_stream.return_value = [MagicMock(text='{"status": "perm_restored"}')]
+        backup_runtime.models.generate_content_stream.reset_mock()
         assert perm_client.generate_json("p2", "gemini-4-hydrogen") == '{"status": "perm_restored"}'
-        backup_runtime.models.generate_content.assert_not_called()
+        backup_runtime.models.generate_content_stream.assert_not_called()
 
         # 2. Temporary 429 quota cooldown is preserved after a passing models.get check
-        quota_runtime.models.generate_content.side_effect = Exception(
+        quota_runtime.models.generate_content_stream.side_effect = Exception(
             "429 RESOURCE_EXHAUSTED Quota exceeded"
         )
         quota_client = GeminiGenAIClient(api_key="repo_quota_key, repo_backup_key")
@@ -493,11 +493,11 @@ def test_system_repository_validate_gemini_keys_clears_permanent_auth_but_preser
         val_quota = repo.validate_gemini_keys("repo_quota_key")
         assert val_quota["status"] == "valid"
 
-        quota_runtime.models.generate_content.reset_mock()
-        quota_runtime.models.generate_content.side_effect = None
-        quota_runtime.models.generate_content.return_value = MagicMock(text='{"status": "should_wait"}')
+        quota_runtime.models.generate_content_stream.reset_mock()
+        quota_runtime.models.generate_content_stream.side_effect = None
+        quota_runtime.models.generate_content_stream.return_value = [MagicMock(text='{"status": "should_wait"}')]
         assert quota_client.generate_json("q2", "gemini-4-hydrogen") == '{"status": "backup_ok"}'
-        quota_runtime.models.generate_content.assert_not_called()
+        quota_runtime.models.generate_content_stream.assert_not_called()
     finally:
         GeminiGenAIClient.clear_degradation("repo_perm_key")
         GeminiGenAIClient.clear_degradation("repo_quota_key")

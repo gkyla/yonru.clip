@@ -300,6 +300,24 @@ const normalizedDetail = computed<PipelineErrorDetail>(() => {
     };
   }
 
+  if (
+    /\b504\b/.test(lower) ||
+    lower.includes('deadline_exceeded') ||
+    lower.includes('read operation timed out') ||
+    lower.includes('readtimeout')
+  ) {
+    return {
+      origin: 'provider',
+      code: 'provider_error',
+      title: 'Gemini timed out analyzing transcript',
+      message:
+        rawMsg ||
+        "Google's Gemini service timed out (504 DEADLINE_EXCEEDED) before completing transcript analysis. This is a timeout on Gemini's side, not a bug in Yonru Clip.",
+      hint: 'Retry analysis, or switch to a faster Hook Discovery Model such as Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model.',
+      retryable: true
+    };
+  }
+
   return {
     origin: 'pipeline',
     code: 'pipeline_error',
@@ -359,6 +377,7 @@ const showSettingsAction = computed(() => {
   return (
     origin === 'config' ||
     code === 'high_demand' ||
+    code === 'provider_error' ||
     code === 'quota_exceeded' ||
     code === 'model_unavailable'
   );

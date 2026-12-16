@@ -3,11 +3,14 @@ from __future__ import annotations
 import time
 import json
 import re
+import threading
 from typing import TYPE_CHECKING, Optional, List, Dict, Any
 from abc import ABC, abstractmethod
 from core.gemini_errors import (
+    HookDiscoveryCancelledError,
     is_5xx_or_overload_error,
     is_auth_error,
+    is_invalid_request_error,
     is_network_error,
     is_quota_error,
     validate_api_key_characters,
@@ -164,6 +167,23 @@ GEMINI_DEFAULT_HTTP_TIMEOUT_MS = 120_000
 GEMINI_FLAGSHIP_HTTP_TIMEOUT_MS = 180_000
 _FLAGSHIP_TIMEOUT_MODELS = frozenset({"gemini-4-carbon", "gemini-4-neon"})
 
+_GEMINI_4_MODELS = frozenset({"gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"})
+_THINKING_LOW_CAPABLE_MODELS = frozenset({
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+})
+_SUPPORTED_THINKING_LEVELS_BY_MODEL: Dict[str, frozenset[str]] = {
+    "gemini-4-hydrogen": frozenset({"LOW", "MEDIUM", "HIGH"}),
+    "gemini-4-carbon": frozenset({"LOW", "MEDIUM", "HIGH"}),
+    "gemini-4-neon": frozenset({"LOW", "MEDIUM", "HIGH"}),
+    "gemini-3.8-flash": frozenset({"LOW", "MEDIUM", "HIGH"}),
+    "gemini-3.6-flash": frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"}),
+    "gemini-3.5-flash-lite": frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"}),
+}
+
 
 def resolve_gemini_http_timeout_ms(model_name: str) -> int:
     """Return per-request HTTP timeout in milliseconds for the given Gemini model tier."""
@@ -171,6 +191,41 @@ def resolve_gemini_http_timeout_ms(model_name: str) -> int:
     if cleaned in _FLAGSHIP_TIMEOUT_MODELS:
         return GEMINI_FLAGSHIP_HTTP_TIMEOUT_MS
     return GEMINI_DEFAULT_HTTP_TIMEOUT_MS
+
+
+def resolve_gemini_thinking_level(model_name: str, *, step_down: bool = False) -> Optional[str]:
+    """Return the default or stepped-down ThinkingLevel name supported by the Gemini model."""
+    cleaned = model_name.strip().strip("\"'").lower()
+    if step_down:
+        return "LOW" if cleaned in _THINKING_LOW_CAPABLE_MODELS else None
+    return "MEDIUM" if cleaned in _GEMINI_4_MODELS else None
+
+
+def build_gemini_thinking_config(
+    model_name: str,
+    thinking_level: Optional[str],
+) -> Optional[types.ThinkingConfig]:
+    """Build a ThinkingConfig when the model supports the requested thinking level."""
+    if not thinking_level:
+        return None
+    cleaned = model_name.strip().strip("\"'").lower()
+    supported = _SUPPORTED_THINKING_LEVELS_BY_MODEL.get(cleaned, frozenset())
+    normalized = thinking_level.strip().upper()
+    if normalized not in supported:
+        return None
+
+    from google.genai import types
+
+    level_enum = getattr(types.ThinkingLevel, normalized, None)
+    if level_enum is None:
+        return None
+    return types.ThinkingConfig(thinking_level=level_enum)
+
+
+def _raise_if_cancelled(cancel_event: Optional[threading.Event]) -> None:
+    """Raise HookDiscoveryCancelledError immediately if cooperative cancellation was requested."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise HookDiscoveryCancelledError("Hook discovery cancelled.")
 
 
 def _create_genai_client(api_key: str) -> Any:
@@ -234,7 +289,11 @@ class GeminiGenAIClient(GenAIClient):
         model_name: str,
         response_schema: Optional[Any] = None,
         temperature: Optional[float] = None,
+        thinking_level: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
+        _raise_if_cancelled(cancel_event)
+
         active_keys = self._get_active_keys()
         if not active_keys:
             raise ValueError("No Gemini API keys provided.")
@@ -250,29 +309,55 @@ class GeminiGenAIClient(GenAIClient):
         config_kwargs["http_options"] = types.HttpOptions(
             timeout=resolve_gemini_http_timeout_ms(model_name)
         )
+        config_kwargs["automatic_function_calling"] = (
+            types.AutomaticFunctionCallingConfig(disable=True)
+        )
+        effective_thinking_level = (
+            thinking_level
+            if thinking_level is not None
+            else resolve_gemini_thinking_level(model_name, step_down=False)
+        )
+        thinking_cfg = build_gemini_thinking_config(model_name, effective_thinking_level)
+        if thinking_cfg is not None:
+            config_kwargs["thinking_config"] = thinking_cfg
         config = types.GenerateContentConfig(**config_kwargs)
 
         last_exception = None
         for key in active_keys:
+            _raise_if_cancelled(cancel_event)
             client: Any = None
+            stream: Any = None
             try:
                 validate_api_key_characters(key)
                 client = _create_genai_client(api_key=key)
-                response = client.models.generate_content(
+                stream = client.models.generate_content_stream(
                     model=model_name,
                     contents=prompt,
                     config=config,
                 )
-                
+                chunks: List[str] = []
+                for chunk in stream:
+                    _raise_if_cancelled(cancel_event)
+                    chunk_text = getattr(chunk, "text", None)
+                    if isinstance(chunk_text, str) and chunk_text:
+                        chunks.append(chunk_text)
+
+                _raise_if_cancelled(cancel_event)
+
+                text = "".join(chunks)
+                if not text:
+                    raise ValueError("Gemini API returned an empty text response.")
+
                 # Success! Clear degradation if it was marked
                 if key in self._degradation_cache:
                     del self._degradation_cache[key]
-                    
-                text = response.text
-                if text is None:
-                    raise ValueError("Gemini API returned an empty text response.")
+
                 return text
+            except HookDiscoveryCancelledError:
+                raise
             except Exception as e:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise HookDiscoveryCancelledError("Hook discovery cancelled.") from e
                 last_exception = e
                 error_msg = str(e)
 
@@ -280,6 +365,11 @@ class GeminiGenAIClient(GenAIClient):
                 # not key failures: never degrade or rotate keys.
                 if is_5xx_or_overload_error(e) or is_network_error(e):
                     print(f"[gemini] Transient Gemini/network error (key not degraded): {error_msg}")
+                    raise
+
+                # Non-key 400 INVALID_ARGUMENT request configuration errors must not degrade or rotate keys.
+                if is_invalid_request_error(e):
+                    print(f"[gemini] Request configuration error (key not degraded): {error_msg}")
                     raise
 
                 # Parse standard Gemini error types for degradation classification
@@ -300,6 +390,12 @@ class GeminiGenAIClient(GenAIClient):
                     self._degradation_cache[key] = {"degraded_until": time.time() + 60, "permanent": False}
                     print(f"[gemini] Key '{key_title}' degraded for 1m (unexpected error): {error_msg}")
             finally:
+                stream_close_fn = getattr(stream, "close", None)
+                if callable(stream_close_fn):
+                    try:
+                        stream_close_fn()
+                    except Exception:
+                        pass
                 close_fn = getattr(client, "close", None)
                 if callable(close_fn):
                     try:
@@ -320,6 +416,8 @@ class MockGenAIClient(GenAIClient):
         self.last_model_name: Optional[str] = None
         self.last_response_schema: Optional[Any] = None
         self.last_temperature: Optional[float] = None
+        self.last_thinking_level: Optional[str] = None
+        self.last_cancel_event: Optional[threading.Event] = None
 
     def generate_json(
         self,
@@ -327,9 +425,13 @@ class MockGenAIClient(GenAIClient):
         model_name: str,
         response_schema: Optional[Any] = None,
         temperature: Optional[float] = None,
+        thinking_level: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
         self.last_prompt = prompt
         self.last_model_name = model_name
         self.last_response_schema = response_schema
         self.last_temperature = temperature
+        self.last_thinking_level = thinking_level
+        self.last_cancel_event = cancel_event
         return self.mock_response

@@ -1798,6 +1798,8 @@ def test_run_full_analysis_overlaps_360p_download_with_gemini_and_checks_cache_o
             model_name: str,
             response_schema=None,
             temperature=None,
+            thinking_level=None,
+            cancel_event=None,
         ) -> str:
             barrier.wait()
             return super().generate_json(
@@ -1805,6 +1807,8 @@ def test_run_full_analysis_overlaps_360p_download_with_gemini_and_checks_cache_o
                 model_name,
                 response_schema=response_schema,
                 temperature=temperature,
+                thinking_level=thinking_level,
+                cancel_event=cancel_event,
             )
 
     video_dir = tmp_path / "[Mock Channel] Overlap_overlap1234"

@@ -1,4 +1,5 @@
 import pytest
+import httpx
 import json
 import os
 import sys
@@ -1479,6 +1480,195 @@ def test_discover_from_transcript_respects_cancel_event_and_aborts_backoff(
 
     assert elapsed < 0.5
     assert mid_attempts == [(1, 3, "running"), (1, 3, "retrying")]
+
+
+def test_discover_steps_down_thinking_level_on_504_and_succeeds(
+    sample_transcript, sample_gemini_response, fake_transcoder
+):
+    """504 on Attempt 1 (MEDIUM) steps down to LOW on Attempt 2 with capped max_attempts=2."""
+    class StepDownClient(GenAIClient):
+        def __init__(self):
+            self.calls = []
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.calls.append((model_name, thinking_level))
+            if len(self.calls) == 1:
+                raise MockAPIError("504 DEADLINE_EXCEEDED. Deadline expired before operation could complete.", 504)
+            return sample_gemini_response
+
+    client = StepDownClient()
+    attempts = []
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        model_name="gemini-4-hydrogen",
+        sleep_fn=lambda _: None,
+    )
+    hooks = engine.discover_from_transcript(
+        sample_transcript,
+        on_attempt=lambda a, m, s: attempts.append((a, m, s)),
+    )
+
+    assert len(hooks) == 2
+    assert client.calls == [("gemini-4-hydrogen", "MEDIUM"), ("gemini-4-hydrogen", "LOW")]
+    assert attempts == [(1, 3, "running"), (1, 2, "retrying"), (2, 2, "running")]
+
+
+@pytest.mark.parametrize(
+    "make_timeout_error",
+    [
+        lambda: MockAPIError("504 DEADLINE_EXCEEDED. Deadline expired before operation could complete.", 504),
+        lambda: httpx.ReadTimeout("The read operation timed out"),
+    ],
+)
+def test_discover_caps_persistent_deadline_timeout_at_two_attempts(
+    sample_transcript, fake_transcoder, make_timeout_error
+):
+    """Persistent 504 or httpx.ReadTimeout caps retries at 2 attempts (MEDIUM -> LOW) and raises provider timeout error."""
+    class PersistentTimeoutClient(GenAIClient):
+        def __init__(self):
+            self.levels = []
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.levels.append(thinking_level)
+            raise make_timeout_error()
+
+    sleep_calls = []
+    client = PersistentTimeoutClient()
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        model_name="gemini-4-hydrogen",
+        sleep_fn=sleep_calls.append,
+    )
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        engine.discover_from_transcript(sample_transcript)
+
+    assert client.levels == ["MEDIUM", "LOW"]
+    assert sleep_calls == [2.0]
+    assert exc_info.value.detail.origin == "provider"
+    assert exc_info.value.detail.code == "provider_error"
+    assert exc_info.value.detail.title == "Gemini timed out analyzing transcript"
+    assert "Settings > AI Model" in exc_info.value.detail.hint
+
+
+def test_discover_503_keeps_medium_then_504_steps_down_to_low_on_attempt_three(
+    sample_transcript, sample_gemini_response, fake_transcoder
+):
+    """Fast 503 keeps MEDIUM on Attempt 2, then 504 on Attempt 2 steps down to LOW on Attempt 3."""
+    class MixedTransientClient(GenAIClient):
+        def __init__(self):
+            self.levels = []
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.levels.append(thinking_level)
+            if len(self.levels) == 1:
+                raise MockAPIError("503 UNAVAILABLE. high demand", 503)
+            if len(self.levels) == 2:
+                raise MockAPIError("504 DEADLINE_EXCEEDED", 504)
+            return sample_gemini_response
+
+    client = MixedTransientClient()
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        model_name="gemini-4-hydrogen",
+        sleep_fn=lambda _: None,
+    )
+    hooks = engine.discover_from_transcript(sample_transcript)
+
+    assert len(hooks) == 2
+    assert client.levels == ["MEDIUM", "MEDIUM", "LOW"]
+
+
+def test_discover_forwards_cancel_event_and_aborts_mid_stream_without_retry(
+    sample_transcript, fake_transcoder
+):
+    """HookDiscoveryCancelledError raised mid-stream aborts immediately on Attempt 1 without retrying."""
+    import threading
+    from core.gemini_errors import HookDiscoveryCancelledError
+
+    cancel_event = threading.Event()
+    seen_events = []
+
+    class MidStreamCancelClient(GenAIClient):
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            seen_events.append(cancel_event)
+            if cancel_event is not None:
+                cancel_event.set()
+            raise HookDiscoveryCancelledError("Hook discovery cancelled.")
+
+    engine = HookDiscoveryEngine(
+        genai_client=MidStreamCancelClient(),
+        media_transcoder=fake_transcoder,
+        sleep_fn=lambda _: None,
+    )
+    with pytest.raises(HookDiscoveryCancelledError):
+        engine.discover_from_transcript(sample_transcript, cancel_event=cancel_event)
+
+    assert seen_events == [cancel_event]
+
+
+def test_discover_non_key_400_invalid_argument_fails_fast_without_retry(
+    sample_transcript, fake_transcoder
+):
+    """Non-key 400 INVALID_ARGUMENT fails fast on Attempt 1 as non-retryable provider_error."""
+    class InvalidRequestClient(GenAIClient):
+        def __init__(self):
+            self.calls = 0
+
+        def generate_json(self, prompt, model_name):
+            self.calls += 1
+            raise MockAPIError(
+                "400 INVALID_ARGUMENT. Thinking level MINIMAL is not supported for this model.",
+                400,
+            )
+
+    client = InvalidRequestClient()
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        sleep_fn=lambda _: None,
+    )
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        engine.discover_from_transcript(sample_transcript)
+
+    assert client.calls == 1
+    assert exc_info.value.detail.origin == "provider"
+    assert exc_info.value.detail.code == "provider_error"
+    assert exc_info.value.detail.retryable is False
 
 
 
