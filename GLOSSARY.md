@@ -113,15 +113,15 @@ The dynamic, tolerance-based alignment mechanism within the Timeline Viewport th
 _Avoid_: Grid lock, hard snap, timeline lock, magnetic grip
 
 **Pipeline Progress Stepper**:
-The automated multi-stage workflow overlay tracking ingestion, transcription, AI hook generation, and preview extraction for source videos.
-_Avoid_: Loading spinner, progress modal, analysis bar
+The framed analysis progress panel in the Home workspace tracking source video analysis across ingestion, parallel preview download and AI hook discovery, and hook thumbnail extraction, with overall and per-stage progress and ETA telemetry.
+_Avoid_: Loading spinner, progress modal, analysis bar, bento stepper
 
 **Pipeline Status Card**:
-The clean media preview card within the Pipeline Progress Stepper displaying the active source video thumbnail, title, channel, duration, active **Hook Discovery Model**, Whisper model, and prompt preset configuration.
+The media and configuration card within the Pipeline Progress Stepper displaying the active source video thumbnail, title, channel, duration, active **Prompt Template**, **Hook Discovery Model**, and **Transcription Engine Preset** (for clip transcription).
 _Avoid_: Tech card, details box, status panel, debugger console
 
 **Pipeline Error Card**:
-The structured failure callout displayed in the Home workspace when a pipeline stage stops, explicitly attributing the **Error Origin** (external AI provider, local configuration, network, AI output, or ingestion pipeline) alongside a plain-language explanation, recovery hint, contextual actions, and collapsible raw technical details.
+The structured failure callout displayed in the Home workspace when a pipeline stage stops, explicitly attributing the **Error Origin** (external AI provider, YouTube source download, local configuration, network, AI output, or ingestion pipeline) alongside a plain-language explanation, recovery hint, contextual actions, and collapsible raw technical details.
 _Avoid_: Error pill, crash banner, raw exception dump
 
 **Virality Rationale**:

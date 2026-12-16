@@ -160,6 +160,19 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+GEMINI_DEFAULT_HTTP_TIMEOUT_MS = 120_000
+GEMINI_FLAGSHIP_HTTP_TIMEOUT_MS = 180_000
+_FLAGSHIP_TIMEOUT_MODELS = frozenset({"gemini-4-carbon", "gemini-4-neon"})
+
+
+def resolve_gemini_http_timeout_ms(model_name: str) -> int:
+    """Return per-request HTTP timeout in milliseconds for the given Gemini model tier."""
+    cleaned = model_name.strip().strip("\"'").lower()
+    if cleaned in _FLAGSHIP_TIMEOUT_MODELS:
+        return GEMINI_FLAGSHIP_HTTP_TIMEOUT_MS
+    return GEMINI_DEFAULT_HTTP_TIMEOUT_MS
+
+
 def _create_genai_client(api_key: str) -> Any:
     from google import genai
 
@@ -234,10 +247,14 @@ class GeminiGenAIClient(GenAIClient):
 
         from google.genai import types
 
+        config_kwargs["http_options"] = types.HttpOptions(
+            timeout=resolve_gemini_http_timeout_ms(model_name)
+        )
         config = types.GenerateContentConfig(**config_kwargs)
 
         last_exception = None
         for key in active_keys:
+            client: Any = None
             try:
                 validate_api_key_characters(key)
                 client = _create_genai_client(api_key=key)
@@ -282,6 +299,13 @@ class GeminiGenAIClient(GenAIClient):
                     # Other internal errors, 1 minute cooldown
                     self._degradation_cache[key] = {"degraded_until": time.time() + 60, "permanent": False}
                     print(f"[gemini] Key '{key_title}' degraded for 1m (unexpected error): {error_msg}")
+            finally:
+                close_fn = getattr(client, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
                     
         # If all keys failed, raise the final exception
         if last_exception:

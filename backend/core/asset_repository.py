@@ -1,3 +1,4 @@
+import inspect
 import os
 import re
 import json
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from typing import Optional, Dict, Any, List, Tuple
 from abc import ABC, abstractmethod
 from core.youtube_client import YouTubeClient
+from core.youtube_errors import YouTubeDownloadCancelledError
 from core.media_transcoder import MediaSpecs, MediaTranscoder
 
 
@@ -58,7 +60,15 @@ class AssetStore(ABC):
         pass
 
     @abstractmethod
-    def get_or_create_source(self, url: str, force_download: bool = False, quality: str = "1080p", progress_callback = None) -> Optional[dict]:
+    def get_or_create_source(
+        self,
+        url: str,
+        force_download: bool = False,
+        quality: str = "1080p",
+        progress_callback = None,
+        prefetched_info: Optional[dict] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[dict]:
         pass
 
 
@@ -436,11 +446,37 @@ class AssetRepository(AssetStore):
             return {**cached, "thumbnail_url": f"/assets/sources/{folder_name}/thumb.jpg"}
         return cached
 
-    def get_or_create_source(self, url: str, force_download: bool = False, quality: str = "1080p", progress_callback = None) -> dict:
+    @staticmethod
+    def _download_accepts_cancel_event(fn: Any) -> bool:
+        target = fn
+        side_effect = getattr(fn, "side_effect", None)
+        if callable(side_effect):
+            target = side_effect
+        try:
+            sig = inspect.signature(target)
+        except (TypeError, ValueError):
+            return False
+        for param in sig.parameters.values():
+            if param.name == "cancel_event" or param.kind == inspect.Parameter.VAR_KEYWORD:
+                return True
+        return False
+
+    def get_or_create_source(
+        self,
+        url: str,
+        force_download: bool = False,
+        quality: str = "1080p",
+        progress_callback = None,
+        prefetched_info: Optional[dict] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> dict:
         """
         Gets metadata of a video by URL, downloading and extracting transcript/audio 
         automatically if not already cached.
         """
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+
         video_id = self.client.extract_video_id(url)
         if not video_id:
             # Fall back to URL md5 hash if extract fails
@@ -455,6 +491,9 @@ class AssetRepository(AssetStore):
             download_lock = self._download_locks[lock_key]
             
         with download_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+
             cached = self.get_cached_video(url)
             if cached:
                 needs_hd_upgrade = quality == "1080p" and not cached.get("hd_ready")
@@ -469,7 +508,11 @@ class AssetRepository(AssetStore):
                 fallback_title = cached.get("title") or "Unknown"
                 fallback_channel = cached.get("channel") or "Unknown Channel"
             else:
-                info = self.client.get_video_info_fast(url)
+                info = (
+                    prefetched_info
+                    if isinstance(prefetched_info, dict) and prefetched_info.get("id")
+                    else self.client.get_video_info_fast(url)
+                )
                 video_id = info["id"]
                 fallback_title = str(info["title"])
                 fallback_channel = str(info.get("channel") or info.get("uploader") or "Unknown Channel")
@@ -501,7 +544,20 @@ class AssetRepository(AssetStore):
                 except (TypeError, ValueError):
                     pass
 
-            self.client.download_video(url, target_dir, quality=quality, progress_callback=progress_callback)
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+
+            download_kwargs: Dict[str, Any] = {
+                "quality": quality,
+                "progress_callback": progress_callback,
+            }
+            if cancel_event is not None and self._download_accepts_cancel_event(self.client.download_video):
+                download_kwargs["cancel_event"] = cancel_event
+
+            self.client.download_video(url, target_dir, **download_kwargs)
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.")
             filename = "preview.mp4" if quality == "360p" else "full.mp4"
             file_path = os.path.join(target_dir, filename)
             specs = self.transcoder.probe_video(file_path)
@@ -714,7 +770,17 @@ class MockAssetStore(AssetStore):
                 return v
         return None
 
-    def get_or_create_source(self, url: str, force_download: bool = False, quality: str = "1080p", progress_callback = None) -> Optional[dict]:
+    def get_or_create_source(
+        self,
+        url: str,
+        force_download: bool = False,
+        quality: str = "1080p",
+        progress_callback = None,
+        prefetched_info: Optional[dict] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[dict]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
         self.calls.append(("get_or_create_source", url, force_download, quality))
         cached = self.get_cached_video(url)
         if cached:

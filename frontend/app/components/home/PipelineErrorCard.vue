@@ -87,6 +87,19 @@
           <span>Open AI Model Settings</span>
         </NuxtLink>
 
+        <NuxtLink
+          v-if="showCookiesAction"
+          to="/settings?tab=cookies"
+          class="min-h-[44px] px-4 py-2 bg-surface-dark hover:bg-white/5 text-slate-200 border border-surface-border/80 hover:border-accent-500/50 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+        >
+          <Icon
+            name="ri:shield-keyhole-line"
+            class="text-sm"
+            aria-hidden="true"
+          />
+          <span>Open YouTube Cookies Settings</span>
+        </NuxtLink>
+
         <button
           v-if="normalizedDetail.raw_error"
           type="button"
@@ -136,8 +149,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  (e: 'retry'): void;
-  (e: 'dismiss'): void;
+  (e: 'retry' | 'dismiss'): void;
 }>();
 
 const showDetails = ref(false);
@@ -165,6 +177,109 @@ const normalizedDetail = computed<PipelineErrorDetail>(() => {
       message: rawMsg,
       hint: 'Choose a video that has YouTube captions or subtitles enabled.',
       retryable: false
+    };
+  }
+
+  if (
+    lower.includes('youtube download error') ||
+    lower.includes('unable to download video data') ||
+    lower.includes('http error 403') ||
+    lower.includes('403 forbidden') ||
+    lower.includes('sign in to confirm') ||
+    lower.includes('not a bot') ||
+    lower.includes('confirm your age') ||
+    lower.includes('age-restricted') ||
+    lower.includes('video unavailable') ||
+    lower.includes('private video') ||
+    lower.includes('this video is private')
+  ) {
+    if (
+      lower.includes('sign in to confirm') ||
+      lower.includes('not a bot') ||
+      lower.includes('confirm your age') ||
+      lower.includes('age-restricted') ||
+      lower.includes('login required') ||
+      lower.includes('members-only') ||
+      lower.includes('cookies are no longer valid')
+    ) {
+      return {
+        origin: 'youtube',
+        code: 'youtube_auth_required',
+        title: 'YouTube requires sign-in or fresh cookies',
+        message:
+          'YouTube requires sign-in verification or browser cookies to access this video.',
+        hint: 'Open Settings > YouTube Cookies to upload a fresh cookies.txt file exported from your browser, then retry.',
+        raw_error: rawMsg,
+        retryable: true
+      };
+    }
+
+    if (/\b403\b/.test(lower) || lower.includes('forbidden')) {
+      return {
+        origin: 'youtube',
+        code: 'youtube_forbidden',
+        title: 'YouTube blocked this download (403 Forbidden)',
+        message:
+          'YouTube blocked the video stream with HTTP 403 Forbidden. YouTube may be rate-limiting or restricting downloads for this video right now.',
+        hint: 'Open Settings > YouTube Cookies to update or remove cookies.txt, or try again later after updating yt-dlp.',
+        raw_error: rawMsg,
+        retryable: true
+      };
+    }
+
+    if (
+      lower.includes('private video') ||
+      lower.includes('this video is private') ||
+      lower.includes('video unavailable') ||
+      lower.includes('removed by the uploader') ||
+      lower.includes('not available in your country') ||
+      /\b404\b/.test(lower) ||
+      /\b410\b/.test(lower)
+    ) {
+      return {
+        origin: 'youtube',
+        code: 'youtube_unavailable',
+        title: 'YouTube video is unavailable',
+        message:
+          'This YouTube video is private, removed, region-restricted, or not available to download.',
+        hint: 'Confirm the video is public and playable in your browser, then try another URL.',
+        raw_error: rawMsg,
+        retryable: false
+      };
+    }
+
+    if (
+      lower.includes('urlopen error') ||
+      lower.includes('getaddrinfo') ||
+      lower.includes('timed out') ||
+      lower.includes('timeout') ||
+      lower.includes('connection reset') ||
+      lower.includes('remote end closed') ||
+      lower.includes('broken pipe') ||
+      lower.includes('eof occurred') ||
+      lower.includes('nodename nor servname')
+    ) {
+      return {
+        origin: 'network',
+        code: 'network_error',
+        title: 'Could not reach YouTube servers',
+        message:
+          'Yonru Clip could not download the video due to a network, proxy, or connection timeout error.',
+        hint: 'Check your internet connection, VPN, or proxy settings and retry.',
+        raw_error: rawMsg,
+        retryable: true
+      };
+    }
+
+    return {
+      origin: 'youtube',
+      code: 'youtube_download_error',
+      title: 'YouTube download failed',
+      message:
+        rawMsg || 'Yonru Clip could not download this video from YouTube.',
+      hint: 'Retry the download, or inspect Technical details below.',
+      raw_error: rawMsg,
+      retryable: true
     };
   }
 
@@ -223,6 +338,11 @@ const ORIGIN_META: Record<
     label: 'PIPELINE',
     icon: 'ri:error-warning-line',
     isExternalOrTransient: false
+  },
+  youtube: {
+    label: 'YOUTUBE',
+    icon: 'ri:youtube-line',
+    isExternalOrTransient: true
   }
 };
 
@@ -242,5 +362,10 @@ const showSettingsAction = computed(() => {
     code === 'quota_exceeded' ||
     code === 'model_unavailable'
   );
+});
+
+const showCookiesAction = computed(() => {
+  const { code } = normalizedDetail.value;
+  return code === 'youtube_forbidden' || code === 'youtube_auth_required';
 });
 </script>

@@ -11,12 +11,14 @@ import { HOOK_DISCOVERY_MODELS } from '../utils/hookDiscoveryModels';
 import { WHISPER_MODELS } from '../utils/whisperModels';
 import { bindShellPersistence } from '../utils/shellPersistence';
 import { isClipSessionHydratedMatch } from '../utils/clipSessionHydration';
+import { resetPipelineTelemetryRefs } from '../utils/pipelineStatus';
 import type {
   Hook,
   JobApiResponse,
   CachedAnalysisOptions,
   LastAnalysisRequest,
-  PipelineErrorDetail
+  PipelineErrorDetail,
+  PipelineStageTelemetry
 } from '../types/clipper';
 import type { HydratedClipSessionRef } from './useClipperJob';
 import type { PollingPhase, PollingStopReason } from '../utils/jobCoordinator';
@@ -141,7 +143,20 @@ function createWorkspaceShell() {
   );
 
   const videoTitle = useState<string>('videoTitle', () => '');
+  const videoChannel = useState<string>('videoChannel', () => '');
   const videoDuration = useState<number>('videoDuration', () => 0);
+  const videoThumbnailUrl = useState<string | null>(
+    'videoThumbnailUrl',
+    () => null
+  );
+  const pipelineStages = useState<PipelineStageTelemetry[]>(
+    'pipelineStages',
+    () => []
+  );
+  const pipelineStartedAt = useState<number | null>(
+    'pipelineStartedAt',
+    () => null
+  );
   const hasHeatmap = useState<boolean>('hasHeatmap', () => false);
   const hasPreview = useState<boolean>('hasPreview', () => false);
   const videoUrl = useState<string | null>('videoUrl', () => null);
@@ -361,6 +376,14 @@ function createWorkspaceShell() {
     hdReady.value = false;
     hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
+    resetPipelineTelemetryRefs({
+      videoTitle,
+      videoChannel,
+      videoDuration,
+      videoThumbnailUrl,
+      pipelineStages,
+      pipelineStartedAt
+    });
   }
 
   const shellState = {
@@ -453,7 +476,11 @@ function createWorkspaceShell() {
     hdPrefetchError,
     lastPollingStopReason,
     videoTitle,
+    videoChannel,
     videoDuration,
+    videoThumbnailUrl,
+    pipelineStages,
+    pipelineStartedAt,
     hasHeatmap,
     hasPreview,
     videoUrl,

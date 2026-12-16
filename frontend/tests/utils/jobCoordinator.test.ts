@@ -140,9 +140,21 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       mockFetcher.mockResolvedValueOnce({
         job_id: 'cached-job-real',
         status: 'hooks_ready',
+        pipeline_started_at: 1700000200,
+        stages: [
+          {
+            id: 'cache_lookup',
+            label: 'Cache Lookup',
+            status: 'completed',
+            percent: 100,
+            eta_seconds: 0
+          }
+        ],
         video: {
           title: 'Real Backend Video',
+          channel: 'Real Channel',
           duration: 180,
+          thumbnail_url: '/assets/sources/real_folder/thumb.jpg',
           fps: 30,
           has_heatmap: true,
           asset_url: '/assets/sources/real_folder/preview.mp4',
@@ -155,17 +167,32 @@ describe('IngestionJobCoordinator Unit Tests', () => {
 
       const metaSpy = vi.fn();
       const hooksSpy = vi.fn();
+      const stageSpy = vi.fn();
 
       const spec: CachedAnalysisSpec = { videoId: 'video-real' };
       const jobId = await coordinator.analyzeCached(spec, {
         onVideoMetadata: metaSpy,
-        onHooksDiscovered: hooksSpy
+        onHooksDiscovered: hooksSpy,
+        onStageProgress: stageSpy
       });
 
       expect(jobId).toBe('cached-job-real');
+      expect(stageSpy).toHaveBeenLastCalledWith(
+        [
+          expect.objectContaining({
+            id: 'cache_lookup',
+            status: 'completed',
+            percent: 100
+          })
+        ],
+        1700000200
+      );
       expect(metaSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           title: 'Real Backend Video',
+          channel: 'Real Channel',
+          thumbnailUrl:
+            'http://localhost:8000/assets/sources/real_folder/thumb.jpg',
           duration: 180,
           hasHeatmap: true,
           hasPreview: true,
@@ -1183,6 +1210,110 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       const fromCache = await coordinator.fetchSavedHooks('primed_folder');
       expect(fromCache).toEqual(inlineSaved);
       expect(mockFetcher).toHaveBeenCalledTimes(callsBefore);
+    });
+
+    it('propagates channel, resolved thumbnailUrl, and per-stage telemetry across poll ticks', async () => {
+      mockFetcher
+        .mockResolvedValueOnce({ job_id: 'job-stage-1', status: 'queued' })
+        .mockResolvedValueOnce({
+          status: 'checking_transcript',
+          pipeline_started_at: 1700000000,
+          video: {
+            title: 'Early Vid',
+            channel: 'Design Studio',
+            duration: 300,
+            thumbnail_url: 'https://img.youtube.com/vi/abc/hqdefault.jpg'
+          },
+          stages: [
+            {
+              id: 'ingestion',
+              label: 'Ingestion',
+              status: 'active',
+              percent: 55,
+              eta_seconds: 3,
+              is_estimated: true
+            }
+          ]
+        })
+        .mockResolvedValue({
+          status: 'downloading_video',
+          pipeline_started_at: 1700000000,
+          video: {
+            title: 'Early Vid',
+            channel: 'Design Studio',
+            duration: 300,
+            thumbnail_url: '/assets/sources/folder/thumb.jpg'
+          },
+          stages: [
+            {
+              id: 'ingestion',
+              label: 'Ingestion',
+              status: 'completed',
+              percent: 100,
+              eta_seconds: 0
+            },
+            {
+              id: 'preview_download',
+              label: 'Fast Preview',
+              status: 'active',
+              percent: 45,
+              eta_seconds: 9
+            }
+          ]
+        });
+
+      const metaSpy = vi.fn();
+      const stageSpy = vi.fn();
+
+      await coordinator.analyzeUrl(
+        { url: 'https://youtube.com/watch?v=abc12345678' },
+        {
+          onVideoMetadata: metaSpy,
+          onStageProgress: stageSpy
+        }
+      );
+
+      // Initial poll runs immediately upon analyzeUrl resolution
+      await vi.waitFor(() => {
+        expect(metaSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(metaSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          title: 'Early Vid',
+          channel: 'Design Studio',
+          thumbnailUrl: 'https://img.youtube.com/vi/abc/hqdefault.jpg'
+        })
+      );
+      expect(stageSpy).toHaveBeenLastCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'ingestion',
+            status: 'active',
+            percent: 55
+          })
+        ]),
+        1700000000
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(metaSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          thumbnailUrl: 'http://localhost:8000/assets/sources/folder/thumb.jpg'
+        })
+      );
+      expect(stageSpy).toHaveBeenLastCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'ingestion', status: 'completed' }),
+          expect.objectContaining({
+            id: 'preview_download',
+            status: 'active',
+            percent: 45,
+            eta_seconds: 9
+          })
+        ]),
+        1700000000
+      );
     });
   });
 });

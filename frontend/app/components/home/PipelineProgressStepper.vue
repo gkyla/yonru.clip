@@ -1,172 +1,298 @@
 <template>
-  <div class="px-8 w-full mb-14">
+  <section
+    aria-label="Video analysis progress"
+    class="w-full px-4 sm:px-8 mb-14"
+  >
     <div
-      class="bg-[#0b0c10] border border-surface-border/60 p-8 sm:p-12 rounded-none shadow-2xl flex flex-col items-center justify-center min-h-[450px] relative overflow-hidden w-full"
+      data-testid="pipeline-shell"
+      class="bg-[#0b0c10] border border-surface-border/60 p-6 sm:p-10 rounded-none shadow-2xl relative overflow-hidden w-full flex flex-col items-center"
     >
       <div
-        class="absolute inset-0 bg-noise opacity-[0.02] mix-blend-overlay"
-      ></div>
-      <!-- Dynamic atmospheric lighting that glows behind the active step -->
-      <div
-        class="absolute w-[300px] h-[300px] bg-accent-500/5 rounded-full blur-[100px] animate-pulse pointer-events-none"
-      ></div>
-      <div
-        class="absolute w-[200px] h-[200px] bg-violet-500/5 rounded-full blur-[80px] animate-pulse pointer-events-none -mr-40 -mt-20"
+        aria-hidden="true"
+        class="absolute inset-0 bg-noise opacity-[0.02] mix-blend-overlay pointer-events-none"
       ></div>
 
-      <div class="flex flex-col items-center gap-1.5 mb-8 z-10 text-center">
-        <span
-          class="text-[9px] uppercase tracking-[0.25em] font-black text-accent-500 mb-1"
-          >AUTOMATED WORKFLOW</span
+      <!-- 1. Centered Header -->
+      <div
+        class="relative z-10 flex flex-col items-center gap-2 text-center mb-8"
+      >
+        <div
+          class="relative w-12 h-12 flex items-center justify-center rounded-full"
         >
-        <h3
-          class="font-black text-white tracking-widest text-lg sm:text-xl uppercase bg-clip-text text-transparent bg-gradient-to-r from-white via-slate-100 to-slate-500"
-        >
-          ANALYZING VIDEO CONTENT
+          <span
+            v-if="allStagesCompleted"
+            aria-hidden="true"
+            class="absolute inset-0 rounded-full border-2 border-emerald-400"
+          ></span>
+          <span
+            v-else
+            aria-hidden="true"
+            class="absolute inset-0 rounded-full border-2 border-surface-border border-t-accent-500 border-r-accent-500 animate-spin motion-reduce:animate-none"
+          ></span>
+          <Icon
+            :name="activeHeaderIcon"
+            aria-hidden="true"
+            class="text-lg"
+            :class="allStagesCompleted ? 'text-emerald-400' : 'text-accent-500'"
+          />
+        </div>
+
+        <h3 class="text-lg sm:text-xl font-bold tracking-tight text-white">
+          {{ dynamicHeading }}
         </h3>
-        <p class="text-[10px] text-slate-400 normal-case tracking-normal">
-          Server is executing ingestion pipeline. You can safely return to
-          library while it runs.
+
+        <p
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          class="text-xs text-slate-400 min-h-[1.25rem]"
+        >
+          {{ liveSubtitle }}
         </p>
       </div>
 
-      <!-- Bento Stepper Grid -->
-      <div
-        class="grid gap-4 w-full z-10 mb-8"
-        :class="[
-          stages.length === 1
-            ? 'max-w-md mx-auto grid-cols-1'
-            : stages.length === 2
-              ? 'grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto w-full'
-              : 'grid-cols-1 sm:grid-cols-4 w-full'
-        ]"
+      <!-- 2. Horizontal Connected Stage Stepper Rail -->
+      <ol
+        data-testid="pipeline-stages-list"
+        role="list"
+        class="relative z-10 w-full grid gap-y-0 md:gap-x-0 text-left"
+        :class="stageGridClass"
       >
-        <div
-          v-for="(stg, idx) in stages"
+        <li
+          v-for="(stg, idx) in summary.resolvedStages"
           :key="stg.id"
-          class="border p-5 flex flex-col justify-between min-h-[120px] transition-all duration-700 ease-out relative group"
-          :class="[
-            stg.state === 'active'
-              ? 'border-accent-500/40 bg-gradient-to-br from-accent-500/[0.04] to-violet-500/[0.02] shadow-[0_0_20px_rgba(255,215,0,0.08)]'
-              : stg.state === 'completed'
-                ? 'border-emerald-500/20 bg-emerald-500/[0.02] text-emerald-400'
-                : 'border-surface-border/50 bg-black/10 text-slate-500 opacity-60'
-          ]"
+          :data-stage-id="stg.id"
+          :data-stage-state="stg.state"
+          :aria-current="stg.state === 'active' ? 'step' : undefined"
+          class="relative flex items-start gap-3.5 pb-5 last:pb-0 md:flex-col md:items-center md:text-center md:pb-0 min-w-0"
         >
-          <!-- Shimmer line on active card -->
+          <!-- Mobile Vertical Connector Segment -->
+          <span
+            v-if="idx < summary.resolvedStages.length - 1"
+            aria-hidden="true"
+            class="md:hidden absolute left-4 top-8 bottom-0 w-[2px] -translate-x-1/2 transition-colors duration-300 motion-reduce:transition-none"
+            :class="rightConnectorClass(idx)"
+          ></span>
+
+          <!-- Stepper Node & Horizontal Connectors -->
           <div
-            class="absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-accent-500 to-violet-500 shadow-[0_0_10px_#ffd700] transition-opacity duration-700 ease-out pointer-events-none"
-            :class="stg.state === 'active' ? 'opacity-100' : 'opacity-0'"
-          ></div>
+            class="relative flex items-center justify-center shrink-0 md:w-full h-8"
+          >
+            <span
+              v-if="summary.resolvedStages.length > 1 && idx > 0"
+              data-testid="stage-connector-left"
+              aria-hidden="true"
+              class="hidden md:block absolute left-0 right-1/2 top-1/2 -translate-y-1/2 h-[2px] transition-colors duration-300 motion-reduce:transition-none"
+              :class="leftConnectorClass(idx)"
+            ></span>
+            <span
+              v-if="
+                summary.resolvedStages.length > 1 &&
+                idx < summary.resolvedStages.length - 1
+              "
+              data-testid="stage-connector-right"
+              aria-hidden="true"
+              class="hidden md:block absolute left-1/2 right-0 top-1/2 -translate-y-1/2 h-[2px] transition-colors duration-300 motion-reduce:transition-none"
+              :class="rightConnectorClass(idx)"
+            ></span>
 
-          <div class="flex justify-between items-start mb-3">
             <div
-              class="w-8 h-8 flex items-center justify-center border text-sm transition-all duration-700 ease-out group-hover:scale-105"
-              :class="[
-                stg.state === 'active'
-                  ? 'border-accent-500/30 text-accent-500 bg-accent-500/10 shadow-[0_0_10px_rgba(255,215,0,0.2)]'
-                  : stg.state === 'completed'
-                    ? 'border-emerald-500/30 text-emerald-400 bg-emerald-500/10'
-                    : 'border-surface-border/50 text-slate-500'
-              ]"
+              class="relative z-10 bg-[#0b0c10] md:px-1.5 flex items-center justify-center"
             >
-              <Icon :name="stg.icon" />
-            </div>
-
-            <!-- Indicator Badge -->
-            <div
-              class="text-[8px] font-black uppercase tracking-widest px-1.5 py-0.5 border transition-all duration-700 ease-out"
-              :class="[
-                stg.state === 'active'
-                  ? 'border-accent-500/30 text-accent-500 bg-accent-500/5 animate-pulse'
-                  : stg.state === 'completed'
-                    ? 'border-emerald-500/30 text-emerald-400 bg-emerald-500/5'
-                    : 'border-surface-border/50 text-slate-500'
-              ]"
-            >
-              {{ stg.state }}
+              <div
+                class="w-8 h-8 flex items-center justify-center border shrink-0 rounded-none transition-colors duration-300 motion-reduce:transition-none"
+                :class="STAGE_STYLE_BY_STATUS[stg.state].iconBoxClass"
+              >
+                <Icon
+                  :name="
+                    STAGE_STYLE_BY_STATUS[stg.state].overrideIcon ?? stg.icon
+                  "
+                  aria-hidden="true"
+                  class="text-sm"
+                />
+              </div>
             </div>
           </div>
 
-          <div>
-            <h4
-              class="text-xs font-black uppercase tracking-wider mb-1 transition-colors duration-700 ease-out"
+          <!-- Stage Label, Badges, Live Detail, Slim Bar & Telemetry -->
+          <div
+            class="flex-1 min-w-0 md:w-full md:px-3 md:mt-3 flex flex-col md:items-center"
+          >
+            <span
+              class="text-xs sm:text-sm font-semibold leading-snug"
               :class="stg.state === 'pending' ? 'text-slate-400' : 'text-white'"
             >
               {{ idx + 1 }}. {{ stg.name }}
-            </h4>
+            </span>
+
+            <div
+              v-if="stg.isParallelActive || stg.retryBadge"
+              class="mt-1 flex items-center flex-wrap md:justify-center gap-1.5"
+            >
+              <span
+                v-if="stg.isParallelActive"
+                class="text-[11px] font-medium px-1.5 py-0.5 leading-none bg-surface-panel border border-accent-500/40 text-accent-400"
+              >
+                Parallel
+              </span>
+
+              <span
+                v-if="stg.retryBadge"
+                class="text-[11px] font-mono font-mono-numbers px-1.5 py-0.5 leading-none bg-amber-500/10 border border-amber-500/40 text-amber-300"
+              >
+                {{ stg.retryBadge }}
+              </span>
+            </div>
+
             <p
-              class="text-[11px] leading-snug transition-all duration-700 ease-out"
-              :class="
-                stg.state === 'pending'
-                  ? 'text-slate-500'
-                  : stg.state === 'completed'
-                    ? 'text-emerald-400'
-                    : 'text-slate-300'
-              "
+              class="text-xs text-slate-400 mt-1 line-clamp-2 md:max-w-[24ch] leading-snug"
+              :title="stg.description"
             >
               {{ stg.description }}
             </p>
+
+            <div
+              v-if="!(isPlainCacheLookup && stg.state === 'active')"
+              aria-hidden="true"
+              class="w-full md:max-w-[180px] h-1 bg-surface-panel overflow-hidden mt-2.5"
+            >
+              <div
+                class="h-full transition-all duration-300 motion-reduce:transition-none"
+                :class="STAGE_STYLE_BY_STATUS[stg.state].fillClass"
+                :style="{ width: stageProgressWidth(stg) }"
+              ></div>
+            </div>
+
+            <div
+              class="mt-1.5 flex items-center md:justify-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] font-mono font-mono-numbers"
+            >
+              <template v-if="stg.state === 'completed'">
+                <span class="font-semibold text-emerald-400">100%</span>
+                <span class="text-slate-400">{{ stg.statusText }}</span>
+              </template>
+
+              <template v-else-if="stg.state === 'active'">
+                <span
+                  v-if="!isPlainCacheLookup"
+                  class="font-semibold text-white"
+                >
+                  {{ stg.displayPercent }}%
+                </span>
+                <span class="text-slate-400">
+                  {{ isPlainCacheLookup ? 'In progress' : stg.statusText }}
+                </span>
+              </template>
+
+              <template v-else-if="stg.state === 'error'">
+                <span class="font-semibold text-red-400">Failed</span>
+              </template>
+
+              <template v-else>
+                <span class="text-slate-400">Waiting</span>
+              </template>
+            </div>
+          </div>
+        </li>
+      </ol>
+
+      <!-- 3. Full-Width Overall Progress Bar -->
+      <div
+        class="relative z-10 w-full border-t border-surface-border/50 mt-7 pt-6 mb-7 text-left"
+      >
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <div class="flex items-baseline gap-2.5">
+            <span
+              data-testid="overall-percent"
+              class="text-2xl sm:text-3xl font-bold font-mono font-mono-numbers tracking-tight text-white"
+            >
+              {{ summary.overallPercent }}%
+            </span>
+            <span class="text-xs text-slate-400">Overall progress</span>
+          </div>
+
+          <div
+            class="flex items-center gap-2.5 text-xs font-mono font-mono-numbers text-slate-300"
+          >
+            <span>Elapsed {{ elapsedClock }}</span>
+            <template
+              v-if="
+                !isPlainCacheLookup &&
+                (allStagesCompleted || !summary.isOvertime)
+              "
+            >
+              <span aria-hidden="true" class="text-surface-border">|</span>
+              <span v-if="allStagesCompleted" class="text-emerald-400">
+                Complete
+              </span>
+              <span v-else-if="summary.overallEtaSeconds !== null">
+                ETA {{ summary.isOverallEtaEstimated ? '~' : ''
+                }}{{ formatCompactDuration(summary.overallEtaSeconds) }}
+              </span>
+              <span v-else class="text-slate-400">Calculating ETA</span>
+            </template>
           </div>
         </div>
-      </div>
 
-      <!-- Glowing progress line -->
-      <div
-        class="w-full bg-black/40 border border-surface-border/50 h-2.5 overflow-hidden mb-8 relative z-10 p-[2px]"
-      >
-        <div
-          class="h-full bg-gradient-to-r from-accent-500 to-violet-500 relative shadow-[0_0_12px_rgba(255,215,0,0.5)]"
-          :class="
-            isPlainCacheLookup
-              ? 'animate-progress-sweep'
-              : 'transition-all duration-700 ease-out'
+        <progress
+          class="yonru-progress-bar w-full h-2 block mt-3"
+          :class="{
+            'is-indeterminate': isPlainCacheLookup && !allStagesCompleted
+          }"
+          :value="
+            isPlainCacheLookup && !allStagesCompleted
+              ? undefined
+              : summary.overallPercent
           "
-          :style="isPlainCacheLookup ? {} : { width: `${progressPercent}%` }"
-        >
-          <div
-            class="absolute inset-0 bg-[linear-gradient(90deg,transparent_0%,rgba(255,255,255,0.3)_50%,transparent_100%)] animate-shimmer-fast bg-[length:200%_100%]"
-          ></div>
-        </div>
+          max="100"
+          aria-label="Overall video analysis progress"
+        ></progress>
       </div>
 
-      <!-- 2-Column Unified Video & Parameters Card -->
+      <!-- 4. Full-Width 2-Column Pipeline Status Card -->
       <div
-        class="w-full bg-[#0e1015]/90 border border-surface-border/60 p-5 text-xs text-slate-300 text-left z-10 shadow-2xl relative"
+        data-testid="pipeline-status-card"
+        class="relative z-10 w-full bg-surface-card border border-surface-border/60 p-5 rounded-none text-left"
       >
         <div
-          v-if="hasVideoMetadata"
+          data-testid="pipeline-status-grid"
           class="flex flex-col md:flex-row justify-between gap-6"
         >
-          <!-- Left Column: Video Identity -->
-          <div class="flex-1 flex items-start gap-4 min-w-0">
-            <!-- 16:9 Mini Thumbnail -->
+          <!-- Left Column: Video Metadata or Honest Skeleton -->
+          <div
+            v-if="hasVideoMetadata"
+            class="flex-1 flex items-start gap-4 min-w-0"
+          >
             <div
-              class="w-28 sm:w-36 aspect-video bg-surface-dark border border-surface-border/70 shrink-0 overflow-hidden relative group"
+              class="w-28 sm:w-36 aspect-video bg-surface-dark border border-surface-border shrink-0 overflow-hidden relative"
             >
               <img
                 v-if="displayThumbnail && !thumbnailLoadError"
                 :src="displayThumbnail"
                 :alt="displayTitle"
-                class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                width="144"
+                height="81"
+                class="w-full h-full object-cover"
                 @error="thumbnailLoadError = true"
               />
               <div
                 v-else
-                class="w-full h-full flex items-center justify-center text-slate-600 bg-surface-dark"
+                class="w-full h-full flex items-center justify-center text-slate-400 bg-surface-dark"
               >
-                <Icon name="ri:movie-2-line" class="text-2xl" />
+                <Icon
+                  name="ri:movie-2-line"
+                  aria-hidden="true"
+                  class="text-2xl"
+                />
               </div>
-              <!-- Duration Overlay Badge -->
+
               <div
                 v-if="displayDuration > 0"
-                class="absolute bottom-1 right-1 bg-black/85 px-1.5 py-0.5 text-[9px] text-white font-mono font-bold tracking-wider border border-white/10"
+                class="absolute bottom-1 right-1 bg-black/85 px-1.5 py-0.5 text-[10px] text-white font-mono font-mono-numbers font-bold tracking-wider border border-white/10"
               >
                 {{ formatDuration(displayDuration) }}
               </div>
             </div>
 
-            <!-- Details: Title, Channel, Added Date -->
             <div class="flex-1 min-w-0 flex flex-col justify-center gap-1.5">
               <div class="flex items-center gap-1.5 min-w-0">
                 <h4
@@ -180,135 +306,146 @@
                   :href="sourceVideoLink"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="text-slate-400 hover:text-accent-500 transition-colors shrink-0 cursor-pointer p-0.5"
-                  title="Open original video"
+                  aria-label="Open original video on YouTube"
+                  title="Open original video on YouTube"
+                  class="text-slate-400 hover:text-accent-400 transition-colors shrink-0 cursor-pointer inline-flex items-center justify-center min-w-[44px] min-h-[44px] -my-2 -mr-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
                 >
-                  <Icon name="ri:external-link-line" class="text-xs" />
+                  <Icon
+                    name="ri:external-link-line"
+                    aria-hidden="true"
+                    class="text-sm"
+                  />
                 </a>
               </div>
+
               <p
                 v-if="displayChannel"
-                class="text-[11px] text-slate-400 flex items-center gap-1.5 truncate"
+                class="text-xs text-slate-400 flex items-center gap-1.5 truncate"
               >
                 <Icon
                   name="ri:user-3-line"
-                  class="text-xs text-slate-500 shrink-0"
+                  aria-hidden="true"
+                  class="text-xs text-slate-400 shrink-0"
                 />
                 <span class="truncate">{{ displayChannel }}</span>
-              </p>
-              <p
-                class="text-[11px] text-slate-500 flex items-center gap-1.5 font-mono"
-              >
-                <Icon
-                  name="ri:calendar-line"
-                  class="text-xs text-slate-500 shrink-0"
-                />
-                <span>Added: {{ displayAddedDate }}</span>
               </p>
             </div>
           </div>
 
-          <!-- Right Column: Hook Discovery Model, Whisper Model & Prompt Template -->
           <div
-            class="flex-1 md:border-l border-surface-border/50 md:pl-6 flex flex-col justify-center gap-3 min-w-0"
+            v-else
+            data-testid="video-metadata-placeholder"
+            class="flex-1 flex items-start gap-4 min-w-0 animate-pulse motion-reduce:animate-none"
           >
             <div
-              class="flex items-center justify-between gap-2 border-b border-surface-border/40 pb-2.5"
+              class="w-28 sm:w-36 aspect-video bg-surface-panel border border-surface-border shrink-0 flex items-center justify-center"
             >
-              <span class="text-slate-400 font-medium"
-                >Hook Discovery Model</span
-              >
-              <span
-                class="font-mono text-slate-200 font-bold px-2 py-0.5 bg-surface-dark border border-surface-border/60 whitespace-nowrap"
-                :title="activeGeminiModelId"
-              >
-                {{ displayHookDiscoveryModel }}
-              </span>
+              <Icon
+                name="ri:movie-2-line"
+                aria-hidden="true"
+                class="text-slate-400 text-xl"
+              />
             </div>
+            <div class="flex-1 min-w-0 flex flex-col justify-center gap-2 pt-1">
+              <div class="h-4 bg-surface-panel rounded-none w-3/4"></div>
+              <p class="text-xs text-slate-400">Fetching video details...</p>
+            </div>
+          </div>
+
+          <!-- Right Column: Active Configuration (Always Visible) -->
+          <div
+            data-testid="pipeline-config-column"
+            class="flex-1 min-w-0 border-t border-surface-border/60 pt-4 md:border-t-0 md:pt-0 md:border-l md:pl-6 flex flex-col justify-center gap-3"
+          >
             <div
-              class="flex items-center justify-between gap-2 border-b border-surface-border/40 pb-2.5"
+              class="flex items-center justify-between gap-3 border-b border-surface-border/40 pb-2.5 min-w-0"
             >
-              <span class="text-slate-400 font-medium">Whisper Model</span>
-              <span
-                class="font-mono text-slate-200 font-bold uppercase px-2 py-0.5 bg-surface-dark border border-surface-border/60 whitespace-nowrap"
+              <span class="text-xs text-slate-400 shrink-0"
+                >Prompt Template</span
               >
-                {{ (state.whisperModel?.value || 'base').toUpperCase() }}
-              </span>
-            </div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-400 font-medium">Prompt Template</span>
               <span
-                class="text-accent-400 font-bold truncate max-w-[240px]"
+                class="text-xs font-semibold text-accent-400 truncate text-right"
                 :title="displayPromptTemplate"
               >
                 {{ displayPromptTemplate }}
               </span>
             </div>
-          </div>
-        </div>
 
-        <!-- Shimmer Skeleton Placeholder (URL Ingestion Pre-Metadata) -->
-        <div
-          v-else
-          class="flex flex-col md:flex-row justify-between gap-6 animate-pulse"
-        >
-          <div class="flex-1 flex items-start gap-4">
             <div
-              class="w-28 sm:w-36 aspect-video bg-surface-border/20 border border-surface-border/40 shrink-0 flex items-center justify-center"
+              class="flex items-center justify-between gap-3 border-b border-surface-border/40 pb-2.5 min-w-0"
             >
-              <Icon
-                name="ri:loader-4-line"
-                class="text-slate-500 text-xl animate-spin"
-              />
+              <span class="text-xs text-slate-400 shrink-0"
+                >Hook Discovery Model</span
+              >
+              <span
+                class="text-xs font-mono font-semibold text-slate-100 px-2 py-0.5 bg-surface-dark border border-surface-border/70 truncate"
+                :title="activeGeminiModelId"
+              >
+                {{ displayHookDiscoveryModel }}
+              </span>
             </div>
-            <div class="flex-1 flex flex-col justify-center gap-2 pt-1">
-              <div class="h-4 bg-surface-border/30 rounded-none w-3/4"></div>
-              <div class="h-3 bg-surface-border/20 rounded-none w-1/2"></div>
-              <div class="h-3 bg-surface-border/20 rounded-none w-1/3"></div>
+
+            <div class="flex items-center justify-between gap-3 min-w-0">
+              <span class="text-xs text-slate-400 shrink-0">
+                Whisper Model
+                <span class="font-normal text-slate-400">(for clips)</span>
+              </span>
+              <span
+                class="text-xs font-mono font-semibold text-slate-100 uppercase px-2 py-0.5 bg-surface-dark border border-surface-border/70 shrink-0"
+              >
+                {{ (state.whisperModel?.value || 'base').toUpperCase() }}
+              </span>
             </div>
-          </div>
-          <div
-            class="flex-1 md:border-l border-surface-border/50 md:pl-6 flex flex-col justify-center gap-3"
-          >
-            <div class="h-4 bg-surface-border/20 rounded-none w-full"></div>
-            <div class="h-4 bg-surface-border/20 rounded-none w-full"></div>
-            <div class="h-4 bg-surface-border/20 rounded-none w-3/4"></div>
           </div>
         </div>
       </div>
 
-      <!-- Cancel Escape Route -->
-      <button
-        class="z-10 mt-8 h-9 px-6 bg-surface-dark border border-surface-border/80 hover:border-red-500/30 hover:text-red-400 rounded-none cursor-pointer text-xs font-bold uppercase tracking-wider text-slate-400 transition-colors duration-150 flex items-center justify-center gap-2 shadow-sm focus:outline-none select-none active:scale-98"
-        @click="$emit('cancel')"
+      <!-- 5. Return to Library Escape Route -->
+      <div
+        class="relative z-10 mt-7 flex flex-col items-center gap-2 text-center"
       >
-        <Icon name="ri:close-circle-line" class="text-sm" />
-        <span>Cancel & Return to Library</span>
-      </button>
+        <button
+          type="button"
+          class="min-h-[44px] px-5 bg-surface-dark border border-surface-border hover:border-red-500/40 hover:text-red-300 active:bg-surface-panel rounded-none cursor-pointer text-xs font-semibold tracking-wide text-slate-200 transition-colors duration-150 inline-flex items-center justify-center gap-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+          @click="$emit('cancel')"
+        >
+          <Icon name="ri:arrow-left-line" aria-hidden="true" class="text-sm" />
+          <span>Return to Library</span>
+        </button>
+        <p class="text-xs text-slate-400">
+          You can safely return to the library while analysis runs.
+        </p>
+      </div>
     </div>
-  </div>
+  </section>
 </template>
 
 <script setup lang="ts">
-import type { CachedVideo, PromptTemplate } from '../../types/clipper';
+import type {
+  CachedVideo,
+  PipelineStageStatus,
+  PipelineStepperStage,
+  PromptTemplate
+} from '../../types/clipper';
 import {
   getHookDiscoveryModelOption,
   normalizeHookDiscoveryModel
 } from '../../utils/hookDiscoveryModels';
-
-interface StageItem {
-  id: string;
-  name: string;
-  description: string;
-  icon: string;
-  state: string;
-}
+import {
+  formatClockDuration,
+  formatCompactDuration,
+  isPlainCacheLookupStages,
+  resolvePipelineOverallSummary,
+  type ResolvedStageTelemetry
+} from '../../utils/pipelineProgress';
+import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
 
 const props = defineProps<{
-  stages: StageItem[];
+  stages: PipelineStepperStage[];
   progressPercent: number;
   loadingLabel: string;
   isReanalyzingCached?: boolean;
+  pipelineStartedAt?: number | null;
 }>();
 
 defineEmits<{
@@ -318,10 +455,166 @@ defineEmits<{
 const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 const thumbnailLoadError = ref(false);
+defineExpose({ thumbnailLoadError });
+
+const mountedAtSec = Date.now() / 1000;
+const nowEpochSeconds = ref<number>(mountedAtSec);
+let tickerTimer: ReturnType<typeof setInterval> | null = null;
+
+onMounted(() => {
+  tickerTimer = setInterval(() => {
+    nowEpochSeconds.value = Date.now() / 1000;
+  }, 1000);
+});
+
+onUnmounted(() => {
+  if (tickerTimer !== null) {
+    clearInterval(tickerTimer);
+    tickerTimer = null;
+  }
+});
 
 const isPlainCacheLookup = computed(() =>
-  Boolean(state.isCachedAnalysis?.value && !props.isReanalyzingCached)
+  isPlainCacheLookupStages(
+    props.stages,
+    state.isCachedAnalysis?.value,
+    props.isReanalyzingCached
+  )
 );
+
+const isEffectiveReanalysis = computed(() =>
+  Boolean(
+    props.isReanalyzingCached ||
+    (state.isCachedAnalysis?.value && !isPlainCacheLookup.value)
+  )
+);
+
+const effectiveStartedAt = computed(
+  () =>
+    props.pipelineStartedAt ?? state.pipelineStartedAt?.value ?? mountedAtSec
+);
+
+const summary = computed(() =>
+  resolvePipelineOverallSummary(
+    props.stages,
+    props.progressPercent,
+    effectiveStartedAt.value,
+    nowEpochSeconds.value,
+    isPlainCacheLookup.value
+  )
+);
+
+const elapsedClock = computed(() =>
+  formatClockDuration(summary.value.elapsedSeconds ?? 0)
+);
+
+const allStagesCompleted = computed(
+  () =>
+    summary.value.resolvedStages.length > 0 &&
+    summary.value.resolvedStages.every(s => s.state === 'completed')
+);
+
+const activeStages = computed(() =>
+  summary.value.resolvedStages.filter(s => s.state === 'active')
+);
+
+const dynamicHeading = computed(() => {
+  if (isPlainCacheLookup.value) return 'Loading Cached Hooks';
+  if (isEffectiveReanalysis.value) return 'Re-analyzing Video';
+  return 'Analyzing Video';
+});
+
+const activeHeaderIcon = computed(() => {
+  if (allStagesCompleted.value) return 'ri:check-line';
+  return activeStages.value[0]?.icon ?? 'ri:loader-4-line';
+});
+
+const liveSubtitle = computed(() => {
+  if (allStagesCompleted.value) {
+    return 'All pipeline stages finished cleanly.';
+  }
+  const active = activeStages.value;
+  if (active.length > 1) {
+    return `${active[0]!.name} and ${active[1]!.name} running in parallel.`;
+  }
+  if (active.length === 1) {
+    return active[0]!.description;
+  }
+  return props.loadingLabel || 'Preparing video analysis...';
+});
+
+const stageGridClass = computed<string>(() => {
+  const count = summary.value.resolvedStages.length;
+  if (count <= 1) return 'grid-cols-1 max-w-md mx-auto';
+  if (count === 2) return 'grid-cols-1 md:grid-cols-2 max-w-2xl mx-auto';
+  if (count === 3) return 'grid-cols-1 md:grid-cols-3';
+  return 'grid-cols-1 md:grid-cols-4';
+});
+
+function connectorSegmentClass(
+  left: ResolvedStageTelemetry,
+  right: ResolvedStageTelemetry
+): string {
+  if (left.state === 'error' || right.state === 'error') {
+    return 'bg-red-500/50';
+  }
+  if (left.state === 'completed' && right.state === 'completed') {
+    return 'bg-emerald-500/70';
+  }
+  if (left.isParallelActive && right.isParallelActive) {
+    return 'bg-accent-500';
+  }
+  if (
+    (left.state === 'completed' && right.state === 'active') ||
+    (left.state === 'active' && right.state === 'completed')
+  ) {
+    return 'bg-accent-500';
+  }
+  return 'bg-surface-border';
+}
+
+function leftConnectorClass(idx: number): string {
+  const prev = summary.value.resolvedStages[idx - 1];
+  const curr = summary.value.resolvedStages[idx];
+  return prev && curr ? connectorSegmentClass(prev, curr) : 'bg-surface-border';
+}
+
+function rightConnectorClass(idx: number): string {
+  const curr = summary.value.resolvedStages[idx];
+  const next = summary.value.resolvedStages[idx + 1];
+  return curr && next ? connectorSegmentClass(curr, next) : 'bg-surface-border';
+}
+
+const STAGE_STYLE_BY_STATUS: Record<
+  PipelineStageStatus,
+  { iconBoxClass: string; fillClass: string; overrideIcon?: string }
+> = {
+  completed: {
+    iconBoxClass: 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10',
+    fillClass: 'bg-emerald-500/80',
+    overrideIcon: 'ri:check-line'
+  },
+  active: {
+    iconBoxClass: 'border-accent-500/50 text-accent-500 bg-accent-500/10',
+    fillClass: 'bg-accent-500'
+  },
+  error: {
+    iconBoxClass: 'border-red-500/50 text-red-400 bg-red-500/10',
+    fillClass: 'bg-red-500/80',
+    overrideIcon: 'ri:error-warning-line'
+  },
+  pending: {
+    iconBoxClass: 'border-surface-border text-slate-400 bg-surface-panel',
+    fillClass: 'bg-transparent'
+  }
+};
+
+function stageProgressWidth(stg: ResolvedStageTelemetry): string {
+  if (stg.state === 'completed') return '100%';
+  if (stg.state === 'active') return `${stg.percent}%`;
+  if (stg.state === 'error') return `${Math.max(stg.percent, 15)}%`;
+  return '0%';
+}
 
 const activeGeminiModelId = computed(() =>
   normalizeHookDiscoveryModel(state.geminiModel?.value)
@@ -334,7 +627,7 @@ const displayHookDiscoveryModel = computed(
 function extractYoutubeId(url: string): string | null {
   if (!url) return null;
   const reg =
-    /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/ ]{11})/i;
+    /(?:youtube\.com\/(?:[^/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?/ ]{11})/i;
   const match = url.match(reg);
   return match ? (match[1] ?? null) : null;
 }
@@ -431,32 +724,19 @@ const displayDuration = computed(() => {
 });
 
 const displayChannel = computed(() => {
-  return activeCachedVideo.value?.channel || '';
-});
-
-const displayAddedDate = computed(() => {
-  const ts =
-    activeCachedVideo.value?.added_at ?? activeCachedVideo.value?.mtime;
-  if (ts) {
-    const ms = ts < 1e11 ? ts * 1000 : ts;
-    const d = new Date(ms);
-    return d.toLocaleDateString('en-US', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric'
-    });
-  }
-  const now = new Date();
-  return now.toLocaleDateString('en-US', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric'
-  });
+  return state.videoChannel?.value || activeCachedVideo.value?.channel || '';
 });
 
 const displayThumbnail = computed(() => {
+  const rawThumb = state.videoThumbnailUrl?.value;
+  if (rawThumb) {
+    return resolveSourceThumbnailUrl(rawThumb, API_BASE);
+  }
   if (activeCachedVideo.value?.thumbnail_url) {
-    return `${API_BASE}${activeCachedVideo.value.thumbnail_url}`;
+    return resolveSourceThumbnailUrl(
+      activeCachedVideo.value.thumbnail_url,
+      API_BASE
+    );
   }
   if (activeCachedVideo.value?.thumbnail) {
     return activeCachedVideo.value.thumbnail;
@@ -489,29 +769,74 @@ const hasVideoMetadata = computed(() => {
 </script>
 
 <style scoped>
-@keyframes shimmer-fast {
-  0% {
-    background-position: -200% 0;
+.yonru-progress-bar {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  background-color: #1a1a1d;
+  --progress-bar-fill: #ffd700;
+  --progress-bar-indeterminate-size: 30%;
+  --progress-bar-indeterminate-animation-duration: 1.5s;
+  --progress-bar-indeterminate-animation: yonru-progress-indeterminate
+    var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+.yonru-progress-bar:dir(rtl) {
+  --progress-bar-indeterminate-animation: yonru-progress-indeterminate
+    var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+.yonru-progress-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+.yonru-progress-bar::-webkit-progress-value {
+  background-color: var(--progress-bar-fill);
+  transition: inline-size 300ms ease-out;
+}
+
+.yonru-progress-bar::-moz-progress-bar {
+  background-color: var(--progress-bar-fill);
+  transition: inline-size 300ms ease-out;
+}
+
+.yonru-progress-bar.is-indeterminate::-webkit-progress-value {
+  inline-size: var(--progress-bar-indeterminate-size);
+  margin-right: auto;
+  animation: var(--progress-bar-indeterminate-animation);
+}
+
+.yonru-progress-bar.is-indeterminate::-moz-progress-bar {
+  inline-size: var(--progress-bar-indeterminate-size);
+  margin-right: auto;
+  animation: var(--progress-bar-indeterminate-animation);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yonru-progress-bar {
+    --progress-bar-indeterminate-animation-duration: 10s;
   }
-  100% {
-    background-position: 200% 0;
+
+  .yonru-progress-bar::-webkit-progress-value {
+    transition: none;
+  }
+
+  .yonru-progress-bar::-moz-progress-bar {
+    transition: none;
   }
 }
 
-.animate-shimmer-fast {
-  animation: shimmer-fast 1.5s infinite linear;
-}
-
-@keyframes progress-sweep {
-  0% {
-    width: 0%;
+@keyframes yonru-progress-indeterminate {
+  from {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+    translate: -100%;
   }
-  100% {
-    width: 100%;
+  to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+    translate: 100cqi;
   }
-}
-
-.animate-progress-sweep {
-  animation: progress-sweep 800ms cubic-bezier(0.25, 0.8, 0.25, 1) forwards;
 }
 </style>

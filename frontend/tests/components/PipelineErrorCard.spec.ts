@@ -141,4 +141,171 @@ describe('PipelineErrorCard Component', () => {
       wrapper.findAll('button').some(b => b.text().includes('Retry'))
     ).toBe(false);
   });
+
+  it('renders YouTube 403 error with YOUTUBE badge, cookies settings link, Retry, and raw details without AI Model link', async () => {
+    const detail: PipelineErrorDetail = {
+      origin: 'youtube',
+      code: 'youtube_forbidden',
+      title: 'YouTube blocked this download (403 Forbidden)',
+      message:
+        'YouTube blocked the video stream with HTTP 403 Forbidden, even after retrying without saved cookies.',
+      hint: 'Open Settings > YouTube Cookies to update or remove cookies.txt, or try again later after updating yt-dlp.',
+      model: null,
+      raw_error:
+        'ERROR: unable to download video data: HTTP Error 403: Forbidden',
+      retryable: true
+    };
+
+    const wrapper = mount(PipelineErrorCard, {
+      props: {
+        error: detail.message,
+        errorDetail: detail,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(wrapper.text()).toContain('YOUTUBE');
+    expect(wrapper.text()).toContain(
+      'YouTube blocked this download (403 Forbidden)'
+    );
+    expect(wrapper.find('a[href="/settings?tab=cookies"]').exists()).toBe(true);
+    expect(wrapper.find('a[href="/settings?tab=cookies"]').text()).toContain(
+      'Open YouTube Cookies Settings'
+    );
+    expect(wrapper.find('a[href="/settings?tab=api"]').exists()).toBe(false);
+    expect(
+      wrapper.findAll('button').some(b => b.text().includes('Retry'))
+    ).toBe(true);
+
+    const detailsBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Technical details'));
+    expect(detailsBtn).toBeDefined();
+    await detailsBtn!.trigger('click');
+    expect(wrapper.find('#pipeline-error-raw-details').text()).toContain(
+      'HTTP Error 403: Forbidden'
+    );
+  });
+
+  it('renders cookies settings action for youtube_auth_required', () => {
+    const detail: PipelineErrorDetail = {
+      origin: 'youtube',
+      code: 'youtube_auth_required',
+      title: 'YouTube requires sign-in or fresh cookies',
+      message:
+        'YouTube rejected your saved cookies or asked for sign-in verification.',
+      hint: 'Open Settings > YouTube Cookies to upload a fresh cookies.txt file.',
+      retryable: true
+    };
+
+    const wrapper = mount(PipelineErrorCard, {
+      props: {
+        error: detail.message,
+        errorDetail: detail,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(wrapper.text()).toContain('YOUTUBE');
+    expect(wrapper.find('a[href="/settings?tab=cookies"]').exists()).toBe(true);
+    expect(wrapper.find('a[href="/settings?tab=api"]').exists()).toBe(false);
+  });
+
+  it('hides Retry and settings links for non-retryable youtube_unavailable error', () => {
+    const detail: PipelineErrorDetail = {
+      origin: 'youtube',
+      code: 'youtube_unavailable',
+      title: 'YouTube video is unavailable',
+      message:
+        'This YouTube video is private, removed, region-restricted, or not available to download.',
+      hint: 'Confirm the video is public and playable in your browser, then try another URL.',
+      retryable: false
+    };
+
+    const wrapper = mount(PipelineErrorCard, {
+      props: {
+        error: detail.message,
+        errorDetail: detail,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(wrapper.text()).toContain('YOUTUBE');
+    expect(
+      wrapper.findAll('button').some(b => b.text().includes('Retry'))
+    ).toBe(false);
+    expect(wrapper.find('a[href="/settings?tab=cookies"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('a[href="/settings?tab=api"]').exists()).toBe(false);
+  });
+
+  it('classifies raw YouTube 403 and Video unavailable fallback strings as YOUTUBE instead of GEMINI SERVICE', async () => {
+    const forbiddenWrapper = mount(PipelineErrorCard, {
+      props: {
+        error:
+          'YouTube Download Error: ERROR: unable to download video data: HTTP Error 403: Forbidden',
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(forbiddenWrapper.text()).toContain('YOUTUBE');
+    expect(forbiddenWrapper.text()).not.toContain('GEMINI SERVICE');
+    expect(
+      forbiddenWrapper.find('a[href="/settings?tab=cookies"]').exists()
+    ).toBe(true);
+    const detailsBtn = forbiddenWrapper
+      .findAll('button')
+      .find(b => b.text().includes('Technical details'));
+    expect(detailsBtn).toBeDefined();
+    await detailsBtn!.trigger('click');
+    expect(
+      forbiddenWrapper.find('#pipeline-error-raw-details').text()
+    ).toContain('HTTP Error 403: Forbidden');
+
+    const unavailableWrapper = mount(PipelineErrorCard, {
+      props: {
+        error: 'YouTube Download Error: ERROR: Video unavailable',
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(unavailableWrapper.text()).toContain('YOUTUBE');
+    expect(unavailableWrapper.text()).not.toContain('GEMINI SERVICE');
+    expect(
+      unavailableWrapper.findAll('button').some(b => b.text().includes('Retry'))
+    ).toBe(false);
+
+    const networkWrapper = mount(PipelineErrorCard, {
+      props: {
+        error:
+          'YouTube Download Error: urlopen error [Errno 8] nodename nor servname provided',
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+    expect(networkWrapper.text()).toContain('NETWORK');
+    expect(networkWrapper.text()).not.toContain('YOUTUBE');
+
+    const bare403Wrapper = mount(PipelineErrorCard, {
+      props: {
+        error: 'ERROR: HTTP Error 403: Forbidden',
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+    expect(bare403Wrapper.text()).toContain('YOUTUBE');
+    expect(
+      bare403Wrapper.find('a[href="/settings?tab=cookies"]').exists()
+    ).toBe(true);
+  });
 });

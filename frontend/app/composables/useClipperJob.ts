@@ -11,6 +11,10 @@ import {
 import { reconcileTracksWithImageLibrary } from '../utils/imageLayerHelpers';
 import { resolveCanonicalActiveHook } from '../utils/hookClipMatcher';
 import {
+  resetPipelineTelemetryRefs,
+  resolveSourceThumbnailUrl
+} from '../utils/pipelineStatus';
+import {
   IngestionJobCoordinator,
   type HydratedClipBundle,
   type JobUpdateCallbacks,
@@ -36,6 +40,7 @@ import type {
   CachedAnalysisOptions,
   LastAnalysisRequest,
   PipelineErrorDetail,
+  PipelineStageTelemetry,
   PromptTemplate,
   TimelineTrackItem,
   HydratedClipSessionRef
@@ -121,7 +126,20 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   // Shared state references needed by polling and actions
   const videoTitle = useState<string>('videoTitle', () => '');
+  const videoChannel = useState<string>('videoChannel', () => '');
   const videoDuration = useState<number>('videoDuration', () => 0);
+  const videoThumbnailUrl = useState<string | null>(
+    'videoThumbnailUrl',
+    () => null
+  );
+  const pipelineStages = useState<PipelineStageTelemetry[]>(
+    'pipelineStages',
+    () => []
+  );
+  const pipelineStartedAt = useState<number | null>(
+    'pipelineStartedAt',
+    () => null
+  );
   const hasHeatmap = useState<boolean>('hasHeatmap', () => false);
   const hasPreview = useState<boolean>('hasPreview', () => false);
   const videoUrl = useState<string | null>('videoUrl', () => null);
@@ -557,7 +575,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     },
     onVideoMetadata: meta => {
       if (meta.title) videoTitle.value = meta.title;
+      if (meta.channel) videoChannel.value = meta.channel;
       if (meta.duration) videoDuration.value = meta.duration;
+      if (meta.thumbnailUrl) videoThumbnailUrl.value = meta.thumbnailUrl;
       if (meta.fps) videoFps.value = meta.fps;
       if (meta.hasHeatmap !== undefined) hasHeatmap.value = meta.hasHeatmap;
       if (meta.hasPreview !== undefined) hasPreview.value = meta.hasPreview;
@@ -572,6 +592,12 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       }
       if (!isCachedAnalysis.value && meta.folderName) {
         getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
+      }
+    },
+    onStageProgress: (nextStages, startedAt) => {
+      pipelineStages.value = markRaw(nextStages);
+      if (startedAt !== undefined) {
+        pipelineStartedAt.value = startedAt ?? null;
       }
     },
     onHooksDiscovered: (discoveredHooks, firstHook) => {
@@ -658,6 +684,14 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     lastPollingStopReason.value = null;
     jobStatus.value = 'queued';
     setJobError(null);
+    resetPipelineTelemetryRefs({
+      videoTitle,
+      videoChannel,
+      videoDuration,
+      videoThumbnailUrl,
+      pipelineStages,
+      pipelineStartedAt
+    });
     hooks.value = [];
     savedHooks.value = [];
     folderName.value = null;
@@ -718,6 +752,14 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     lastPollingStopReason.value = null;
     jobStatus.value = 'queued';
     setJobError(null);
+    resetPipelineTelemetryRefs({
+      videoTitle,
+      videoChannel,
+      videoDuration,
+      videoThumbnailUrl,
+      pipelineStages,
+      pipelineStartedAt
+    });
     hooks.value = [];
     savedHooks.value = [];
     folderName.value = null;
@@ -735,7 +777,15 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     const cached = cachedVideos.value.find(v => v.video_id === videoId);
     if (cached) {
       if (cached.title) videoTitle.value = cached.title;
+      if (cached.channel) videoChannel.value = cached.channel;
       if (cached.duration) videoDuration.value = cached.duration;
+      const resolvedThumb = resolveSourceThumbnailUrl(
+        cached.thumbnail_url || cached.thumbnail,
+        API_BASE
+      );
+      if (resolvedThumb) {
+        videoThumbnailUrl.value = resolvedThumb;
+      }
       if (cached.fps) videoFps.value = cached.fps;
       if (cached.folder_name) folderName.value = cached.folder_name;
       if (cached.has_heatmap !== undefined)
@@ -1052,6 +1102,10 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     downloadPercent,
     hdReady,
     hdPrefetchError,
-    lastPollingStopReason
+    lastPollingStopReason,
+    videoChannel,
+    videoThumbnailUrl,
+    pipelineStages,
+    pipelineStartedAt
   };
 };

@@ -1,4 +1,5 @@
 import copy
+import inspect
 import math
 import os
 import re
@@ -8,11 +9,61 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.youtube_errors import (
+    YouTubeDownloadCancelledError,
+    classify_youtube_download_exception,
+    is_youtube_403_error,
+)
+
 
 def _create_youtube_dl(opts: Any) -> Any:
     import yt_dlp
 
     return yt_dlp.YoutubeDL(opts)
+
+
+def _raise_download_cancelled() -> None:
+    from yt_dlp.utils import DownloadCancelled
+
+    raise DownloadCancelled("Download cancelled")
+
+
+def _is_download_cancelled_exc(exc: Exception) -> bool:
+    if isinstance(exc, YouTubeDownloadCancelledError):
+        return True
+    if type(exc).__name__ == "DownloadCancelled":
+        return True
+    try:
+        from yt_dlp.utils import DownloadCancelled
+
+        return isinstance(exc, DownloadCancelled)
+    except Exception:
+        return False
+
+
+def _finite_non_negative_float(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed < 0.0:
+        return None
+    return parsed
+
+
+def _callback_accepts_detail(callback: Any) -> bool:
+    """Return True only when callback explicitly declares >= 2 positional parameters."""
+    if callback is None:
+        return False
+    try:
+        sig = inspect.signature(callback)
+    except (TypeError, ValueError):
+        return False
+    positional = [
+        p
+        for p in sig.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 2
 
 class AbstractYouTubeClient(ABC):
     @abstractmethod
@@ -31,7 +82,14 @@ class AbstractYouTubeClient(ABC):
         pass
 
     @abstractmethod
-    def download_video(self, url: str, target_dir: str, quality: str = "1080p", progress_callback = None) -> None:
+    def download_video(
+        self,
+        url: str,
+        target_dir: str,
+        quality: str = "1080p",
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
         """Download video at the requested quality (1080p or 360p) into target directory."""
         pass
 
@@ -123,9 +181,22 @@ class YouTubeClient(AbstractYouTubeClient):
                 return m.group(1)
         return None
 
+    def _format_video_info(self, url: str, info: Dict[str, Any]) -> dict:
+        channel = info.get("channel") or info.get("uploader") or "Unknown Channel"
+        return {
+            "title": info.get("title", "Unknown"),
+            "id": info.get("id") or self.extract_video_id(url),
+            "channel": channel,
+            "duration": self._parse_duration(info.get("duration")),
+        }
+
     def get_video_info_fast(self, url: str) -> dict:
         """Get video title, ID, channel, and duration without downloading, caching raw extraction for download reuse."""
         cookiefile = self._resolve_cookiefile()
+        cached_ie = self._get_cached_ie_result(url, cookiefile)
+        if cached_ie is not None:
+            return self._format_video_info(url, cached_ie)
+
         ydl_opts = {
             'quiet': True,
             'no_warnings': True,
@@ -153,13 +224,7 @@ class YouTubeClient(AbstractYouTubeClient):
                     resolved = ydl_any.process_ie_result(raw_info, download=False)
                     info = resolved if isinstance(resolved, dict) else {}
 
-                channel = info.get("channel") or info.get("uploader") or "Unknown Channel"
-                return {
-                    "title": info.get("title", "Unknown"),
-                    "id": info.get("id") or self.extract_video_id(url),
-                    "channel": channel,
-                    "duration": self._parse_duration(info.get("duration")),
-                }
+                return self._format_video_info(url, info)
             except Exception as e:
                 print(f"[youtube-client] Info Extraction Error: {e}")
                 return self._empty_video_info(url)
@@ -226,18 +291,17 @@ class YouTubeClient(AbstractYouTubeClient):
             print(f"[youtube-client] Transcript error: {e}")
             return []
 
-    def download_video(self, url: str, target_dir: str, quality: str = "1080p", progress_callback = None) -> None:
-        """Download video at requested quality (1080p or 360p) with optional progress reporting."""
-        filename_prefix = "preview" if quality == "360p" else "full"
-        
-        # 18 is 360p mp4 video+audio single stream. If unavailable, fall back.
-        if quality == "360p":
-            format_spec = "18/bestvideo[height<=360]+bestaudio/best[height<=360]"
-        else:
-            format_spec = "bestvideo[height=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height=1080]+bestaudio/best"
-
-        cookiefile = self._resolve_cookiefile()
-        ydl_opts = {
+    def _build_download_opts(
+        self,
+        *,
+        format_spec: str,
+        target_dir: str,
+        filename_prefix: str,
+        cookiefile: Optional[str],
+        progress_callback: Any,
+        cancel_event: Optional[threading.Event],
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        ydl_opts: Dict[str, Any] = {
             'format': format_spec,
             'merge_output_format': 'mp4',
             'postprocessors': [{'key': 'FFmpegVideoRemuxer', 'preferedformat': 'mp4'}],
@@ -246,14 +310,20 @@ class YouTubeClient(AbstractYouTubeClient):
             'quiet': False,
             'noplaylist': True,
         }
+        # yt-dlp downloads video and audio as separate streams for bestvideo+bestaudio
+        # formats, firing progress_hooks independently for each. Track stream transitions
+        # to report a single smooth 0→99% to the caller (100% is set on completion).
+        stream_state: Dict[str, Any] = {'current_file': None, 'stream_index': 0}
 
-        if progress_callback:
-            # yt-dlp downloads video and audio as separate streams for bestvideo+bestaudio
-            # formats, firing progress_hooks independently for each. Track stream transitions
-            # to report a single smooth 0→99% to the caller (100% is set on completion).
-            stream_state: Dict[str, Any] = {'current_file': None, 'stream_index': 0}
+        if progress_callback is not None or cancel_event is not None:
+            accepts_detail = _callback_accepts_detail(progress_callback)
 
             def hook(d):
+                if cancel_event is not None and cancel_event.is_set():
+                    _raise_download_cancelled()
+                if progress_callback is None:
+                    return
+
                 status = d.get('status')
                 if status not in ('downloading', 'finished'):
                     return
@@ -267,11 +337,15 @@ class YouTubeClient(AbstractYouTubeClient):
                     stream_state['current_file'] = filename
 
                 idx = stream_state['stream_index']
+                total = d.get('total_bytes') or d.get('total_bytes_estimate')
+                downloaded = d.get('downloaded_bytes', 0)
+                speed_val = _finite_non_negative_float(d.get('speed'))
+                eta_val = _finite_non_negative_float(d.get('eta'))
+
                 if status == 'finished':
                     overall = 90.0 if idx == 0 else 99.0
+                    eta_val = 0.0
                 else:
-                    total = d.get('total_bytes') or d.get('total_bytes_estimate')
-                    downloaded = d.get('downloaded_bytes', 0)
                     fragment_index = d.get('fragment_index')
                     fragment_count = d.get('fragment_count')
 
@@ -292,13 +366,62 @@ class YouTubeClient(AbstractYouTubeClient):
                         # Subsequent streams (audio): maps to 90–99%
                         overall = 90.0 + (clamped_percent * 0.09)
 
+                    if eta_val is None and speed_val and speed_val > 0.0 and total and total > downloaded:
+                        eta_val = (float(total) - float(downloaded)) / speed_val
+
+                reported_percent = min(overall, 99.0)
                 try:
-                    progress_callback(min(overall, 99.0))
+                    if accepts_detail:
+                        detail = {
+                            "status": status,
+                            "eta_seconds": round(eta_val, 1) if eta_val is not None else None,
+                            "speed_bytes_per_sec": speed_val,
+                            "downloaded_bytes": downloaded if isinstance(downloaded, (int, float)) else None,
+                            "total_bytes": total if isinstance(total, (int, float)) else None,
+                        }
+                        progress_callback(reported_percent, detail)
+                    else:
+                        progress_callback(reported_percent)
                 except Exception as pe:
                     print(f"[youtube-client] Progress callback error: {pe}")
+
             ydl_opts['progress_hooks'] = [hook]
 
+        return ydl_opts, stream_state
+
+    def download_video(
+        self,
+        url: str,
+        target_dir: str,
+        quality: str = "1080p",
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
+        """Download video at requested quality (1080p or 360p) with optional progress reporting."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+
+        filename_prefix = "preview" if quality == "360p" else "full"
+
+        # 18 is 360p mp4 video+audio single stream. If unavailable, fall back.
+        if quality == "360p":
+            format_spec = "18/bestvideo[height<=360]+bestaudio/best[height<=360]"
+        else:
+            format_spec = "bestvideo[height=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height=1080]+bestaudio/best"
+
+        cookiefile = self._resolve_cookiefile()
+        used_cookies = cookiefile is not None
         cached_ie = self._get_cached_ie_result(url, cookiefile)
+        ydl_opts, stream_state = self._build_download_opts(
+            format_spec=format_spec,
+            target_dir=target_dir,
+            filename_prefix=filename_prefix,
+            cookiefile=cookiefile,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+
+        last_err: Optional[Exception] = None
         opts: Any = ydl_opts
         with _create_youtube_dl(opts) as ydl:
             ydl_any: Any = ydl
@@ -307,14 +430,56 @@ class YouTubeClient(AbstractYouTubeClient):
                     ydl_any.process_ie_result(cached_ie, download=True)
                     return
                 except Exception as cache_err:
+                    if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(cache_err):
+                        raise YouTubeDownloadCancelledError("YouTube download cancelled.") from cache_err
                     print(f"[youtube-client] Cached extraction replay failed, re-extracting: {cache_err}")
                     self._evict_cached_ie_result(url, cookiefile)
+                    stream_state['current_file'] = None
+                    stream_state['stream_index'] = 0
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.")
 
             try:
                 ydl_any.download([url])
-            except Exception as e:
-                print(f"[youtube-client] Download Error: {e}")
-                raise RuntimeError(f"YouTube Download Error: {e}")
+                return
+            except Exception as primary_err:
+                if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(primary_err):
+                    raise YouTubeDownloadCancelledError("YouTube download cancelled.") from primary_err
+                last_err = primary_err
+
+        if used_cookies and last_err is not None and is_youtube_403_error(last_err):
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+            print(
+                f"[youtube-client] HTTP 403 encountered with cookies.txt ({quality}); retrying once without cookies."
+            )
+            self._evict_cached_ie_result(url, None)
+            cookieless_opts, _ = self._build_download_opts(
+                format_spec=format_spec,
+                target_dir=target_dir,
+                filename_prefix=filename_prefix,
+                cookiefile=None,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            with _create_youtube_dl(cookieless_opts) as ydl_no_cookies:
+                ydl_no_cookies_any: Any = ydl_no_cookies
+                try:
+                    ydl_no_cookies_any.download([url])
+                    print(
+                        f"[youtube-client] WARNING: Download succeeded without cookies ({quality}) after HTTP 403 "
+                        "with cookies.txt. Your cookies.txt file may be stale or expired (file left untouched on disk)."
+                    )
+                    return
+                except Exception as fallback_err:
+                    if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(fallback_err):
+                        raise YouTubeDownloadCancelledError("YouTube download cancelled.") from fallback_err
+                    last_err = fallback_err
+
+        assert last_err is not None
+        print(f"[youtube-client] Download Error: {last_err}")
+        raise classify_youtube_download_exception(last_err, used_cookies=used_cookies) from last_err
 
 
 class MockYouTubeClient(AbstractYouTubeClient):
@@ -342,9 +507,22 @@ class MockYouTubeClient(AbstractYouTubeClient):
     def fetch_transcript(self, video_id: str) -> list:
         return self.mock_transcript
 
-    def download_video(self, url: str, target_dir: str, quality: str = "1080p", progress_callback = None) -> None:
+    def download_video(
+        self,
+        url: str,
+        target_dir: str,
+        quality: str = "1080p",
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
         self.downloaded_urls.append(url)
         self.downloaded_dirs.append(target_dir)
         if progress_callback:
-            progress_callback(50.0)
-            progress_callback(100.0)
+            if _callback_accepts_detail(progress_callback):
+                progress_callback(50.0, {"status": "downloading", "eta_seconds": 1.0})
+                progress_callback(100.0, {"status": "finished", "eta_seconds": 0.0})
+            else:
+                progress_callback(50.0)
+                progress_callback(100.0)

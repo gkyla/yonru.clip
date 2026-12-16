@@ -148,6 +148,10 @@ import {
 } from 'vue';
 import type { CachedVideo, Hook, ReadyClip } from '../types/clipper';
 import {
+  formatPipelineStatusLabel,
+  isProcessingStatus
+} from '../utils/pipelineStatus';
+import {
   HookClipMatcher,
   findHookByBoundsInIndex,
   hooksHaveSameBounds,
@@ -385,30 +389,14 @@ function handleErrorRetry() {
 }
 
 const isProcessing = computed(() => {
-  return [
-    'queued',
-    'checking_transcript',
-    'downloading_video',
-    'downloading_ai_models',
-    'transcribing',
-    'generating_hooks',
-    'cutting',
-    'extracting_video'
-  ].includes(state.jobStatus.value);
+  return isProcessingStatus(state.jobStatus.value);
 });
 
 const loadingLabel = computed(() => {
-  const map: Record<string, string> = {
-    queued: 'STARTING PIPELINE...',
-    checking_transcript: 'VERIFYING TRANSCRIPT ACCESSIBILITY...',
-    downloading_video: 'DOWNLOADING 1080p VIDEO...',
-    downloading_ai_models: 'FETCHING AI MODELS (FIRST RUN)...',
-    transcribing: `TRANSCRIBING WITH WHISPER (${state.whisperModel.value.toUpperCase()})...`,
-    generating_hooks: 'GEMINI AI ANALYZING...',
-    cutting: 'CUTTING SEGMENT...',
-    extracting_video: 'EXTRACTING VIDEO FRAME...'
-  };
-  return map[state.jobStatus.value] || 'PROCESSING...';
+  return formatPipelineStatusLabel(
+    state.jobStatus.value,
+    state.whisperModel.value
+  );
 });
 
 let sidebarSwitchSeq = 0;

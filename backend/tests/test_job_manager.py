@@ -463,3 +463,65 @@ async def test_api_put_hooks_persists_through_job_store_across_reload(tmp_path, 
     reloaded = JSONFileJobStore(str(store_dir))
     assert reloaded["match_1"]["hooks"] == updated_hooks
     assert reloaded["other_1"]["hooks"] == [{"id": "keep"}]
+
+
+def test_extracting_previews_is_active_status_and_reconciles_on_reload(tmp_path):
+    assert "extracting_previews" in ACTIVE_JOB_STATUSES
+    store_dir = tmp_path / "jobs"
+    store_dir.mkdir()
+    with open(store_dir / "orphan_previews.json", "w", encoding="utf-8") as f:
+        json.dump({"job_id": "orphan_previews", "status": "extracting_previews"}, f)
+
+    clock = MutableClock(2_100_000.0)
+    store = JSONFileJobStore(str(store_dir), clock=clock)
+    assert store.list_active_jobs() == []
+    assert store["orphan_previews"]["status"] == "error"
+
+    store.create_job("active_preview_job", {"status": "extracting_previews"})
+    assert {"job_id": "active_preview_job", "status": "extracting_previews"} in store.list_active_jobs()
+
+
+def test_init_stages_and_update_stage_are_pure_in_memory_and_clamp_timestamps(tmp_path):
+    clock = MutableClock(1000.0)
+    store_dir = tmp_path / "jobs"
+    store = JSONFileJobStore(str(store_dir), clock=clock)
+    store.create_job("stage_job", {"status": "checking_transcript"})
+
+    initial_stages = [
+        {"id": "ingestion", "label": "Ingestion", "status": "pending", "percent": 0.0, "eta_seconds": 6.0},
+        {"id": "preview_download", "label": "Fast Preview", "status": "pending", "percent": 0.0, "eta_seconds": None},
+    ]
+
+    initial_disk_bytes = (store_dir / "stage_job.json").read_bytes()
+
+    store.init_stages("stage_job", initial_stages, started_at=995.0)
+    # Mutating caller list after init does not corrupt store
+    initial_stages[0]["percent"] = 99.0
+
+    store.update_stage("stage_job", "ingestion", status="active", percent=150.0, eta_seconds=-4.0)
+    mid = store.get_job("stage_job")
+    assert mid is not None
+    assert mid["pipeline_started_at"] == 995.0
+    assert mid["stages"][0]["started_at"] == 1000.0
+    assert mid["stages"][0]["percent"] == 100.0
+    assert mid["stages"][0]["eta_seconds"] == 0.0
+
+    clock.advance(4.25)
+    store.update_stage("stage_job", "ingestion", status="completed")
+    # Safe no-op on unknown job or unknown stage
+    store.update_stage("missing_job", "ingestion", status="active")
+    store.update_stage("stage_job", "missing_stage", status="active")
+
+    # Stage updates stay strictly in memory with zero disk rewrites
+    assert (store_dir / "stage_job.json").read_bytes() == initial_disk_bytes
+
+    final_job = store.get_job("stage_job")
+    assert final_job is not None
+    stage0 = final_job["stages"][0]
+    assert stage0["status"] == "completed"
+    assert stage0["completed_at"] == 1004.25
+    assert stage0["percent"] == 100.0
+    assert stage0["eta_seconds"] == 0.0
+    assert stage0["duration_seconds"] == 4.2 or stage0["duration_seconds"] == 4.3
+    assert final_job["updated_at"] == 1004.25
+

@@ -36,7 +36,7 @@ class DummyYouTubeClient(YouTubeClient):
             {"start": 1.5, "duration": 2.0, "text": "world"}
         ]
 
-    def download_video(self, url: str, target_dir: str, quality: str = "1080p", progress_callback = None) -> None:
+    def download_video(self, url: str, target_dir: str, quality: str = "1080p", progress_callback = None, cancel_event = None) -> None:
         # Create a dummy full.mp4 or preview.mp4 so the repository can run its metadata checks
         os.makedirs(target_dir, exist_ok=True)
         filename = "preview.mp4" if quality == "360p" else "full.mp4"
@@ -475,6 +475,70 @@ class TestAssetRepository(unittest.TestCase):
         self.transcoder.invalidate_probe_cache(full_video_path)
         self.repo.get_cached_video_by_folder(folder_name)
         self.assertEqual(len([c for c in self.media_adapter.calls if c[0] == "ffprobe_info"]), 1)
+
+    def test_get_or_create_source_forwards_cancel_event_and_skips_post_download_work(self):
+        import threading
+        from core.youtube_errors import YouTubeDownloadCancelledError
+
+        url = "https://www.youtube.com/watch?v=cnclsrc1234"
+        seen_events = []
+        download_calls = []
+
+        class CancellingYouTubeClient(DummyYouTubeClient):
+            def extract_video_id(self, url: str) -> str:
+                return "cnclsrc1234"
+
+            def get_video_info_fast(self, url: str) -> dict:
+                return {
+                    "id": "cnclsrc1234",
+                    "title": "Cancel Source",
+                    "channel": "Chan",
+                    "duration": 60.0,
+                }
+
+            def download_video(
+                self,
+                url: str,
+                target_dir: str,
+                quality: str = "1080p",
+                progress_callback=None,
+                cancel_event=None,
+            ) -> None:
+                download_calls.append(url)
+                seen_events.append(cancel_event)
+                # Simulate cancellation happening right as download returns
+                assert cancel_event is not None
+                cancel_event.set()
+                os.makedirs(target_dir, exist_ok=True)
+                with open(os.path.join(target_dir, "preview.mp4"), "w", encoding="utf-8") as f:
+                    f.write("partial")
+
+        repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=CancellingYouTubeClient(),
+            media_transcoder=self.transcoder,
+        )
+        cancel_event = threading.Event()
+        with self.assertRaises(YouTubeDownloadCancelledError):
+            repo.get_or_create_source(url, quality="360p", cancel_event=cancel_event)
+
+        self.assertEqual(seen_events, [cancel_event])
+        self.assertEqual(download_calls, [url])
+        self.assertEqual(self.media_adapter.calls, [])
+        # metadata.json should not be written after cancellation
+        meta_matches = [
+            os.path.join(root, name)
+            for root, _, files in os.walk(self.output_dir)
+            for name in files
+            if name == "metadata.json"
+        ]
+        self.assertEqual(meta_matches, [])
+
+        # Pre-cancelled event skips download entirely
+        download_calls.clear()
+        with self.assertRaises(YouTubeDownloadCancelledError):
+            repo.get_or_create_source(url, quality="360p", cancel_event=cancel_event)
+        self.assertEqual(download_calls, [])
 
 
 

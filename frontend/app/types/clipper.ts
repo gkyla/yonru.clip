@@ -401,7 +401,7 @@ export interface ClipSessionAck {
 }
 
 export type PipelineErrorOrigin =
-  'provider' | 'config' | 'network' | 'output' | 'pipeline';
+  'provider' | 'config' | 'network' | 'output' | 'pipeline' | 'youtube';
 
 export type PipelineErrorCode =
   | 'high_demand'
@@ -414,7 +414,11 @@ export type PipelineErrorCode =
   | 'invalid_response'
   | 'no_hooks_found'
   | 'no_transcript'
-  | 'pipeline_error';
+  | 'pipeline_error'
+  | 'youtube_forbidden'
+  | 'youtube_auth_required'
+  | 'youtube_unavailable'
+  | 'youtube_download_error';
 
 export interface PipelineErrorDetail {
   origin: PipelineErrorOrigin;
@@ -453,6 +457,48 @@ export interface LastAnalysisRequest {
   options?: CachedAnalysisOptions;
 }
 
+export type PipelineStageStatus = 'pending' | 'active' | 'completed' | 'error';
+
+export interface PipelineStageTelemetry {
+  id: string;
+  label: string;
+  status: PipelineStageStatus;
+  percent: number;
+  eta_seconds?: number | null;
+  estimated_seconds?: number | null;
+  is_estimated?: boolean;
+  parallel_group?: string | null;
+  detail?: string | null;
+  attempt?: number;
+  max_attempts?: number;
+  completed_items?: number;
+  total_items?: number;
+  started_at?: number | null;
+  completed_at?: number | null;
+  duration_seconds?: number | null;
+}
+
+export interface PipelineStepperStage {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  state: PipelineStageStatus;
+  percent?: number;
+  etaSeconds?: number | null;
+  estimatedSeconds?: number | null;
+  isEstimated?: boolean;
+  parallelGroup?: string | null;
+  detail?: string | null;
+  attempt?: number;
+  maxAttempts?: number;
+  completedItems?: number;
+  totalItems?: number;
+  startedAt?: number | null;
+  completedAt?: number | null;
+  durationSeconds?: number | null;
+}
+
 export interface JobApiResponse {
   job_id?: string;
   status: string;
@@ -462,9 +508,13 @@ export interface JobApiResponse {
   error_detail?: PipelineErrorDetail | null;
   hd_prefetch_error?: string | null;
   download_percent?: number;
+  pipeline_started_at?: number | null;
+  stages?: PipelineStageTelemetry[];
   video?: {
     title?: string;
+    channel?: string | null;
     duration?: number;
+    thumbnail_url?: string | null;
     fps?: number;
     has_heatmap?: boolean;
     asset_url?: string;

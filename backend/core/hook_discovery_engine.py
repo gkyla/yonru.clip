@@ -16,6 +16,7 @@ from core.genai_client import (
     get_hook_discovery_response_schema,
 )
 from core.gemini_errors import (
+    HookDiscoveryCancelledError,
     HookDiscoveryError,
     HookDiscoveryQuotaError,
     classify_gemini_exception,
@@ -535,8 +536,13 @@ class HookDiscoveryEngine:
         video_info: Optional[dict] = None,
         options: Optional[HookDiscoveryOptions] = None,
         grouped_segments: Optional[list] = None,
+        on_attempt: Optional[Callable[[int, int, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
         """Direct AI transcript hook discovery with sentence grouping, retries, and scoring."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise HookDiscoveryCancelledError("Hook discovery cancelled.")
+
         opts = options or HookDiscoveryOptions()
         meta_duration = self._safe_float(video_info.get("duration")) if video_info else None
 
@@ -600,7 +606,21 @@ class HookDiscoveryEngine:
 
         max_retries = 3
         last_error: Optional[HookDiscoveryError] = None
+
+        def _notify_attempt(attempt_num: int, state: str) -> None:
+            if on_attempt is None:
+                return
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            try:
+                on_attempt(attempt_num, max_retries, state)
+            except Exception as exc:
+                print(f"[hook-discovery-engine] Attempt callback error: {exc}")
+
         for attempt in range(max_retries):
+            if cancel_event is not None and cancel_event.is_set():
+                raise HookDiscoveryCancelledError("Hook discovery cancelled.")
+            _notify_attempt(attempt + 1, "running")
             print(
                 f"[hook-discovery-engine] Requesting text analysis with model={active_model} "
                 f"(Attempt {attempt + 1}/{max_retries})..."
@@ -613,6 +633,8 @@ class HookDiscoveryEngine:
                     response_schema=get_hook_discovery_response_schema(),
                     temperature=0.2,
                 )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise HookDiscoveryCancelledError("Hook discovery cancelled.")
                 parsed = json.loads(raw_json)
                 if not isinstance(parsed, list):
                     raise invalid_response_error(active_model, raw_json)
@@ -661,6 +683,10 @@ class HookDiscoveryEngine:
                     print(f"[hook-discovery-engine] Successfully discovered {len(deduped_hooks)} hooks from transcript.")
                 return deduped_hooks
             except Exception as e:
+                if isinstance(e, HookDiscoveryCancelledError):
+                    raise
+                if cancel_event is not None and cancel_event.is_set():
+                    raise HookDiscoveryCancelledError("Hook discovery cancelled.") from e
                 classified = classify_gemini_exception(
                     e,
                     model_name=active_model,
@@ -680,12 +706,19 @@ class HookDiscoveryEngine:
                     f"on attempt {attempt + 1}/{max_retries}: {e}"
                 )
                 if attempt + 1 < max_retries:
+                    _notify_attempt(attempt + 1, "retrying")
                     delay = (
                         2.0 * (2 ** attempt)
                         if classified.detail.code in ("high_demand", "provider_error", "network_error")
                         else 1.0
                     )
-                    self._sleep(delay)
+                    if cancel_event is not None and self._sleep is time.sleep:
+                        if cancel_event.wait(delay):
+                            raise HookDiscoveryCancelledError("Hook discovery cancelled.")
+                    else:
+                        self._sleep(delay)
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise HookDiscoveryCancelledError("Hook discovery cancelled.")
 
         if last_error is not None:
             raise last_error
@@ -697,6 +730,7 @@ class HookDiscoveryEngine:
         video_info: dict,
         options: Optional[HookDiscoveryOptions] = None,
         grouped_segments: Optional[list] = None,
+        on_frame_progress: Optional[Callable[[int, int], None]] = None,
     ) -> List[Dict[str, Any]]:
         """Clamp discovered hooks to video duration, extract thumbnails, and persist hooks.json atomically."""
         if not raw_hooks:
@@ -708,6 +742,7 @@ class HookDiscoveryEngine:
             video_info,
             max_duration=opts.max_duration,
             grouped_segments=grouped_segments,
+            on_frame_progress=on_frame_progress,
         )
         if not sanitized:
             return []
@@ -894,6 +929,7 @@ class HookDiscoveryEngine:
         video_info: dict,
         *,
         persist: bool = False,
+        on_frame_progress: Optional[Callable[[int, int], None]] = None,
     ) -> List[Dict[str, Any]]:
         """Batch-extract any missing hook thumbnails via MediaTranscoder and optionally persist to hooks.json."""
         if not hooks:
@@ -929,13 +965,26 @@ class HookDiscoveryEngine:
         if requests:
             raw_dur = self._safe_float(video_info.get("duration"))
             finite_duration = raw_dur if (raw_dur is not None and raw_dur > 0.0) else None
+            extract_kwargs: Dict[str, Any] = {"video_duration": finite_duration}
+            if on_frame_progress is not None:
+                existing_done = max(0, len(hook_thumbs) - len(requests))
+                total_thumbs = len(hook_thumbs)
+                extract_kwargs["on_frame_complete"] = lambda done, req_total: on_frame_progress(
+                    min(total_thumbs, existing_done + done),
+                    total_thumbs or req_total,
+                )
             res = self.transcoder.extract_frames(
                 file_path,
                 requests,
-                video_duration=finite_duration,
+                **extract_kwargs,
             )
             if isinstance(res, dict):
                 extract_results = res
+        elif on_frame_progress is not None and hook_thumbs:
+            try:
+                on_frame_progress(len(hook_thumbs), len(hook_thumbs))
+            except Exception as exc:
+                print(f"[hook-discovery-engine] Frame progress callback error: {exc}")
 
         newly_populated: Dict[Tuple[float, float], str] = {}
         for h, thumb_local_path, thumb_url in hook_thumbs:
@@ -960,6 +1009,7 @@ class HookDiscoveryEngine:
         min_duration: Optional[float] = None,
         max_duration: Optional[float] = None,
         grouped_segments: Optional[list] = None,
+        on_frame_progress: Optional[Callable[[int, int], None]] = None,
     ) -> List[Dict[str, Any]]:
         """Filter, clamp boundaries, re-slice modified quotes, and batch-extract hook thumbnails."""
         sanitized = self.sanitize_hooks(
@@ -969,4 +1019,9 @@ class HookDiscoveryEngine:
             max_duration=max_duration,
             grouped_segments=grouped_segments,
         )
-        return self.ensure_hook_thumbnails(sanitized, video_info, persist=False)
+        return self.ensure_hook_thumbnails(
+            sanitized,
+            video_info,
+            persist=False,
+            on_frame_progress=on_frame_progress,
+        )
