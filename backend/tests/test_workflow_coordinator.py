@@ -1859,6 +1859,8 @@ def test_run_full_analysis_overlaps_360p_download_with_gemini_and_checks_cache_o
     mock_dependencies["asset_repository"].get_cached_video.return_value = None
 
     def concurrent_download(url, quality="1080p", force_download=False, progress_callback=None):
+        if progress_callback:
+            progress_callback(5.0, {"status": "downloading", "downloaded_bytes": 1024})
         barrier.wait()
         preview_path.write_text("preview bytes")
         return {
@@ -1981,6 +1983,9 @@ def test_run_full_analysis_fails_fast_when_download_returns_none(mock_dependenci
     gemini_entered = threading.Event()
 
     def download_returns_none_after_gemini_starts(*args, **kwargs):
+        progress_callback = kwargs.get("progress_callback")
+        if progress_callback:
+            progress_callback(10.0, {"status": "downloading", "downloaded_bytes": 1024})
         assert gemini_entered.wait(timeout=2.0)
         return None
 
@@ -2877,6 +2882,9 @@ def test_run_full_analysis_fails_fast_on_youtube_403_without_waiting_for_slow_ge
     captured_cancel = []
 
     def fail_403_after_gemini_starts(*args, **kwargs):
+        progress_callback = kwargs.get("progress_callback")
+        if progress_callback:
+            progress_callback(10.0, {"status": "downloading", "downloaded_bytes": 1024})
         assert gemini_entered.wait(timeout=2.0)
         raise yt_err
 
@@ -2948,6 +2956,8 @@ def test_run_full_analysis_fails_fast_on_gemini_error_without_waiting_for_slow_d
 
     def slow_download(target_url, quality="1080p", progress_callback=None, cancel_event=None):
         captured_cancel.append(cancel_event)
+        if progress_callback:
+            progress_callback(10.0, {"status": "downloading", "downloaded_bytes": 1024})
         dl_entered.set()
         release_dl.wait(timeout=5.0)
         if progress_callback:
@@ -3031,6 +3041,775 @@ def test_estimate_analysis_seconds_scales_by_model_tier_and_video_length():
         ClipWorkflowCoordinator._estimate_analysis_seconds(transcript_segments=seg_long, model_name="gemini-3.6-flash")
         == 38.0
     )
+
+
+def test_run_full_analysis_preflight_failure_skips_gemini_and_marks_only_preview_error(mock_dependencies):
+    """Pre-flight format failure stops before Gemini or 360p download and marks only preview_download error."""
+    from core.gemini_errors import ErrorDetail
+    from core.youtube_errors import YouTubeDownloadError
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "job_preflight_fail"
+    url = "https://www.youtube.com/watch?v=story123456"
+    coordinator.jobs.create_job(job_id, {"status": "queued", "url": url})
+
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "story123456"
+    mock_dependencies["youtube_client"].get_video_info_fast.return_value = {
+        "id": "story123456",
+        "title": "Storyboard Only",
+        "channel": "Test Channel",
+        "duration": 180.0,
+    }
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Caption line.", "start": 0.0, "duration": 15.0}
+    ]
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+
+    preflight_err = YouTubeDownloadError(
+        ErrorDetail(
+            origin="youtube",
+            code="youtube_download_error",
+            title="No downloadable video format available",
+            message="YouTube did not return a playable video format for this video.",
+            hint="Retry later.",
+            model=None,
+            raw_error="ERROR: Only images are available for download.",
+            retryable=True,
+        )
+    )
+    validate_calls = []
+    mid_summary = {}
+
+    def fake_validate(target_url, quality="360p"):
+        validate_calls.append((target_url, quality))
+        mid_summary.update(coordinator.get_job_summary(job_id))
+        raise preflight_err
+
+    mock_dependencies["youtube_client"].validate_download_format.side_effect = fake_validate
+
+    with patch.object(coordinator.hook_discovery_engine, "discover_from_transcript") as discover_mock:
+        coordinator.run_full_analysis(job_id, url, "id")
+
+    assert validate_calls == [(url, "360p")]
+    assert mid_summary["status"] == "downloading_video"
+    mid_stages = {s["id"]: s for s in mid_summary["stages"]}
+    assert mid_stages["ingestion"]["status"] == "completed"
+    assert mid_stages["preview_download"]["status"] == "active"
+    assert mid_stages["preview_download"]["percent"] == 0.0
+    assert mid_stages["preview_download"]["eta_seconds"] is None
+    assert mid_stages["preview_download"]["is_estimated"] is False
+    assert mid_stages["preview_download"]["detail"] == "Checking available video formats"
+    assert mid_stages["analysis"]["status"] == "pending"
+
+    discover_mock.assert_not_called()
+    mock_dependencies["asset_repository"].get_or_create_source.assert_not_called()
+
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["status"] == "error"
+    assert summary["error_detail"]["origin"] == "youtube"
+    assert summary["error_detail"]["code"] == "youtube_download_error"
+    stages = {s["id"]: s for s in summary["stages"]}
+    assert stages["ingestion"]["status"] == "completed"
+    assert stages["preview_download"]["status"] == "error"
+    assert stages["analysis"]["status"] == "pending"
+    assert stages["previews"]["status"] == "pending"
+
+
+def test_run_full_analysis_preflight_hydrates_early_metadata_when_fast_info_returned_unknown(mock_dependencies, tmp_path):
+    """When fast info returns Unknown fallback, pre-flight metadata hydrates early job video info, prefetched_info, and ETA."""
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+    coordinator.run_source_download = MagicMock()
+
+    job_id = "job_preflight_hydrate"
+    url = "https://www.youtube.com/watch?v=hydr1234567"
+    coordinator.jobs.create_job(job_id, {"status": "queued", "url": url})
+
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "hydr1234567"
+    mock_dependencies["youtube_client"].get_video_info_fast.return_value = {
+        "title": "Unknown",
+        "id": "hydr1234567",
+        "channel": "Unknown Channel",
+        "duration": None,
+    }
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Hook line.", "start": 0.0, "duration": 20.0}
+    ]
+    validated_info = {
+        "id": "hydr1234567",
+        "title": "Recovered Preflight Title",
+        "channel": "Recovered Channel",
+        "duration": 3600.0,
+    }
+    mock_dependencies["youtube_client"].validate_download_format.return_value = validated_info
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+
+    video_dir = tmp_path / "video_hydr"
+    video_dir.mkdir()
+    preview_file = video_dir / "preview.mp4"
+    preview_file.write_text("video")
+
+    summary_during_download = {}
+    summary_during_discover = {}
+    captured_prefetched = []
+    captured_discover_video_info = []
+
+    def fake_source(
+        target_url,
+        quality="1080p",
+        force_download=False,
+        progress_callback=None,
+        prefetched_info=None,
+        cancel_event=None,
+    ):
+        summary_during_download.update(coordinator.get_job_summary(job_id))
+        captured_prefetched.append(prefetched_info)
+        return {
+            "video_id": "hydr1234567",
+            "file_path": str(preview_file),
+            "duration": 3600.0,
+            "fps": 30.0,
+            "folder_name": "video_hydr",
+            "title": "Recovered Preflight Title",
+            "channel": "Recovered Channel",
+        }
+
+    def fake_discover(segments, video_info=None, options=None, grouped_segments=None, **kwargs):
+        summary_during_discover.update(coordinator.get_job_summary(job_id))
+        captured_discover_video_info.append(video_info)
+        return [{"start": 0.0, "end": 20.0, "theme": "Hydrated Hook"}]
+
+    mock_dependencies["asset_repository"].get_or_create_source.side_effect = fake_source
+    with patch.object(coordinator.hook_discovery_engine, "discover_from_transcript", side_effect=fake_discover):
+        coordinator.run_full_analysis(job_id, url, "id")
+
+    assert summary_during_download["video"]["title"] == "Recovered Preflight Title"
+    assert summary_during_download["video"]["channel"] == "Recovered Channel"
+    assert summary_during_download["video"]["duration"] == 3600.0
+    assert summary_during_download["video"]["thumbnail_url"] == "https://img.youtube.com/vi/hydr1234567/hqdefault.jpg"
+    mid_stages = {s["id"]: s for s in summary_during_download["stages"]}
+    assert mid_stages["preview_download"]["detail"] == "Downloading 360p preview"
+    assert mid_stages["analysis"]["status"] == "pending"
+    discover_stages = {s["id"]: s for s in summary_during_discover["stages"]}
+    assert discover_stages["analysis"]["status"] == "active"
+    assert discover_stages["analysis"]["estimated_seconds"] == 65.0
+    assert captured_prefetched == [validated_info]
+    assert captured_discover_video_info == [{"duration": 3600.0}]
+
+
+def test_run_full_analysis_cached_reanalysis_skips_preflight_validation(mock_dependencies, tmp_path):
+    """Cached force re-analysis skips format pre-flight validation and transitions directly to generating_hooks."""
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+    coordinator.run_source_download = MagicMock()
+
+    video_dir = tmp_path / "cached_reanalyze_skip"
+    video_dir.mkdir()
+    video_file = video_dir / "full.mp4"
+    video_file.write_text("hd video")
+    (video_dir / "youtube-transcript.json").write_text(
+        json.dumps([{"text": "Cached line.", "start": 0.0, "duration": 20.0}]),
+        encoding="utf-8",
+    )
+
+    cached_info = {
+        "video_id": "skip1234567",
+        "title": "Cached Episode",
+        "channel": "Creator Hub",
+        "file_path": str(video_file),
+        "duration": 120.0,
+        "fps": 30.0,
+        "folder_name": "cached_reanalyze_skip",
+        "thumbnail_url": "/assets/sources/cached_reanalyze_skip/thumb.jpg",
+        "hd_ready": True,
+    }
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "skip1234567"
+    mock_dependencies["youtube_client"].validate_download_format.side_effect = AssertionError(
+        "Pre-flight validation must not run for cached reanalysis"
+    )
+    mock_dependencies["asset_repository"].get_cached_video.return_value = cached_info
+    mock_dependencies["asset_repository"].get_or_create_source.return_value = cached_info
+
+    job_id = "job_reanalyze_skip_preflight"
+    url = "https://youtube.com/watch?v=skip1234567"
+    coordinator.jobs.create_job(job_id, {"status": "queued", "url": url})
+
+    recorded_statuses = []
+    orig_update_job = coordinator.jobs.update_job
+
+    def spy_update_job(jid, **kwargs):
+        if jid == job_id and "status" in kwargs:
+            recorded_statuses.append(kwargs["status"])
+        return orig_update_job(jid, **kwargs)
+
+    coordinator.jobs.update_job = spy_update_job
+
+    with patch.object(
+        coordinator.hook_discovery_engine,
+        "discover_from_transcript",
+        return_value=[{"start": 0.0, "end": 20.0, "theme": "Cached Hook"}],
+    ):
+        coordinator.run_full_analysis(job_id, url, "id", force_reanalyze=True)
+
+    mock_dependencies["youtube_client"].validate_download_format.assert_not_called()
+    assert "downloading_video" not in recorded_statuses
+    assert "generating_hooks" in recorded_statuses
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["status"] == "ready"
+    assert [s["id"] for s in summary["stages"]] == ["cache_lookup", "analysis", "previews"]
+
+
+def _make_real_format_ydl_factory(
+    *,
+    extract_fn,
+    extract_calls=None,
+    process_calls=None,
+    download_calls=None,
+):
+    import copy
+    import yt_dlp
+
+    class PatchedRealFormatYoutubeDL(yt_dlp.YoutubeDL):
+        def __init__(self, opts):
+            self._raw_opts = dict(opts)
+            super().__init__(opts)
+
+        def extract_info(self, target_url, download=True, process=True, **kwargs):  # type: ignore[override]
+            if extract_calls is not None:
+                extract_calls.append((self._raw_opts.get("cookiefile"), target_url, download, process))
+            return extract_fn(self._raw_opts, target_url, download, process)
+
+        def process_ie_result(self, ie_result, download=True, *args, **kwargs):
+            if process_calls is not None:
+                process_calls.append((self._raw_opts.get("cookiefile"), download, self._raw_opts.get("format")))
+            if not download:
+                return super().process_ie_result(ie_result, download=False, *args, **kwargs)
+            resolved = super().process_ie_result(copy.deepcopy(ie_result), download=False, *args, **kwargs)
+            outtmpl = self._raw_opts.get("outtmpl")
+            if isinstance(outtmpl, str) and outtmpl:
+                out_path = outtmpl.replace("%(ext)s", "mp4")
+                os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                with open(out_path, "w", encoding="utf-8") as f:
+                    f.write("mock-video")
+            return resolved
+
+        def download(self, url_list):
+            if download_calls is not None:
+                download_calls.append((self._raw_opts.get("cookiefile"), list(url_list)))
+            raise AssertionError(f"Unexpected ydl.download fallback for {url_list}")
+
+    return PatchedRealFormatYoutubeDL
+
+
+def test_run_full_analysis_with_real_youtube_client_stops_before_gemini_on_storyboard_only_formats(tmp_path):
+    """Real YouTubeClient pre-flight rejects storyboard-only formats via yt-dlp before Gemini or 360p download."""
+    from core.asset_repository import AssetRepository
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.youtube_client import YouTubeClient
+
+    url = "https://www.youtube.com/watch?v=realsb12345"
+    extract_calls = []
+    process_calls = []
+    download_calls = []
+
+    def extract_fn(_opts, target_url, _dl, _proc):
+        return {
+            "id": "realsb12345",
+            "title": "Storyboard Only Talk",
+            "channel": "Storyboard Channel",
+            "duration": 120,
+            "webpage_url": target_url,
+            "extractor": "youtube",
+            "extractor_key": "Youtube",
+            "formats": [
+                {
+                    "format_id": "sb0",
+                    "ext": "mhtml",
+                    "vcodec": "none",
+                    "acodec": "none",
+                    "url": "https://example.invalid/sb",
+                }
+            ],
+        }
+
+    fake_ydl_cls = _make_real_format_ydl_factory(
+        extract_fn=extract_fn,
+        extract_calls=extract_calls,
+        process_calls=process_calls,
+        download_calls=download_calls,
+    )
+
+    yt_client = YouTubeClient()
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter(default_duration=120.0))
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=yt_client, media_transcoder=transcoder)
+    engine = HookDiscoveryEngine(genai_client=MockGenAIClient("[]"), media_transcoder=transcoder)
+    store = InMemoryJobStore()
+    coordinator = ClipWorkflowCoordinator(
+        job_store=store,
+        asset_repository=repo,
+        youtube_client=yt_client,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store=MagicMock(),
+        hook_discovery_engine=engine,
+    )
+
+    job_id = "job_real_storyboard"
+    store.create_job(job_id, {"status": "queued", "url": url})
+
+    with (
+        patch("core.youtube_client._create_youtube_dl", fake_ydl_cls),
+        patch.object(
+            yt_client,
+            "fetch_transcript",
+            return_value=[{"text": "Storyboard caption.", "start": 0.0, "duration": 20.0}],
+        ),
+        patch.object(coordinator.hook_discovery_engine, "discover_from_transcript") as discover_mock,
+        patch.object(repo, "get_or_create_source", wraps=repo.get_or_create_source) as source_spy,
+    ):
+        coordinator.run_full_analysis(job_id, url, "id")
+
+    discover_mock.assert_not_called()
+    source_spy.assert_not_called()
+    assert len(extract_calls) == 1
+    assert len(process_calls) == 1
+    assert process_calls[0][1] is False
+    assert download_calls == []
+
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["status"] == "error"
+    assert summary["error_detail"]["origin"] == "youtube"
+    assert summary["error_detail"]["code"] == "youtube_download_error"
+    assert summary["error_detail"]["title"] == "No downloadable video format available"
+    stages = {s["id"]: s for s in summary["stages"]}
+    assert stages["ingestion"]["status"] == "completed"
+    assert stages["preview_download"]["status"] == "error"
+    assert stages["analysis"]["status"] == "pending"
+    assert stages["previews"]["status"] == "pending"
+
+
+def test_run_full_analysis_with_real_youtube_client_recovers_cookieless_in_preflight_and_reuses_cache(tmp_path):
+    """Real YouTubeClient recovers cookieless during pre-flight and reuses that cache across 360p and 1080p downloads."""
+    from core.asset_repository import AssetRepository
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.youtube_client import YouTubeClient
+
+    url = "https://www.youtube.com/watch?v=realck12345"
+    cookie_file = tmp_path / "cookies.txt"
+    original_cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstale\n"
+    cookie_file.write_text(original_cookies, encoding="utf-8")
+
+    extract_calls = []
+    process_calls = []
+    download_calls = []
+
+    def extract_fn(opts, target_url, _dl, _proc):
+        if opts.get("cookiefile") == str(cookie_file):
+            formats = [
+                {
+                    "format_id": "sb0",
+                    "ext": "mhtml",
+                    "vcodec": "none",
+                    "acodec": "none",
+                    "url": "https://example.invalid/sb",
+                }
+            ]
+        else:
+            formats = [
+                {
+                    "format_id": "18",
+                    "ext": "mp4",
+                    "width": 640,
+                    "height": 360,
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "url": "https://example.invalid/360p",
+                },
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "width": 1920,
+                    "height": 1080,
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "url": "https://example.invalid/1080p_v",
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a",
+                    "url": "https://example.invalid/1080p_a",
+                },
+            ]
+        return {
+            "id": "realck12345",
+            "title": "Cookieless Recovery Talk",
+            "channel": "Recovery Channel",
+            "duration": 90,
+            "webpage_url": target_url,
+            "extractor": "youtube",
+            "extractor_key": "Youtube",
+            "formats": formats,
+        }
+
+    fake_ydl_cls = _make_real_format_ydl_factory(
+        extract_fn=extract_fn,
+        extract_calls=extract_calls,
+        process_calls=process_calls,
+        download_calls=download_calls,
+    )
+
+    yt_client = YouTubeClient(cookie_path=str(cookie_file))
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter(default_duration=90.0))
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=yt_client, media_transcoder=transcoder)
+    genai = MockGenAIClient(
+        json.dumps(
+            [
+                {
+                    "start": 0.0,
+                    "end": 35.0,
+                    "duration_seconds": 35.0,
+                    "transcript_quote": "Opening line. Second line.",
+                    "theme": "Recovery Hook",
+                    "virality_score": 90,
+                    "virality_reason": "Clear hook",
+                }
+            ]
+        )
+    )
+    engine = HookDiscoveryEngine(genai_client=genai, media_transcoder=transcoder)
+    store = InMemoryJobStore()
+    config_store = MagicMock()
+    config_store.get.return_value = None
+    coordinator = ClipWorkflowCoordinator(
+        job_store=store,
+        asset_repository=repo,
+        youtube_client=yt_client,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store=config_store,
+        hook_discovery_engine=engine,
+    )
+
+    allow_prefetch = threading.Event()
+    prefetch_done = threading.Event()
+    orig_run_source_download = coordinator.run_source_download
+
+    def gated_run_source_download(*args, **kwargs):
+        assert allow_prefetch.wait(timeout=3.0)
+        try:
+            return orig_run_source_download(*args, **kwargs)
+        finally:
+            prefetch_done.set()
+
+    coordinator.run_source_download = gated_run_source_download
+
+    job_id = "job_real_cookieless"
+    store.create_job(job_id, {"status": "queued", "url": url})
+
+    with (
+        patch("core.youtube_client._create_youtube_dl", fake_ydl_cls),
+        patch.object(
+            yt_client,
+            "fetch_transcript",
+            return_value=[
+                {"text": "Opening line.", "start": 0.0, "duration": 20.0},
+                {"text": "Second line.", "start": 20.0, "duration": 20.0},
+            ],
+        ),
+    ):
+        coordinator.run_full_analysis(job_id, url, "id")
+        assert store[job_id]["status"] == "hooks_ready"
+        folder_name = store[job_id]["video_info"]["folder_name"]
+        assert (tmp_path / "sources" / folder_name / "preview.mp4").exists()
+
+        allow_prefetch.set()
+        assert prefetch_done.wait(timeout=3.0)
+
+    assert [c[0] for c in extract_calls] == [str(cookie_file), None]
+    assert [(c[0], c[1]) for c in process_calls] == [
+        (str(cookie_file), False),
+        (None, False),
+        (None, True),
+        (None, True),
+    ]
+    assert process_calls[2][2] != process_calls[3][2]
+    assert download_calls == []
+    assert cookie_file.read_text(encoding="utf-8") == original_cookies
+    assert store[job_id]["status"] == "ready"
+    assert store[job_id]["video_info"]["hd_ready"] is True
+    assert (tmp_path / "sources" / folder_name / "full.mp4").exists()
+
+
+def test_run_full_analysis_skips_gemini_on_immediate_cdn_403_before_first_bytes(mock_dependencies):
+    """CDN 403 before first bytes finishes stops before calling Gemini and marks only preview_download error."""
+    from core.youtube_errors import classify_youtube_download_exception
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "job_cdn_403_gated"
+    url = "https://www.youtube.com/watch?v=cdn403gate1"
+    coordinator.jobs.create_job(job_id, {"status": "queued", "url": url})
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "cdn403gate1"
+    mock_dependencies["youtube_client"].get_video_info_fast.return_value = {
+        "id": "cdn403gate1",
+        "title": "CDN 403 Video",
+        "channel": "Test Channel",
+        "duration": 180.0,
+    }
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Caption line.", "start": 0.0, "duration": 20.0}
+    ]
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+
+    cdn_403 = classify_youtube_download_exception(
+        RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden"),
+        used_cookies=True,
+    )
+    mock_dependencies["asset_repository"].get_or_create_source.side_effect = cdn_403
+
+    with patch.object(coordinator.hook_discovery_engine, "discover_from_transcript") as discover_mock:
+        coordinator.run_full_analysis(job_id, url, "id")
+
+    discover_mock.assert_not_called()
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["status"] == "error"
+    assert summary["error_detail"]["origin"] == "youtube"
+    assert summary["error_detail"]["code"] == "youtube_forbidden"
+    stages = {s["id"]: s for s in summary["stages"]}
+    assert stages["preview_download"]["status"] == "error"
+    assert stages["analysis"]["status"] == "pending"
+
+
+def test_run_full_analysis_gates_gemini_on_nonzero_preview_bytes_then_overlaps(mock_dependencies, tmp_path):
+    """Gemini stays blocked on 0-byte progress ticks and overlaps once real preview bytes arrive."""
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+
+    adapter = FakeMediaAdapter(default_duration=90.0)
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+
+    gemini_entered = threading.Event()
+
+    class GatedOverlapGenAIClient(MockGenAIClient):
+        def generate_json(
+            self,
+            prompt: str,
+            model_name: str,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ) -> str:
+            gemini_entered.set()
+            return super().generate_json(
+                prompt,
+                model_name,
+                response_schema=response_schema,
+                temperature=temperature,
+                thinking_level=thinking_level,
+                cancel_event=cancel_event,
+            )
+
+    gemini_payload = json.dumps([
+        {
+            "start": 0.0,
+            "end": 30.0,
+            "duration_seconds": 30.0,
+            "transcript_quote": "Opening line.",
+            "theme": "Gated Hook",
+            "virality_score": 90,
+            "virality_reason": "Strong lead",
+        }
+    ])
+    engine = HookDiscoveryEngine(
+        config_store=mock_dependencies["config_store"],
+        genai_client=GatedOverlapGenAIClient(gemini_payload),
+        prompt_repository=mock_dependencies["prompt_repository"],
+        media_transcoder=transcoder,
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=engine,
+    )
+    coordinator.run_source_download = MagicMock()
+
+    job_id = "job_byte_gate"
+    url = "https://www.youtube.com/watch?v=bytegate123"
+    coordinator.jobs.create_job(job_id, {"status": "queued", "url": url})
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "bytegate123"
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Opening line.", "start": 0.0, "duration": 20.0},
+        {"text": "Second line.", "start": 20.0, "duration": 20.0},
+    ]
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+
+    video_dir = tmp_path / "video_bytegate"
+    video_dir.mkdir()
+    preview_path = video_dir / "preview.mp4"
+    saw_zero_bytes_blocked = []
+
+    def gated_download(target_url, quality="1080p", progress_callback=None, **kwargs):
+        assert progress_callback is not None
+        progress_callback(0.0, {"status": "downloading", "downloaded_bytes": 0})
+        saw_zero_bytes_blocked.append(not gemini_entered.wait(timeout=0.1))
+        progress_callback(0.0, {"status": "downloading", "downloaded_bytes": 4096})
+        assert gemini_entered.wait(timeout=2.0)
+        preview_path.write_text("preview bytes")
+        return {
+            "video_id": "bytegate123",
+            "file_path": str(preview_path),
+            "duration": 90.0,
+            "fps": 30.0,
+            "folder_name": "video_bytegate",
+        }
+
+    mock_dependencies["asset_repository"].get_or_create_source.side_effect = gated_download
+
+    coordinator.run_full_analysis(job_id, url, "id")
+
+    assert saw_zero_bytes_blocked == [True]
+    assert gemini_entered.is_set()
+    assert coordinator.jobs[job_id]["status"] == "hooks_ready"
+
+
+def test_run_full_analysis_with_real_youtube_client_skips_gemini_when_cdn_returns_403(tmp_path):
+    """Real YouTubeClient + AssetRepository spend 0 Gemini calls when CDN raises HTTP 403 after pre-flight passes."""
+    import yt_dlp
+    from core.asset_repository import AssetRepository
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.youtube_client import YouTubeClient
+
+    url = "https://www.youtube.com/watch?v=real4031234"
+    cookie_file = tmp_path / "cookies.txt"
+    original_cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstale\n"
+    cookie_file.write_text(original_cookies, encoding="utf-8")
+
+    download_attempts = []
+
+    class FailingCdnYoutubeDL(yt_dlp.YoutubeDL):
+        def __init__(self, opts):
+            self._raw_opts = dict(opts)
+            super().__init__(opts)
+
+        def extract_info(self, target_url, download=True, process=True, **kwargs):  # type: ignore[override]
+            return {
+                "id": "real4031234",
+                "title": "CDN 403 Talk",
+                "channel": "CDN Channel",
+                "duration": 90,
+                "webpage_url": target_url,
+                "extractor": "youtube",
+                "extractor_key": "Youtube",
+                "formats": [
+                    {
+                        "format_id": "18",
+                        "ext": "mp4",
+                        "width": 640,
+                        "height": 360,
+                        "vcodec": "avc1",
+                        "acodec": "mp4a",
+                        "url": "https://example.invalid/360p",
+                    }
+                ],
+            }
+
+        def process_ie_result(self, ie_result, download=True, *args, **kwargs):
+            if download:
+                download_attempts.append((self._raw_opts.get("cookiefile"), "process_ie_result"))
+                raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+            return super().process_ie_result(ie_result, download=False, *args, **kwargs)
+
+        def download(self, url_list):
+            download_attempts.append((self._raw_opts.get("cookiefile"), "download"))
+            raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+
+    yt_client = YouTubeClient(cookie_path=str(cookie_file))
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter(default_duration=90.0))
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=yt_client, media_transcoder=transcoder)
+    engine = HookDiscoveryEngine(genai_client=MockGenAIClient("[]"), media_transcoder=transcoder)
+    store = InMemoryJobStore()
+    coordinator = ClipWorkflowCoordinator(
+        job_store=store,
+        asset_repository=repo,
+        youtube_client=yt_client,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store=MagicMock(),
+        hook_discovery_engine=engine,
+    )
+
+    job_id = "job_real_cdn_403"
+    store.create_job(job_id, {"status": "queued", "url": url})
+
+    with (
+        patch("core.youtube_client._create_youtube_dl", FailingCdnYoutubeDL),
+        patch.object(
+            yt_client,
+            "fetch_transcript",
+            return_value=[{"text": "Caption line.", "start": 0.0, "duration": 20.0}],
+        ),
+        patch.object(coordinator.hook_discovery_engine, "discover_from_transcript") as discover_mock,
+    ):
+        coordinator.run_full_analysis(job_id, url, "id")
+
+    discover_mock.assert_not_called()
+    assert download_attempts == [
+        (str(cookie_file), "process_ie_result"),
+        (str(cookie_file), "download"),
+        (None, "download"),
+    ]
+    assert cookie_file.read_text(encoding="utf-8") == original_cookies
+
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["status"] == "error"
+    assert summary["error_detail"]["origin"] == "youtube"
+    assert summary["error_detail"]["code"] == "youtube_forbidden"
+    stages = {s["id"]: s for s in summary["stages"]}
+    assert stages["preview_download"]["status"] == "error"
+    assert stages["analysis"]["status"] == "pending"
+
+
+
+
+
 
 
 

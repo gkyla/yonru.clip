@@ -50,6 +50,19 @@ def is_youtube_403_error(exc: Exception) -> bool:
     )
 
 
+def is_youtube_format_unavailable_error(exc: Exception) -> bool:
+    """Return True when a YouTube/yt-dlp error indicates no playable video format was found."""
+    lower = _strip_ansi(str(exc)).lower()
+    return any(
+        token in lower
+        for token in (
+            "requested format is not available",
+            "no video formats found",
+            "only images are available",
+        )
+    )
+
+
 def classify_youtube_download_exception(
     exc: Exception,
     *,
@@ -182,7 +195,33 @@ def classify_youtube_download_exception(
             )
         )
 
-    # 5. Generic YouTube download fallback
+    # 5. Format unavailable / storyboard-only / no playable video formats
+    if is_youtube_format_unavailable_error(exc):
+        message = (
+            "YouTube did not return a playable video format for this download, even after retrying without saved cookies. "
+            "Your cookies.txt may be stale, or yt-dlp may need an update."
+            if used_cookies
+            else "YouTube did not return a playable video format for this download."
+        )
+        hint = (
+            "Open Settings > YouTube Cookies to upload fresh cookies or remove cookies.txt, update yt-dlp, then retry."
+            if used_cookies
+            else "Retry the download, upload fresh cookies in Settings > YouTube Cookies, or update yt-dlp."
+        )
+        return YouTubeDownloadError(
+            ErrorDetail(
+                origin="youtube",
+                code="youtube_download_error",
+                title="No downloadable video format available",
+                message=message,
+                hint=hint,
+                model=None,
+                raw_error=raw_text or None,
+                retryable=True,
+            )
+        )
+
+    # 6. Generic YouTube download fallback
     summary = _first_line(raw_text) or "Unexpected YouTube download error"
     return YouTubeDownloadError(
         ErrorDetail(

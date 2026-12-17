@@ -310,6 +310,12 @@ def test_mock_youtube_client_preserves_optional_duration():
     }
 
 
+def test_mock_youtube_client_inherits_noop_validate_download_format():
+    client = MockYouTubeClient()
+    with patch.object(client, "get_video_info_fast", side_effect=AssertionError("should not call get_video_info_fast")):
+        assert client.validate_download_format("https://youtube.com/watch?v=vid12345678", quality="360p") is None
+
+
 def test_download_video_reports_fragment_progress_when_total_bytes_missing(tmp_path):
     """Fragmented streams without total_bytes fall back to fragment_index/fragment_count and emit finished ticks."""
     url = "https://www.youtube.com/watch?v=frag1234567"
@@ -365,6 +371,472 @@ def test_download_video_configures_mp4_remux_postprocessor(tmp_path):
 
     assert created_opts
     assert {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"} in created_opts[0].get("postprocessors", [])
+
+
+def test_download_video_uses_resilient_format_specs_for_360p_and_1080p(tmp_path):
+    url = "https://www.youtube.com/watch?v=fmt12345678"
+    created_opts = []
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {},
+        download_fn=lambda _opts, _urls: None,
+        created_opts=created_opts,
+    )
+
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.download_video(url, str(tmp_path), quality="360p")
+        client.download_video(url, str(tmp_path), quality="1080p")
+
+    assert created_opts[0]["format"] == (
+        "18/bestvideo[height<=360]+bestaudio/best[height<=360][vcodec!=?none]"
+        "/worst[height<=720][vcodec!=?none][acodec!=?none]"
+        "/worstvideo+bestaudio/worst[vcodec!=?none][acodec!=?none]/best[vcodec!=?none]"
+    )
+    assert created_opts[1]["format"] == (
+        "bestvideo[height=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height=1080]+bestaudio"
+        "/bestvideo[width<=1080][height<=1920]+bestaudio/bestvideo[height<=1080]+bestaudio"
+        "/bestvideo+bestaudio/best[vcodec!=?none]"
+    )
+
+
+def test_get_video_info_fast_invalidates_cache_when_cookie_file_changes(tmp_path):
+    url = "https://www.youtube.com/watch?v=ckchg123456"
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape\nold", encoding="utf-8")
+    extract_calls = []
+
+    def extract_fn(opts, target_url, download, process):
+        extract_calls.append((opts.get("cookiefile"), target_url))
+        return {
+            "id": "ckchg123456",
+            "title": f"Title {len(extract_calls)}",
+            "channel": "Chan",
+            "duration": 60,
+            "formats": [{"format_id": "18"}],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn)
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        first = client.get_video_info_fast(url)
+        second = client.get_video_info_fast(url)
+        cookie_file.write_text("# Netscape\nfresh-updated-cookies", encoding="utf-8")
+        third = client.get_video_info_fast(url)
+
+    assert first["title"] == "Title 1"
+    assert second["title"] == "Title 1"
+    assert third["title"] == "Title 2"
+    assert len(extract_calls) == 2
+
+
+@pytest.mark.parametrize(
+    "quality,formats",
+    [
+        (
+            "360p",
+            [
+                {"format_id": "134", "ext": "mp4", "width": 360, "height": 640, "vcodec": "avc1", "acodec": "none", "url": "https://example.invalid/v"},
+                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://example.invalid/a"},
+            ],
+        ),
+        (
+            "360p",
+            [
+                {"format_id": "135", "ext": "mp4", "width": 854, "height": 480, "vcodec": "avc1", "acodec": "none", "url": "https://example.invalid/v"},
+                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://example.invalid/a"},
+            ],
+        ),
+        (
+            "360p",
+            [
+                {"format_id": "22", "ext": "mp4", "width": 1280, "height": 720, "vcodec": "avc1", "acodec": "mp4a", "url": "https://example.invalid/av"},
+            ],
+        ),
+        (
+            "360p",
+            [{"format_id": "18", "ext": "mp4", "height": 360, "url": "https://example.invalid/18"}],
+        ),
+        (
+            "1080p",
+            [
+                {"format_id": "137", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "avc1", "acodec": "none", "url": "https://example.invalid/v"},
+                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://example.invalid/a"},
+            ],
+        ),
+        (
+            "1080p",
+            [
+                {"format_id": "136", "ext": "mp4", "width": 1280, "height": 720, "vcodec": "avc1", "acodec": "none", "url": "https://example.invalid/v"},
+                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://example.invalid/a"},
+            ],
+        ),
+    ],
+)
+def test_validate_download_format_with_real_yt_dlp_accepts_resilient_formats(quality, formats):
+    import yt_dlp
+
+    url = "https://www.youtube.com/watch?v=realfmt1234"
+    extract_calls = []
+
+    def fake_extract(self_ydl, target_url, download=True, process=True):
+        extract_calls.append((target_url, download, process))
+        return {
+            "id": "realfmt1234",
+            "title": "Real Format Video",
+            "channel": "Real Chan",
+            "duration": 42,
+            "webpage_url": url,
+            "extractor": "youtube",
+            "extractor_key": "Youtube",
+            "formats": formats,
+        }
+
+    client = YouTubeClient()
+    with patch.object(yt_dlp.YoutubeDL, "extract_info", fake_extract):
+        fast_info = client.get_video_info_fast(url)
+        validated = client.validate_download_format(url, quality=quality)
+
+    assert fast_info["title"] == "Real Format Video"
+    assert validated == {
+        "title": "Real Format Video",
+        "id": "realfmt1234",
+        "channel": "Real Chan",
+        "duration": 42.0,
+    }
+    assert len(extract_calls) == 1
+
+
+def test_validate_download_format_360p_prefers_720p_progressive_over_1080p_dash():
+    import yt_dlp
+
+    url = "https://www.youtube.com/watch?v=prog720dash"
+    selected_format_ids = []
+    original_process = yt_dlp.YoutubeDL.process_ie_result
+
+    def fake_extract(self_ydl, target_url, download=True, process=True):
+        return {
+            "id": "prog720dash",
+            "title": "Prog 720 + DASH 1080",
+            "channel": "Test Chan",
+            "duration": 30,
+            "webpage_url": url,
+            "extractor": "youtube",
+            "extractor_key": "Youtube",
+            "formats": [
+                {"format_id": "22", "ext": "mp4", "width": 1280, "height": 720, "vcodec": "avc1", "acodec": "mp4a", "url": "https://example.invalid/22"},
+                {"format_id": "137", "ext": "mp4", "width": 1920, "height": 1080, "vcodec": "avc1", "acodec": "none", "url": "https://example.invalid/137"},
+                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://example.invalid/140"},
+            ],
+        }
+
+    def wrapped_process(self_ydl, ie_result, *args, **kwargs):
+        result = original_process(self_ydl, ie_result, *args, **kwargs)
+        if isinstance(result, dict):
+            selected_format_ids.append(result.get("format_id"))
+        return result
+
+    client = YouTubeClient()
+    with (
+        patch.object(yt_dlp.YoutubeDL, "extract_info", fake_extract),
+        patch.object(yt_dlp.YoutubeDL, "process_ie_result", wrapped_process),
+    ):
+        client.get_video_info_fast(url)
+        client.validate_download_format(url, quality="360p")
+
+    assert selected_format_ids == ["22"]
+
+
+@pytest.mark.parametrize(
+    "formats",
+    [
+        [{"format_id": "sb0", "ext": "mhtml", "vcodec": "none", "acodec": "none", "url": "https://example.invalid/sb"}],
+        [{"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://example.invalid/a"}],
+    ],
+)
+def test_validate_download_format_with_real_yt_dlp_rejects_storyboard_and_audio_only(formats):
+    import yt_dlp
+
+    url = "https://www.youtube.com/watch?v=nofmt123456"
+    extract_calls = []
+
+    def fake_extract(self_ydl, target_url, download=True, process=True):
+        extract_calls.append((target_url, download, process))
+        return {
+            "id": "nofmt123456",
+            "title": "Unplayable Video",
+            "channel": "Chan",
+            "duration": 30,
+            "webpage_url": url,
+            "extractor": "youtube",
+            "extractor_key": "Youtube",
+            "formats": formats,
+        }
+
+    client = YouTubeClient()
+    with patch.object(yt_dlp.YoutubeDL, "extract_info", fake_extract):
+        client.get_video_info_fast(url)
+        with pytest.raises(YouTubeDownloadError) as exc_info:
+            client.validate_download_format(url, quality="360p")
+
+    assert exc_info.value.detail.origin == "youtube"
+    assert exc_info.value.detail.code == "youtube_download_error"
+    assert exc_info.value.detail.title == "No downloadable video format available"
+    assert len(extract_calls) == 1
+
+
+def test_validate_download_format_happy_path_uses_cached_ie_result_with_zero_extra_extractions(tmp_path):
+    url = "https://www.youtube.com/watch?v=pfhit123456"
+    raw_ie = {
+        "id": "pfhit123456",
+        "title": "Cached Pre-flight",
+        "channel": "Chan",
+        "duration": 95,
+        "formats": [{"format_id": "18", "ext": "mp4", "height": 360}],
+    }
+    extract_calls = []
+    process_calls = []
+    download_calls = []
+
+    def extract_fn(opts, target_url, download, process):
+        extract_calls.append((opts.get("cookiefile"), target_url, download, process))
+        return raw_ie
+
+    def process_fn(opts, ie_result, download):
+        process_calls.append((opts.get("format"), download, len(ie_result.get("formats", []))))
+        # Mutate in place to verify cached dict is deep-copied
+        ie_result["formats"].clear()
+        return ie_result
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=extract_fn,
+        process_fn=process_fn,
+        download_fn=lambda _opts, urls: download_calls.append(list(urls)),
+    )
+
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        fast = client.get_video_info_fast(url)
+        validated = client.validate_download_format(url, quality="360p")
+        client.download_video(url, str(tmp_path), quality="360p")
+        client.download_video(url, str(tmp_path), quality="1080p")
+
+    assert fast == validated
+    assert len(extract_calls) == 1
+    assert len(process_calls) == 3
+    assert [c[1] for c in process_calls] == [False, True, True]
+    assert [c[2] for c in process_calls] == [1, 1, 1]
+    assert download_calls == []
+
+
+def test_validate_download_format_recovers_cookieless_reuses_cache_and_resets_on_cookie_update(
+    tmp_path, capsys
+):
+    url = "https://www.youtube.com/watch?v=pfck1234567"
+    cookie_file = tmp_path / "cookies.txt"
+    original_cookies = "# Netscape\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstale"
+    cookie_file.write_text(original_cookies, encoding="utf-8")
+
+    extract_calls = []
+    process_calls = []
+    download_calls = []
+
+    def extract_fn(opts, target_url, download, process):
+        cf = opts.get("cookiefile")
+        extract_calls.append((cf, target_url, download, process))
+        if cf == str(cookie_file) and cookie_file.read_text(encoding="utf-8") == original_cookies:
+            return {
+                "id": "pfck1234567",
+                "title": "Stale Cookie Video",
+                "channel": "Chan",
+                "duration": 120,
+                "formats": [{"format_id": "sb0", "ext": "mhtml"}],
+            }
+        return {
+            "id": "pfck1234567",
+            "title": "Playable Video",
+            "channel": "Chan",
+            "duration": 120,
+            "formats": [{"format_id": "18", "ext": "mp4", "height": 360}],
+        }
+
+    def process_fn(opts, ie_result, download):
+        cf = opts.get("cookiefile")
+        process_calls.append((cf, download, ie_result["formats"][0]["format_id"]))
+        if ie_result["formats"][0]["format_id"] == "sb0":
+            raise RuntimeError("ERROR: [youtube] pfck1234567: Requested format is not available.")
+        return ie_result
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=extract_fn,
+        process_fn=process_fn,
+        download_fn=lambda _opts, urls: download_calls.append(list(urls)),
+    )
+
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        validated = client.validate_download_format(url, quality="360p")
+        client.download_video(url, str(tmp_path), quality="360p")
+        client.download_video(url, str(tmp_path), quality="1080p")
+        assert cookie_file.read_text(encoding="utf-8") == original_cookies
+
+        # Replacing cookies.txt invalidates cookieless override and retries with new cookies
+        cookie_file.write_text("# Netscape\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tfresh-updated", encoding="utf-8")
+        revalidated = client.validate_download_format(url, quality="360p")
+
+    assert validated is not None and validated["title"] == "Playable Video"
+    assert revalidated is not None and revalidated["title"] == "Playable Video"
+    assert [c[0] for c in extract_calls] == [str(cookie_file), None, str(cookie_file)]
+    assert process_calls == [
+        (str(cookie_file), False, "sb0"),
+        (None, False, "18"),
+        (None, True, "18"),
+        (None, True, "18"),
+        (str(cookie_file), False, "18"),
+    ]
+    assert download_calls == []
+    out = capsys.readouterr().out
+    assert "cookies.txt" in out
+    assert "stale or expired" in out
+    assert "file left untouched on disk" in out
+
+
+def test_validate_download_format_consumes_fast_extract_error_once_and_retries_only_recoverable_errors(tmp_path):
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape\nstale", encoding="utf-8")
+
+    # 1. 403 in get_video_info_fast -> validate_download_format skips bad cookie extract and recovers cookieless
+    url_403 = "https://www.youtube.com/watch?v=err40312345"
+    calls_403 = []
+
+    def extract_403(opts, target_url, _dl, _proc):
+        cf = opts.get("cookiefile")
+        calls_403.append(cf)
+        if cf is not None:
+            raise RuntimeError("ERROR: HTTP Error 403: Forbidden")
+        return {
+            "id": "err40312345",
+            "title": "Cookieless Recovered",
+            "channel": "Chan",
+            "duration": 55,
+            "formats": [{"format_id": "18", "ext": "mp4", "height": 360}],
+        }
+
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", _make_fake_ydl_cls(extract_fn=extract_403)):
+        fast = client.get_video_info_fast(url_403)
+        validated = client.validate_download_format(url_403, quality="360p")
+
+    assert fast["title"] == "Unknown"
+    assert validated is not None and validated["title"] == "Cookieless Recovered"
+    assert calls_403 == [str(cookie_file), None]
+
+    # 2. Empty formats in get_video_info_fast -> preserves metadata and retries cookieless
+    url_empty = "https://www.youtube.com/watch?v=errempty123"
+    calls_empty = []
+
+    def extract_empty(opts, target_url, _dl, _proc):
+        cf = opts.get("cookiefile")
+        calls_empty.append(cf)
+        if cf is not None:
+            return {
+                "id": "errempty123",
+                "title": "Metadata Only",
+                "channel": "Chan",
+                "duration": 75,
+                "formats": [],
+            }
+        return {
+            "id": "errempty123",
+            "title": "Metadata Only",
+            "channel": "Chan",
+            "duration": 75,
+            "formats": [{"format_id": "18", "ext": "mp4", "height": 360}],
+        }
+
+    client_empty = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", _make_fake_ydl_cls(extract_fn=extract_empty)):
+        fast_empty = client_empty.get_video_info_fast(url_empty)
+        validated_empty = client_empty.validate_download_format(url_empty, quality="360p")
+
+    assert fast_empty["title"] == "Metadata Only"
+    assert validated_empty is not None and validated_empty["title"] == "Metadata Only"
+    assert calls_empty == [str(cookie_file), None]
+
+    # 3. Private video error -> consumed once, no cookieless retry, next call re-extracts
+    url_priv = "https://www.youtube.com/watch?v=errpriv1234"
+    calls_priv = []
+
+    def extract_priv(opts, target_url, _dl, _proc):
+        calls_priv.append(opts.get("cookiefile"))
+        raise RuntimeError("ERROR: [youtube] errpriv1234: Private video")
+
+    client_priv = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", _make_fake_ydl_cls(extract_fn=extract_priv)):
+        client_priv.get_video_info_fast(url_priv)
+        with pytest.raises(YouTubeDownloadError) as exc_1:
+            client_priv.validate_download_format(url_priv, quality="360p")
+        assert calls_priv == [str(cookie_file)]
+        assert exc_1.value.detail.code == "youtube_unavailable"
+
+        # Consume-once: next call must perform a fresh extraction
+        with pytest.raises(YouTubeDownloadError) as exc_2:
+            client_priv.validate_download_format(url_priv, quality="360p")
+        assert calls_priv == [str(cookie_file), str(cookie_file)]
+        assert exc_2.value.detail.code == "youtube_unavailable"
+
+
+def test_download_video_format_unavailable_retries_cookieless_and_raises_structured_error_when_both_fail(
+    tmp_path, capsys
+):
+    cookie_file = tmp_path / "cookies.txt"
+    original_cookies = "# Netscape\nstale"
+    cookie_file.write_text(original_cookies, encoding="utf-8")
+
+    # 1. Recover cookieless on format-unavailable, keep cookies.txt untouched, and reuse override on 1080p
+    url_ok = "https://www.youtube.com/watch?v=dlfmtok1234"
+    attempts_ok = []
+
+    def download_ok(opts, urls):
+        cf = opts.get("cookiefile")
+        attempts_ok.append((cf, list(urls)))
+        if cf is not None:
+            raise RuntimeError("ERROR: [youtube] dlfmtok1234: Requested format is not available.")
+
+    client_ok = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", _make_fake_ydl_cls(extract_fn=lambda *_: {}, download_fn=download_ok)):
+        client_ok.download_video(url_ok, str(tmp_path), quality="360p")
+        client_ok.download_video(url_ok, str(tmp_path), quality="1080p")
+
+    assert attempts_ok == [(str(cookie_file), [url_ok]), (None, [url_ok]), (None, [url_ok])]
+    assert cookie_file.read_text(encoding="utf-8") == original_cookies
+    out = capsys.readouterr().out
+    assert "cookies.txt" in out
+    assert "stale or expired" in out
+    assert "file left untouched on disk" in out
+
+    # 2. Both cookie and cookieless fail -> structured YouTubeDownloadError with cookie-aware copy
+    url_fail = "https://www.youtube.com/watch?v=dlfmtfail12"
+    attempts_fail = []
+
+    def download_fail(opts, urls):
+        attempts_fail.append((opts.get("cookiefile"), list(urls)))
+        raise RuntimeError("ERROR: [youtube] dlfmtfail12: Requested format is not available.")
+
+    client_fail = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", _make_fake_ydl_cls(extract_fn=lambda *_: {}, download_fn=download_fail)):
+        with pytest.raises(YouTubeDownloadError) as exc_info:
+            client_fail.download_video(url_fail, str(tmp_path), quality="360p")
+
+    assert attempts_fail == [(str(cookie_file), [url_fail]), (None, [url_fail])]
+    detail = exc_info.value.detail
+    assert detail.origin == "youtube"
+    assert detail.code == "youtube_download_error"
+    assert detail.title == "No downloadable video format available"
+    assert "even after retrying without saved cookies" in detail.message
+    assert "cookies.txt may be stale" in detail.message
+    assert "Settings > YouTube Cookies" in detail.hint
+    assert cookie_file.read_text(encoding="utf-8") == original_cookies
 
 
 def test_get_video_info_fast_reuses_info_cache_on_repeated_calls():
@@ -634,6 +1106,99 @@ def test_download_video_cancel_event_aborts_before_start_and_in_progress_hook(tm
         with pytest.raises(YouTubeDownloadCancelledError):
             client.download_video(url, str(tmp_path), quality="360p", progress_callback=emitted.append, cancel_event=cb_cancel)
     assert emitted == [9.0]
+
+
+def test_real_yt_dlp_with_cookies_leaves_cookie_file_untouched_and_preserves_cache_token(tmp_path):
+    import yt_dlp
+
+    url = "https://www.youtube.com/watch?v=realck12345"
+    cookie_file = tmp_path / "cookies.txt"
+    original_cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstale\n"
+    cookie_file.write_text(original_cookies, encoding="utf-8")
+    stat_before = cookie_file.stat()
+
+    extract_calls = []
+
+    def fake_extract(self_ydl, target_url, download=True, process=True):
+        cf = self_ydl.params.get("cookiefile")
+        # Force cookiejar loading just like real yt-dlp requests do
+        _ = self_ydl.cookiejar
+        extract_calls.append(cf)
+        if cf is not None:
+            return {
+                "id": "realck12345",
+                "title": "Storyboard With Stale Cookies",
+                "channel": "Chan",
+                "duration": 45,
+                "webpage_url": target_url,
+                "extractor": "youtube",
+                "extractor_key": "Youtube",
+                "formats": [{"format_id": "sb0", "ext": "mhtml", "vcodec": "none", "acodec": "none", "url": "https://example.invalid/sb"}],
+            }
+        return {
+            "id": "realck12345",
+            "title": "Playable Without Cookies",
+            "channel": "Chan",
+            "duration": 45,
+            "webpage_url": target_url,
+            "extractor": "youtube",
+            "extractor_key": "Youtube",
+            "formats": [{"format_id": "18", "ext": "mp4", "height": 360, "url": "https://example.invalid/18"}],
+        }
+
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch.object(yt_dlp.YoutubeDL, "extract_info", fake_extract):
+        fast = client.get_video_info_fast(url)
+        validated = client.validate_download_format(url, quality="360p")
+
+    stat_after = cookie_file.stat()
+    assert fast["title"] == "Storyboard With Stale Cookies"
+    assert validated is not None and validated["title"] == "Playable Without Cookies"
+    assert extract_calls == [str(cookie_file), None]
+    assert cookie_file.read_text(encoding="utf-8") == original_cookies
+    assert (stat_after.st_mtime_ns, stat_after.st_size) == (stat_before.st_mtime_ns, stat_before.st_size)
+
+
+def test_real_yt_dlp_subclass_with_cookies_leaves_cookie_file_untouched_and_reuses_cache(tmp_path):
+    import yt_dlp
+
+    url = "https://www.youtube.com/watch?v=subck123456"
+    cookie_file = tmp_path / "cookies.txt"
+    original_cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstale\n"
+    cookie_file.write_text(original_cookies, encoding="utf-8")
+    stat_before = cookie_file.stat()
+
+    extract_calls = []
+
+    class SubclassYoutubeDL(yt_dlp.YoutubeDL):
+        def extract_info(self, target_url, download=True, ie_key=None, extra_info=None, process=True, force_generic_extractor=False):  # type: ignore[override]
+            cf = self.params.get("cookiefile")
+            _ = self.cookiejar
+            extract_calls.append((cf, target_url))
+            if cf is not None:
+                raise RuntimeError("ERROR: HTTP Error 403: Forbidden")
+            return {
+                "id": "subck123456",
+                "title": "Cookieless Subclass Video",
+                "channel": "Chan",
+                "duration": 60,
+                "webpage_url": target_url,
+                "extractor": "youtube",
+                "extractor_key": "Youtube",
+                "formats": [{"format_id": "18", "ext": "mp4", "height": 360, "url": "https://example.invalid/18"}],
+            }
+
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", lambda opts: SubclassYoutubeDL(opts)):
+        fast = client.get_video_info_fast(url)
+        validated = client.validate_download_format(url, quality="360p")
+
+    stat_after = cookie_file.stat()
+    assert fast["title"] == "Unknown"
+    assert validated is not None and validated["title"] == "Cookieless Subclass Video"
+    assert extract_calls == [(str(cookie_file), url), (None, url)]
+    assert cookie_file.read_text(encoding="utf-8") == original_cookies
+    assert (stat_after.st_mtime_ns, stat_after.st_size) == (stat_before.st_mtime_ns, stat_before.st_size)
 
 
 
