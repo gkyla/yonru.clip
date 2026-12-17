@@ -10,6 +10,7 @@ from core.youtube_errors import (
     YouTubeDownloadError,
     classify_youtube_download_exception,
     is_youtube_403_error,
+    is_youtube_format_unavailable_error,
 )
 
 
@@ -141,3 +142,63 @@ def test_classify_youtube_generic_fallback_and_idempotency():
     # Already classified error returns as-is
     assert classify_youtube_download_exception(classified, used_cookies=True) is classified
     assert issubclass(YouTubeDownloadCancelledError, RuntimeError)
+
+
+def test_is_youtube_format_unavailable_error_matches_expected_tokens_and_strips_ansi():
+    assert is_youtube_format_unavailable_error(
+        RuntimeError("\x1b[0;31mERROR:\x1b[0m [youtube] abc123: Requested format is not available.")
+    ) is True
+    assert is_youtube_format_unavailable_error(RuntimeError("ERROR: No video formats found!")) is True
+    assert is_youtube_format_unavailable_error(
+        RuntimeError("ERROR: [youtube] abc123: Only images are available for download.")
+    ) is True
+    assert is_youtube_format_unavailable_error(RuntimeError("ERROR: [youtube] abc123: Private video")) is False
+    assert is_youtube_format_unavailable_error(RuntimeError("HTTP Error 403: Forbidden")) is False
+    assert is_youtube_format_unavailable_error(RuntimeError("Unexpected extractor crash")) is False
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "ERROR: [youtube] abc123: Requested format is not available. Use --list-formats for a list of available formats",
+        "ERROR: No video formats found!",
+        "ERROR: [youtube] abc123: Only images are available",
+    ],
+)
+def test_classify_youtube_format_unavailable_with_and_without_cookies(msg):
+    raw_exc = RuntimeError(f"\x1b[0;31m{msg}\x1b[0m")
+    without_cookies = classify_youtube_download_exception(raw_exc, used_cookies=False)
+    with_cookies = classify_youtube_download_exception(raw_exc, used_cookies=True)
+
+    assert without_cookies.detail.origin == "youtube"
+    assert without_cookies.detail.code == "youtube_download_error"
+    assert without_cookies.detail.title == "No downloadable video format available"
+    assert without_cookies.detail.retryable is True
+    assert without_cookies.detail.model is None
+    assert without_cookies.detail.raw_error == msg
+    assert "did not return a playable video format" in without_cookies.detail.message
+    assert "retry" in without_cookies.detail.hint.lower()
+    assert "Settings > YouTube Cookies" in without_cookies.detail.hint
+    assert "yt-dlp" in without_cookies.detail.hint
+
+    assert with_cookies.detail.origin == "youtube"
+    assert with_cookies.detail.code == "youtube_download_error"
+    assert with_cookies.detail.title == "No downloadable video format available"
+    assert with_cookies.detail.retryable is True
+    assert with_cookies.detail.model is None
+    assert "even after retrying without saved cookies" in with_cookies.detail.message
+    assert "cookies.txt may be stale" in with_cookies.detail.message
+    assert "Settings > YouTube Cookies" in with_cookies.detail.hint
+
+
+@pytest.mark.parametrize(
+    "msg,expected_code",
+    [
+        ("ERROR: Sign in to confirm you're not a bot. Requested format is not available.", "youtube_auth_required"),
+        ("ERROR: HTTP Error 403: Forbidden. Requested format is not available.", "youtube_forbidden"),
+        ("ERROR: Private video. No video formats found!", "youtube_unavailable"),
+    ],
+)
+def test_classify_youtube_format_unavailable_preserves_higher_precedence_errors(msg, expected_code):
+    classified = classify_youtube_download_exception(RuntimeError(msg), used_cookies=True)
+    assert classified.detail.code == expected_code

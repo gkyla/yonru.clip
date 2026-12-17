@@ -4,7 +4,7 @@ import json
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import Optional, Dict, Any, List, Callable, Tuple
 from core.clip_session_store import ClipSessionStore, CANONICAL_DEFAULT_STYLE_SETTINGS, CANONICAL_DEFAULT_COVER_CONFIG
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
@@ -291,6 +291,17 @@ class ClipWorkflowCoordinator:
                         detail=detail,
                     )
                 return
+
+    @staticmethod
+    def _has_received_download_bytes(percent: float, detail: Optional[Dict[str, Any]]) -> bool:
+        """Return True once preview download telemetry proves stream bytes have arrived."""
+        if isinstance(detail, dict):
+            if detail.get("status") == "finished":
+                return True
+            downloaded_bytes = detail.get("downloaded_bytes")
+            if isinstance(downloaded_bytes, (int, float)) and not isinstance(downloaded_bytes, bool):
+                return downloaded_bytes > 0
+        return isinstance(percent, (int, float)) and not isinstance(percent, bool) and percent > 0.0
 
     def get_or_create_crop_map(
         self, folder_name: str, clip_id: str, tracker: Optional[Any] = None
@@ -1204,6 +1215,37 @@ class ClipWorkflowCoordinator:
                 detail="Verified transcript & metadata" if not is_cached_reanalysis else "Verified cached assets",
             )
 
+            initial_status = (
+                "generating_hooks"
+                if is_cached_reanalysis
+                else "downloading_video"
+            )
+            self.jobs.update_job(job_id, status=initial_status)
+
+            if not is_cached_reanalysis:
+                self.jobs.update_stage(
+                    job_id,
+                    "preview_download",
+                    status="active",
+                    percent=0.0,
+                    eta_seconds=None,
+                    is_estimated=False,
+                    detail="Checking available video formats",
+                )
+                validate_fn = getattr(self.youtube_client, "validate_download_format", None)
+                if callable(validate_fn):
+                    validated_info = validate_fn(url, quality="360p")
+                    if isinstance(validated_info, dict) and early_valid_info is None:
+                        hydrated_info = self._hydrate_early_video_info(job_id, validated_info, video_id)
+                        if hydrated_info is not None:
+                            early_valid_info = hydrated_info
+                            early_raw_info = validated_info
+                self.jobs.update_stage(
+                    job_id,
+                    "preview_download",
+                    detail="Downloading 360p preview",
+                )
+
             options = HookDiscoveryOptions(
                 num_hooks=num_hooks or 10,
                 auto_hooks=auto_hooks or False,
@@ -1231,37 +1273,22 @@ class ClipWorkflowCoordinator:
                 model_name=active_model,
             )
 
-            initial_status = (
-                "generating_hooks"
-                if is_cached_reanalysis
-                else "downloading_video"
-            )
-            self.jobs.update_job(job_id, status=initial_status)
-
-            if not is_cached_reanalysis:
+            def _activate_analysis_stage() -> None:
                 self.jobs.update_stage(
                     job_id,
-                    "preview_download",
+                    "analysis",
                     status="active",
                     percent=0.0,
-                    eta_seconds=None,
-                    is_estimated=False,
-                    detail="Downloading 360p preview",
+                    eta_seconds=est_analysis,
+                    estimated_seconds=est_analysis,
+                    is_estimated=True,
+                    attempt=1,
+                    max_attempts=3,
+                    detail="Analyzing transcript for hooks",
                 )
-            self.jobs.update_stage(
-                job_id,
-                "analysis",
-                status="active",
-                percent=0.0,
-                eta_seconds=est_analysis,
-                estimated_seconds=est_analysis,
-                is_estimated=True,
-                attempt=1,
-                max_attempts=3,
-                detail="Analyzing transcript for hooks",
-            )
 
             cancel_event = threading.Event()
+            preview_ready_event = threading.Event()
             stage_guard_lock = threading.Lock()
 
             def _cancel_and_stop_sibling(stage_id: str, detail: str) -> None:
@@ -1289,6 +1316,8 @@ class ClipWorkflowCoordinator:
                         is_estimated=False,
                         detail="Downloading 360p preview",
                     )
+                    if self._has_received_download_bytes(percent, detail):
+                        preview_ready_event.set()
 
             def on_analysis_attempt(attempt: int, max_attempts: int, state: str) -> None:
                 if state == "retrying":
@@ -1349,67 +1378,98 @@ class ClipWorkflowCoordinator:
             discover_error: Optional[Exception] = None
             failed_fast = False
 
+            def _consume_download_future(fut: Future[Any], *, cancel_sibling: bool) -> bool:
+                nonlocal video_info, download_error, failed_fast
+                try:
+                    video_info = fut.result()
+                    if video_info:
+                        if not is_cached_reanalysis:
+                            self.jobs.update_stage(
+                                job_id,
+                                "preview_download",
+                                status="completed",
+                                percent=100.0,
+                                eta_seconds=0.0,
+                                detail="Preview ready",
+                            )
+                        if video_info.get("file_path"):
+                            self._cache_youtube_transcript(video_info["file_path"], transcript_segments)
+                            self.jobs.update_job(
+                                job_id,
+                                video_info=video_info,
+                                full_video_path=video_info["file_path"],
+                                status="generating_hooks",
+                            )
+                        return True
+                    failed_fast = True
+                    if not is_cached_reanalysis:
+                        self.jobs.update_stage(
+                            job_id,
+                            "preview_download",
+                            status="error",
+                            detail="Preview download failed",
+                        )
+                    if cancel_sibling:
+                        _cancel_and_stop_sibling(
+                            "analysis",
+                            "Stopped after preview download failed",
+                        )
+                    return False
+                except Exception as exc:
+                    download_error = exc
+                    failed_fast = True
+                    if not is_cached_reanalysis and not isinstance(exc, YouTubeDownloadCancelledError):
+                        self.jobs.update_stage(
+                            job_id,
+                            "preview_download",
+                            status="error",
+                            detail=str(exc) or "Preview download failed",
+                        )
+                    if cancel_sibling:
+                        _cancel_and_stop_sibling(
+                            "analysis",
+                            "Stopped after preview download failed",
+                        )
+                    return False
+
             executor = ThreadPoolExecutor(max_workers=2)
             try:
                 download_future = executor.submit(self.asset_repository.get_or_create_source, url, **source_kwargs)
-                discover_future = executor.submit(
-                    self.hook_discovery_engine.discover_from_transcript,
-                    transcript_segments,
-                    **discover_kwargs,
-                )
+                future_roles: Dict[Future[Any], str] = {}
 
-                future_roles = {download_future: "download", discover_future: "discover"}
+                if is_cached_reanalysis:
+                    _activate_analysis_stage()
+                    discover_future = executor.submit(
+                        self.hook_discovery_engine.discover_from_transcript,
+                        transcript_segments,
+                        **discover_kwargs,
+                    )
+                    future_roles = {download_future: "download", discover_future: "discover"}
+                else:
+                    # Gate Gemini until the 360p stream delivers its first bytes (or finishes cleanly)
+                    # so CDN-level HTTP 403 / immediate download failures spend 0 Gemini calls.
+                    download_future.add_done_callback(lambda _f: preview_ready_event.set())
+                    preview_ready_event.wait()
+
+                    download_ok = True
+                    if download_future.done():
+                        download_ok = _consume_download_future(download_future, cancel_sibling=False)
+                    else:
+                        future_roles[download_future] = "download"
+
+                    if download_ok:
+                        _activate_analysis_stage()
+                        discover_future = executor.submit(
+                            self.hook_discovery_engine.discover_from_transcript,
+                            transcript_segments,
+                            **discover_kwargs,
+                        )
+                        future_roles[discover_future] = "discover"
+
                 for done_future in as_completed(future_roles):
                     role = future_roles[done_future]
                     if role == "download":
-                        try:
-                            video_info = done_future.result()
-                            if video_info:
-                                if not is_cached_reanalysis:
-                                    self.jobs.update_stage(
-                                        job_id,
-                                        "preview_download",
-                                        status="completed",
-                                        percent=100.0,
-                                        eta_seconds=0.0,
-                                        detail="Preview ready",
-                                    )
-                                if video_info.get("file_path"):
-                                    self._cache_youtube_transcript(video_info["file_path"], transcript_segments)
-                                    self.jobs.update_job(
-                                        job_id,
-                                        video_info=video_info,
-                                        full_video_path=video_info["file_path"],
-                                        status="generating_hooks",
-                                    )
-                            else:
-                                failed_fast = True
-                                if not is_cached_reanalysis:
-                                    self.jobs.update_stage(
-                                        job_id,
-                                        "preview_download",
-                                        status="error",
-                                        detail="Preview download failed",
-                                    )
-                                _cancel_and_stop_sibling(
-                                    "analysis",
-                                    "Stopped after preview download failed",
-                                )
-                                break
-                        except Exception as exc:
-                            download_error = exc
-                            failed_fast = True
-                            if not is_cached_reanalysis and not isinstance(exc, YouTubeDownloadCancelledError):
-                                self.jobs.update_stage(
-                                    job_id,
-                                    "preview_download",
-                                    status="error",
-                                    detail=str(exc) or "Preview download failed",
-                                )
-                            _cancel_and_stop_sibling(
-                                "analysis",
-                                "Stopped after preview download failed",
-                            )
+                        if not _consume_download_future(done_future, cancel_sibling=True):
                             break
                     else:
                         try:
