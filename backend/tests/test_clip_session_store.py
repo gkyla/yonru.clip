@@ -2019,3 +2019,103 @@ def test_create_clip_from_streams_and_source_offset_override():
         t_idx = last_ffmpeg.index("-t")
         assert last_ffmpeg[t_idx + 1] == "15.0"
 
+
+def test_finalize_clip_creation_serializes_concurrent_writers_and_writes_atomically():
+    """Concurrent create_clip_from_streams calls for one clip extract once via a sibling temp file."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        entered = threading.Event()
+        release = threading.Event()
+        seen_video_targets = []
+        target_existed_during_write = []
+        calls_lock = threading.Lock()
+
+        def side_effect(args):
+            # Capture the MP4 output path passed to FFmpeg (before thumbnail/audio outputs)
+            mp4_targets = [
+                tok for tok in args
+                if isinstance(tok, str) and tok.endswith(".mp4") and not tok.startswith("http")
+            ]
+            target = mp4_targets[-1]
+            final_video = os.path.join(os.path.dirname(target), "video.mp4")
+            with calls_lock:
+                seen_video_targets.append(target)
+                target_existed_during_write.append(os.path.exists(final_video))
+            entered.set()
+            release.wait(timeout=3.0)
+            with open(target, "wb") as f:
+                f.write(b"atomic-mp4-bytes")
+
+        adapter = FakeMediaAdapter(ffmpeg_side_effect=side_effect)
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=adapter),
+        )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(
+                store.create_clip_from_streams,
+                "VidRace",
+                "https://example.com/v1080",
+                10.0,
+                25.0,
+                "Race Hook",
+            )
+            assert entered.wait(timeout=2.0)
+            f2 = pool.submit(
+                store.create_clip_from_streams,
+                "VidRace",
+                "https://example.com/v1080",
+                10.0,
+                25.0,
+                "Race Hook",
+            )
+            # While extraction is in flight, final video.mp4 must not exist half-written
+            # and the second caller must block on the per-clip lock rather than entering FFmpeg.
+            clip_dir = os.path.join(clips_dir, "VidRace", "10_25_Race_Hook")
+            assert not f2.done()
+            assert not os.path.exists(os.path.join(clip_dir, "video.mp4"))
+            release.set()
+            r1 = f1.result(timeout=3.0)
+            r2 = f2.result(timeout=3.0)
+
+        assert len(seen_video_targets) == 1
+        assert seen_video_targets[0] != os.path.join(clip_dir, "video.mp4")
+        assert target_existed_during_write == [False]
+        assert r1["file_path"] == os.path.join(clip_dir, "video.mp4")
+        assert r2["file_path"] == os.path.join(clip_dir, "video.mp4")
+        with open(os.path.join(clip_dir, "video.mp4"), "rb") as f:
+            assert f.read() == b"atomic-mp4-bytes"
+        assert not [n for n in os.listdir(clip_dir) if ".tmp." in n]
+
+        # Failed extraction leaves no final video.mp4 and no leftover temp files
+        def fail_side_effect(args):
+            mp4_targets = [
+                tok for tok in args
+                if isinstance(tok, str) and tok.endswith(".mp4") and not tok.startswith("http")
+            ]
+            with open(mp4_targets[-1], "wb") as f:
+                f.write(b"partial-bad")
+            raise RuntimeError("boom")
+
+        failing_store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter(ffmpeg_side_effect=fail_side_effect)),
+        )
+        with pytest.raises(RuntimeError, match="boom"):
+            failing_store.create_clip_from_streams(
+                "VidRace",
+                "https://example.com/v1080",
+                30.0,
+                40.0,
+                "Fail Hook",
+            )
+        fail_dir = os.path.join(clips_dir, "VidRace", "30_40_Fail_Hook")
+        assert not os.path.exists(os.path.join(fail_dir, "video.mp4"))
+        assert not [n for n in os.listdir(fail_dir) if ".tmp." in n]
+
+

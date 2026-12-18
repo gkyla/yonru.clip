@@ -216,6 +216,10 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     expect(wrapper.text()).toContain('00:10');
     expect(wrapper.text()).toContain('00:40');
     expect(wrapper.text()).toContain('Preview Segment');
+    expect(wrapper.text()).toContain(
+      'Select a hook to stream a preview or cut it for the editor.'
+    );
+    expect(wrapper.text()).not.toContain('720p');
   });
 
   it('renders saved hooks tab with amber styling and active bookmark state', async () => {

@@ -55,7 +55,9 @@
             @click="emit('error-retry')"
           >
             <Icon name="ri:refresh-line" class="text-sm" aria-hidden="true" />
-            <span>{{ state.hasLocalVideo?.value ? 'Retry Cut' : 'Retry Fetch' }}</span>
+            <span>{{
+              state.hasLocalVideo?.value ? 'Retry Cut' : 'Retry Fetch'
+            }}</span>
           </button>
         </div>
       </div>
@@ -105,11 +107,7 @@
         </p>
 
         <div
-          v-if="
-            props.pipelineStep === 'fetching' &&
-            !state.isMediaLoading?.value &&
-            !isReadyComplete
-          "
+          v-if="props.pipelineStep === 'fetching' && !isReadyComplete"
           data-testid="fetch-progress-bar"
           class="w-full max-w-xs h-1.5 bg-white/10 rounded-full overflow-hidden -mt-4 mb-6"
         >
@@ -184,6 +182,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { formatCompactDuration } from '../../utils/pipelineProgress';
 
 type StageState = 'active' | 'completed' | 'pending';
 
@@ -217,6 +216,17 @@ const fetchProgressPercent = computed(() =>
   Math.min(100, Math.max(0, Math.round(state.downloadPercent?.value ?? 0)))
 );
 
+const isFetchFromCache = computed(() => state.fetchFromCache?.value === true);
+
+const formattedFetchEta = computed(() => {
+  if (isFetchFromCache.value) return null;
+  const raw = state.fetchEtaSeconds?.value;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return null;
+  }
+  return formatCompactDuration(raw);
+});
+
 const isReadyComplete = computed(
   () => state.jobStatus.value === 'ready' && !state.isMediaLoading?.value
 );
@@ -233,7 +243,7 @@ const activeStageIcon = computed(() => {
 });
 
 const statusHeading = computed(() => {
-  if (props.pipelineStep === 'fetching') return 'Fetching 1080p Clip';
+  if (props.pipelineStep === 'fetching') return 'Fetching Clip';
   if (props.pipelineStep === 'cutting') return 'Cutting Hook';
   if (props.pipelineStep === 'transcribing') {
     return whisperModelLabel.value
@@ -245,13 +255,16 @@ const statusHeading = computed(() => {
 });
 
 const statusDescription = computed(() => {
-  if (state.isMediaLoading?.value) {
-    return 'Synchronizing assets and buffering video stream...';
-  }
   if (props.pipelineStep === 'fetching') {
-    return fetchProgressPercent.value > 0
-      ? `Downloading 1080p clip segment (${fetchProgressPercent.value}%)...`
-      : 'Downloading 1080p clip segment...';
+    if (isFetchFromCache.value) {
+      return 'Preparing clip from cached stream...';
+    }
+    if (fetchProgressPercent.value > 0) {
+      return formattedFetchEta.value
+        ? `Downloading clip segment (${fetchProgressPercent.value}%, ~${formattedFetchEta.value} left)...`
+        : `Downloading clip segment (${fetchProgressPercent.value}%)...`;
+    }
+    return 'Downloading clip segment...';
   }
   if (props.pipelineStep === 'cutting') {
     return 'Extracting clip from cached 1080p video via local FFmpeg...';
@@ -260,6 +273,9 @@ const statusDescription = computed(() => {
     return whisperModelLabel.value
       ? `Running Whisper ${whisperModelLabel.value} for word-level timestamps...`
       : 'Running Whisper for word-level timestamps...';
+  }
+  if (state.isMediaLoading?.value) {
+    return 'Synchronizing assets and buffering video stream...';
   }
   return 'Finalizing assets and preparing editor...';
 });

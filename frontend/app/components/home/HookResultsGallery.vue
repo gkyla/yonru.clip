@@ -15,7 +15,7 @@
             <span>Generated Hooks</span>
           </h3>
           <p class="text-slate-400 text-xs">
-            Select a hook to stream a 720p preview or cut it for the editor.
+            Select a hook to stream a preview or cut it for the editor.
           </p>
         </div>
         <div

@@ -28,15 +28,13 @@ import type {
   PipelineStageTelemetry,
   TimelineTrack,
   HistorySnapshot,
+  DownloadProgressTelemetry,
   HookExtractionMode,
   HookIntentPreset
 } from '../types/clipper';
 
 export type PollingPhase =
-  | 'idle'
-  | 'analyzing'
-  | 'thumbnail_backfill'
-  | 'extracting_clip';
+  'idle' | 'analyzing' | 'thumbnail_backfill' | 'extracting_clip';
 
 export type PollingStopReason =
   | 'thumbnail_backfill_cap'
@@ -134,6 +132,7 @@ export interface VideoMetadataUpdate {
 export interface JobUpdateCallbacks {
   onStatusChange?: (status: string) => void;
   onDownloadProgress?: (percent: number) => void;
+  onFetchTelemetry?: (telemetry: DownloadProgressTelemetry) => void;
   onVideoMetadata?: (metadata: VideoMetadataUpdate) => void;
   onStageProgress?: (
     stages: PipelineStageTelemetry[],
@@ -351,6 +350,7 @@ export class IngestionJobCoordinator {
     const sessionToken = ++this.jobSessionToken;
     callbacks.onStatusChange?.('queued');
     callbacks.onDownloadProgress?.(0);
+    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
     callbacks.onStageProgress?.([], null);
 
     try {
@@ -402,6 +402,7 @@ export class IngestionJobCoordinator {
     const sessionToken = ++this.jobSessionToken;
     callbacks.onStatusChange?.('queued');
     callbacks.onDownloadProgress?.(0);
+    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
     callbacks.onStageProgress?.([], null);
 
     try {
@@ -539,6 +540,7 @@ export class IngestionJobCoordinator {
     const optimisticStatus = spec.initialStatus || 'fetching';
     callbacks.onStatusChange?.(optimisticStatus);
     callbacks.onDownloadProgress?.(0);
+    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
 
     try {
       const res = await this.executeFetch<ExtractClipResponse>(
@@ -602,6 +604,7 @@ export class IngestionJobCoordinator {
 
     let lastStatus: string | null = context.initialStatus ?? null;
     let lastDownloadPercent: number | null = null;
+    let lastFetchTelemetrySig: string | null = null;
     let lastVideoMetaSig: string | null = null;
     let lastStagesSig: string | null = null;
     let lastHooksSig: string | null = Array.isArray(context.initialHooks)
@@ -681,6 +684,22 @@ export class IngestionJobCoordinator {
         ) {
           lastDownloadPercent = res.download_percent;
           callbacks.onDownloadProgress?.(res.download_percent);
+        }
+
+        if (
+          res.fetch_eta_seconds !== undefined ||
+          res.fetch_from_cache !== undefined
+        ) {
+          const nextEta = res.fetch_eta_seconds ?? null;
+          const nextFromCache = res.fetch_from_cache ?? null;
+          const telemetrySig = `${nextEta}|${nextFromCache}`;
+          if (telemetrySig !== lastFetchTelemetrySig) {
+            lastFetchTelemetrySig = telemetrySig;
+            callbacks.onFetchTelemetry?.({
+              etaSeconds: nextEta,
+              fromCache: nextFromCache
+            });
+          }
         }
 
         const respFolder =
@@ -910,6 +929,15 @@ export class IngestionJobCoordinator {
 
     if (res.download_percent !== undefined) {
       callbacks.onDownloadProgress?.(res.download_percent);
+    }
+    if (
+      res.fetch_eta_seconds !== undefined ||
+      res.fetch_from_cache !== undefined
+    ) {
+      callbacks.onFetchTelemetry?.({
+        etaSeconds: res.fetch_eta_seconds ?? null,
+        fromCache: res.fetch_from_cache ?? null
+      });
     }
 
     const metaPayload = this.buildVideoMetadataUpdate(res);

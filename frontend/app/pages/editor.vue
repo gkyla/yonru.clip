@@ -564,7 +564,7 @@ async function restoreStateFromQuery(): Promise<SessionActivationAction> {
             ) {
               state.activeHook.value = targetHook;
             }
-            if (status !== 'ready') {
+            if (status !== 'ready' && !isProcessingStatus(status)) {
               state?.extractClip?.(targetHook);
             }
           }

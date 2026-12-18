@@ -1311,7 +1311,7 @@ def test_resolve_preview_and_clip_streams_ranking_expiry_and_fallbacks():
                     "height": 720,
                     "url": "https://manifest.googlevideo.com/index.m3u8",
                 },
-                # 1080p DASH video (should NOT be chosen for 720p preview, SHOULD be chosen for 1080p clip)
+                # 1080p DASH video (preferred for BOTH up-to-1080p preview and 1080p clip)
                 {
                     "format_id": "137",
                     "ext": "mp4",
@@ -1336,7 +1336,7 @@ def test_resolve_preview_and_clip_streams_ranking_expiry_and_fallbacks():
                     "tbr": 1900,
                     "url": f"https://rr1.googlevideo.com/v720_av1?expire={expire_ts}",
                 },
-                # 720p H.264 MP4 (preferred 720p preview video; filesize_approx must be ignored)
+                # 720p H.264 MP4 (fallback when 1080p unavailable; filesize_approx must be ignored)
                 {
                     "format_id": "136",
                     "ext": "mp4",
@@ -1384,17 +1384,60 @@ def test_resolve_preview_and_clip_streams_ranking_expiry_and_fallbacks():
 
     assert len(extract_calls) == 2  # initial extract + force_refresh
     assert preview["muxed"] is False
-    assert preview["video"]["width"] == 1280
-    assert preview["video"]["height"] == 720
+    assert preview["video"]["format_id"] == "137"
+    assert preview["video"]["width"] == 1920
+    assert preview["video"]["height"] == 1080
     assert preview["video"]["mime_type"] == "video/mp4"
-    assert "v720_h264" in preview["video"]["url"]
-    assert preview["video"]["filesize"] is None  # filesize_approx ignored
+    assert "v1080" in preview["video"]["url"]
+    assert preview["video"]["filesize"] == 90_000_000
     assert preview["video"]["headers"]["User-Agent"] == "TestUA/1.0"
+    assert preview["audio"]["format_id"] == "140"
     assert preview["audio"]["mime_type"] == "audio/mp4"
     assert preview["audio"]["filesize"] == 3_800_000
     assert preview_cached["video"]["url"] == preview["video"]["url"]
-    assert "v1080" in clip_streams["video"]["url"]
+    assert clip_streams["video"]["url"] == preview["video"]["url"]
+    assert clip_streams["video"]["format_id"] == "137"
     assert "c=2" in refreshed["video"]["url"]
+
+
+def test_resolve_preview_streams_falls_back_below_1080p_and_ignores_filesize_approx():
+    url = "https://www.youtube.com/watch?v=fb720123456"
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {
+            "id": "fb720123456",
+            "duration": 120,
+            "formats": [
+                {
+                    "format_id": "136",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 1800,
+                    "filesize_approx": 44_000_000,
+                    "url": "https://rr1.googlevideo.com/v720_h264",
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "url": "https://rr1.googlevideo.com/a140",
+                },
+            ],
+        }
+    )
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        preview = client.resolve_preview_streams(url)
+    assert preview["video"]["format_id"] == "136"
+    assert preview["video"]["height"] == 720
+    assert preview["video"]["filesize"] is None
+    assert preview["audio"]["format_id"] == "140"
 
 
 def test_resolve_preview_streams_supports_portrait_shorts_and_muxed_fallback():

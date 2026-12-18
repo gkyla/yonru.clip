@@ -1,4 +1,4 @@
-// Reactive HTML5 media controller for 720p DASH / muxed proxy streaming and legacy local preview.
+// Reactive HTML5 media controller for up-to-1080p DASH / muxed proxy streaming and legacy local preview.
 import {
   computed,
   onScopeDispose,
@@ -36,6 +36,7 @@ export interface UseStreamedHookPlayerOptions {
   isScrubbing?: MaybeRefOrGetter<boolean>;
   isAdjustingBounds?: MaybeRefOrGetter<boolean>;
   autoplay?: MaybeRefOrGetter<boolean>;
+  enablePrefetch?: MaybeRefOrGetter<boolean>;
   onLoop?: () => void;
 }
 
@@ -51,6 +52,7 @@ const INITIAL_SEEK_TOLERANCE_SEC = 0.05;
 const DASH_CATCHUP_RATE_FAST = 1.04;
 const DASH_CATCHUP_RATE_SLOW = 0.96;
 const PENDING_SEEK_TIMEOUT_MS = 2500;
+const PREFETCH_SETTLE_DELAY_MS = 1200;
 
 function readStoredVolume(): number {
   if (typeof localStorage === 'undefined') return 1;
@@ -131,7 +133,7 @@ function defaultStreamFetcher<T>(
 }
 
 /**
- * Coordinates ad-free 720p DASH (separate <video muted> + <audio>) and muxed/local playback
+ * Coordinates ad-free up-to-1080p DASH (separate <video muted> + <audio>) and muxed/local playback
  * locked strictly inside a hook's [effectiveStart, hookEnd] window.
  */
 export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
@@ -1216,11 +1218,94 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
+  let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  let activePrefetchVideoId: string | null = null;
+  let lastPrefetchKey: string | null = null;
+
+  function clearPrefetchTimer(): void {
+    if (prefetchTimer !== null) {
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+    }
+  }
+
+  function sendPrefetchRequest(vid: string, start: number, end: number): void {
+    const fetchFn = options.fetcher ?? defaultStreamFetcher;
+    const base = resolveBase();
+    activePrefetchVideoId = vid;
+    lastPrefetchKey = `${vid}:${start}:${end}`;
+    void fetchFn(`${base}/api/stream/${encodeURIComponent(vid)}/prefetch`, {
+      method: 'POST',
+      body: { start, end }
+    }).catch(() => {});
+  }
+
+  function requestPrefetch(start: number, end: number): void {
+    clearPrefetchTimer();
+    if (!toValue(options.enablePrefetch) || !isStreamed.value) return;
+    const vid = (toValue(options.videoId) || '').trim();
+    if (
+      !vid ||
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      end <= start
+    ) {
+      return;
+    }
+    const safeS = Math.max(0, start);
+    const key = `${vid}:${safeS}:${end}`;
+    if (key === lastPrefetchKey) return;
+    sendPrefetchRequest(vid, safeS, end);
+  }
+
+  function cancelPrefetch(): void {
+    clearPrefetchTimer();
+    const vid = activePrefetchVideoId;
+    activePrefetchVideoId = null;
+    lastPrefetchKey = null;
+    if (!vid) return;
+    const fetchFn = options.fetcher ?? defaultStreamFetcher;
+    const base = resolveBase();
+    void fetchFn(`${base}/api/stream/${encodeURIComponent(vid)}/prefetch`, {
+      method: 'DELETE'
+    }).catch(() => {});
+  }
+
+  function scheduleSettledPrefetch(): void {
+    clearPrefetchTimer();
+    if (
+      !toValue(options.enablePrefetch) ||
+      !isStreamed.value ||
+      !isPlaying.value ||
+      toValue(options.isAdjustingBounds)
+    ) {
+      return;
+    }
+    const vid = (toValue(options.videoId) || '').trim();
+    if (!vid || safeEnd.value <= safeStart.value) return;
+    const start = safeStart.value;
+    const end = safeEnd.value;
+    if (`${vid}:${start}:${end}` === lastPrefetchKey) return;
+    prefetchTimer = setTimeout(() => {
+      prefetchTimer = null;
+      if (
+        isDisposed ||
+        !isStreamed.value ||
+        !isPlaying.value ||
+        toValue(options.isAdjustingBounds)
+      ) {
+        return;
+      }
+      requestPrefetch(start, end);
+    }, PREFETCH_SETTLE_DELAY_MS);
+  }
+
   async function resolveSource(): Promise<void> {
     if (isDisposed) return;
     const seq = ++resolveSeq;
     activeAbortController?.abort();
     activeAbortController = null;
+    cancelPrefetch();
 
     resetPlaybackState();
     hasAppliedInitialSeek = false;
@@ -1323,6 +1408,16 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     { flush: 'post' }
   );
 
+  watch([isPlaying, isStreamed], ([playing, streamed]) => {
+    if (!streamed) {
+      cancelPrefetch();
+    } else if (playing) {
+      scheduleSettledPrefetch();
+    } else {
+      clearPrefetchTimer();
+    }
+  });
+
   function retryStream(): void {
     void resolveSource();
   }
@@ -1331,6 +1426,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     resolveSeq += 1;
     activeAbortController?.abort();
     activeAbortController = null;
+    cancelPrefetch();
     resetPlaybackState();
     isLoadingStream.value = false;
 
@@ -1381,6 +1477,8 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     toggleFullscreen,
     retryStream,
     teardown,
+    requestPrefetch,
+    cancelPrefetch,
     applyMediaVolume,
     syncFromNativeVolume
   };

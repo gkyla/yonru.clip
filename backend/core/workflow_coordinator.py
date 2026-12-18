@@ -6,13 +6,55 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from typing import Optional, Dict, Any, List, Callable, Tuple, TypeGuard
+from typing import Optional, Dict, Any, List, Callable, Set, Tuple, TypeGuard
 from core.clip_session_store import ClipSessionStore, CANONICAL_DEFAULT_STYLE_SETTINGS, CANONICAL_DEFAULT_COVER_CONFIG
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
 from core.gemini_models import DEFAULT_GEMINI_MODEL, normalize_gemini_model
 from core.hook_discovery_engine import HookDiscoveryOptions
 from core.youtube_client import AbstractYouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError, YouTubeDownloadError
+
+class _FetchEtaEstimator:
+    """EMA-smoothed fetch ETA estimator that suppresses noisy early samples."""
+
+    def __init__(self, *, min_elapsed: float = 1.5, min_percent: float = 5.0, alpha: float = 0.35) -> None:
+        self._started_at = time.monotonic()
+        self._min_elapsed = min_elapsed
+        self._min_percent = min_percent
+        self._alpha = alpha
+        self._ema_rate: Optional[float] = None
+        self._last_time: Optional[float] = None
+        self._last_pct: Optional[float] = None
+
+    def update(self, percent: float) -> Optional[float]:
+        now = time.monotonic()
+        pct = max(0.0, min(100.0, float(percent)))
+        elapsed = max(0.0, now - self._started_at)
+
+        if self._last_time is not None and self._last_pct is not None:
+            dt = now - self._last_time
+            dp = pct - self._last_pct
+            if dt >= 0.25 and dp > 0.0:
+                inst_rate = dp / dt
+                if self._ema_rate is None:
+                    self._ema_rate = inst_rate
+                else:
+                    self._ema_rate = (self._alpha * inst_rate) + ((1.0 - self._alpha) * self._ema_rate)
+                self._last_time = now
+                self._last_pct = pct
+        elif elapsed > 0.0 and pct > 0.0:
+            self._last_time = now
+            self._last_pct = pct
+            if pct >= self._min_percent:
+                self._ema_rate = pct / elapsed
+
+        if elapsed < self._min_elapsed or pct < self._min_percent or pct >= 99.0:
+            return None
+        rate = self._ema_rate
+        if rate is None or rate <= 0.01:
+            return None
+        return round(max(0.0, (100.0 - pct) / rate), 1)
+
 
 class ClipWorkflowCoordinator:
     def __init__(
@@ -26,6 +68,7 @@ class ClipWorkflowCoordinator:
         face_tracker=None,
         clip_session_store=None,
         hook_discovery_engine=None,
+        stream_proxy=None,
     ):
         self.jobs = job_store
         self.asset_repository = asset_repository
@@ -34,6 +77,9 @@ class ClipWorkflowCoordinator:
         self.prompt_repository = prompt_repository
         self.config_store = config_store
         self.face_tracker = face_tracker
+        self.stream_proxy = stream_proxy
+        self._active_extractions_lock = threading.Lock()
+        self._active_extractions: Set[Tuple[str, str]] = set()
 
         if hook_discovery_engine is not None:
             self.hook_discovery_engine = hook_discovery_engine
@@ -366,6 +412,8 @@ class ClipWorkflowCoordinator:
             "error": job.get("error"),
             "error_detail": job.get("error_detail"),
             "download_percent": job.get("download_percent", 0.0),
+            "fetch_eta_seconds": job.get("fetch_eta_seconds"),
+            "fetch_from_cache": job.get("fetch_from_cache"),
         }
 
         vinfo = job.get("video_info")
@@ -464,6 +512,12 @@ class ClipWorkflowCoordinator:
 
         source_deleted = 1 if self.asset_repository.delete_cached_video(folder_name) else 0
         clips_deleted = self.clip_session_store.delete_source_clips(folder_name, job_store=self.jobs)
+        if self.stream_proxy is not None and hasattr(self.stream_proxy, "delete_video_cache"):
+            vid = folder_name[-11:] if len(folder_name) >= 12 and folder_name[-12] == "_" else folder_name
+            try:
+                self.stream_proxy.delete_video_cache(vid)
+            except Exception as exc:
+                print(f"[delete] Warning: failed to remove preview stream cache for {vid}: {exc}")
         total_deleted = source_deleted + (1 if clips_deleted > 0 else 0)
 
         return {"deleted": total_deleted, "folder": folder_name}
@@ -793,29 +847,43 @@ class ClipWorkflowCoordinator:
 
         full_path = job.get("full_video_path") or ((cached_info or {}).get("file_path"))
         initial_status = "cutting" if self._has_local_source_file(full_path) else "fetching"
-
-        # Clear previous clip state to prevent UI race conditions atomically
-        self.jobs.update_job(
-            job_id,
-            clip=None,
-            clip_path=None,
-            clip_duration=None,
-            clip_start=None,
-            clip_end=None,
-            clip_theme=None,
-            clip_id=resolved_clip_id,
-            download_percent=0.0,
-            error=None,
-            error_detail=None,
-            status=initial_status,
+        extraction_key: Optional[Tuple[str, str]] = (
+            (job_id, resolved_clip_id) if resolved_clip_id else None
         )
+        if extraction_key is not None:
+            with self._active_extractions_lock:
+                if extraction_key in self._active_extractions:
+                    return {"job_id": job_id, "status": job.get("status") or initial_status}
+                self._active_extractions.add(extraction_key)
 
-        if background_tasks is not None:
-            background_tasks.add_task(self.run_local_cut, job_id, start_time, end_time, theme, whisper_model)
-        else:
-            t = threading.Thread(target=self.run_local_cut, args=(job_id, start_time, end_time, theme, whisper_model))
-            t.daemon = True
-            t.start()
+        try:
+            # Clear previous clip state to prevent UI race conditions atomically
+            self.jobs.update_job(
+                job_id,
+                clip=None,
+                clip_path=None,
+                clip_duration=None,
+                clip_start=None,
+                clip_end=None,
+                clip_theme=None,
+                clip_id=resolved_clip_id,
+                download_percent=0.0,
+                error=None,
+                error_detail=None,
+                status=initial_status,
+            )
+
+            if background_tasks is not None:
+                background_tasks.add_task(self.run_local_cut, job_id, start_time, end_time, theme, whisper_model)
+            else:
+                t = threading.Thread(target=self.run_local_cut, args=(job_id, start_time, end_time, theme, whisper_model))
+                t.daemon = True
+                t.start()
+        except Exception:
+            if extraction_key is not None:
+                with self._active_extractions_lock:
+                    self._active_extractions.discard(extraction_key)
+            raise
 
         return {"job_id": job_id, "status": initial_status}
 
@@ -1598,12 +1666,41 @@ class ClipWorkflowCoordinator:
         end_time: float,
         theme: Optional[str],
     ) -> Dict[str, Any]:
-        """Download and extract a [start_time, end_time] 1080p clip on demand."""
+        """Extract a [start_time, end_time] clip reusing PreviewStreamCache when available."""
+        eta_estimator: Optional[_FetchEtaEstimator] = None
+        from_cache_state: List[bool] = [False]
+        last_pct_state: List[float] = [0.0]
+
         def on_fetch_progress(pct: float, _detail: Optional[Dict[str, Any]] = None) -> None:
             try:
-                self.jobs.set_download_progress(job_id, float(pct))
+                safe_pct = float(pct)
+                last_pct_state[0] = safe_pct
+                eta = (
+                    None
+                    if from_cache_state[0] or eta_estimator is None
+                    else eta_estimator.update(safe_pct)
+                )
+                self.jobs.set_download_progress(
+                    job_id,
+                    safe_pct,
+                    eta_seconds=eta,
+                    from_cache=from_cache_state[0],
+                )
             except Exception:
                 pass
+
+        def _on_cache_miss(_track: str, _start: int, _end: int) -> None:
+            if from_cache_state[0]:
+                from_cache_state[0] = False
+                try:
+                    self.jobs.set_download_progress(
+                        job_id,
+                        last_pct_state[0],
+                        eta_seconds=None,
+                        from_cache=False,
+                    )
+                except Exception:
+                    pass
 
         resolve_fn = getattr(self.youtube_client, "resolve_clip_streams", None)
         primary_err: Optional[Exception] = None
@@ -1619,6 +1716,45 @@ class ClipWorkflowCoordinator:
                     ):
                         video_track = bundle["video"]
                         audio_track = bundle.get("audio") if isinstance(bundle.get("audio"), dict) else None
+                        vid = bundle.get("video_id") or (
+                            self.youtube_client.extract_video_id(url)
+                            if callable(getattr(self.youtube_client, "extract_video_id", None))
+                            else None
+                        )
+                        open_loopback: Any = getattr(self.stream_proxy, "open_loopback_session", None)
+                        if callable(open_loopback) and isinstance(vid, str) and vid:
+                            loopback_cm: Any = open_loopback(
+                                vid,
+                                bundle,
+                                start_time=start_time,
+                                end_time=end_time,
+                                on_miss=_on_cache_miss,
+                            )
+                            with loopback_cm as session:
+                                if session is not None:
+                                    from_cache_state[0] = bool(session.all_cached)
+                                    eta_estimator = _FetchEtaEstimator()
+                                    self.jobs.set_download_progress(
+                                        job_id,
+                                        0.0,
+                                        eta_seconds=None,
+                                        from_cache=from_cache_state[0],
+                                    )
+                                    return self.clip_session_store.create_clip_from_streams(
+                                        folder_name,
+                                        session.video_url,
+                                        start_time,
+                                        end_time,
+                                        theme=theme,
+                                        audio_url=session.audio_url,
+                                        video_headers=None,
+                                        audio_headers=None,
+                                        extract_audio=True,
+                                        progress_callback=on_fetch_progress,
+                                    )
+
+                        from_cache_state[0] = False
+                        eta_estimator = _FetchEtaEstimator()
                         return self.clip_session_store.create_clip_from_streams(
                             folder_name,
                             video_track["url"],
@@ -1640,6 +1776,8 @@ class ClipWorkflowCoordinator:
                         f"[fetch] Primary 1080p stream extraction attempt {attempt_idx + 1} failed for {url}: {exc}"
                     )
 
+        from_cache_state[0] = False
+        eta_estimator = _FetchEtaEstimator()
         download_seg_fn = getattr(self.youtube_client, "download_clip_segment", None)
         if not callable(download_seg_fn):
             if primary_err is not None:
@@ -1683,8 +1821,15 @@ class ClipWorkflowCoordinator:
 
     def run_local_cut(self, job_id: str, start_time: float, end_time: float, theme: Optional[str] = None, whisper_model: str = "base"):
         """Background: extract segment (from legacy local full.mp4 or on-demand 1080p stream) and transcribe."""
+        tracked_clip_ids: Set[str] = set()
         try:
             job = self.jobs.get_job(job_id) or {}
+            job_clip_id = job.get("clip_id")
+            if isinstance(job_clip_id, str) and job_clip_id:
+                tracked_clip_ids.add(job_clip_id)
+            derived_clip_id = self.clip_session_store.derive_clip_id(start_time, end_time, theme=theme)
+            if derived_clip_id:
+                tracked_clip_ids.add(derived_clip_id)
             video_info_dict = self._job_video_info(job)
             full_path = job.get("full_video_path") or video_info_dict.get("file_path")
             folder_name = self._resolve_folder_name(video_info_dict)
@@ -1744,6 +1889,8 @@ class ClipWorkflowCoordinator:
                         job_id,
                         status="fetching",
                         download_percent=0.0,
+                        fetch_eta_seconds=None,
+                        fetch_from_cache=None,
                         error=None,
                         error_detail=None,
                     )
@@ -1769,7 +1916,7 @@ class ClipWorkflowCoordinator:
                         end_time,
                         theme,
                     )
-                    self.jobs.set_download_progress(job_id, 100.0)
+                    self.jobs.set_download_progress(job_id, 100.0, eta_seconds=None)
 
             if not clip:
                 self.jobs.update_job(job_id, status="error", error="Failed to extract clip segment")
@@ -1935,3 +2082,8 @@ class ClipWorkflowCoordinator:
             )
         except Exception as e:
             self.jobs.update_job(job_id, status="error", error=str(e), error_detail=None)
+        finally:
+            if tracked_clip_ids:
+                with self._active_extractions_lock:
+                    for cid in tracked_clip_ids:
+                        self._active_extractions.discard((job_id, cid))

@@ -82,6 +82,11 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   );
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
   const downloadPercent = useState<number>('downloadPercent', () => 0);
+  const fetchEtaSeconds = useState<number | null>(
+    'fetchEtaSeconds',
+    () => null
+  );
+  const fetchFromCache = useState<boolean | null>('fetchFromCache', () => null);
   const lastPollingStopReason = useState<PollingStopReason | null>(
     'lastPollingStopReason',
     () => null
@@ -569,6 +574,14 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     onDownloadProgress: percent => {
       downloadPercent.value = percent;
     },
+    onFetchTelemetry: telemetry => {
+      if (telemetry.etaSeconds !== undefined) {
+        fetchEtaSeconds.value = telemetry.etaSeconds;
+      }
+      if (telemetry.fromCache !== undefined) {
+        fetchFromCache.value = telemetry.fromCache;
+      }
+    },
     onVideoMetadata: meta => {
       if (meta.videoId !== undefined) videoId.value = meta.videoId;
       if (meta.title) videoTitle.value = meta.title;
@@ -673,6 +686,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     lastAnalysisRequest.value = { type: 'url', url: youtubeUrl.value, force };
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
+    fetchEtaSeconds.value = null;
+    fetchFromCache.value = null;
     videoId.value = null;
     hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
@@ -746,6 +761,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     };
     isCachedAnalysis.value = true;
     downloadPercent.value = 0;
+    fetchEtaSeconds.value = null;
+    fetchFromCache.value = null;
     videoId.value = targetVideoId;
     hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
@@ -1098,6 +1115,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
+    fetchEtaSeconds,
+    fetchFromCache,
     lastPollingStopReason,
     videoId,
     hasLocalVideo,

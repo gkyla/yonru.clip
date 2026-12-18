@@ -181,6 +181,8 @@ function createClipperState() {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
+    fetchEtaSeconds,
+    fetchFromCache,
     lastPollingStopReason,
     videoId,
     hasLocalVideo,
@@ -486,6 +488,8 @@ function createClipperState() {
     isMediaLoading.value = false;
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
+    fetchEtaSeconds.value = null;
+    fetchFromCache.value = null;
     videoId.value = null;
     hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
@@ -561,6 +565,8 @@ function createClipperState() {
     isSwitchingClip,
     clipSwitchGeneration,
     downloadPercent,
+    fetchEtaSeconds,
+    fetchFromCache,
     lastPollingStopReason,
     startSafetyBuffer,
     videoId,

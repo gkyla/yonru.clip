@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from core.frontend_delivery import FrontendDelivery
 
+from core.preview_stream_cache import PreviewStreamCache
 from core.stream_proxy import StreamProxyService
 from core.youtube_client import YouTubeClient
 from core.asset_repository import AssetRepository
@@ -27,9 +28,24 @@ from core.speech_transcriber import FasterWhisperSpeechTranscriber
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    prune_fn = getattr(asset_repository, "prune_legacy_previews", None)
-    if callable(prune_fn):
-        asyncio.create_task(asyncio.to_thread(prune_fn))
+    def _startup_prune() -> None:
+        prune_fn = getattr(asset_repository, "prune_legacy_previews", None)
+        if callable(prune_fn):
+            prune_fn()
+        valid_ids: Optional[set[str]] = None
+        try:
+            listed = asset_repository.list_cached_videos()
+            if isinstance(listed, list):
+                valid_ids = {
+                    str(item["video_id"])
+                    for item in listed
+                    if isinstance(item, dict) and isinstance(item.get("video_id"), str) and item["video_id"]
+                }
+        except Exception as exc:
+            print(f"[lifespan] Warning: could not enumerate cached videos for stream cache prune: {exc}")
+        stream_proxy.prune_cache(valid_video_ids=valid_ids)
+
+    asyncio.create_task(asyncio.to_thread(_startup_prune))
     try:
         yield
     finally:
@@ -146,7 +162,8 @@ from core.clip_session_store import ClipSessionStore
 clip_session_store = ClipSessionStore("temp_assets/clips", output_dir="temp_assets", config_store=config_store, media_transcoder=media_transcoder, face_tracker=face_tracker, media_library=media_library)
 
 youtube_client = YouTubeClient(cookie_path=cookie_path)
-stream_proxy = StreamProxyService(youtube_client=youtube_client)
+stream_cache = PreviewStreamCache(cache_dir="temp_assets/stream_cache")
+stream_proxy = StreamProxyService(youtube_client=youtube_client, cache=stream_cache)
 asset_repository = AssetRepository(output_dir="temp_assets", youtube_client=youtube_client, config_store=config_store, media_transcoder=media_transcoder)
 render_engine = RemotionRenderEngine(
     output_dir="static/output",
@@ -180,6 +197,7 @@ workflow_coordinator = ClipWorkflowCoordinator(
     config_store=config_store,
     clip_session_store=clip_session_store,
     hook_discovery_engine=hook_discovery_engine,
+    stream_proxy=stream_proxy,
 )
 
 
@@ -1096,15 +1114,32 @@ def delete_image_library_item(item_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class StreamPrefetchRequest(BaseModel):
+    start: float
+    end: float
+
+
 @app.get("/api/stream/{video_id}/info")
 def get_stream_info(video_id: str):
-    """Resolve 720p preview stream capabilities and proxied endpoints without disk writes."""
+    """Resolve up-to-1080p preview stream capabilities and proxied endpoints."""
     return stream_proxy.get_stream_info_sync(video_id)
+
+
+@app.post("/api/stream/{video_id}/prefetch")
+def start_stream_prefetch(video_id: str, req: StreamPrefetchRequest):
+    """Start or replace bounded [start, end] preview stream prefetch."""
+    return stream_proxy.start_prefetch(video_id, req.start, req.end)
+
+
+@app.delete("/api/stream/{video_id}/prefetch")
+def cancel_stream_prefetch(video_id: str):
+    """Cancel any active preview stream prefetch for the given video."""
+    return stream_proxy.cancel_prefetch(video_id)
 
 
 @app.api_route("/api/stream/{video_id}/{track}", methods=["GET", "HEAD"])
 async def proxy_stream_track(video_id: str, track: str, request: Request):
-    """Proxy HTTP Range chunks for 720p preview video or audio tracks."""
+    """Proxy HTTP Range chunks for up-to-1080p preview video or audio tracks."""
     return await stream_proxy.proxy_track(
         video_id,
         track,

@@ -4,7 +4,7 @@ Date: 2026-12-18
 
 ## Status
 
-Accepted (Tracked in [Issue #457](https://github.com/gkyla/yonru.clip/issues/457))
+Accepted — partially superseded by [ADR-0046](0046-1080p-streamed-preview-and-preview-stream-cache.md) (720p zero-disk preview replaced by up-to-1080p preview with **Preview Stream Cache**; no-`full.mp4`, HTTP Range proxy, and storyboard thumbnail decisions remain in force). Tracked in [Issue #457](https://github.com/gkyla/yonru.clip/issues/457).
 
 ## Context
 

@@ -111,7 +111,7 @@
                 <span class="text-xs font-sans font-medium text-slate-200">
                   {{
                     player.isLoadingStream.value
-                      ? 'Loading 720p stream...'
+                      ? 'Loading stream...'
                       : 'Buffering stream...'
                   }}
                 </span>
@@ -643,6 +643,8 @@ let wasPlayingBeforeTimingDrag = false;
 let timingStepTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingStepMode: 'start' | 'end' | null = null;
 let wasPlayingBeforeStep = false;
+let stepInitialStart: number | null = null;
+let stepInitialEnd: number | null = null;
 
 const timingSliderRef = ref<InstanceType<typeof TwoTierTimingSlider> | null>(
   null
@@ -733,7 +735,8 @@ const player = useStreamedHookPlayer({
       timingSliderRef.value?.dragMode ||
       isTimingStepDebouncing.value
     ),
-  autoplay: () => Boolean(props.modelValue && currentHook.value)
+  autoplay: () => Boolean(props.modelValue && currentHook.value),
+  enablePrefetch: true
 });
 
 const isStreamedMode = computed(() => player.isStreamed.value);
@@ -773,8 +776,16 @@ const resolvedPosterUrl = computed(() => {
 
 const streamBadgeLabel = computed(() => {
   if (player.streamMode.value === 'local') return '1080p Local';
-  if (player.streamMode.value === 'dash') return '720p Stream';
-  if (player.streamMode.value === 'muxed') return 'Stream';
+  if (
+    player.streamMode.value === 'dash' ||
+    player.streamMode.value === 'muxed'
+  ) {
+    const height = Number(player.streamInfo.value?.height);
+    if (Number.isFinite(height) && height > 0) {
+      return `${Math.round(height)}p Stream`;
+    }
+    return 'Stream';
+  }
   return '';
 });
 
@@ -967,6 +978,8 @@ function cancelPendingTimingStep() {
   pendingStepMode = null;
   isTimingStepDebouncing.value = false;
   wasPlayingBeforeStep = false;
+  stepInitialStart = null;
+  stepInitialEnd = null;
 }
 
 function consumeResumeIntent(): boolean {
@@ -1021,6 +1034,20 @@ function commitTimingSeek(mode: 'start' | 'end', shouldResume: boolean) {
   player.seekAbsolute(start, { resume: shouldResume });
 }
 
+function prefetchIfWindowExtended(
+  initialStart: number,
+  initialEnd: number,
+  nextStart: number,
+  nextEnd: number
+) {
+  if (
+    isStreamedMode.value &&
+    (nextStart < initialStart || nextEnd > initialEnd)
+  ) {
+    player.requestPrefetch(nextStart, nextEnd);
+  }
+}
+
 function applyHookStart(nextStartSec: number): number {
   if (!currentHook.value) return 0;
   const snapped = snapToWholeSecond(nextStartSec);
@@ -1073,6 +1100,12 @@ function onSliderDragEnd(payload: {
   if (modalVideoPlayer.value) {
     commitTimingSeek(payload.mode, shouldResume);
   }
+  prefetchIfWindowExtended(
+    payload.initialStart,
+    payload.initialEnd,
+    payload.start,
+    payload.end
+  );
 }
 
 function formatHookDuration(start: number, end: number) {
@@ -1198,6 +1231,8 @@ function onTimeInputStep(mode: 'start' | 'end', delta: number) {
 
   if (!isTimingStepDebouncing.value) {
     wasPlayingBeforeStep = player.isPlaying.value;
+    stepInitialStart = effectiveStartSec.value;
+    stepInitialEnd = effectiveEndSec.value;
     isTimingStepDebouncing.value = true;
     if (isStreamedMode.value && wasPlayingBeforeStep) {
       player.pause();
@@ -1219,11 +1254,23 @@ function onTimeInputStep(mode: 'start' | 'end', delta: number) {
     timingStepTimer = null;
     const commitMode = pendingStepMode ?? mode;
     const shouldResume = wasPlayingBeforeStep;
+    const initialStart = stepInitialStart;
+    const initialEnd = stepInitialEnd;
     pendingStepMode = null;
     isTimingStepDebouncing.value = false;
     wasPlayingBeforeStep = false;
+    stepInitialStart = null;
+    stepInitialEnd = null;
     if (modalVideoPlayer.value) {
       commitTimingSeek(commitMode, shouldResume);
+    }
+    if (initialStart !== null && initialEnd !== null) {
+      prefetchIfWindowExtended(
+        initialStart,
+        initialEnd,
+        effectiveStartSec.value,
+        effectiveEndSec.value
+      );
     }
   }, TIMING_STEP_DEBOUNCE_MS);
 }
@@ -1331,6 +1378,7 @@ watch(
 watch(
   () => props.hook,
   newHook => {
+    player.cancelPrefetch();
     resetTransientInteractionState();
     currentHook.value = newHook;
     hasVideoFrame.value = false;

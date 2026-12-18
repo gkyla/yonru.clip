@@ -1173,4 +1173,194 @@ describe('CinematicHookPreviewModal Component', () => {
 
     wrapper.unmount();
   });
+
+  it('shows dynamic stream height badge, resolution-neutral loading label, and prefetches only on committed drag end', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'streamVid123';
+
+    const fetchCalls: Array<{ url: string; method: string; body?: unknown }> =
+      [];
+    let resolveInfo!: (value: unknown) => void;
+    const infoPromise = new Promise(resolve => {
+      resolveInfo = resolve;
+    });
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn((url: string, opts?: { method?: string; body?: unknown }) => {
+        const method = opts?.method ?? 'GET';
+        fetchCalls.push({ url, method, body: opts?.body });
+        if (url.endsWith('/info')) return infoPromise;
+        return Promise.resolve({ status: 'ok' });
+      })
+    );
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: { ...sampleHook, start: 10, end: 40 },
+        videoId: 'streamVid123',
+        hasLocalVideo: false
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: {
+            name: 'TwoTierTimingSlider',
+            template: '<div data-testid="slider-stub"></div>',
+            emits: ['drag-start', 'update:start', 'update:end', 'drag-end']
+          }
+        }
+      }
+    });
+
+    // While loading info: resolution-neutral loading copy
+    expect(
+      wrapper.find('[data-testid="modal-stream-loading"]').text()
+    ).toContain('Loading stream...');
+    expect(wrapper.text()).not.toContain('Loading 720p stream...');
+
+    resolveInfo({
+      video_id: 'streamVid123',
+      mode: 'dash',
+      video_url: '/api/stream/streamVid123/video',
+      audio_url: '/api/stream/streamVid123/audio',
+      width: 1920,
+      height: 1080
+    });
+    await vi.waitFor(() => {
+      expect(
+        wrapper.find('[data-testid="modal-stream-mode-badge"]').text()
+      ).toBe('1080p Stream');
+    });
+
+    // Open Adjust Start - End panel so TwoTierTimingSlider mounts
+    const adjustBtn = wrapper
+      .findAll('button')
+      .find(btn => btn.text().includes('Adjust Start - End'));
+    expect(adjustBtn).toBeDefined();
+    await adjustBtn!.trigger('click');
+
+    // Mid-drag updates must NOT trigger prefetch requests
+    const slider = wrapper.findComponent({ name: 'TwoTierTimingSlider' });
+    slider.vm.$emit('drag-start');
+    slider.vm.$emit('update:end', 50);
+    slider.vm.$emit('update:end', 55);
+    await wrapper.vm.$nextTick();
+    expect(
+      fetchCalls.filter(c => c.url.includes('/prefetch') && c.method === 'POST')
+    ).toHaveLength(0);
+
+    // Committed release triggers one bounded prefetch POST
+    slider.vm.$emit('drag-end', {
+      mode: 'end',
+      initialStart: 10,
+      initialEnd: 40,
+      start: 10,
+      end: 55
+    });
+    await vi.waitFor(() => {
+      const posts = fetchCalls.filter(
+        c => c.url.includes('/prefetch') && c.method === 'POST'
+      );
+      expect(posts).toHaveLength(1);
+      expect(posts[0]!.body).toEqual({ start: 10, end: 55 });
+    });
+
+    wrapper.unmount();
+    await vi.waitFor(() => {
+      expect(
+        fetchCalls.some(
+          c => c.url.includes('/prefetch') && c.method === 'DELETE'
+        )
+      ).toBe(true);
+    });
+  });
+
+  it('prefetches on debounced time-input stepping only when the committed window extends past initial bounds', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'stepPrefetchVid';
+
+    const fetchCalls: Array<{ url: string; method: string; body?: unknown }> =
+      [];
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn((url: string, opts?: { method?: string; body?: unknown }) => {
+        const method = opts?.method ?? 'GET';
+        fetchCalls.push({ url, method, body: opts?.body });
+        if (url.endsWith('/info')) {
+          return Promise.resolve({
+            video_id: 'stepPrefetchVid',
+            mode: 'dash',
+            video_url: '/api/stream/stepPrefetchVid/video',
+            audio_url: '/api/stream/stepPrefetchVid/audio',
+            width: 1920,
+            height: 1080
+          });
+        }
+        return Promise.resolve({ status: 'ok' });
+      })
+    );
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: { ...sampleHook, start: 12, end: 40 },
+        videoId: 'stepPrefetchVid',
+        hasLocalVideo: false,
+        showAdjustDuration: true
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        wrapper.find('[data-testid="modal-stream-mode-badge"]').text()
+      ).toBe('1080p Stream');
+    });
+
+    const prefetchPosts = () =>
+      fetchCalls.filter(
+        c => c.url.includes('/prefetch') && c.method === 'POST'
+      );
+
+    vi.useFakeTimers();
+    const startInput = wrapper.find('#hook-start-input');
+    const endInput = wrapper.find('#hook-end-input');
+
+    // Extend end 40 -> 42 in a burst: zero POSTs before debounce settles, one POST after 300ms
+    await endInput.trigger('keydown.up');
+    await endInput.trigger('keydown.up');
+    expect(prefetchPosts()).toHaveLength(0);
+
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    expect(prefetchPosts()).toHaveLength(1);
+    expect(prefetchPosts()[0]!.body).toEqual({ start: 10, end: 42 });
+
+    // Shrink end 42 -> 41: zero new POSTs
+    await endInput.trigger('keydown.down');
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    expect(prefetchPosts()).toHaveLength(1);
+
+    // Extend start earlier 10 -> 8: one new POST covering the wider window
+    await startInput.trigger('keydown.down');
+    await startInput.trigger('keydown.down');
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    expect(prefetchPosts()).toHaveLength(2);
+    expect(prefetchPosts()[1]!.body).toEqual({ start: 8, end: 41 });
+
+    wrapper.unmount();
+  });
 });

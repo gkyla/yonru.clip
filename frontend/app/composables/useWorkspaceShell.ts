@@ -132,6 +132,11 @@ function createWorkspaceShell() {
   const startSafetyBuffer = useState<number>('startSafetyBuffer', () => 2.0);
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
   const downloadPercent = useState<number>('downloadPercent', () => 0);
+  const fetchEtaSeconds = useState<number | null>(
+    'fetchEtaSeconds',
+    () => null
+  );
+  const fetchFromCache = useState<boolean | null>('fetchFromCache', () => null);
   const lastPollingStopReason = useState<PollingStopReason | null>(
     'lastPollingStopReason',
     () => null
@@ -362,6 +367,8 @@ function createWorkspaceShell() {
     isMediaLoading.value = false;
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
+    fetchEtaSeconds.value = null;
+    fetchFromCache.value = null;
     videoId.value = null;
     hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
@@ -461,6 +468,8 @@ function createWorkspaceShell() {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
+    fetchEtaSeconds,
+    fetchFromCache,
     lastPollingStopReason,
     videoId,
     videoTitle,

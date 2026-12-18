@@ -21,24 +21,24 @@ from core.youtube_errors import (
 
 
 def _format_spec_for_quality(quality: str) -> str:
-    """Return a yt-dlp format selector for 360p, 720p preview streams, or 1080p clip sources."""
+    """Return a yt-dlp format selector for 360p or up-to-1080p stream/clip sources."""
     if quality == "360p":
         return (
             "18/bestvideo[height<=360]+bestaudio/best[height<=360][vcodec!=?none]"
             "/worst[height<=720][vcodec!=?none][acodec!=?none]"
             "/worstvideo+bestaudio/worst[vcodec!=?none][acodec!=?none]/best[vcodec!=?none]"
         )
-    if quality == "720p_stream":
+    if quality == "1080p_stream":
         return (
-            "bestvideo[height<=720][vcodec^=avc1][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
+            "bestvideo[height<=1080][vcodec^=avc1][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
             "+bestaudio[acodec^=mp4a][protocol^=http][protocol!=http_dash_segments]"
-            "/bestvideo[height<=720][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[height<=1080][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
             "+bestaudio[ext=m4a][protocol^=http][protocol!=http_dash_segments]"
-            "/bestvideo[width<=720][height<=1280][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[width<=1080][height<=1920][protocol^=http][protocol!=http_dash_segments]"
             "+bestaudio[protocol^=http][protocol!=http_dash_segments]"
-            "/bestvideo[height<=720][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[height<=1080][protocol^=http][protocol!=http_dash_segments]"
             "+bestaudio[protocol^=http][protocol!=http_dash_segments]"
-            "/best[height<=720][vcodec!=?none][acodec!=?none][protocol^=http][protocol!=http_dash_segments]"
+            "/best[height<=1080][vcodec!=?none][acodec!=?none][protocol^=http][protocol!=http_dash_segments]"
             "/bestvideo+bestaudio/best[vcodec!=?none]"
         )
     return (
@@ -165,20 +165,22 @@ class AbstractYouTubeClient(ABC):
         pass
 
     def resolve_preview_streams(self, url: str, *, force_refresh: bool = False) -> dict:
-        """Resolve direct 720p preview video/audio stream URLs without writing to disk."""
+        """Resolve direct up-to-1080p preview video/audio stream URLs."""
         vid = self.extract_video_id(url) or "mock_id"
         return {
             "video_id": vid,
             "video": {
                 "url": f"https://mock.invalid/preview_{vid}.mp4",
+                "format_id": "137",
                 "headers": {},
                 "mime_type": "video/mp4",
-                "width": 1280,
-                "height": 720,
+                "width": 1920,
+                "height": 1080,
                 "filesize": None,
             },
             "audio": {
                 "url": f"https://mock.invalid/preview_{vid}.m4a",
+                "format_id": "140",
                 "headers": {},
                 "mime_type": "audio/mp4",
                 "filesize": None,
@@ -201,6 +203,7 @@ class AbstractYouTubeClient(ABC):
             "video_id": vid,
             "video": {
                 "url": f"https://mock.invalid/clip_{vid}_{quality}.mp4",
+                "format_id": "137",
                 "headers": {},
                 "mime_type": "video/mp4",
                 "width": 1920,
@@ -209,6 +212,7 @@ class AbstractYouTubeClient(ABC):
             },
             "audio": {
                 "url": f"https://mock.invalid/clip_{vid}.m4a",
+                "format_id": "140",
                 "headers": {},
                 "mime_type": "audio/mp4",
                 "filesize": None,
@@ -770,6 +774,13 @@ class YouTubeClient(AbstractYouTubeClient):
         video_id = str(resolved.get("id") or self.extract_video_id(url) or "")
         duration = self._parse_duration(resolved.get("duration"))
 
+        def _format_id(fmt: Dict[str, Any]) -> Optional[str]:
+            raw = fmt.get("format_id")
+            if raw is None:
+                return None
+            cleaned = str(raw).strip()
+            return cleaned or None
+
         if dash_videos and dash_audios:
             best_v = max(dash_videos, key=_video_rank)
             best_a = max(dash_audios, key=_audio_rank)
@@ -779,6 +790,7 @@ class YouTubeClient(AbstractYouTubeClient):
                 "video_id": video_id,
                 "video": {
                     "url": str(best_v["url"]),
+                    "format_id": _format_id(best_v),
                     "headers": v_headers,
                     "mime_type": self._video_mime(best_v),
                     "width": self._positive_int(best_v.get("width")),
@@ -787,6 +799,7 @@ class YouTubeClient(AbstractYouTubeClient):
                 },
                 "audio": {
                     "url": str(best_a["url"]),
+                    "format_id": _format_id(best_a),
                     "headers": a_headers,
                     "mime_type": self._audio_mime(best_a),
                     "filesize": self._exact_filesize(best_a),
@@ -808,6 +821,7 @@ class YouTubeClient(AbstractYouTubeClient):
                 "video_id": video_id,
                 "video": {
                     "url": str(best_m["url"]),
+                    "format_id": _format_id(best_m),
                     "headers": m_headers,
                     "mime_type": self._video_mime(best_m),
                     "width": self._positive_int(best_m.get("width")),
@@ -924,12 +938,12 @@ class YouTubeClient(AbstractYouTubeClient):
             ) from last_err
 
     def resolve_preview_streams(self, url: str, *, force_refresh: bool = False) -> dict:
-        """Resolve 720p direct preview stream URLs without writing to disk."""
+        """Resolve up-to-1080p direct stream URLs shared with on-demand clip creation."""
         return self._resolve_streams_for_profile(
             url,
-            profile="720p_preview",
-            format_spec=_format_spec_for_quality("720p_stream"),
-            max_height=720,
+            profile="1080p_stream",
+            format_spec=_format_spec_for_quality("1080p_stream"),
+            max_height=1080,
             force_refresh=force_refresh,
         )
 
@@ -940,13 +954,20 @@ class YouTubeClient(AbstractYouTubeClient):
         quality: str = "1080p",
         force_refresh: bool = False,
     ) -> dict:
-        """Resolve 1080p direct stream URLs for bounded clip segment fetching."""
-        max_h = 720 if quality == "720p" else 1080
+        """Resolve direct stream URLs for bounded clip segment fetching (shares 1080p preview profile)."""
+        if quality == "720p":
+            return self._resolve_streams_for_profile(
+                url,
+                profile="720_clip",
+                format_spec=_format_spec_for_quality("720p"),
+                max_height=720,
+                force_refresh=force_refresh,
+            )
         return self._resolve_streams_for_profile(
             url,
-            profile=f"{max_h}_clip",
-            format_spec=_format_spec_for_quality(quality),
-            max_height=max_h,
+            profile="1080p_stream",
+            format_spec=_format_spec_for_quality("1080p_stream"),
+            max_height=1080,
             force_refresh=force_refresh,
         )
 

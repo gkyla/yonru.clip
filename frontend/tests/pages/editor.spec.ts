@@ -1,6 +1,6 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import editor from '../../app/pages/editor.vue';
 import {
@@ -838,5 +838,44 @@ describe('Editor Page', () => {
     );
     expect(readyClipFetchCalls).toHaveLength(0);
     vi.unstubAllGlobals();
+  });
+
+  it('does not re-trigger extractClip when restoring an already-active fetching job', async () => {
+    const router = useRouter();
+    await router.replace({
+      query: {
+        job_id: 'job-123',
+        folder: 'test_folder',
+        hook_index: '0'
+      }
+    });
+    const hook = { start: 10, end: 25, theme: 'Active Hook', score: 9 };
+    mockHooks.value = [hook];
+    mockJobStatus.value = 'fetching';
+    mockActivateClipSession.mockResolvedValueOnce({
+      action: 'already_polling'
+    });
+
+    const wrapper = mount(editor, {
+      global: {
+        stubs: {
+          HomeSidebar: true,
+          SidebarSettings: true,
+          VideoPreview: true,
+          TimelinePanel: true,
+          TimelineEditor: true,
+          BlacklistSettings: true,
+          TranscriptEditor: true,
+          AuditLogsPanel: true,
+          RenderingOverlay: true,
+          Icon: true
+        }
+      }
+    });
+
+    await flushPromises();
+
+    expect(mockActiveHook.value).toEqual(hook);
+    expect(mockExtractClip).not.toHaveBeenCalled();
   });
 });

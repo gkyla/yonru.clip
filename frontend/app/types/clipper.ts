@@ -512,6 +512,11 @@ export interface PipelineStepperStage {
   durationSeconds?: number | null;
 }
 
+export interface DownloadProgressTelemetry {
+  etaSeconds?: number | null;
+  fromCache?: boolean | null;
+}
+
 export interface JobApiResponse {
   job_id?: string;
   status: string;
@@ -520,6 +525,8 @@ export interface JobApiResponse {
   error?: string;
   error_detail?: PipelineErrorDetail | null;
   download_percent?: number;
+  fetch_eta_seconds?: number | null;
+  fetch_from_cache?: boolean | null;
   pipeline_started_at?: number | null;
   stages?: PipelineStageTelemetry[];
   video?: {

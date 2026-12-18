@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { effectScope, nextTick, ref } from 'vue';
-import { useStreamedHookPlayer } from '../../app/composables/useStreamedHookPlayer';
+import {
+  useStreamedHookPlayer,
+  type StreamInfoFetcher
+} from '../../app/composables/useStreamedHookPlayer';
 import type { StreamPreviewInfo } from '../../app/types/clipper';
 
 function createFakeMediaElement<T extends 'video' | 'audio'>(tag: T) {
@@ -1479,5 +1482,80 @@ describe('useStreamedHookPlayer', () => {
 
     player.teardown();
     scope.stop();
+  });
+
+  it('schedules bounded prefetch after playback settles and cancels on teardown or switch', async () => {
+    vi.useFakeTimers();
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetcherImpl = vi.fn((url: string, opts?: Record<string, unknown>) => {
+      const method = String(opts?.method ?? 'GET');
+      calls.push({ url, method, body: opts?.body });
+      if (url.endsWith('/info')) {
+        return Promise.resolve({
+          video_id: 'prefVid1234',
+          mode: 'dash',
+          video_url: '/api/stream/prefVid1234/video',
+          audio_url: '/api/stream/prefVid1234/audio',
+          width: 1920,
+          height: 1080
+        });
+      }
+      return Promise.resolve({ status: 'ok' });
+    });
+    const fetcher: StreamInfoFetcher = async <T>(
+      url: string,
+      opts?: Record<string, unknown>
+    ): Promise<T> => (await fetcherImpl(url, opts)) as T;
+
+    const fakeVideo = createFakeMediaElement('video');
+    const fakeAudio = createFakeMediaElement('audio');
+    const videoId = ref<string | null>('prefVid1234');
+    const scope = effectScope();
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        videoId,
+        localVideoUrl: null,
+        effectiveStart: 12,
+        hookEnd: 42,
+        apiBase: 'http://localhost:8000',
+        fetcher,
+        videoEl: ref(fakeVideo.el),
+        audioEl: ref(fakeAudio.el),
+        enablePrefetch: true
+      })
+    )!;
+
+    await Promise.resolve();
+    await Promise.resolve();
+    await nextTick();
+    fakeVideo.emit('playing');
+    await nextTick();
+
+    // Before settle delay completes: no prefetch POST yet
+    vi.advanceTimersByTime(1000);
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(0);
+
+    // After settle delay (1200ms): triggers bounded prefetch POST
+    vi.advanceTimersByTime(250);
+    expect(calls.filter(c => c.method === 'POST')).toEqual([
+      {
+        url: 'http://localhost:8000/api/stream/prefVid1234/prefetch',
+        method: 'POST',
+        body: { start: 12, end: 42 }
+      }
+    ]);
+
+    // Teardown cancels active prefetch via DELETE
+    player.teardown();
+    expect(
+      calls.some(
+        c =>
+          c.url === 'http://localhost:8000/api/stream/prefVid1234/prefetch' &&
+          c.method === 'DELETE'
+      )
+    ).toBe(true);
+
+    scope.stop();
+    vi.useRealTimers();
   });
 });

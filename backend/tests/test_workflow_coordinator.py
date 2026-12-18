@@ -3273,6 +3273,198 @@ def test_run_full_analysis_with_real_youtube_client_recovers_cookieless_in_prefl
     assert (tmp_path / "sources" / folder_name / "hooks.json").exists()
 
 
+def test_run_local_cut_uses_stream_proxy_loopback_reports_eta_and_deletes_video_cache(mock_dependencies, tmp_path):
+    from contextlib import contextmanager
+    from core.job_store import JSONFileJobStore
+    from core.stream_proxy import LoopbackSession
+
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "Cache_vid12345678"
+    clips_dir.mkdir()
+    source_dir.mkdir(parents=True)
+
+    store = JSONFileJobStore(str(tmp_path / "jobs"))
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["asset_repository"].transcoder = MediaTranscoder(adapter=FakeMediaAdapter())
+
+    mock_tracker = MagicMock()
+    mock_tracker.analyze_video.return_value = [{"time": 0.0, "x": 960}]
+    mock_dependencies["speech_transcriber"].transcribe.return_value = [
+        {"start": 0.0, "duration": 1.0, "text": "Hello"}
+    ]
+    mock_dependencies["youtube_client"].resolve_clip_streams.return_value = {
+        "video_id": "vid12345678",
+        "muxed": False,
+        "duration": 60.0,
+        "video": {
+            "url": "https://rr1.googlevideo.com/v1080",
+            "format_id": "137",
+            "filesize": 1000,
+            "headers": {"User-Agent": "UA"},
+        },
+        "audio": {
+            "url": "https://rr1.googlevideo.com/a140",
+            "format_id": "140",
+            "filesize": 500,
+            "headers": {},
+        },
+    }
+
+    fake_proxy = MagicMock()
+    session_flags = {"all_cached": True}
+
+    @contextmanager
+    def fake_loopback(video_id, bundle, *, start_time, end_time, on_miss=None):
+        assert video_id == "vid12345678"
+        yield LoopbackSession(
+            video_url="http://127.0.0.1:45678/tok/video",
+            audio_url="http://127.0.0.1:45678/tok/audio",
+            all_cached=session_flags["all_cached"],
+        )
+
+    fake_proxy.open_loopback_session.side_effect = fake_loopback
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=store,
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=mock_tracker,
+        stream_proxy=fake_proxy,
+    )
+
+    seen_urls = []
+    orig_create = coordinator.clip_session_store.create_clip_from_streams
+
+    def spy_create(folder_name, video_url, start_time, end_time, **kwargs):
+        seen_urls.append((video_url, kwargs.get("audio_url")))
+        cb = kwargs.get("progress_callback")
+        if cb:
+            cb(2.0)   # noisy early sample -> ETA must stay None
+            cb(25.0)
+        return orig_create(folder_name, video_url, start_time, end_time, **kwargs)
+
+    job_cached = "job_cached_hit"
+    store.create_job(job_cached, {
+        "status": "ready",
+        "url": "https://youtube.com/watch?v=vid12345678",
+        "full_video_path": None,
+        "video_info": {
+            "video_id": "vid12345678",
+            "folder_name": "Cache_vid12345678",
+            "folder_path": str(source_dir),
+            "file_path": None,
+            "has_local_video": False,
+        },
+    })
+    with patch.object(coordinator.clip_session_store, "create_clip_from_streams", side_effect=spy_create):
+        coordinator.run_local_cut(job_cached, 5.0, 15.0, theme="Cached Hook")
+
+    assert seen_urls == [("http://127.0.0.1:45678/tok/video", "http://127.0.0.1:45678/tok/audio")]
+    assert store[job_cached]["fetch_from_cache"] is True
+    assert store[job_cached]["fetch_eta_seconds"] is None
+
+    # Uncached fetch suppresses early ETA and emits smoothed ETA once elapsed >= 1.5s & pct >= 5%
+    session_flags["all_cached"] = False
+    recorded_eta = []
+    orig_set_prog = store.set_download_progress
+
+    def spy_prog(jid, pct, **kwargs):
+        recorded_eta.append((pct, kwargs.get("eta_seconds"), kwargs.get("from_cache")))
+        return orig_set_prog(jid, pct, **kwargs)
+
+    clock_vals = iter([100.0, 100.2, 102.0, 104.0, 105.0, 106.0])
+    job_miss = "job_uncached_eta"
+    store.create_job(job_miss, {
+        "status": "ready",
+        "url": "https://youtube.com/watch?v=vid12345678",
+        "full_video_path": None,
+        "video_info": {
+            "video_id": "vid12345678",
+            "folder_name": "Cache_vid12345678",
+            "folder_path": str(source_dir),
+            "file_path": None,
+            "has_local_video": False,
+        },
+    })
+    with (
+        patch("core.workflow_coordinator.time.monotonic", side_effect=lambda: next(clock_vals, 110.0)),
+        patch.object(store, "set_download_progress", side_effect=spy_prog),
+        patch.object(coordinator.clip_session_store, "create_clip_from_streams", side_effect=spy_create),
+    ):
+        coordinator.run_local_cut(job_miss, 20.0, 35.0, theme="Uncached Hook")
+
+    # Early 2% sample suppressed; 25% sample after elapsed >= 1.5s yields positive ETA
+    pct_2 = [eta for pct, eta, _fc in recorded_eta if pct == 2.0]
+    pct_25 = [eta for pct, eta, _fc in recorded_eta if pct == 25.0]
+    assert pct_2 == [None]
+    assert len(pct_25) == 1 and pct_25[0] is not None and pct_25[0] > 0.0
+    assert store[job_miss]["fetch_from_cache"] is False
+
+    # delete_source_video cleans stream cache for the source video_id
+    coordinator.delete_source_video("Cache_vid12345678")
+    fake_proxy.delete_video_cache.assert_called_once_with("vid12345678")
+
+
+def test_provision_clip_deduplicates_inflight_same_job_and_clip(mock_dependencies, tmp_path):
+    """Duplicate provision_clip calls for the same active (job_id, clip_id) must not enqueue a second run."""
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "job_dup_guard"
+    source_dir = tmp_path / "sources" / "VidDup"
+    source_dir.mkdir(parents=True)
+    coordinator.jobs[job_id] = {
+        "status": "hooks_ready",
+        "url": "https://www.youtube.com/watch?v=vid12345678",
+        "video_info": {
+            "video_id": "vid12345678",
+            "folder_name": "VidDup",
+            "folder_path": str(source_dir),
+            "file_path": None,
+            "has_local_video": False,
+        },
+    }
+
+    bg1 = MagicMock()
+    bg2 = MagicMock()
+    r1 = coordinator.provision_clip(job_id, 10.0, 25.0, theme="Dup Hook", background_tasks=bg1)
+    assert r1["status"] == "fetching"
+    assert bg1.add_task.call_count == 1
+
+    # Simulate progress made by first task before duplicate request arrives
+    coordinator.jobs.set_download_progress(job_id, 42.0)
+    r2 = coordinator.provision_clip(job_id, 10.0, 25.0, theme="Dup Hook", background_tasks=bg2)
+    assert r2["status"] == "fetching"
+    assert bg2.add_task.call_count == 0
+    assert coordinator.jobs[job_id]["download_percent"] == 42.0
+
+    # After the first run finishes (even with an error), retry is allowed again
+    coordinator.run_local_cut(job_id, 10.0, 25.0, theme="Dup Hook")
+    bg3 = MagicMock()
+    r3 = coordinator.provision_clip(job_id, 10.0, 25.0, theme="Dup Hook", background_tasks=bg3)
+    assert r3["status"] == "fetching"
+    assert bg3.add_task.call_count == 1
+
+
+
+
 
 
 

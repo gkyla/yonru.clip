@@ -281,8 +281,12 @@ The focused inspection dialog providing synchronized video playback, start/end t
 _Avoid_: Video preview popup, hook detail modal, player dialog
 
 **Streamed Hook Preview**:
-The ad-free 720p HD preview stream played inside the **Cinematic Hook Preview Modal** under the **Studio Playback Control Deck** without writing full source video files to disk, transparently falling back to local footage when a legacy full **Source Video** exists.
-_Avoid_: YouTube iframe, embedded player, 360p preview, preview.mp4
+The ad-free up-to-1080p HD preview stream played inside the **Cinematic Hook Preview Modal** under the **Studio Playback Control Deck**, backed by the **Preview Stream Cache** without writing full source video files to disk, and transparently falling back to local footage when a legacy full **Source Video** exists.
+_Avoid_: YouTube iframe, embedded player, 360p preview, 720p preview, preview.mp4
+
+**Preview Stream Cache**:
+The temporary, size-bounded local store of streamed video and audio ranges captured during a **Streamed Hook Preview** for the active **Hook** window and reused when creating a **Ready Clip** to avoid re-downloading already fetched footage. Distinct from a full local **Source Video**.
+_Avoid_: Full video cache, full.mp4, preview.mp4, raw download cache
 
 **Two-Tier Hook Timing Slider**:
 The dual-scale timeline control within the **Cinematic Hook Preview Modal** comprising a macro source video overview bar that pans the zoomed viewport without interrupting **Streamed Hook Preview** playback, and an expanded micro context window (with whole-second `1s` boundary snapping, commit-on-release boundary adjustment that preserves the **Playhead** on end changes, and off-screen boundary indicators with re-centering) for precise **Hook** adjustment without handle collision.
@@ -297,7 +301,7 @@ The transient full-screen loading state displayed while preparing media assets, 
 _Avoid_: Loading screen, wait modal, editor spinner, cinematic loading overlay
 
 **Clip Preparation Overlay**:
-The workspace overlay in the Studio Editor displayed while a selected **Hook** is prepared as an editable **Ready Clip**, tracking progress through **Fetch**, **Transcribe**, and **Ready** stages with live fetch progress (or **Cut**, **Transcribe**, and **Ready** when slicing a legacy local source video).
+The workspace overlay in the Studio Editor displayed while a selected **Hook** is prepared as an editable **Ready Clip**, tracking progress through **Fetch**, **Transcribe**, and **Ready** stages with live fetch progress and ETA (or **Cut**, **Transcribe**, and **Ready** when slicing a legacy local source video).
 _Avoid_: Pipeline loading overlay, cut modal, extraction spinner
 
 **Clip Switch Transition**:

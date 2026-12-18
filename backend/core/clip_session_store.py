@@ -123,6 +123,8 @@ class ClipSessionStore:
         self._face_tracker_lock = threading.Lock()
         self._crop_map_locks_guard = threading.Lock()
         self._crop_map_locks: Dict[Tuple[str, str], threading.Lock] = {}
+        self._clip_creation_locks_guard = threading.Lock()
+        self._clip_creation_locks: Dict[Tuple[str, str], threading.Lock] = {}
         self.media_library = media_library
         self._index_lock = threading.RLock()
         self._cache_epoch: int = 0
@@ -727,6 +729,15 @@ class ClipSessionStore:
                 self._crop_map_locks[key] = lock
             return lock
 
+    def _get_clip_creation_lock(self, folder_name: str, clip_id: str) -> threading.Lock:
+        key = (folder_name, clip_id)
+        with self._clip_creation_locks_guard:
+            lock = self._clip_creation_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._clip_creation_locks[key] = lock
+            return lock
+
     @staticmethod
     def _normalize_cached_crop_map(existing: Any) -> Optional[List[Dict[str, Any]]]:
         if isinstance(existing, list) and len(existing) > 0:
@@ -859,28 +870,44 @@ class ClipSessionStore:
             "theme": theme,
         }
 
-        if os.path.exists(out_path):
+        with self._get_clip_creation_lock(folder_name, clip_id):
+            if os.path.exists(out_path):
+                self.ensure_clip_defaults(folder_name, clip_id)
+                return result
+
+            tmp_token = uuid.uuid4().hex
+            tmp_video_path = os.path.join(target_dir, f".video.{tmp_token}.tmp.mp4")
+            tmp_thumb_path = os.path.join(target_dir, f".thumbnail.{tmp_token}.tmp.jpg")
+            requested_audio_path = (
+                os.path.join(tempfile.gettempdir(), f"yonru_clip_audio_{uuid.uuid4().hex}.wav")
+                if extract_audio
+                else None
+            )
+            try:
+                extraction = run_extraction(tmp_video_path, tmp_thumb_path, requested_audio_path)
+                if os.path.exists(tmp_video_path):
+                    os.replace(tmp_video_path, out_path)
+                if os.path.exists(tmp_thumb_path):
+                    os.replace(tmp_thumb_path, thumb_path)
+            finally:
+                for leftover in (tmp_video_path, tmp_thumb_path):
+                    if os.path.exists(leftover):
+                        try:
+                            os.remove(leftover)
+                        except OSError:
+                            pass
+
             self.ensure_clip_defaults(folder_name, clip_id)
+            self._invalidate_clip_specs_cache(folder_name, clip_id)
+            self.invalidate_ready_clips_cache(folder_name, clip_id)
+
+            if extract_audio:
+                if extraction.audio_path:
+                    result["audio_path"] = extraction.audio_path
+                else:
+                    result["audio_missing"] = True
+
             return result
-
-        requested_audio_path = (
-            os.path.join(tempfile.gettempdir(), f"yonru_clip_audio_{uuid.uuid4().hex}.wav")
-            if extract_audio
-            else None
-        )
-        extraction = run_extraction(out_path, thumb_path, requested_audio_path)
-
-        self.ensure_clip_defaults(folder_name, clip_id)
-        self._invalidate_clip_specs_cache(folder_name, clip_id)
-        self.invalidate_ready_clips_cache(folder_name, clip_id)
-
-        if extract_audio:
-            if extraction.audio_path:
-                result["audio_path"] = extraction.audio_path
-            else:
-                result["audio_missing"] = True
-
-        return result
 
     def create_clip(
         self,
