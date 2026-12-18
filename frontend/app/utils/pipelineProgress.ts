@@ -244,6 +244,13 @@ function getStageWeights(
       previews: 15
     };
   }
+  if (stages.some(s => s.id === 'ingestion')) {
+    return {
+      ingestion: 15,
+      analysis: 70,
+      previews: 15
+    };
+  }
   if (stages.some(s => s.id === 'cache_lookup')) {
     return {
       cache_lookup: 10,

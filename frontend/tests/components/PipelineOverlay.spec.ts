@@ -8,6 +8,8 @@ import PipelineOverlay from '../../app/components/editor/PipelineOverlay.vue';
 const mockState = {
   jobStatus: ref('cutting'),
   jobError: ref<string | null>(null),
+  hasLocalVideo: ref(true),
+  downloadPercent: ref(0),
   whisperModel: ref('base'),
   isMediaLoading: ref(false),
   activeHook: ref<{ theme: string; start: number; end: number } | null>({
@@ -35,6 +37,8 @@ describe('PipelineOverlay Component', () => {
     useState<boolean>('isOverlayVisible', () => false).value = true;
     mockState.jobStatus.value = 'cutting';
     mockState.jobError.value = null;
+    mockState.hasLocalVideo.value = true;
+    mockState.downloadPercent.value = 0;
     mockState.whisperModel.value = 'base';
     mockState.isMediaLoading.value = false;
     mockState.activeHook.value = {
@@ -153,5 +157,31 @@ describe('PipelineOverlay Component', () => {
     for (const marker of GLOW_MARKERS) {
       expect(wrapper.html()).not.toContain(marker);
     }
+  });
+
+  it('displays Fetch -> Transcribe -> Ready, determinate percentage bar, and Retry Fetch for streamed clips', () => {
+    mockState.hasLocalVideo.value = false;
+    mockState.jobStatus.value = 'fetching';
+    mockState.downloadPercent.value = 45;
+
+    const fetchingWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'fetching', pipelineStepIdx: 0 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+
+    expect(fetchingWrapper.text()).toContain('Fetching 1080p Clip');
+    expect(fetchingWrapper.text()).toContain('Downloading 1080p clip segment (45%)...');
+    expect(fetchingWrapper.find('[data-testid="fetch-progress-bar"]').exists()).toBe(true);
+    const stages = fetchingWrapper.findAll('[data-testid="pipeline-stepper-stage"]');
+    expect(stages.map(s => s.text())).toEqual(['Fetch', 'Transcribe', 'Ready']);
+    expect(stages[0]!.attributes('aria-current')).toBe('step');
+
+    mockState.jobStatus.value = 'error';
+    mockState.jobError.value = 'Segment fetch failed';
+    const errorWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'error', pipelineStepIdx: 0 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+    expect(errorWrapper.text()).toContain('Retry Fetch');
   });
 });

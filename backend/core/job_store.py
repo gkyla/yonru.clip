@@ -18,12 +18,14 @@ ACTIVE_JOB_STATUSES: frozenset[str] = frozenset({
     "extracting_audio",
     "generating_hooks",
     "extracting_previews",
+    "fetching",
     "cutting",
     "transcribing",
     "tracking_face",
 })
 
 ACTIVE_CLIP_JOB_STATUSES: frozenset[str] = frozenset({
+    "fetching",
     "cutting",
     "transcribing",
     "queued",

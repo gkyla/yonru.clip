@@ -107,9 +107,7 @@
       <HomeHookResultsGallery
         v-else-if="
           state.jobStatus.value !== 'idle' &&
-          (state.jobStatus.value === 'hooks_ready' ||
-            state.hooks.value.length > 0 ||
-            state.savedHooks.value.length > 0)
+          (state.hooks.value.length > 0 || state.savedHooks.value.length > 0)
         "
         key="hooks"
         :preview-video-url="previewVideoUrl"
@@ -254,14 +252,10 @@ const isAnalyzing = computed(() => {
 });
 
 const previewVideoUrl = computed(() => {
-  const url = state.videoUrl.value;
-  if (!url) return null;
-  if (url.includes('/assets/sources/') && url.endsWith('/full.mp4')) {
-    if (state.hasPreview.value) {
-      return url.replace('/full.mp4', '/preview.mp4');
-    }
+  if (state.hasLocalVideo.value && state.videoUrl.value) {
+    return state.videoUrl.value;
   }
-  return url;
+  return null;
 });
 
 watch(
@@ -278,7 +272,7 @@ watch(
       }
       showProcessingOverlay.value = true;
     } else {
-      if (status === 'hooks_ready' || status === 'ready') {
+      if (status === 'ready') {
         if (!processingTimeout) {
           processingTimeout = setTimeout(() => {
             showProcessingOverlay.value = false;
@@ -446,22 +440,33 @@ const stages = computed<PipelineStepperStage[]>(() => {
     ];
   }
 
-  const stage1Statuses = ['queued', 'checking_transcript'];
-  const stage2Statuses = ['downloading_video', 'downloading_ai_models'];
-  const stage3Statuses = ['transcribing', 'generating_hooks'];
-  const stage4Statuses = ['extracting_previews', 'cutting', 'extracting_video'];
+  const stage1Statuses = [
+    'queued',
+    'checking_transcript',
+    'downloading_video'
+  ];
+  const stage2Statuses = [
+    'downloading_ai_models',
+    'transcribing',
+    'generating_hooks'
+  ];
+  const stage3Statuses = [
+    'extracting_previews',
+    'fetching',
+    'cutting',
+    'extracting_video'
+  ];
   const allStatuses = [
     ...stage1Statuses,
     ...stage2Statuses,
-    ...stage3Statuses,
-    ...stage4Statuses
+    ...stage3Statuses
   ];
 
   return [
     {
       id: 'ingestion',
       name: 'Ingestion',
-      description: 'Checking transcript & video info',
+      description: 'Checking transcript & stream formats',
       icon: STAGE_ICONS.ingestion ?? 'ri:link-m',
       state: resolveStageStateFromStatuses(
         currentStatus,
@@ -472,19 +477,6 @@ const stages = computed<PipelineStepperStage[]>(() => {
       isEstimated: true
     },
     {
-      id: 'preview_download',
-      name: 'Fast Preview',
-      description: 'Downloading 360p preview',
-      icon: STAGE_ICONS.preview_download ?? 'ri:download-cloud-2-line',
-      state: resolveStageStateFromStatuses(
-        currentStatus,
-        allStatuses,
-        stage2Statuses
-      ),
-      isEstimated: false,
-      parallelGroup: 'download_and_analyze'
-    },
-    {
       id: 'analysis',
       name: 'AI Analysis',
       description: 'Analyzing transcript for hooks',
@@ -492,11 +484,10 @@ const stages = computed<PipelineStepperStage[]>(() => {
       state: resolveStageStateFromStatuses(
         currentStatus,
         allStatuses,
-        stage3Statuses
+        stage2Statuses
       ),
       estimatedSeconds: 15,
-      isEstimated: true,
-      parallelGroup: 'download_and_analyze'
+      isEstimated: true
     },
     {
       id: 'previews',
@@ -506,7 +497,7 @@ const stages = computed<PipelineStepperStage[]>(() => {
       state: resolveStageStateFromStatuses(
         currentStatus,
         allStatuses,
-        stage4Statuses
+        stage3Statuses
       ),
       isEstimated: false
     }
@@ -515,7 +506,7 @@ const stages = computed<PipelineStepperStage[]>(() => {
 
 const progressPercent = computed(() => {
   const currentStatus = state.jobStatus.value;
-  if (['hooks_ready', 'ready'].includes(currentStatus)) return 100;
+  if (currentStatus === 'ready') return 100;
 
   let fallback = 0;
   if (state.isCachedAnalysis.value) {
@@ -567,8 +558,7 @@ const progressPercent = computed(() => {
 const loadingLabel = computed(() => {
   return formatPipelineStatusLabel(
     state.jobStatus.value,
-    state.whisperModel.value || 'base',
-    { previewMode: true }
+    state.whisperModel.value || 'base'
   );
 });
 
@@ -751,11 +741,7 @@ async function loadReadyClip(clip: ReadyClip) {
     clip.folder_name
   );
 
-  const previousHdReady = state.hdReady?.value;
   try {
-    if (state.hdReady) {
-      state.hdReady.value = true;
-    }
     isNavigatingToEditor.value = true;
     await state.loadReadyClipIntoEditor(clip.folder_name, clip.clip_id);
 
@@ -786,129 +772,9 @@ async function loadReadyClip(clip: ReadyClip) {
     });
   } catch (e) {
     console.error('[yonru] Failed to load ready clip:', e);
-    if (state.hdReady && previousHdReady !== undefined) {
-      state.hdReady.value = previousHdReady;
-    }
     isNavigatingToEditor.value = false;
     state.showToast('Failed to load clip data', 'error');
   }
-}
-
-function resolvePostRefreshHdIssue(): string | null {
-  const status = state.jobStatus.value;
-  if (status === 'error') {
-    return state.jobError.value || 'HD source download failed.';
-  }
-  if (status === 'cancelled' || status === 'idle') {
-    return 'Video session is no longer active. Please reload the video.';
-  }
-  if (
-    !state.hdReady.value &&
-    state.downloadPercent.value < 100 &&
-    state.hdPrefetchError?.value
-  ) {
-    return state.hdPrefetchError.value;
-  }
-  return null;
-}
-
-/**
- * Waits for background 1080p prefetch to finish while watching for cancellation,
- * backend prefetch failures, and stagnant poll termination so the overlay cannot stall.
- */
-async function waitForHdSourceReady(): Promise<void> {
-  if (state.lastPollingStopReason) {
-    state.lastPollingStopReason.value = null;
-  }
-  if (!state.isPolling?.()) {
-    state.startPolling?.('hd_prefetch');
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let unwatch: (() => void) | null = null;
-
-    const finish = (err?: Error) => {
-      if (settled) return;
-      settled = true;
-      unwatch?.();
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    };
-
-    unwatch = watch(
-      [
-        state.hdReady,
-        state.downloadPercent,
-        state.jobStatus,
-        () => state.hdPrefetchError?.value ?? null,
-        () => state.lastPollingStopReason?.value ?? null
-      ],
-      ([ready, percent, status, prefetchErr, stopReason]) => {
-        if (ready || percent >= 100) {
-          finish();
-          return;
-        }
-        if (status === 'error') {
-          finish(
-            new Error(state.jobError.value || 'HD source download failed.')
-          );
-          return;
-        }
-        if (status === 'cancelled' || status === 'idle') {
-          finish(
-            new Error('Video session was cancelled. Please reload the video.')
-          );
-          return;
-        }
-        if (prefetchErr) {
-          finish(new Error(String(prefetchErr)));
-          return;
-        }
-        if (
-          stopReason === 'stagnant_hd_prefetch' ||
-          stopReason === 'consecutive_errors' ||
-          stopReason === 'not_found' ||
-          stopReason === 'hd_prefetch_error'
-        ) {
-          unwatch?.();
-          const stalledMessage =
-            '1080p source download stalled. Please try reloading the video.';
-          void Promise.resolve(state.refreshJobStatus?.())
-            .then(() => {
-              if (state.hdReady.value || state.downloadPercent.value >= 100) {
-                finish();
-              } else {
-                finish(
-                  new Error(
-                    state.hdPrefetchError?.value ||
-                      state.jobError.value ||
-                      stalledMessage
-                  )
-                );
-              }
-            })
-            .catch(() => {
-              finish(
-                new Error(
-                  state.hdPrefetchError?.value ||
-                    state.jobError.value ||
-                    stalledMessage
-                )
-              );
-            });
-        }
-      },
-      { immediate: true }
-    );
-
-    if (settled) {
-      unwatch?.();
-    }
-  });
 }
 
 async function selectHook(hook: Hook) {
@@ -933,28 +799,10 @@ async function selectHook(hook: Hook) {
     return;
   }
 
-  if (!state.hdReady.value && state.downloadPercent.value < 100) {
-    try {
-      await state.refreshJobStatus?.();
-    } catch {
-      // Fall through so polling or terminal status checks below resolve the state
-    }
-
-    const postRefreshIssue = resolvePostRefreshHdIssue();
-    if (postRefreshIssue) {
-      state.showToast(postRefreshIssue, 'error');
-      return;
-    }
-  }
-
   isNavigatingToEditor.value = true;
   state.activeHook.value = hook;
 
   try {
-    if (!state.hdReady.value && state.downloadPercent.value < 100) {
-      await waitForHdSourceReady();
-    }
-
     await state.extractClip(hook);
 
     if (state.jobStatus.value === 'error') {
@@ -976,7 +824,7 @@ async function selectHook(hook: Hook) {
   } catch (err: unknown) {
     isNavigatingToEditor.value = false;
     state.showToast(
-      err instanceof Error ? err.message : 'Failed to prepare HD assets.',
+      err instanceof Error ? err.message : 'Failed to prepare clip assets.',
       'error'
     );
   }

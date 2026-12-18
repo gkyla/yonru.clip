@@ -82,11 +82,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   );
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
   const downloadPercent = useState<number>('downloadPercent', () => 0);
-  const hdReady = useState<boolean>('hdReady', () => false);
-  const hdPrefetchError = useState<string | null>(
-    'hdPrefetchError',
-    () => null
-  );
   const lastPollingStopReason = useState<PollingStopReason | null>(
     'lastPollingStopReason',
     () => null
@@ -140,8 +135,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     'pipelineStartedAt',
     () => null
   );
+  const videoId = useState<string | null>('videoId', () => null);
   const hasHeatmap = useState<boolean>('hasHeatmap', () => false);
-  const hasPreview = useState<boolean>('hasPreview', () => false);
+  const hasLocalVideo = useState<boolean>('hasLocalVideo', () => false);
   const videoUrl = useState<string | null>('videoUrl', () => null);
   const videoFps = useState<number>('videoFps', () => 30);
   const hooks = useState<Hook[]>('hooks', () => []);
@@ -574,14 +570,15 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       downloadPercent.value = percent;
     },
     onVideoMetadata: meta => {
+      if (meta.videoId !== undefined) videoId.value = meta.videoId;
       if (meta.title) videoTitle.value = meta.title;
       if (meta.channel) videoChannel.value = meta.channel;
       if (meta.duration) videoDuration.value = meta.duration;
       if (meta.thumbnailUrl) videoThumbnailUrl.value = meta.thumbnailUrl;
       if (meta.fps) videoFps.value = meta.fps;
       if (meta.hasHeatmap !== undefined) hasHeatmap.value = meta.hasHeatmap;
-      if (meta.hasPreview !== undefined) hasPreview.value = meta.hasPreview;
-      if (meta.hdReady !== undefined) hdReady.value = meta.hdReady;
+      if (meta.hasLocalVideo !== undefined)
+        hasLocalVideo.value = meta.hasLocalVideo;
       if (meta.videoUrl && (!clipId.value || !videoUrl.value))
         videoUrl.value = meta.videoUrl;
       if (
@@ -635,9 +632,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       setJobError(err, detail ?? null);
       isMediaLoading.value = false;
     },
-    onHdPrefetchError: err => {
-      hdPrefetchError.value = err;
-    },
     onPollingStopped: reason => {
       lastPollingStopReason.value = reason;
     }
@@ -679,8 +673,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     lastAnalysisRequest.value = { type: 'url', url: youtubeUrl.value, force };
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
-    hdReady.value = false;
-    hdPrefetchError.value = null;
+    videoId.value = null;
+    hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
     jobStatus.value = 'queued';
     setJobError(null);
@@ -737,18 +731,23 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   }
 
   async function analyzeCached(
-    videoId: string,
+    targetVideoId: string,
     force = false,
     options?: CachedAnalysisOptions
   ) {
-    if (!videoId) return;
+    if (!targetVideoId) return;
 
     clearHydratedSession();
-    lastAnalysisRequest.value = { type: 'cached', videoId, force, options };
+    lastAnalysisRequest.value = {
+      type: 'cached',
+      videoId: targetVideoId,
+      force,
+      options
+    };
     isCachedAnalysis.value = true;
     downloadPercent.value = 0;
-    hdReady.value = false;
-    hdPrefetchError.value = null;
+    videoId.value = targetVideoId;
+    hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
     jobStatus.value = 'queued';
     setJobError(null);
@@ -774,7 +773,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     resetThumbnailState(true);
 
     const cachedVideos = useState<CachedVideo[]>('cachedVideos', () => []);
-    const cached = cachedVideos.value.find(v => v.video_id === videoId);
+    const cached = cachedVideos.value.find(v => v.video_id === targetVideoId);
     if (cached) {
       if (cached.title) videoTitle.value = cached.title;
       if (cached.channel) videoChannel.value = cached.channel;
@@ -790,6 +789,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       if (cached.folder_name) folderName.value = cached.folder_name;
       if (cached.has_heatmap !== undefined)
         hasHeatmap.value = cached.has_heatmap;
+      if (cached.has_local_video !== undefined)
+        hasLocalVideo.value = cached.has_local_video;
     }
 
     try {
@@ -798,7 +799,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       );
       const newJobId = await coordinator.analyzeCached(
         {
-          videoId,
+          videoId: targetVideoId,
           force,
           extractionMode:
             options?.extractionMode ?? extractionMode.value ?? 'preset',
@@ -829,7 +830,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   function startPolling(phase?: PollingPhase) {
     if (!jobId.value) return;
-    hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
     coordinator.startPolling(
       jobId.value,
@@ -893,7 +893,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
     isMediaLoading.value = true;
     jobStatus.value = 'idle';
-    hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
 
     try {
@@ -906,7 +905,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           ),
           endTime: Math.ceil(hook.end),
           theme: hook.theme,
-          whisperModel: whisperModel.value
+          whisperModel: whisperModel.value,
+          initialStatus: hasLocalVideo.value ? 'cutting' : 'fetching'
         },
         createJobCallbacks()
       );
@@ -982,8 +982,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       jobStatus.value = 'idle';
     }
     setJobError(null);
-    hdReady.value = true;
-    hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
 
     const fallbackHook = buildFallbackHookFromClipId(folder, id);
@@ -1100,9 +1098,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
-    hdReady,
-    hdPrefetchError,
     lastPollingStopReason,
+    videoId,
+    hasLocalVideo,
     videoChannel,
     videoThumbnailUrl,
     pipelineStages,

@@ -21,10 +21,13 @@ const mockState = {
   clipId: ref(''),
   jobStatus: ref('idle'),
   activeHook: ref(null),
-  hdReady: ref(true),
-  downloadPercent: ref(100),
-  videoUrl: ref('http://localhost:8000/assets/sources/test_folder/full.mp4'),
-  hasPreview: ref(true),
+  videoId: ref<string | null>(null),
+  hasLocalVideo: ref(true),
+  downloadPercent: ref(0),
+  videoUrl: ref<string | null>(
+    'http://localhost:8000/assets/sources/test_folder/full.mp4'
+  ),
+  videoThumbnailUrl: ref<string | null>(null),
   videoDuration: ref(300),
   startSafetyBuffer: ref(2),
   saveHook: vi.fn(),
@@ -352,7 +355,7 @@ describe('CinematicHookPreviewModal Component', () => {
       props: {
         modelValue: true,
         hook: sampleHook,
-        videoUrl: 'http://localhost:8000/assets/sources/test_folder/preview.mp4'
+        videoUrl: 'http://localhost:8000/assets/sources/test_folder/full.mp4'
       },
       global: {
         stubs: {
@@ -375,16 +378,32 @@ describe('CinematicHookPreviewModal Component', () => {
     expect(localStorage.getItem('yonru_preview_muted')).toBe('true');
   });
 
-  it('toggles video preview resolution between HD and SD', async () => {
-    mockState.videoUrl.value =
-      'http://localhost:8000/assets/sources/test_folder/full.mp4';
-    mockState.hdReady.value = true;
+  it('renders 720p DASH proxy stream with shared control deck, handles error retry, and closes on Escape', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'streamVid123';
+
+    vi.stubGlobal(
+      '$fetch',
+      vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Stream 403'))
+        .mockResolvedValueOnce({
+          video_id: 'streamVid123',
+          mode: 'dash',
+          video_url: '/api/stream/streamVid123/video',
+          audio_url: '/api/stream/streamVid123/audio',
+          width: 1280,
+          height: 720
+        })
+    );
 
     const wrapper = mount(CinematicHookPreviewModal, {
       props: {
         modelValue: true,
         hook: sampleHook,
-        folderName: 'test_folder'
+        videoId: 'streamVid123',
+        hasLocalVideo: false
       },
       global: {
         stubs: {
@@ -395,31 +414,80 @@ describe('CinematicHookPreviewModal Component', () => {
       }
     });
 
-    const video = wrapper.find('video');
-    expect(video.exists()).toBe(true);
-    // HD by default when hdReady is true
-    expect(video.attributes('src')).toBe(
-      'http://localhost:8000/assets/sources/test_folder/full.mp4'
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-stream-error"]').exists()).toBe(
+        true
+      );
+    });
+    expect(wrapper.text()).toContain('Watch on YouTube');
+    expect(wrapper.text()).not.toContain('SD');
+
+    await wrapper
+      .find('[data-testid="modal-retry-stream-btn"]')
+      .trigger('click');
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-audio-element"]').exists()).toBe(
+        true
+      );
+    });
+    expect(
+      wrapper.find('[data-testid="studio-control-deck"]').exists()
+    ).toBe(true);
+    expect(
+      wrapper.find('[data-testid="modal-video-element"]').attributes('controls')
+    ).toBeUndefined();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(wrapper.emitted('update:modelValue')?.pop()).toEqual([false]);
+  });
+
+  it('renders edge-to-edge full-width video stage inside the left pane without inset padding or rounded border', () => {
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: sampleHook,
+        videoUrl: 'http://localhost:8000/assets/sources/test_folder/full.mp4',
+        posterUrl: 'http://localhost:8000/assets/sources/test_folder/thumb.jpg'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    const stage = wrapper.find('[data-testid="modal-video-stage"]');
+    expect(stage.exists()).toBe(true);
+    expect(stage.classes()).toContain('w-full');
+    expect(stage.classes()).toContain('h-full');
+    expect(stage.classes()).not.toContain('rounded-xl');
+    expect(stage.classes()).not.toContain('border');
+    expect(stage.classes()).not.toContain('border-white/10');
+    expect(stage.classes()).not.toContain('aspect-video');
+    expect(stage.classes()).not.toContain('md:w-1/2');
+
+    const columnClasses = (stage.element.parentElement?.className || '').split(
+      /\s+/
     );
+    expect(columnClasses).toContain('w-full');
+    expect(columnClasses).toContain('md:w-1/2');
+    expect(columnClasses).toContain('min-w-0');
+    expect(columnClasses).not.toContain('p-3');
+    expect(columnClasses).not.toContain('sm:p-4');
 
-    // Switch to SD
-    const sdBtn = wrapper.findAll('button').find(b => b.text() === 'SD');
-    expect(sdBtn).toBeDefined();
-    await sdBtn!.trigger('click');
-    await wrapper.vm.$nextTick();
+    const video = wrapper.find('[data-testid="modal-video-element"]');
+    expect(video.classes()).toContain('block');
+    expect(video.classes()).toContain('w-full');
+    expect(video.classes()).toContain('h-full');
+    expect(video.classes()).toContain('object-contain');
 
-    expect(video.attributes('src')).toBe(
-      'http://localhost:8000/assets/sources/test_folder/preview.mp4'
-    );
-
-    // Switch back to HD
-    const hdBtn = wrapper.findAll('button').find(b => b.text() === 'HD');
-    expect(hdBtn).toBeDefined();
-    await hdBtn!.trigger('click');
-    await wrapper.vm.$nextTick();
-
-    expect(video.attributes('src')).toBe(
-      'http://localhost:8000/assets/sources/test_folder/full.mp4'
-    );
+    const poster = wrapper.find('[data-testid="modal-video-poster"]');
+    expect(poster.exists()).toBe(true);
+    expect(poster.classes()).toContain('block');
+    expect(poster.classes()).toContain('object-contain');
+    expect(poster.classes()).not.toContain('object-cover');
   });
 });

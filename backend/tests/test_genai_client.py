@@ -198,6 +198,54 @@ class TestGenAIClient(unittest.TestCase):
         self.assertEqual(mock_client_1.models.generate_content_stream.call_count, 2)
         mock_client_2.models.generate_content_stream.assert_not_called()
 
+    @patch('google.genai.Client')
+    def test_gemini_client_403_project_unavailable_rotates_and_degrades_key(self, mock_sdk_client):
+        mock_client_1 = MagicMock()
+        mock_client_1.models.generate_content_stream.side_effect = Exception(
+            "403 PERMISSION_DENIED. {'error': {'code': 403, 'message': "
+            "'The Gemini API free tier is not available for this project. "
+            "To use the Gemini API, please set up billing to upgrade to the paid tier at "
+            "https://aistudio.google.com/billing. For more information, see "
+            "https://aistudio.google.com/docs/troubleshooting#project-unavailable.', "
+            "'status': 'PERMISSION_DENIED'}}"
+        )
+        mock_client_2 = MagicMock()
+        mock_client_2.models.generate_content_stream.return_value = [
+            MagicMock(text='{"status": "ok"}')
+        ]
+
+        mock_sdk_client.side_effect = self._make_two_key_client_factory(
+            "billing_403_key1",
+            mock_client_1,
+            "billing_403_key2",
+            mock_client_2,
+        )
+        try:
+            client = GeminiGenAIClient(api_key="billing_403_key1, billing_403_key2")
+            res1 = client.generate_json("Prompt Content", "gemini-3.5-flash-lite")
+            self.assertEqual(res1, '{"status": "ok"}')
+            self.assertEqual(mock_client_1.models.generate_content_stream.call_count, 1)
+            self.assertEqual(mock_client_2.models.generate_content_stream.call_count, 1)
+
+            # Follow-up request must skip permanently degraded key1 and go straight to key2.
+            res2 = client.generate_json("Second Prompt", "gemini-3.5-flash-lite")
+            self.assertEqual(res2, '{"status": "ok"}')
+            self.assertEqual(mock_client_1.models.generate_content_stream.call_count, 1)
+            self.assertEqual(mock_client_2.models.generate_content_stream.call_count, 2)
+
+            # Clearing permanent failures re-enables key1, proving key1 was permanently degraded.
+            GeminiGenAIClient.clear_degradation("billing_403_key1", permanent_only=True)
+            mock_client_1.models.generate_content_stream.side_effect = None
+            mock_client_1.models.generate_content_stream.return_value = [
+                MagicMock(text='{"status": "key1_restored"}')
+            ]
+            res3 = client.generate_json("Third Prompt", "gemini-3.5-flash-lite")
+            self.assertEqual(res3, '{"status": "key1_restored"}')
+            self.assertEqual(mock_client_1.models.generate_content_stream.call_count, 2)
+        finally:
+            GeminiGenAIClient.clear_degradation("billing_403_key1")
+            GeminiGenAIClient.clear_degradation("billing_403_key2")
+
     @patch('core.genai_client._create_genai_client')
     def test_gemini_client_network_error_does_not_degrade_or_rotate_keys(self, mock_sdk_client):
         GeminiGenAIClient._degradation_cache.clear()

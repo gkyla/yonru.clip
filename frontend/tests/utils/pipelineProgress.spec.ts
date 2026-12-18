@@ -216,4 +216,42 @@ describe('pipelineProgress telemetry helpers', () => {
     expect(summary.overallPercent).toBe(100);
     expect(summary.overallEtaSeconds).toBeNull();
   });
+
+  it('weights the linear 3-stage pipeline (ingestion 15%, analysis 70%, previews 15%) accurately', () => {
+    const stages: PipelineStepperStage[] = [
+      {
+        id: 'ingestion',
+        name: 'Ingestion',
+        description: 'Done',
+        icon: 'ri:link-m',
+        state: 'completed',
+        percent: 100,
+        durationSeconds: 3
+      },
+      {
+        id: 'analysis',
+        name: 'AI Analysis',
+        description: 'Finding viral hooks',
+        icon: 'ri:file-search-line',
+        state: 'active',
+        percent: 50,
+        etaSeconds: 10,
+        estimatedSeconds: 20,
+        isEstimated: false,
+        startedAt: 1000
+      },
+      {
+        id: 'previews',
+        name: 'Visual Previews',
+        description: 'Waiting',
+        icon: 'ri:film-line',
+        state: 'pending',
+        percent: 0
+      }
+    ];
+
+    const summary = resolvePipelineOverallSummary(stages, 0, 997, 1007, false);
+    expect(summary.overallPercent).toBe(50);
+    expect(summary.overallEtaSeconds).toBe(10);
+  });
 });

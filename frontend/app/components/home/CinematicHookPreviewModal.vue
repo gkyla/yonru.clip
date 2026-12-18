@@ -25,106 +25,200 @@
         <div class="absolute top-4 right-4 z-50">
           <button
             aria-label="Close modal"
-            class="w-10 h-10 bg-black/50 hover:bg-black text-white rounded-full flex items-center justify-center backdrop-blur-md transition-all border border-white/10 hover:border-white/30 cursor-pointer"
+            class="w-10 h-10 bg-black/50 hover:bg-black text-white rounded-full flex items-center justify-center backdrop-blur-md transition-all border border-white/10 hover:border-white/30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
             @click="closeModal"
           >
             <Icon name="ri:close-line" class="text-xl" />
           </button>
         </div>
         <div class="flex flex-col md:flex-row h-full overflow-hidden">
-          <!-- Video Player (50/50) -->
+          <!-- Streamed Video Stage (50/50) -->
           <div
-            class="md:w-1/2 bg-black relative aspect-video md:aspect-auto flex-shrink-0 flex items-center justify-center"
+            class="w-full md:w-1/2 min-w-0 bg-black relative aspect-video md:aspect-auto flex-shrink-0 flex items-center justify-center"
           >
-            <video
-              v-if="modalVideoUrl && !hasVideoError"
-              ref="modalVideoPlayer"
-              :src="modalVideoUrl"
-              controls
-              autoplay
-              class="w-full h-full object-contain max-h-[70vh]"
-              @timeupdate="onModalTimeUpdate"
-              @loadedmetadata="onModalLoadedMetadata"
-              @volumechange="onVolumeChange"
-              @error="onVideoError"
-            ></video>
             <div
-              v-if="state.hasPreview.value && modalVideoUrl && !hasVideoError"
-              class="absolute top-4 left-4 z-20 bg-black/60 backdrop-blur-md border border-white/10 rounded-lg p-0.5 flex items-center gap-1 select-none group/resolution"
+              ref="stageContainerRef"
+              data-testid="modal-video-stage"
+              class="relative w-full h-full bg-black overflow-hidden flex items-center justify-center select-none"
+              @mousemove="onStageMouseMove"
+              @mouseleave="onStageMouseLeave"
             >
-              <Icon
-                name="ri:speed-line"
-                class="text-[11px] text-slate-400 ml-1.5 mr-0.5"
+              <!-- Poster Frame Fallback -->
+              <img
+                v-if="
+                  resolvedPosterUrl &&
+                  (!hasVideoFrame ||
+                    player.isLoadingStream.value ||
+                    Boolean(player.error.value))
+                "
+                data-testid="modal-video-poster"
+                :src="resolvedPosterUrl"
+                alt="Hook preview frame"
+                class="absolute inset-0 block w-full h-full object-contain"
               />
 
-              <!-- SD Toggle Button -->
-              <button
-                class="px-2 py-1 text-[9px] font-black tracking-widest rounded transition-all cursor-pointer"
-                :class="
-                  !forceHighRes
-                    ? 'bg-accent-500 text-black shadow-md'
-                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+              <!-- Active Video Element (DASH muted lockstep, muxed, or legacy local) -->
+              <video
+                v-show="Boolean(player.videoSrc.value) && !player.error.value"
+                ref="modalVideoPlayer"
+                data-testid="modal-video-element"
+                :src="player.videoSrc.value || undefined"
+                :muted="
+                  player.streamMode.value === 'dash' || player.isMuted.value
                 "
-                @click="toggleResolution(false)"
-              >
-                SD
-              </button>
+                playsinline
+                preload="auto"
+                class="block w-full h-full object-contain cursor-pointer relative z-10"
+                @loadeddata="hasVideoFrame = true"
+                @volumechange="onNativeVolumeChange"
+                @click.stop="handleStageTogglePlay"
+              ></video>
 
-              <!-- HD Toggle Button -->
-              <button
-                class="px-2 py-1 text-[9px] font-black tracking-widest rounded transition-all mr-0.5"
-                :class="[
-                  state.hdReady.value
-                    ? forceHighRes
-                      ? 'bg-accent-500 text-black shadow-md cursor-pointer'
-                      : 'text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer'
-                    : 'text-slate-500 cursor-not-allowed opacity-60'
-                ]"
-                @click="state.hdReady.value && toggleResolution(true)"
-              >
-                <span v-if="state.hdReady.value">HD</span>
-                <span v-else-if="state.downloadPercent.value > 0"
-                  >HD ({{ state.downloadPercent.value }}%)</span
-                >
-                <span v-else>HD (QUEUED)</span>
-              </button>
+              <!-- Companion DASH Audio Element -->
+              <audio
+                v-if="player.streamMode.value === 'dash'"
+                ref="modalAudioPlayer"
+                data-testid="modal-audio-element"
+                :src="player.audioSrc.value || undefined"
+                :muted="player.isMuted.value"
+                class="hidden"
+                preload="auto"
+              ></audio>
 
-              <!-- Custom Tooltip on Hover -->
+              <!-- Stream Quality Indicator Badge -->
               <div
-                class="absolute top-full left-0 mt-2 w-64 bg-[#171a21] border border-surface-border text-[10px] text-slate-300 p-3 rounded-xl shadow-2xl opacity-0 pointer-events-none group-hover/resolution:opacity-100 group-hover/resolution:pointer-events-auto transition-all -translate-y-1 group-hover/resolution:translate-y-0 z-30 font-medium normal-case tracking-normal"
+                v-if="!player.error.value && player.streamMode.value !== 'idle'"
+                data-testid="modal-stream-mode-badge"
+                class="absolute top-4 left-4 z-20 px-2.5 py-1 rounded-md bg-black/80 border border-white/10 text-[11px] font-sans font-medium text-slate-200 pointer-events-none"
               >
-                <h5
-                  class="text-accent-500 font-bold uppercase tracking-wider mb-1.5 flex items-center gap-1"
-                >
-                  <Icon name="ri:information-line" class="text-xs" />
-                  Preview Quality
-                </h5>
-                <p v-if="state.hdReady.value" class="leading-relaxed">
-                  This toggle applies to the preview only. The timeline editor
-                  always uses the original high-definition (HD) version.
-                </p>
-                <p v-else class="leading-relaxed">
-                  The high-definition (HD) version is downloading in the
-                  background. You can preview the optimized SD version in the
-                  meantime.
-                </p>
-                <div
-                  class="absolute bottom-full left-4 -mb-[5px] border-4 border-transparent border-b-[#171a21]/95"
-                ></div>
+                {{ streamBadgeLabel }}
               </div>
-            </div>
-            <div
-              v-else-if="!modalVideoUrl || hasVideoError"
-              class="w-full h-full flex flex-col items-center justify-center text-slate-500"
-            >
-              <Icon name="ri:film-line" class="text-4xl mb-2 opacity-50" />
-              <p class="text-sm font-medium">Video source unavailable</p>
+
+              <!-- Loading / Buffering Overlay -->
+              <div
+                v-if="
+                  (player.isLoadingStream.value || player.isBuffering.value) &&
+                  !player.error.value
+                "
+                data-testid="modal-stream-loading"
+                role="status"
+                aria-label="Loading stream"
+                class="absolute inset-0 z-20 bg-black/55 flex flex-col items-center justify-center gap-2.5 pointer-events-none"
+              >
+                <div
+                  class="w-9 h-9 rounded-full border-2 border-white/15 border-t-accent-500 animate-spin motion-reduce:animate-none"
+                ></div>
+                <span class="text-xs font-sans font-medium text-slate-200">
+                  {{
+                    player.isLoadingStream.value
+                      ? 'Loading 720p stream...'
+                      : 'Buffering stream...'
+                  }}
+                </span>
+              </div>
+
+              <!-- Center Play/Pause Flash -->
+              <Transition
+                enter-active-class="transition duration-150 ease-out"
+                enter-from-class="opacity-0 scale-75"
+                enter-to-class="opacity-100 scale-100"
+                leave-active-class="transition duration-300 ease-in"
+                leave-from-class="opacity-100 scale-100"
+                leave-to-class="opacity-0 scale-125"
+              >
+                <div
+                  v-if="showCenterFlash && !player.error.value"
+                  data-testid="modal-center-flash"
+                  class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none w-14 h-14 rounded-full bg-[#060608]/80 border border-white/15 flex items-center justify-center text-white"
+                >
+                  <Icon
+                    :name="
+                      player.isPlaying.value ? 'ri:play-fill' : 'ri:pause-fill'
+                    "
+                    class="text-2xl ml-0.5"
+                    aria-hidden="true"
+                  />
+                </div>
+              </Transition>
+
+              <!-- Stream Unavailable / Error Overlay -->
+              <div
+                v-if="player.error.value"
+                data-testid="modal-stream-error"
+                role="alert"
+                class="absolute inset-0 z-30 bg-[#060608]/90 flex flex-col items-center justify-center text-center px-6 py-4 gap-3"
+              >
+                <Icon
+                  name="ri:film-line"
+                  class="text-3xl text-slate-400"
+                  aria-hidden="true"
+                />
+                <div class="space-y-1 max-w-xs">
+                  <p class="text-sm font-semibold text-white">
+                    Stream preview unavailable
+                  </p>
+                  <p class="text-xs text-slate-400 leading-relaxed">
+                    {{ player.error.value }}
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    data-testid="modal-retry-stream-btn"
+                    class="px-3.5 py-2 rounded-lg bg-accent-500 hover:bg-accent-400 text-black text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
+                    @click.stop="player.retryStream()"
+                  >
+                    <Icon name="ri:refresh-line" class="text-sm" aria-hidden="true" />
+                    <span>Retry Stream</span>
+                  </button>
+                  <a
+                    v-if="youtubeWatchHref"
+                    data-testid="modal-youtube-link"
+                    :href="youtubeWatchHref"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="px-3.5 py-2 rounded-lg bg-surface-dark hover:bg-surface-panel border border-surface-border text-slate-200 hover:text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
+                  >
+                    <Icon
+                      name="ri:external-link-line"
+                      class="text-sm text-accent-500"
+                      aria-hidden="true"
+                    />
+                    <span>Watch on YouTube</span>
+                  </a>
+                </div>
+              </div>
+
+              <!-- Shared Obsidian Studio Playback Control Deck -->
+              <div
+                v-if="!player.error.value"
+                class="absolute bottom-4 left-4 right-4 z-30 pointer-events-none"
+              >
+                <StudioPlaybackControlDeck
+                  density="standard"
+                  :is-playing="player.isPlaying.value"
+                  :current-time="player.relativeTime.value"
+                  :duration="player.hookDuration.value"
+                  :volume="player.volume.value"
+                  :is-muted="player.isMuted.value"
+                  :is-fullscreen="player.isFullscreen.value"
+                  :is-visible="isDeckVisible"
+                  @toggle-play="handleStageTogglePlay"
+                  @seek="onDeckSeek"
+                  @scrub-start="onDeckScrubStart"
+                  @scrub-end="onDeckScrubEnd"
+                  @toggle-mute="handleDeckToggleMute"
+                  @set-volume="onDeckSetVolume"
+                  @toggle-fullscreen="player.toggleFullscreen()"
+                  @focus-change="onDeckFocusChange"
+                />
+              </div>
             </div>
           </div>
 
           <!-- Sidebar Info (50/50) -->
           <div
-            class="md:w-1/2 p-6 md:p-8 flex flex-col border-t md:border-t-0 md:border-l border-surface-border bg-surface-panel/50 overflow-y-auto custom-scrollbar select-text relative"
+            class="md:w-1/2 min-w-0 p-6 md:p-8 flex flex-col border-t md:border-t-0 md:border-l border-surface-border bg-surface-panel/50 overflow-y-auto overscroll-contain custom-scrollbar select-text relative"
           >
             <div class="flex-1">
               <div class="flex items-center gap-3 mb-4">
@@ -473,7 +567,8 @@
 
             <div class="mt-8 pt-6 border-t border-surface-border/50">
               <button
-                class="w-full py-4 bg-accent-500 hover:bg-accent-400 text-black font-black uppercase tracking-widest rounded-xl transition-all shadow-[0_0_20px_rgba(255,215,0,0.2)] hover:shadow-[0_0_30px_rgba(255,215,0,0.4)] active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                type="button"
+                class="w-full py-4 bg-accent-500 hover:bg-accent-400 text-black font-bold uppercase tracking-wider rounded-xl transition-colors active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
                 @click="handleGoToEditor"
               >
                 <Icon name="ri:scissors-cut-fill" class="text-xl" />
@@ -495,20 +590,29 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import type { Hook, ReadyClip } from '../../types/clipper';
+import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
+import { useStreamedHookPlayer } from '../../composables/useStreamedHookPlayer';
 import TwoTierTimingSlider from './TwoTierTimingSlider.vue';
+import StudioPlaybackControlDeck from '../shared/StudioPlaybackControlDeck.vue';
 
 const props = withDefaults(
   defineProps<{
     modelValue: boolean;
     hook: Hook | null;
+    videoId?: string | null;
+    hasLocalVideo?: boolean;
     videoUrl?: string | null;
+    posterUrl?: string | null;
     videoTitle?: string;
     readyClips?: ReadyClip[];
     folderName?: string | null;
     showAdjustDuration?: boolean;
   }>(),
   {
+    videoId: undefined,
+    hasLocalVideo: undefined,
     videoUrl: null,
+    posterUrl: null,
     videoTitle: '',
     readyClips: () => [],
     folderName: null,
@@ -517,27 +621,29 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  (e: 'update:modelValue', val: boolean): void;
-  (e: 'update:showAdjustDuration', val: boolean): void;
-  (e: 'openInEditor', hook: Hook): void;
-  (e: 'saveHook', hook: Hook): void;
-  (e: 'removeSavedHook', hook: Hook): void;
+  (e: 'update:modelValue' | 'update:showAdjustDuration', val: boolean): void;
+  (e: 'openInEditor' | 'saveHook' | 'removeSavedHook', hook: Hook): void;
 }>();
 
 const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
 const currentHook = ref<Hook | null>(props.hook);
+const stageContainerRef = ref<HTMLElement | null>(null);
 const modalVideoPlayer = ref<HTMLVideoElement | null>(null);
-const forceHighRes = ref(state.hdReady.value);
-const isTogglingResolution = ref(false);
-const savedPlaybackTime = ref<number | null>(null);
-const hasVideoError = ref(false);
+const modalAudioPlayer = ref<HTMLAudioElement | null>(null);
+const hasVideoFrame = ref(false);
+const isDeckScrubbing = ref(false);
+const isDeckFocused = ref(false);
+const isDeckPointerVisible = ref(true);
+const showCenterFlash = ref(false);
+
+let deckHideTimer: ReturnType<typeof setTimeout> | null = null;
+let centerFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
 const timingSliderRef = ref<InstanceType<typeof TwoTierTimingSlider> | null>(
   null
 );
-const modalCurrentTime = ref(0);
 const showAdjustDuration = ref(props.showAdjustDuration ?? false);
 const timingPanelRef = ref<HTMLElement | null>(null);
 const timingTriggerBtnRef = ref<HTMLElement | null>(null);
@@ -559,56 +665,190 @@ watch(showAdjustDuration, val => {
   emit('update:showAdjustDuration', val);
 });
 
-const modalVideoUrl = computed(() => {
-  if (forceHighRes.value && state.hdReady.value && state.videoUrl.value) {
-    return state.videoUrl.value;
-  }
-  if (props.videoUrl) {
-    return props.videoUrl;
-  }
-  if (
-    !forceHighRes.value &&
-    state.videoUrl.value &&
-    state.videoUrl.value.endsWith('/full.mp4') &&
-    state.hasPreview.value
-  ) {
-    return state.videoUrl.value.replace('/full.mp4', '/preview.mp4');
-  }
-  const folder = props.folderName ?? state.folderName.value;
-  if (folder) {
-    const filename =
-      forceHighRes.value && state.hdReady.value
-        ? 'full.mp4'
-        : state.hasPreview.value
-          ? 'preview.mp4'
-          : 'full.mp4';
-    return `${API_BASE}/assets/sources/${folder}/${filename}`;
-  }
-  if (state.videoUrl.value) {
-    return state.videoUrl.value;
+const effectiveStartSec = computed(() => {
+  if (!currentHook.value) return 0;
+  return Math.max(0, currentHook.value.start - state.startSafetyBuffer.value);
+});
+
+const effectiveEndSec = computed(() => {
+  if (!currentHook.value) return 0;
+  return Math.max(effectiveStartSec.value, currentHook.value.end);
+});
+
+const resolvedVideoId = computed(() =>
+  props.videoId !== undefined ? props.videoId : (state.videoId?.value ?? null)
+);
+
+const resolvedHasLocalVideo = computed(() =>
+  props.hasLocalVideo !== undefined
+    ? props.hasLocalVideo
+    : Boolean(state.hasLocalVideo?.value)
+);
+
+const resolvedLocalVideoUrl = computed(() => {
+  if (!props.modelValue || !currentHook.value) return null;
+  if (props.videoUrl) return props.videoUrl;
+  if (resolvedHasLocalVideo.value) {
+    if (state.videoUrl.value) return state.videoUrl.value;
+    const folder = props.folderName ?? state.folderName.value;
+    if (folder) {
+      return `${API_BASE}/assets/sources/${folder}/full.mp4`;
+    }
   }
   return null;
 });
 
-function safePlayVideo() {
-  if (!modalVideoPlayer.value) return;
-  try {
-    const p = modalVideoPlayer.value.play?.();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {});
-    }
-  } catch {
-    // Ignore autoplay restriction or unmounted element
+const activeStreamVideoId = computed(() =>
+  props.modelValue && currentHook.value ? resolvedVideoId.value : null
+);
+
+const player = useStreamedHookPlayer({
+  videoId: activeStreamVideoId,
+  localVideoUrl: resolvedLocalVideoUrl,
+  effectiveStart: effectiveStartSec,
+  hookEnd: effectiveEndSec,
+  apiBase: () => API_BASE,
+  videoEl: modalVideoPlayer,
+  audioEl: modalAudioPlayer,
+  fullscreenEl: stageContainerRef,
+  isScrubbing: () =>
+    Boolean(isDeckScrubbing.value || timingSliderRef.value?.dragMode),
+  autoplay: () => Boolean(props.modelValue && currentHook.value),
+  onLoop: () => {
+    isPreviewingDelta.value = false;
+  }
+});
+
+const modalVideoUrl = computed(() => player.videoSrc.value);
+const hasVideoError = computed(() => Boolean(player.error.value));
+const modalCurrentTime = player.currentAbsoluteTime;
+
+const resolvedPosterUrl = computed(() => {
+  if (props.posterUrl) return props.posterUrl;
+  const hookThumb = resolveSourceThumbnailUrl(
+    currentHook.value?.thumbnail_url,
+    API_BASE
+  );
+  if (hookThumb) return hookThumb;
+  return state.videoThumbnailUrl?.value ?? null;
+});
+
+const streamBadgeLabel = computed(() => {
+  if (player.streamMode.value === 'local') return '1080p Local';
+  if (player.streamMode.value === 'dash') return '720p Stream';
+  if (player.streamMode.value === 'muxed') return 'Stream';
+  return '';
+});
+
+const youtubeWatchHref = computed(() => {
+  const vid = resolvedVideoId.value;
+  if (!vid) return null;
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}&t=${Math.floor(effectiveStartSec.value)}s`;
+});
+
+const isDeckVisible = computed(
+  () =>
+    !player.isPlaying.value ||
+    isDeckPointerVisible.value ||
+    isDeckScrubbing.value ||
+    isDeckFocused.value
+);
+
+function resetDeckHideTimer() {
+  isDeckPointerVisible.value = true;
+  if (deckHideTimer) {
+    clearTimeout(deckHideTimer);
+    deckHideTimer = null;
+  }
+  if (
+    player.isPlaying.value &&
+    !isDeckScrubbing.value &&
+    !isDeckFocused.value
+  ) {
+    deckHideTimer = setTimeout(() => {
+      if (!isDeckScrubbing.value && !isDeckFocused.value) {
+        isDeckPointerVisible.value = false;
+      }
+    }, 2500);
   }
 }
 
-function safeSetCurrentTime(time: number) {
-  if (!modalVideoPlayer.value) return;
-  try {
-    modalVideoPlayer.value.currentTime = time;
-  } catch {
-    // Ignore happy-dom or unready video element errors
+function triggerCenterFlash() {
+  showCenterFlash.value = true;
+  if (centerFlashTimer) clearTimeout(centerFlashTimer);
+  centerFlashTimer = setTimeout(() => {
+    showCenterFlash.value = false;
+  }, 350);
+}
+
+function onStageMouseMove() {
+  resetDeckHideTimer();
+}
+
+function onStageMouseLeave() {
+  if (
+    player.isPlaying.value &&
+    !isDeckScrubbing.value &&
+    !isDeckFocused.value
+  ) {
+    isDeckPointerVisible.value = false;
   }
+}
+
+function onDeckFocusChange(focused: boolean) {
+  isDeckFocused.value = focused;
+  if (focused) {
+    isDeckPointerVisible.value = true;
+    if (deckHideTimer) {
+      clearTimeout(deckHideTimer);
+      deckHideTimer = null;
+    }
+  } else {
+    resetDeckHideTimer();
+  }
+}
+
+function handleStageTogglePlay() {
+  player.togglePlay();
+  triggerCenterFlash();
+  resetDeckHideTimer();
+}
+
+function onDeckSeek(relSec: number) {
+  player.seekRelative(relSec);
+  resetDeckHideTimer();
+}
+
+function onDeckScrubStart() {
+  isDeckScrubbing.value = true;
+  isDeckPointerVisible.value = true;
+}
+
+function onDeckScrubEnd() {
+  isDeckScrubbing.value = false;
+  resetDeckHideTimer();
+}
+
+function handleDeckToggleMute() {
+  player.toggleMute();
+  resetDeckHideTimer();
+}
+
+function onDeckSetVolume(newVol: number) {
+  player.setVolume(newVol);
+  resetDeckHideTimer();
+}
+
+function onNativeVolumeChange() {
+  player.syncFromNativeVolume();
+}
+
+function safePlayVideo() {
+  void player.play();
+}
+
+function safeSetCurrentTime(time: number) {
+  player.seekAbsolute(time);
 }
 
 const isSaved = computed(() => {
@@ -683,7 +923,6 @@ function onSliderUpdateEnd(newEnd: number) {
 
 function onSliderSeek(time: number) {
   safeSetCurrentTime(time);
-  modalCurrentTime.value = time;
 }
 
 function onSliderDragEnd(payload: {
@@ -720,10 +959,6 @@ function onSliderDragEnd(payload: {
       safePlayVideo();
     }
   }
-}
-
-function onVideoError() {
-  hasVideoError.value = true;
 }
 
 function formatHookDuration(start: number, end: number) {
@@ -764,53 +999,12 @@ function toggleSaveHook() {
   }
 }
 
-function toggleResolution(highRes: boolean) {
-  if (forceHighRes.value === highRes) return;
-  hasVideoError.value = false;
-
-  if (modalVideoPlayer.value) {
-    savedPlaybackTime.value = modalVideoPlayer.value.currentTime;
-    isTogglingResolution.value = true;
-  }
-  forceHighRes.value = highRes;
-}
-
-function onModalLoadedMetadata(e: Event) {
-  const videoEl = e.target as HTMLVideoElement;
-  if (isTogglingResolution.value && savedPlaybackTime.value !== null) {
-    videoEl.currentTime = savedPlaybackTime.value;
-    isTogglingResolution.value = false;
-    savedPlaybackTime.value = null;
-  } else if (currentHook.value) {
-    videoEl.currentTime = Math.max(
-      0,
-      currentHook.value.start - state.startSafetyBuffer.value
-    );
-  }
-  modalCurrentTime.value = videoEl.currentTime;
-  restoreModalVolume(videoEl);
-}
-
 function restoreModalVolume(el: HTMLVideoElement | null) {
-  if (!el) return;
-  if (typeof localStorage !== 'undefined') {
-    const savedVolume = localStorage.getItem('yonru_preview_volume');
-    const savedMuted = localStorage.getItem('yonru_preview_muted');
-    if (savedVolume !== null) {
-      el.volume = parseFloat(savedVolume);
-    }
-    if (savedMuted !== null) {
-      el.muted = savedMuted === 'true';
-    }
+  if (el) {
+    el.volume = player.volume.value;
+    el.muted = player.streamMode.value === 'dash' ? true : player.isMuted.value;
   }
-}
-
-function onVolumeChange() {
-  const el = modalVideoPlayer.value;
-  if (el && typeof localStorage !== 'undefined') {
-    localStorage.setItem('yonru_preview_volume', el.volume.toString());
-    localStorage.setItem('yonru_preview_muted', el.muted.toString());
-  }
+  player.applyMediaVolume();
 }
 
 function resetToDefaultDuration() {
@@ -967,21 +1161,12 @@ function onTimeInputStep(mode: 'start' | 'end', delta: number) {
 
 function onModalTimeUpdate(e: Event) {
   if (!currentHook.value) return;
-  const player = e.target as HTMLVideoElement;
-  modalCurrentTime.value = player.currentTime;
-  if (dragMode.value) return;
-
-  const effectiveStart = Math.max(
-    0,
-    currentHook.value.start - state.startSafetyBuffer.value
-  );
-  const currentEnd = currentHook.value.end;
-
-  if (player.currentTime >= currentEnd) {
+  const el = e.target as HTMLVideoElement;
+  if (el.currentTime >= currentHook.value.end) {
     if (isPreviewingDelta.value) {
       isPreviewingDelta.value = false;
     }
-    player.currentTime = effectiveStart;
+    player.seekAbsolute(effectiveStartSec.value);
   }
 }
 
@@ -1009,11 +1194,80 @@ function handleClickOutsideTiming(e: MouseEvent) {
   }
 }
 
+function handleModalKeydown(e: KeyboardEvent) {
+  if (!props.modelValue || !currentHook.value) return;
+
+  const target = e.target as HTMLElement | null;
+  if (
+    target &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable)
+  ) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal();
+    }
+    return;
+  }
+
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeModal();
+    return;
+  }
+
+  if (target?.getAttribute?.('role') === 'slider') {
+    return;
+  }
+
+  if (e.key === ' ' || e.code === 'Space') {
+    if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return;
+    e.preventDefault();
+    handleStageTogglePlay();
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    player.seekAbsolute(player.currentAbsoluteTime.value - 5);
+    resetDeckHideTimer();
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    player.seekAbsolute(player.currentAbsoluteTime.value + 5);
+    resetDeckHideTimer();
+  } else if (e.key === 'm' || e.key === 'M') {
+    e.preventDefault();
+    handleDeckToggleMute();
+  } else if (e.key === 'f' || e.key === 'F') {
+    e.preventDefault();
+    player.toggleFullscreen();
+  }
+}
+
+watch(
+  () => props.modelValue,
+  isOpen => {
+    if (!isOpen) {
+      hasVideoFrame.value = false;
+      player.teardown();
+      if (deckHideTimer) {
+        clearTimeout(deckHideTimer);
+        deckHideTimer = null;
+      }
+      if (centerFlashTimer) {
+        clearTimeout(centerFlashTimer);
+        centerFlashTimer = null;
+      }
+    } else {
+      isDeckPointerVisible.value = true;
+    }
+  }
+);
+
 watch(
   () => props.hook,
   newHook => {
     currentHook.value = newHook;
-    hasVideoError.value = false;
+    hasVideoFrame.value = false;
     if (newHook) {
       if (newHook.originalStart === undefined) {
         newHook.originalStart = newHook.start;
@@ -1029,16 +1283,11 @@ watch(
       endInputStr.value = formatMMSS(newHook.end);
       updateMicroWindow(effectiveStart, newHook.end);
       activeModalTab.value = 'breakdown';
-      forceHighRes.value = state.hdReady.value;
-      isTogglingResolution.value = false;
-      savedPlaybackTime.value = null;
       isPreviewingDelta.value = false;
+      player.seekAbsolute(effectiveStart);
     } else {
       showAdjustDuration.value = false;
       activeModalTab.value = 'breakdown';
-      forceHighRes.value = state.hdReady.value;
-      isTogglingResolution.value = false;
-      savedPlaybackTime.value = null;
       isPreviewingDelta.value = false;
     }
   },
@@ -1054,21 +1303,26 @@ watch(showAdjustDuration, val => {
   }
 });
 
-watch(modalVideoPlayer, el => {
-  if (el) {
-    restoreModalVolume(el);
-  }
-});
-
 onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('mousedown', handleClickOutsideTiming);
+    window.addEventListener('keydown', handleModalKeydown);
   }
 });
 
 onUnmounted(() => {
+  player.teardown();
+  if (deckHideTimer) {
+    clearTimeout(deckHideTimer);
+    deckHideTimer = null;
+  }
+  if (centerFlashTimer) {
+    clearTimeout(centerFlashTimer);
+    centerFlashTimer = null;
+  }
   if (typeof window !== 'undefined') {
     window.removeEventListener('mousedown', handleClickOutsideTiming);
+    window.removeEventListener('keydown', handleModalKeydown);
   }
 });
 
@@ -1087,20 +1341,21 @@ defineExpose({
   currentHook,
   showAdjustDuration,
   modalVideoPlayer,
+  modalAudioPlayer,
   startInputStr,
   endInputStr,
   isPreviewingDelta,
   onModalTimeUpdate,
   activeModalTab,
-  forceHighRes,
   modalVideoUrl,
   hasVideoError,
   modalCurrentTime,
-  toggleResolution,
+  streamMode: player.streamMode,
   toggleSaveHook,
   resetToDefaultDuration,
   restoreModalVolume,
   onTimeInputChange,
-  onTimeInputStep
+  onTimeInputStep,
+  retryStream: player.retryStream
 });
 </script>

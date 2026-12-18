@@ -124,7 +124,7 @@ class TestAssetRepository(unittest.TestCase):
         preview = self.repo.get_or_create_source(url, quality="360p")
         original_added_at = preview["added_at"]
         original_folder = preview["folder_name"]
-        source_dir = os.path.dirname(preview["file_path"])
+        source_dir = preview["folder_path"]
 
         # Simulate sidecar hooks cached in the 360p folder and upstream title/channel rename before 1080p upgrade
         hooks_path = os.path.join(source_dir, "hooks.json")
@@ -142,7 +142,7 @@ class TestAssetRepository(unittest.TestCase):
         self.assertEqual(upgraded["folder_name"], original_folder)
         self.assertEqual(os.path.dirname(upgraded["file_path"]), source_dir)
         self.assertTrue(upgraded["hd_ready"])
-        self.assertTrue(os.path.exists(os.path.join(source_dir, "preview.mp4")))
+        self.assertFalse(os.path.exists(os.path.join(source_dir, "preview.mp4")))
         self.assertTrue(os.path.exists(hooks_path))
         self.assertEqual(upgraded["title"], "Test Video Title")
         self.assertEqual(upgraded["channel"], "Test Channel")
@@ -539,6 +539,100 @@ class TestAssetRepository(unittest.TestCase):
         with self.assertRaises(YouTubeDownloadCancelledError):
             repo.get_or_create_source(url, quality="360p", cancel_event=cancel_event)
         self.assertEqual(download_calls, [])
+
+    def test_ensure_source_entry_creates_metadata_backed_entry_and_prunes_legacy_previews(self):
+        class MetadataYouTubeClient(DummyYouTubeClient):
+            def get_video_metadata(self, url: str) -> dict:
+                return {
+                    "id": "abc12345678",
+                    "title": "Streamed Source Video?!",
+                    "channel": "Stream Channel",
+                    "duration": 420.0,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 60.0,
+                    "thumbnail": "https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg",
+                    "storyboards": [],
+                }
+
+            def download_video(self, *args, **kwargs):
+                raise AssertionError("ensure_source_entry must not download video files")
+
+        fetched_thumbs = []
+
+        def fake_thumb_fetcher(thumb_url: str) -> bytes:
+            fetched_thumbs.append(thumb_url)
+            return b"\xff\xd8\xff\xe0MOCKJPEG"
+
+        repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=MetadataYouTubeClient(),
+            media_transcoder=self.transcoder,
+            thumbnail_fetcher=fake_thumb_fetcher,
+        )
+
+        url = "https://youtube.com/watch?v=abc12345678"
+        entry = repo.ensure_source_entry(url)
+
+        self.assertEqual(entry["video_id"], "abc12345678")
+        self.assertEqual(entry["title"], "Streamed Source Video?!")
+        self.assertEqual(entry["channel"], "Stream Channel")
+        self.assertEqual(entry["duration"], 420.0)
+        self.assertEqual(entry["width"], 1920)
+        self.assertEqual(entry["height"], 1080)
+        self.assertEqual(entry["fps"], 60.0)
+        self.assertFalse(entry["has_local_video"])
+        self.assertIsNone(entry["file_path"])
+        self.assertIsNone(entry["asset_url"])
+        self.assertEqual(fetched_thumbs, ["https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg"])
+        self.assertEqual(self.media_adapter.calls, [])
+
+        # Cold restart discovers metadata-backed folder with zero ffprobe calls
+        cold_adapter = FakeMediaAdapter()
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=MetadataYouTubeClient(),
+            media_transcoder=MediaTranscoder(adapter=cold_adapter),
+        )
+        listed = cold_repo.list_cached_videos(page=1, limit=10)
+        self.assertEqual(listed["total"], 1)
+        self.assertFalse(listed["videos"][0]["has_local_video"])
+        self.assertEqual(listed["videos"][0]["duration"], 420.0)
+        self.assertEqual(listed["videos"][0]["resolution"], "1920x1080")
+        self.assertIsNone(listed["videos"][0]["asset_url"])
+        self.assertEqual(cold_adapter.calls, [])
+
+        # Legacy preview.mp4 folders (both preview-only and preview+full) get auto-pruned
+        legacy_preview_only = os.path.join(self.output_dir, "sources", "[Legacy] Old_Preview_only12345678")
+        os.makedirs(legacy_preview_only, exist_ok=True)
+        old_preview_path = os.path.join(legacy_preview_only, "preview.mp4")
+        with open(old_preview_path, "wb") as f:
+            f.write(b"old-360p-bytes")
+        cold_adapter.probe_overrides[old_preview_path] = {
+            "streams": [{"codec_type": "video", "width": 640, "height": 360, "avg_frame_rate": "30/1"}],
+            "format": {"duration": "75.0"},
+        }
+
+        legacy_both = os.path.join(self.output_dir, "sources", "[Legacy] Both_both12345678")
+        os.makedirs(legacy_both, exist_ok=True)
+        with open(os.path.join(legacy_both, "preview.mp4"), "wb") as f:
+            f.write(b"redundant-360p")
+        with open(os.path.join(legacy_both, "full.mp4"), "wb") as f:
+            f.write(b"real-1080p")
+
+        stats = cold_repo.prune_legacy_previews()
+        self.assertEqual(stats["deleted_files"], 2)
+        self.assertGreater(stats["reclaimed_bytes"], 0)
+        self.assertFalse(os.path.exists(old_preview_path))
+        self.assertFalse(os.path.exists(os.path.join(legacy_both, "preview.mp4")))
+        self.assertTrue(os.path.exists(os.path.join(legacy_both, "full.mp4")))
+        # Preview-only folder remains visible in catalog via migrated metadata.json
+        migrated = cold_repo.get_cached_video_by_folder("[Legacy] Old_Preview_only12345678")
+        self.assertIsNotNone(migrated)
+        assert migrated is not None
+        self.assertFalse(migrated["has_local_video"])
+        self.assertEqual(migrated["duration"], 75.0)
+
 
 
 

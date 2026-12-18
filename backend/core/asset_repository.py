@@ -7,11 +7,18 @@ import uuid
 import shutil
 import time
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List, Tuple, Callable
 from abc import ABC, abstractmethod
+import httpx
 from core.youtube_client import YouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError
 from core.media_transcoder import MediaSpecs, MediaTranscoder
+
+
+def _default_thumbnail_fetcher(url: str) -> bytes:
+    response = httpx.get(url, timeout=8.0, follow_redirects=True)
+    response.raise_for_status()
+    return response.content
 
 
 @dataclass
@@ -20,8 +27,8 @@ class _SourceCatalogEntry:
     folder_name: str
     folder_path: str
     video_id: str
-    target_path: str
-    target_filename: str
+    target_path: Optional[str]
+    target_filename: Optional[str]
     media_mtime_ns: int
     media_size: int
     mtime: float
@@ -30,22 +37,21 @@ class _SourceCatalogEntry:
     raw_title: Optional[str]
     channel: str
     added_at: float
+    has_local_video: bool
     hd_ready: bool
-    has_preview: bool
     has_thumb: bool
     specs: Optional[MediaSpecs]
     raw_meta: Optional[Dict[str, Any]]
 
     @property
-    def fingerprint(self) -> Tuple[str, int, int, Optional[Tuple[int, int]], bool, bool, bool]:
+    def fingerprint(self) -> Tuple[Optional[str], int, int, Optional[Tuple[int, int]], bool, bool]:
         return (
             self.target_filename,
             self.media_mtime_ns,
             self.media_size,
             self.meta_sig,
             self.has_thumb,
-            self.has_preview,
-            self.hd_ready,
+            self.has_local_video,
         )
 
 
@@ -71,6 +77,20 @@ class AssetStore(ABC):
     ) -> Optional[dict]:
         pass
 
+    def ensure_source_entry(
+        self,
+        url: str,
+        *,
+        prefetched_info: Optional[dict] = None,
+        download_thumbnail: bool = True,
+    ) -> dict:
+        """Create or load a metadata-backed source entry without downloading full video files."""
+        raise NotImplementedError("ensure_source_entry is not implemented")
+
+    def prune_legacy_previews(self) -> Dict[str, int]:
+        """Remove obsolete 360p preview.mp4 files while preserving catalog metadata."""
+        return {"deleted_files": 0, "reclaimed_bytes": 0}
+
 
     @abstractmethod
     def list_cached_videos(self, page: Optional[int] = None, limit: int = 6, search: Optional[str] = None, sort_by: str = "date", order: str = "desc") -> Any:
@@ -94,7 +114,14 @@ class AssetStore(ABC):
 
 
 class AssetRepository(AssetStore):
-    def __init__(self, output_dir="temp_assets", youtube_client=None, config_store=None, media_transcoder=None):
+    def __init__(
+        self,
+        output_dir="temp_assets",
+        youtube_client=None,
+        config_store=None,
+        media_transcoder=None,
+        thumbnail_fetcher: Optional[Callable[[str], bytes]] = None,
+    ):
         self.output_dir = output_dir
         self.source_dir = os.path.join(output_dir, "sources")
         self.clips_dir = os.path.join(output_dir, "clips")
@@ -107,6 +134,7 @@ class AssetRepository(AssetStore):
         self.config_store = config_store
         self.transcoder = media_transcoder or MediaTranscoder(config_store=self.config_store)
         self._env = getattr(self.transcoder.adapter, "_env", os.environ.copy())
+        self._thumbnail_fetcher = thumbnail_fetcher or _default_thumbnail_fetcher
         
         self._download_locks = {}
         self._repo_lock = threading.Lock()
@@ -253,38 +281,127 @@ class AssetRepository(AssetStore):
 
     # ── High Leverage Deep Interface Methods ────────────────────────
 
+    @staticmethod
+    def _specs_from_metadata(raw_meta: Optional[Dict[str, Any]]) -> MediaSpecs:
+        """Build MediaSpecs from source metadata.json without spawning ffprobe."""
+        if not isinstance(raw_meta, dict):
+            return MediaSpecs()
+        dur = 0.0
+        w = 0
+        h = 0
+        fps = 30.0
+        raw_dur = raw_meta.get("duration")
+        if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0:
+            dur = float(raw_dur)
+        raw_w = raw_meta.get("width")
+        raw_h = raw_meta.get("height")
+        if isinstance(raw_w, (int, float)) and not isinstance(raw_w, bool) and raw_w > 0:
+            w = int(raw_w)
+        if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and raw_h > 0:
+            h = int(raw_h)
+        raw_fps = raw_meta.get("fps")
+        if isinstance(raw_fps, (int, float)) and not isinstance(raw_fps, bool) and raw_fps > 0:
+            fps = float(raw_fps)
+        return MediaSpecs(duration=dur, width=w, height=h, fps=fps, has_audio=True)
+
+    def _prune_preview_file_in_folder(
+        self,
+        folder_path: str,
+        folder_name: str,
+        fallback_video_id: str,
+    ) -> int:
+        """Migrate preview-only folder metadata if needed and remove obsolete preview.mp4."""
+        preview_path = os.path.join(folder_path, "preview.mp4")
+        if not os.path.isfile(preview_path):
+            return 0
+
+        full_exists = os.path.isfile(os.path.join(folder_path, "full.mp4"))
+        meta_exists = os.path.isfile(os.path.join(folder_path, "metadata.json"))
+        if not full_exists and not meta_exists:
+            specs = self.transcoder.probe_video(preview_path)
+            st_sig = self._stat_sig(preview_path)
+            added_at = (float(st_sig[0]) / 1_000_000_000.0) if st_sig is not None else time.time()
+            fields = self._extract_metadata_fields(
+                None, folder_name, fallback_video_id, default_added_at=added_at
+            )
+            migrated_meta: Dict[str, Any] = {
+                "video_id": fallback_video_id,
+                "title": fields["title"],
+                "raw_title": fields["title"],
+                "channel": fields["channel"],
+                "added_at": fields["added_at"] or added_at,
+                "duration": round(float(specs.duration), 3),
+                "width": int(specs.width),
+                "height": int(specs.height),
+                "fps": round(float(specs.fps), 2),
+                "youtube_url": f"https://youtube.com/watch?v={fallback_video_id}",
+            }
+            self._write_source_metadata(folder_path, migrated_meta)
+
+        try:
+            size = os.path.getsize(preview_path)
+            os.remove(preview_path)
+            return size
+        except OSError as exc:
+            print(f"[asset_repository] Failed to prune legacy preview.mp4 in {folder_name}: {exc}")
+            return 0
+
+    def prune_legacy_previews(self) -> Dict[str, int]:
+        """Remove obsolete 360p preview.mp4 files across sources/ while preserving catalog entries."""
+        if not os.path.exists(self.source_dir):
+            return {"deleted_files": 0, "reclaimed_bytes": 0}
+        deleted = 0
+        reclaimed = 0
+        with os.scandir(self.source_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                vid = entry.name[-11:] if len(entry.name) >= 12 and entry.name[-12] == "_" else entry.name
+                removed_bytes = self._prune_preview_file_in_folder(entry.path, entry.name, vid)
+                if removed_bytes > 0 or (
+                    not os.path.exists(os.path.join(entry.path, "preview.mp4"))
+                    and entry.name in self._source_catalog
+                ):
+                    if removed_bytes > 0:
+                        deleted += 1
+                        reclaimed += removed_bytes
+                    self.invalidate_catalog(entry.name)
+        if deleted > 0:
+            mb = reclaimed / (1024 * 1024)
+            print(f"[asset_repository] Pruned {deleted} legacy preview.mp4 file(s), reclaimed {mb:.2f} MB.")
+        return {"deleted_files": deleted, "reclaimed_bytes": reclaimed}
+
     def _get_or_refresh_catalog_entry(
         self,
         folder_path: str,
         folder_name: str,
         fallback_video_id: str,
     ) -> Optional[_SourceCatalogEntry]:
-        """Return a fingerprint-validated catalog entry or reload metadata.json on change."""
+        """Return a fingerprint-validated catalog entry or reload metadata.json / full.mp4 on change."""
+        self._prune_preview_file_in_folder(folder_path, folder_name, fallback_video_id)
+
         full_path = os.path.join(folder_path, "full.mp4")
-        preview_path = os.path.join(folder_path, "preview.mp4")
+        meta_path = os.path.join(folder_path, "metadata.json")
         full_sig = self._stat_sig(full_path)
-        preview_sig = self._stat_sig(preview_path)
-        has_preview = preview_sig is not None
+        meta_sig = self._stat_sig(meta_path)
 
         if full_sig is not None:
-            target_path = full_path
-            target_filename = "full.mp4"
+            target_path: Optional[str] = full_path
+            target_filename: Optional[str] = "full.mp4"
             media_mtime_ns, media_size = full_sig
-            hd_ready = True
-        elif preview_sig is not None:
-            target_path = preview_path
-            target_filename = "preview.mp4"
-            media_mtime_ns, media_size = preview_sig
-            hd_ready = False
+            has_local_video = True
+        elif meta_sig is not None:
+            target_path = None
+            target_filename = None
+            media_mtime_ns, media_size = meta_sig
+            has_local_video = False
         else:
             with self._index_lock:
                 self._source_catalog.pop(folder_name, None)
             return None
 
-        meta_path = os.path.join(folder_path, "metadata.json")
-        meta_sig = self._stat_sig(meta_path)
         has_thumb = os.path.exists(os.path.join(folder_path, "thumb.jpg"))
-        fp = (target_filename, media_mtime_ns, media_size, meta_sig, has_thumb, has_preview, hd_ready)
+        fp = (target_filename, media_mtime_ns, media_size, meta_sig, has_thumb, has_local_video)
 
         with self._index_lock:
             existing = self._source_catalog.get(folder_name)
@@ -304,13 +421,17 @@ class AssetRepository(AssetStore):
         meta = self._extract_metadata_fields(
             raw_meta, folder_name, resolved_video_id, default_added_at=mtime
         )
-        specs = self._parse_persisted_media_specs(
-            raw_meta, target_filename, media_mtime_ns, media_size
-        )
-        if specs is not None:
-            self.transcoder.seed_probe_cache(
-                target_path, specs, mtime_ns=media_mtime_ns, size=media_size
+
+        if has_local_video and target_path and target_filename:
+            specs = self._parse_persisted_media_specs(
+                raw_meta, target_filename, media_mtime_ns, media_size
             )
+            if specs is not None:
+                self.transcoder.seed_probe_cache(
+                    target_path, specs, mtime_ns=media_mtime_ns, size=media_size
+                )
+        else:
+            specs = self._specs_from_metadata(raw_meta)
 
         raw_title_val = (
             str(raw_meta["raw_title"])
@@ -332,8 +453,8 @@ class AssetRepository(AssetStore):
             raw_title=raw_title_val,
             channel=meta["channel"],
             added_at=added_at_val,
-            hd_ready=hd_ready,
-            has_preview=has_preview,
+            has_local_video=has_local_video,
+            hd_ready=has_local_video,
             has_thumb=has_thumb,
             specs=specs,
             raw_meta=dict(raw_meta) if raw_meta is not None else None,
@@ -343,7 +464,7 @@ class AssetRepository(AssetStore):
         return entry
 
     def _ensure_entry_specs(self, entry: _SourceCatalogEntry) -> MediaSpecs:
-        """Return persisted MediaSpecs or probe once and atomically backfill metadata.json."""
+        """Return persisted/metadata MediaSpecs or probe local full.mp4 once and backfill."""
         with self._index_lock:
             latest = self._source_catalog.get(entry.folder_name)
             if (
@@ -356,6 +477,8 @@ class AssetRepository(AssetStore):
                 return latest.specs
         if entry.specs is not None:
             return entry.specs
+        if not entry.has_local_video or not entry.target_path or not entry.target_filename:
+            return self._specs_from_metadata(entry.raw_meta)
 
         specs = self.transcoder.probe_video(entry.target_path)
         has_valid_specs = specs.duration > 0.0 or (specs.width > 0 and specs.height > 0)
@@ -395,13 +518,14 @@ class AssetRepository(AssetStore):
             "duration": specs.duration,
             "fps": specs.fps,
             "file_path": entry.target_path,
+            "folder_path": entry.folder_path,
             "folder_name": entry.folder_name,
-            "asset_url": f"/assets/sources/{entry.folder_name}/{entry.target_filename}",
+            "asset_url": f"/assets/sources/{entry.folder_name}/{entry.target_filename}" if entry.has_local_video and entry.target_filename else None,
             "thumbnail_url": f"/assets/sources/{entry.folder_name}/thumb.jpg" if entry.has_thumb else None,
             "width": specs.width,
             "height": specs.height,
+            "has_local_video": entry.has_local_video,
             "hd_ready": entry.hd_ready,
-            "has_preview": entry.has_preview,
             "heatmap": [],
         }
 
@@ -429,16 +553,183 @@ class AssetRepository(AssetStore):
                 return self._build_cached_video_info_from_entry(catalog_entry)
         return None
 
+    def _download_cover_thumbnail(
+        self,
+        target_dir: str,
+        video_id: Optional[str],
+        thumbnail_url: Optional[str],
+    ) -> bool:
+        thumb_path = os.path.join(target_dir, "thumb.jpg")
+        if os.path.exists(thumb_path):
+            return True
+        candidates: List[str] = []
+        if isinstance(thumbnail_url, str) and thumbnail_url.strip():
+            candidates.append(thumbnail_url.strip())
+        if isinstance(video_id, str) and len(video_id) == 11:
+            hq = f"https://img.youtube.com/vi/{video_id}/hqdefault.jpg"
+            if hq not in candidates:
+                candidates.append(hq)
+
+        for cand_url in candidates:
+            tmp_path = os.path.join(target_dir, f".thumb_{uuid.uuid4().hex}.tmp")
+            try:
+                raw_bytes = self._thumbnail_fetcher(cand_url)
+                if not raw_bytes:
+                    continue
+                with open(tmp_path, "wb") as tf:
+                    tf.write(raw_bytes)
+                os.replace(tmp_path, thumb_path)
+                return True
+            except Exception:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+        return False
+
+    def ensure_source_entry(
+        self,
+        url: str,
+        *,
+        prefetched_info: Optional[dict] = None,
+        download_thumbnail: bool = True,
+    ) -> dict:
+        """Create or refresh a metadata-backed source entry without downloading full MP4 files."""
+        video_id = self.client.extract_video_id(url)
+        if not video_id:
+            import hashlib
+            video_id = hashlib.md5(url.encode()).hexdigest()
+
+        lock_key = (video_id, "metadata")
+        with self._repo_lock:
+            if lock_key not in self._download_locks:
+                self._download_locks[lock_key] = threading.Lock()
+            entry_lock = self._download_locks[lock_key]
+
+        with entry_lock:
+            cached = self.get_cached_video(url)
+            info: Optional[dict] = None
+            if isinstance(prefetched_info, dict) and prefetched_info.get("id"):
+                info = prefetched_info
+            elif cached is None or not cached.get("duration") or not cached.get("width"):
+                get_meta = getattr(self.client, "get_video_metadata", None)
+                raw_info = get_meta(url) if callable(get_meta) else self.client.get_video_info_fast(url)
+                if isinstance(raw_info, dict):
+                    info = raw_info
+
+            if cached is not None:
+                folder_name = cached["folder_name"]
+                resolved_id = str(cached.get("video_id") or (info or {}).get("id") or video_id)
+            else:
+                assert info is not None
+                resolved_id = str(info.get("id") or video_id)
+                fallback_title = str(info.get("title") or "Unknown")
+                fallback_channel = str(info.get("channel") or info.get("uploader") or "Unknown Channel")
+                safe_channel = self._sanitize_channel_name(fallback_channel)
+                safe_title = self._sanitize_filename(fallback_title)
+                folder_name = f"[{safe_channel}] {safe_title}_{resolved_id}"
+
+            target_dir = os.path.join(self.source_dir, folder_name)
+            os.makedirs(target_dir, exist_ok=True)
+            existing_meta = self._read_source_metadata(target_dir) or {}
+
+            title = str(
+                existing_meta.get("title")
+                or (cached.get("title") if cached else None)
+                or (info or {}).get("title")
+                or "Unknown"
+            )
+            raw_title = str(existing_meta.get("raw_title") or title)
+            channel = str(
+                existing_meta.get("channel")
+                or (cached.get("channel") if cached else None)
+                or (info or {}).get("channel")
+                or "Unknown Channel"
+            )
+            added_at = time.time()
+            raw_added_at = (
+                existing_meta.get("added_at")
+                if existing_meta.get("added_at") is not None
+                else (cached.get("added_at") if cached is not None else None)
+            )
+            if raw_added_at is not None and not isinstance(raw_added_at, bool):
+                try:
+                    added_at = float(raw_added_at)
+                except (TypeError, ValueError):
+                    pass
+
+            duration = (info or {}).get("duration") or existing_meta.get("duration") or (cached.get("duration") if cached else None) or 0.0
+            width = (info or {}).get("width") or existing_meta.get("width") or (cached.get("width") if cached else None) or 0
+            height = (info or {}).get("height") or existing_meta.get("height") or (cached.get("height") if cached else None) or 0
+            fps = (info or {}).get("fps") or existing_meta.get("fps") or (cached.get("fps") if cached else None) or 30.0
+            remote_thumb = (info or {}).get("thumbnail") or existing_meta.get("thumbnail_remote_url")
+
+            if download_thumbnail:
+                self._download_cover_thumbnail(target_dir, resolved_id, remote_thumb)
+
+            updated_meta: Dict[str, Any] = {
+                **existing_meta,
+                "video_id": resolved_id,
+                "title": title,
+                "raw_title": raw_title,
+                "channel": channel,
+                "added_at": added_at,
+                "duration": round(float(duration), 3) if isinstance(duration, (int, float)) and not isinstance(duration, bool) else 0.0,
+                "width": int(width) if isinstance(width, (int, float)) and not isinstance(width, bool) else 0,
+                "height": int(height) if isinstance(height, (int, float)) and not isinstance(height, bool) else 0,
+                "fps": round(float(fps), 2) if isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0 else 30.0,
+                "youtube_url": existing_meta.get("youtube_url") or url,
+            }
+            if isinstance(remote_thumb, str) and remote_thumb.strip():
+                updated_meta["thumbnail_remote_url"] = remote_thumb.strip()
+
+            self._write_source_metadata(target_dir, updated_meta)
+            self.invalidate_catalog(folder_name)
+
+            refreshed = self._get_or_refresh_catalog_entry(target_dir, folder_name, resolved_id)
+            result = (
+                self._build_cached_video_info_from_entry(refreshed)
+                if refreshed is not None
+                else {
+                    "video_id": resolved_id,
+                    "title": title,
+                    "channel": channel,
+                    "added_at": added_at,
+                    "duration": float(updated_meta["duration"]),
+                    "fps": float(updated_meta["fps"]),
+                    "file_path": None,
+                    "folder_path": target_dir,
+                    "folder_name": folder_name,
+                    "asset_url": None,
+                    "thumbnail_url": f"/assets/sources/{folder_name}/thumb.jpg" if os.path.exists(os.path.join(target_dir, "thumb.jpg")) else None,
+                    "width": updated_meta["width"],
+                    "height": updated_meta["height"],
+                    "has_local_video": False,
+                    "hd_ready": False,
+                    "heatmap": [],
+                }
+            )
+            if isinstance(info, dict) and isinstance(info.get("storyboards"), list):
+                result["storyboards"] = info["storyboards"]
+            return result
+
     def _ensure_source_thumbnail(self, cached: dict) -> dict:
         """Ensure an ingested source video has a static thumb.jpg on disk."""
         if cached.get("thumbnail_url"):
             return cached
         file_path = cached.get("file_path")
         folder_name = cached.get("folder_name")
-        if not file_path or not folder_name:
+        if not folder_name:
             return cached
-        thumb_path = os.path.join(os.path.dirname(file_path), "thumb.jpg")
-        if os.path.exists(thumb_path) or self.transcoder.extract_frame(file_path, 5.0, thumb_path):
+        folder_path = cached.get("folder_path") or (os.path.dirname(file_path) if file_path else os.path.join(self.source_dir, folder_name))
+        thumb_path = os.path.join(folder_path, "thumb.jpg")
+        ok = os.path.exists(thumb_path)
+        if not ok and file_path and os.path.exists(file_path):
+            ok = self.transcoder.extract_frame(file_path, 5.0, thumb_path)
+        if not ok:
+            ok = self._download_cover_thumbnail(folder_path, cached.get("video_id"), None)
+        if ok:
             self.invalidate_catalog(folder_name)
             updated = self.get_cached_video_by_folder(folder_name)
             if updated is not None:
@@ -593,14 +884,15 @@ class AssetRepository(AssetStore):
                 "added_at": added_at,
                 "duration": specs.duration,
                 "fps": specs.fps,
-                "file_path": file_path,
+                "file_path": file_path if os.path.exists(file_path) else None,
+                "folder_path": target_dir,
                 "folder_name": folder_name,
-                "asset_url": f"/assets/sources/{folder_name}/{filename}",
+                "asset_url": f"/assets/sources/{folder_name}/{filename}" if os.path.exists(file_path) else None,
                 "thumbnail_url": f"/assets/sources/{folder_name}/thumb.jpg" if os.path.exists(thumb_path) else None,
                 "width": specs.width,
                 "height": specs.height,
+                "has_local_video": (quality == "1080p" and os.path.exists(file_path)),
                 "hd_ready": (quality == "1080p"),
-                "has_preview": os.path.exists(os.path.join(target_dir, "preview.mp4")),
                 "heatmap": [],
             }
 
@@ -616,9 +908,10 @@ class AssetRepository(AssetStore):
             "resolution": f"{specs.width}x{specs.height}",
             "duration": specs.duration,
             "mtime": entry.mtime,
-            "asset_url": f"/assets/sources/{entry.folder_name}/{entry.target_filename}",
+            "asset_url": f"/assets/sources/{entry.folder_name}/{entry.target_filename}" if entry.has_local_video and entry.target_filename else None,
             "thumbnail_url": f"/assets/sources/{entry.folder_name}/thumb.jpg" if entry.has_thumb else None,
             "youtube_url": f"https://youtube.com/watch?v={entry.video_id}",
+            "has_local_video": entry.has_local_video,
             "hd_ready": entry.hd_ready,
         }
 
@@ -668,6 +961,9 @@ class AssetRepository(AssetStore):
         if sort_by == "title":
             reverse = (order == "desc")
             candidates.sort(key=lambda x: x.title.lower(), reverse=reverse)
+        elif sort_by == "duration":
+            reverse = (order != "asc")
+            candidates.sort(key=lambda x: float(self._ensure_entry_specs(x).duration or 0.0), reverse=reverse)
         else:
             reverse = (order != "asc")
             candidates.sort(key=lambda x: x.added_at, reverse=reverse)
@@ -797,17 +1093,53 @@ class MockAssetStore(AssetStore):
             "duration": 60.0,
             "fps": 30.0,
             "file_path": f"mock_path/{filename}",
+            "folder_path": "mock_path",
             "folder_name": "Mock_Video_mock_id",
             "asset_url": f"/assets/sources/Mock_Video_mock_id/{filename}",
             "width": 1920,
             "height": 1080,
+            "has_local_video": (quality == "1080p"),
             "hd_ready": (quality == "1080p"),
-            "has_preview": True,
             "mtime": 1600000000.0
         }
         self.cached_videos.append(mock_source)
         if progress_callback:
             progress_callback(100.0)
+        return mock_source
+
+    def ensure_source_entry(
+        self,
+        url: str,
+        *,
+        prefetched_info: Optional[dict] = None,
+        download_thumbnail: bool = True,
+    ) -> dict:
+        self.calls.append(("ensure_source_entry", url))
+        cached = self.get_cached_video(url)
+        if cached:
+            return cached
+        info = prefetched_info or {}
+        vid = info.get("id") or "mock_id"
+        mock_source = {
+            "video_id": vid,
+            "title": info.get("title", "Mock Video"),
+            "channel": info.get("channel", "Mock Channel"),
+            "added_at": 1600000000.0,
+            "duration": info.get("duration") or 60.0,
+            "fps": info.get("fps") or 30.0,
+            "file_path": None,
+            "folder_path": f"mock_path/Mock_Video_{vid}",
+            "folder_name": f"Mock_Video_{vid}",
+            "asset_url": None,
+            "thumbnail_url": f"/assets/sources/Mock_Video_{vid}/thumb.jpg",
+            "width": info.get("width") or 1920,
+            "height": info.get("height") or 1080,
+            "has_local_video": False,
+            "hd_ready": False,
+            "mtime": 1600000000.0,
+            "storyboards": info.get("storyboards", []),
+        }
+        self.cached_videos.append(mock_source)
         return mock_source
 
 

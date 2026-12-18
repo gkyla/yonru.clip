@@ -244,8 +244,8 @@
         >
           <div class="aspect-video bg-black overflow-hidden relative">
             <img
-              v-if="vid.thumbnail_url"
-              :src="`${API_BASE}${vid.thumbnail_url}`"
+              v-if="getThumbnailSrc(vid.thumbnail_url)"
+              :src="getThumbnailSrc(vid.thumbnail_url)!"
               class="w-full h-full object-cover opacity-80 group-hover:opacity-40 transition-opacity duration-500"
             />
             <Icon
@@ -355,8 +355,8 @@
             class="w-40 aspect-video bg-black rounded-lg overflow-hidden relative shrink-0"
           >
             <img
-              v-if="vid.thumbnail_url"
-              :src="`${API_BASE}${vid.thumbnail_url}`"
+              v-if="getThumbnailSrc(vid.thumbnail_url)"
+              :src="getThumbnailSrc(vid.thumbnail_url)!"
               class="w-full h-full object-cover opacity-80 group-hover:opacity-40 transition-opacity duration-500"
             />
             <Icon
@@ -514,9 +514,9 @@
           Video Already In Library
         </h3>
         <p class="text-slate-400 text-xs mb-6 font-semibold leading-relaxed">
-          This video has already been downloaded and processed in your Cached
-          Library. You can load it instantly or choose to reanalyze the hooks
-          without downloading it again.
+          This video is already indexed in your Cached Library. You can load its
+          saved hooks right away or reanalyze the transcript without downloading
+          a new video file.
         </p>
 
         <div class="flex flex-col gap-3 w-full">
@@ -607,10 +607,19 @@
               >
                 Permanently Deleted
               </h4>
-              <p class="text-slate-400 leading-relaxed font-semibold">
-                Raw high-resolution video file, audio tracks, transcripts, draft
-                timelines, and AI-suggested hooks. This frees up major local
-                disk space.
+              <p
+                v-if="videoToDelete.has_local_video"
+                class="text-slate-400 leading-relaxed font-semibold"
+              >
+                Local video file, audio tracks, transcripts, draft timelines,
+                and AI-suggested hooks. This frees up local disk space.
+              </p>
+              <p
+                v-else
+                class="text-slate-400 leading-relaxed font-semibold"
+              >
+                Cached metadata, storyboard hook previews, transcripts, draft
+                timelines, and AI-suggested hooks for this video.
               </p>
             </div>
           </div>
@@ -678,6 +687,7 @@
 
 <script setup lang="ts">
 import type { CachedVideo } from '../../types/clipper';
+import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
 
 const props = defineProps<{
   cachedVideos: CachedVideo[];
@@ -687,13 +697,16 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'analyze-cached', videoId: string, force?: boolean): void;
-  (e: 'reanalyze', videoId: string): void;
-  (e: 'delete-video', folderName: string): void;
+  (e: 'reanalyze' | 'delete-video', value: string): void;
   (e: 'refresh-cached'): void;
 }>();
 
 const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
+
+function getThumbnailSrc(url?: string | null): string | null {
+  return resolveSourceThumbnailUrl(url, API_BASE);
+}
 
 const viewMode = ref<'grid' | 'list'>('grid');
 const isSearchPending = ref(false);

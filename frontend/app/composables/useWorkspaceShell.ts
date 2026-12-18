@@ -132,11 +132,6 @@ function createWorkspaceShell() {
   const startSafetyBuffer = useState<number>('startSafetyBuffer', () => 2.0);
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
   const downloadPercent = useState<number>('downloadPercent', () => 0);
-  const hdReady = useState<boolean>('hdReady', () => false);
-  const hdPrefetchError = useState<string | null>(
-    'hdPrefetchError',
-    () => null
-  );
   const lastPollingStopReason = useState<PollingStopReason | null>(
     'lastPollingStopReason',
     () => null
@@ -157,8 +152,9 @@ function createWorkspaceShell() {
     'pipelineStartedAt',
     () => null
   );
+  const videoId = useState<string | null>('videoId', () => null);
   const hasHeatmap = useState<boolean>('hasHeatmap', () => false);
-  const hasPreview = useState<boolean>('hasPreview', () => false);
+  const hasLocalVideo = useState<boolean>('hasLocalVideo', () => false);
   const videoUrl = useState<string | null>('videoUrl', () => null);
   const videoFps = useState<number>('videoFps', () => 30);
 
@@ -263,10 +259,6 @@ function createWorkspaceShell() {
     }
 
     const alreadyHydrated = isReadyClipHydrated(folder, clip.clip_id);
-    const previousHdReady = hdReady.value;
-    // Mark HD ready before showing the overlay so cold-start lazy loading shows
-    // "Initializing Editor" instead of flashing a 0% HD download bar.
-    hdReady.value = true;
     if (!alreadyHydrated) {
       isNavigatingToEditor.value = true;
     }
@@ -278,13 +270,11 @@ function createWorkspaceShell() {
         options
       );
       if (!opened) {
-        hdReady.value = previousHdReady;
         isNavigatingToEditor.value = false;
       }
       return opened;
     } catch (e) {
       console.error('[yonru] Failed to load ready clip:', e);
-      hdReady.value = previousHdReady;
       isNavigatingToEditor.value = false;
       notifier.showToast('Failed to load clip data', 'error');
       return false;
@@ -326,7 +316,6 @@ function createWorkspaceShell() {
 
   function startPolling(phase?: PollingPhase) {
     pollingCancelled = false;
-    hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
     if (loadedClipperState) {
       loadedClipperState.startPolling(phase);
@@ -373,8 +362,8 @@ function createWorkspaceShell() {
     isMediaLoading.value = false;
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
-    hdReady.value = false;
-    hdPrefetchError.value = null;
+    videoId.value = null;
+    hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
     resetPipelineTelemetryRefs({
       videoTitle,
@@ -472,9 +461,8 @@ function createWorkspaceShell() {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
-    hdReady,
-    hdPrefetchError,
     lastPollingStopReason,
+    videoId,
     videoTitle,
     videoChannel,
     videoDuration,
@@ -482,7 +470,7 @@ function createWorkspaceShell() {
     pipelineStages,
     pipelineStartedAt,
     hasHeatmap,
-    hasPreview,
+    hasLocalVideo,
     videoUrl,
     videoFps,
     folderName,

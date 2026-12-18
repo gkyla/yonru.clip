@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from core.frontend_delivery import FrontendDelivery
 
+from core.stream_proxy import StreamProxyService
 from core.youtube_client import YouTubeClient
 from core.asset_repository import AssetRepository
 from core.hook_discovery_engine import HookDiscoveryEngine
@@ -26,6 +27,9 @@ from core.speech_transcriber import FasterWhisperSpeechTranscriber
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    prune_fn = getattr(asset_repository, "prune_legacy_previews", None)
+    if callable(prune_fn):
+        asyncio.create_task(asyncio.to_thread(prune_fn))
     try:
         yield
     finally:
@@ -39,6 +43,10 @@ async def lifespan(_app: FastAPI):
                 step()
             except Exception as exc:
                 print(f"[lifespan] Warning: failed to clean up {name}: {exc}")
+        try:
+            await stream_proxy.aclose()
+        except Exception as exc:
+            print(f"[lifespan] Warning: failed to close stream_proxy: {exc}")
 
 
 app = FastAPI(title="Yonru API", version="0.6.0", lifespan=lifespan)
@@ -138,6 +146,7 @@ from core.clip_session_store import ClipSessionStore
 clip_session_store = ClipSessionStore("temp_assets/clips", output_dir="temp_assets", config_store=config_store, media_transcoder=media_transcoder, face_tracker=face_tracker, media_library=media_library)
 
 youtube_client = YouTubeClient(cookie_path=cookie_path)
+stream_proxy = StreamProxyService(youtube_client=youtube_client)
 asset_repository = AssetRepository(output_dir="temp_assets", youtube_client=youtube_client, config_store=config_store, media_transcoder=media_transcoder)
 render_engine = RemotionRenderEngine(
     output_dir="static/output",
@@ -1085,6 +1094,23 @@ def delete_image_library_item(item_id: str):
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/stream/{video_id}/info")
+def get_stream_info(video_id: str):
+    """Resolve 720p preview stream capabilities and proxied endpoints without disk writes."""
+    return stream_proxy.get_stream_info_sync(video_id)
+
+
+@app.api_route("/api/stream/{video_id}/{track}", methods=["GET", "HEAD"])
+async def proxy_stream_track(video_id: str, track: str, request: Request):
+    """Proxy HTTP Range chunks for 720p preview video or audio tracks."""
+    return await stream_proxy.proxy_track(
+        video_id,
+        track,
+        request.headers.get("range"),
+        method=request.method,
+    )
 
 
 # --- Frontend SPA Serving and Route Fallback ---

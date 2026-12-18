@@ -139,7 +139,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
     it('handles cached videos with real backend schema returning res.video', async () => {
       mockFetcher.mockResolvedValueOnce({
         job_id: 'cached-job-real',
-        status: 'hooks_ready',
+        status: 'ready',
         pipeline_started_at: 1700000200,
         stages: [
           {
@@ -151,16 +151,16 @@ describe('IngestionJobCoordinator Unit Tests', () => {
           }
         ],
         video: {
+          video_id: 'video-real',
           title: 'Real Backend Video',
           channel: 'Real Channel',
           duration: 180,
           thumbnail_url: '/assets/sources/real_folder/thumb.jpg',
           fps: 30,
           has_heatmap: true,
-          asset_url: '/assets/sources/real_folder/preview.mp4',
-          folder_name: 'real_folder',
-          hd_ready: false,
-          has_preview: true
+          has_local_video: false,
+          asset_url: null,
+          folder_name: 'real_folder'
         },
         hooks: [{ theme: 'Hook 2', start: 20, end: 50, duration: 30 }]
       });
@@ -189,16 +189,15 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       );
       expect(metaSpy).toHaveBeenCalledWith(
         expect.objectContaining({
+          videoId: 'video-real',
           title: 'Real Backend Video',
           channel: 'Real Channel',
           thumbnailUrl:
             'http://localhost:8000/assets/sources/real_folder/thumb.jpg',
           duration: 180,
           hasHeatmap: true,
-          hasPreview: true,
-          hdReady: false,
-          videoUrl:
-            'http://localhost:8000/assets/sources/real_folder/preview.mp4',
+          hasLocalVideo: false,
+          videoUrl: null,
           folderName: 'real_folder'
         })
       );
@@ -605,7 +604,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
   });
 
   describe('Bounded Polling Phases, Single-Flight & Diffed Emissions', () => {
-    it('does not start polling when analyzeCached returns ready with hd_ready and hook thumbnails, and fetches saved_hooks once', async () => {
+    it('does not start polling when analyzeCached returns ready with hook thumbnails, and fetches saved_hooks once', async () => {
       const requestedUrls: string[] = [];
       mockFetcher.mockImplementation((url: string) => {
         requestedUrls.push(url);
@@ -614,14 +613,14 @@ describe('IngestionJobCoordinator Unit Tests', () => {
             job_id: 'job-cached-full',
             status: 'ready',
             video: {
+              video_id: 'cached-full',
               title: 'Full Ready Video',
               duration: 120,
               fps: 30,
               has_heatmap: false,
+              has_local_video: true,
               asset_url: '/assets/sources/full_folder/full.mp4',
-              folder_name: 'full_folder',
-              hd_ready: true,
-              has_preview: true
+              folder_name: 'full_folder'
             },
             hooks: [
               {
@@ -669,8 +668,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
             video: {
               title: 'Backfill Video',
               duration: 120,
-              folder_name: 'bf_folder',
-              hd_ready: true
+              folder_name: 'bf_folder'
             },
             hooks: [{ theme: 'Hook Missing Thumb', start: 10, end: 40 }]
           });
@@ -684,14 +682,14 @@ describe('IngestionJobCoordinator Unit Tests', () => {
             return Promise.resolve({
               status: 'ready',
               folder_name: 'bf_folder',
-              video: { hd_ready: true, folder_name: 'bf_folder' },
+              video: { folder_name: 'bf_folder' },
               hooks: [{ theme: 'Hook Missing Thumb', start: 10, end: 40 }]
             });
           }
           return Promise.resolve({
             status: 'ready',
             folder_name: 'bf_folder',
-            video: { hd_ready: true, folder_name: 'bf_folder' },
+            video: { folder_name: 'bf_folder' },
             hooks: [
               {
                 theme: 'Hook Missing Thumb',
@@ -745,7 +743,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
           return Promise.resolve({
             job_id: 'job-bf-cap',
             status: 'ready',
-            video: { hd_ready: true, folder_name: 'cap_folder' },
+            video: { folder_name: 'cap_folder' },
             hooks: [{ theme: 'No Thumb Hook', start: 5, end: 25 }]
           });
         }
@@ -756,7 +754,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
           pollCount += 1;
           return Promise.resolve({
             status: 'ready',
-            video: { hd_ready: true, folder_name: 'cap_folder' },
+            video: { folder_name: 'cap_folder' },
             hooks: [{ theme: 'No Thumb Hook', start: 5, end: 25 }]
           });
         }
@@ -772,7 +770,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       boundedCoordinator.stopPolling();
     });
 
-    it('transitions analyzing -> hd_prefetch -> halts cleanly when ready + hd_ready without clip', async () => {
+    it('transitions analyzing -> halts cleanly when ready with hook thumbnails without clip', async () => {
       let pollCount = 0;
       mockFetcher.mockImplementation((url: string) => {
         if (url.includes('/api/analyze-url')) {
@@ -787,16 +785,19 @@ describe('IngestionJobCoordinator Unit Tests', () => {
           pollCount += 1;
           if (pollCount === 1) {
             return Promise.resolve({
-              status: 'hooks_ready',
+              status: 'extracting_previews',
               download_percent: 35,
               folder_name: 'url_folder',
-              video: { hd_ready: false, folder_name: 'url_folder' },
+              video: {
+                video_id: 'abc12345678',
+                has_local_video: false,
+                folder_name: 'url_folder'
+              },
               hooks: [
                 {
                   start: 10,
                   end: 30,
-                  theme: 'Viral Hook',
-                  thumbnail_url: '/thumb.jpg'
+                  theme: 'Viral Hook'
                 }
               ]
             });
@@ -805,7 +806,11 @@ describe('IngestionJobCoordinator Unit Tests', () => {
             status: 'ready',
             download_percent: 100,
             folder_name: 'url_folder',
-            video: { hd_ready: true, folder_name: 'url_folder' },
+            video: {
+              video_id: 'abc12345678',
+              has_local_video: false,
+              folder_name: 'url_folder'
+            },
             hooks: [
               {
                 start: 10,
@@ -826,60 +831,53 @@ describe('IngestionJobCoordinator Unit Tests', () => {
         { onSavedHooksDiscovered: savedHooksSpy, onHooksDiscovered: hooksSpy }
       );
 
-      // Tick 1 ran immediately on startPolling -> hooks_ready -> hd_prefetch
-      await vi.advanceTimersByTimeAsync(10);
-      expect(pollCount).toBe(1);
-      expect(coordinator.getPollingPhase()).toBe('hd_prefetch');
+      // Tick 1 ran immediately on startPolling -> stays in analyzing while extracting previews
+      await vi.waitFor(() => {
+        expect(pollCount).toBe(1);
+      });
+      expect(coordinator.getPollingPhase()).toBe('analyzing');
       expect(coordinator.isPolling()).toBe(true);
 
-      // Tick 2 -> ready + hd_ready -> halts immediately
+      // Tick 2 -> ready with hook thumbnails -> halts immediately
       await vi.advanceTimersByTimeAsync(100);
       expect(pollCount).toBe(2);
       expect(coordinator.isPolling()).toBe(false);
       expect(coordinator.getPollingPhase()).toBe('idle');
       expect(savedHooksSpy).toHaveBeenCalledTimes(1);
-      expect(hooksSpy).toHaveBeenCalledTimes(1);
+      expect(hooksSpy).toHaveBeenCalledTimes(2);
 
       await vi.advanceTimersByTimeAsync(2000);
       expect(pollCount).toBe(2);
     });
 
-    it('halts stagnant hd_prefetch polling after maxStagnantHdPrefetchPolls without emitting error', async () => {
-      const boundedCoordinator = new IngestionJobCoordinator(
-        'http://localhost:8000',
-        mockFetcher,
-        { pollIntervalMs: 50, maxStagnantHdPrefetchPolls: 3 }
+    it('uses initialStatus fetching or cutting optimistically in extractClip', async () => {
+      mockFetcher.mockResolvedValueOnce({ status: 'fetching' });
+      const statusSpy = vi.fn();
+      await coordinator.extractClip(
+        {
+          jobId: 'job-fetch-1',
+          startTime: 10,
+          endTime: 40,
+          initialStatus: 'fetching'
+        },
+        { onStatusChange: statusSpy }
       );
+      expect(statusSpy).toHaveBeenCalledWith('fetching');
+      coordinator.stopPolling();
 
-      let pollCount = 0;
-      mockFetcher.mockImplementation((url: string) => {
-        if (url.includes('/api/job/job-stalled')) {
-          pollCount += 1;
-          return Promise.resolve({
-            status: 'hooks_ready',
-            download_percent: 20,
-            folder_name: 'stall_folder',
-            video: { hd_ready: false, folder_name: 'stall_folder' },
-            hooks: [
-              { start: 0, end: 20, theme: 'Hook', thumbnail_url: '/t.jpg' }
-            ]
-          });
-        }
-        return Promise.resolve({ saved_hooks: [] });
-      });
-
-      const errorSpy = vi.fn();
-      boundedCoordinator.startPolling(
-        'job-stalled',
-        { phase: 'hd_prefetch' },
-        { onError: errorSpy }
+      mockFetcher.mockResolvedValueOnce({ status: 'cutting' });
+      const cutStatusSpy = vi.fn();
+      await coordinator.extractClip(
+        {
+          jobId: 'job-cut-1',
+          startTime: 10,
+          endTime: 40,
+          initialStatus: 'cutting'
+        },
+        { onStatusChange: cutStatusSpy }
       );
-
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(pollCount).toBe(4);
-      expect(boundedCoordinator.isPolling()).toBe(false);
-      expect(errorSpy).not.toHaveBeenCalled();
-      boundedCoordinator.stopPolling();
+      expect(cutStatusSpy).toHaveBeenCalledWith('cutting');
+      coordinator.stopPolling();
     });
 
     it('guarantees single-flight polling and drops stale in-flight results after stopPolling()', async () => {
@@ -943,17 +941,18 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       expect(savedHooksFetchCount).toBe(1);
     });
 
-    it('emits hdReady true and downloadPercent 100 on instant analyzeCached ready response even when video payload is omitted', async () => {
+    it('emits downloadPercent 0 and video metadata on instant analyzeCached ready response even when video payload is omitted', async () => {
       mockFetcher.mockImplementation((url: string) => {
         if (url.includes('/api/analyze-cached/cached-with-video')) {
           return Promise.resolve({
             job_id: 'job-cached-v',
             status: 'ready',
             video: {
+              video_id: 'cached-with-video',
               title: 'Full Video',
               duration: 100,
               folder_name: 'f_with_v',
-              hd_ready: true
+              has_local_video: true
             },
             hooks: [
               { theme: 'H1', start: 0, end: 10, thumbnail_url: '/t.jpg' }
@@ -982,9 +981,13 @@ describe('IngestionJobCoordinator Unit Tests', () => {
         { onVideoMetadata: metaSpy1, onDownloadProgress: progressSpy1 }
       );
       expect(metaSpy1).toHaveBeenCalledWith(
-        expect.objectContaining({ hdReady: true, folderName: 'f_with_v' })
+        expect.objectContaining({
+          videoId: 'cached-with-video',
+          hasLocalVideo: true,
+          folderName: 'f_with_v'
+        })
       );
-      expect(progressSpy1).toHaveBeenCalledWith(100);
+      expect(progressSpy1).toHaveBeenCalledWith(0);
 
       const metaSpy2 = vi.fn();
       const progressSpy2 = vi.fn();
@@ -993,99 +996,26 @@ describe('IngestionJobCoordinator Unit Tests', () => {
         { onVideoMetadata: metaSpy2, onDownloadProgress: progressSpy2 }
       );
       expect(metaSpy2).toHaveBeenCalledWith(
-        expect.objectContaining({ hdReady: true, folderName: 'f_no_v' })
+        expect.objectContaining({
+          videoId: 'cached-no-video',
+          folderName: 'f_no_v'
+        })
       );
-      expect(progressSpy2).toHaveBeenCalledWith(100);
+      expect(progressSpy2).toHaveBeenCalledWith(0);
     });
 
-    it('halts hd_prefetch polling and emits onHdPrefetchError when backend reports hd_prefetch_error', async () => {
-      let pollCount = 0;
-      mockFetcher.mockImplementation((url: string) => {
-        if (url.includes('/api/job/job-prefetch-err')) {
-          pollCount += 1;
-          return Promise.resolve({
-            status: 'hooks_ready',
-            download_percent: 0,
-            hd_prefetch_error: 'yt-dlp 403',
-            folder_name: 'err_folder',
-            video: { hd_ready: false, folder_name: 'err_folder' },
-            hooks: [{ start: 0, end: 10, theme: 'H', thumbnail_url: '/t.jpg' }]
-          });
-        }
-        return Promise.resolve({ saved_hooks: [] });
-      });
-
-      const hdErrSpy = vi.fn();
-      const errorSpy = vi.fn();
-      const stopSpy = vi.fn();
-      coordinator.startPolling(
-        'job-prefetch-err',
-        { phase: 'hd_prefetch' },
-        {
-          onHdPrefetchError: hdErrSpy,
-          onError: errorSpy,
-          onPollingStopped: stopSpy
-        }
-      );
-
-      await vi.advanceTimersByTimeAsync(10);
-
-      expect(pollCount).toBe(1);
-      expect(hdErrSpy).toHaveBeenCalledWith('yt-dlp 403');
-      expect(errorSpy).not.toHaveBeenCalled();
-      expect(stopSpy).toHaveBeenCalledWith('hd_prefetch_error');
-      expect(coordinator.isPolling()).toBe(false);
-    });
-
-    it('invokes onPollingStopped with stagnant_hd_prefetch when maxStagnantHdPrefetchPolls is reached', async () => {
-      const boundedCoordinator = new IngestionJobCoordinator(
-        'http://localhost:8000',
-        mockFetcher,
-        { pollIntervalMs: 50, maxStagnantHdPrefetchPolls: 2 }
-      );
-
-      mockFetcher.mockImplementation((url: string) => {
-        if (url.includes('/api/job/job-stalled-cb')) {
-          return Promise.resolve({
-            status: 'hooks_ready',
-            download_percent: 0,
-            folder_name: 'stall_folder',
-            video: { hd_ready: false, folder_name: 'stall_folder' },
-            hooks: [{ start: 0, end: 10, theme: 'H', thumbnail_url: '/t.jpg' }]
-          });
-        }
-        return Promise.resolve({ saved_hooks: [] });
-      });
-
-      const errorSpy = vi.fn();
-      const stopSpy = vi.fn();
-      boundedCoordinator.startPolling(
-        'job-stalled-cb',
-        { phase: 'hd_prefetch' },
-        { onError: errorSpy, onPollingStopped: stopSpy }
-      );
-
-      await vi.advanceTimersByTimeAsync(500);
-
-      expect(boundedCoordinator.isPolling()).toBe(false);
-      expect(errorSpy).not.toHaveBeenCalled();
-      expect(stopSpy).toHaveBeenCalledWith('stagnant_hd_prefetch');
-      boundedCoordinator.stopPolling();
-    });
-
-    it('refreshJob fetches /api/job/{id} once and emits reconciled hdReady, downloadPercent, status, and hdPrefetchError', async () => {
+    it('refreshJob fetches /api/job/{id} once and emits reconciled videoId, hasLocalVideo, downloadPercent, and status', async () => {
       mockFetcher.mockResolvedValueOnce({
         job_id: 'job-refresh-1',
         status: 'ready',
         download_percent: 100,
-        hd_prefetch_error: null,
         folder_name: 'refreshed_folder',
         video: {
+          video_id: 'vid-refreshed-1',
           title: 'Refreshed Title',
           duration: 60,
           fps: 30,
-          hd_ready: true,
-          has_preview: true,
+          has_local_video: true,
           asset_url: '/assets/sources/refreshed_folder/full.mp4',
           folder_name: 'refreshed_folder'
         },
@@ -1095,13 +1025,11 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       const statusSpy = vi.fn();
       const progressSpy = vi.fn();
       const metaSpy = vi.fn();
-      const hdErrSpy = vi.fn();
 
       const res = await coordinator.refreshJob('job-refresh-1', {
         onStatusChange: statusSpy,
         onDownloadProgress: progressSpy,
-        onVideoMetadata: metaSpy,
-        onHdPrefetchError: hdErrSpy
+        onVideoMetadata: metaSpy
       });
 
       expect(res?.status).toBe('ready');
@@ -1109,11 +1037,11 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       expect(progressSpy).toHaveBeenCalledWith(100);
       expect(metaSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          hdReady: true,
+          videoId: 'vid-refreshed-1',
+          hasLocalVideo: true,
           folderName: 'refreshed_folder'
         })
       );
-      expect(hdErrSpy).toHaveBeenCalledWith(null);
       expect(coordinator.isPolling()).toBe(false);
     });
   });
@@ -1176,7 +1104,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
               title: 'Primed Video',
               duration: 120,
               folder_name: 'primed_folder',
-              hd_ready: true
+              has_local_video: false
             },
             hooks: [
               {
@@ -1236,7 +1164,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
           ]
         })
         .mockResolvedValue({
-          status: 'downloading_video',
+          status: 'generating_hooks',
           pipeline_started_at: 1700000000,
           video: {
             title: 'Early Vid',
@@ -1253,8 +1181,8 @@ describe('IngestionJobCoordinator Unit Tests', () => {
               eta_seconds: 0
             },
             {
-              id: 'preview_download',
-              label: 'Fast Preview',
+              id: 'analysis',
+              label: 'AI Analysis',
               status: 'active',
               percent: 45,
               eta_seconds: 9
@@ -1306,7 +1234,7 @@ describe('IngestionJobCoordinator Unit Tests', () => {
         expect.arrayContaining([
           expect.objectContaining({ id: 'ingestion', status: 'completed' }),
           expect.objectContaining({
-            id: 'preview_download',
+            id: 'analysis',
             status: 'active',
             percent: 45,
             eta_seconds: 9

@@ -26,6 +26,7 @@ def test_sync_routes_are_not_coroutines_except_explicit_async_routes():
         "upload_audio_library_item",
         "upload_image_library_item",
         "render_clip_stream",
+        "proxy_stream_track",
     }
 
 

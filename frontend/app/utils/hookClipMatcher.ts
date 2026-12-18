@@ -58,6 +58,7 @@ interface HookMatchCacheEntry {
 }
 
 const ACTIVE_EXTRACTION_STATUSES = new Set([
+  'fetching',
   'cutting',
   'transcribing',
   'queued'

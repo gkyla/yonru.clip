@@ -35,22 +35,18 @@ import type {
 export type PollingPhase =
   | 'idle'
   | 'analyzing'
-  | 'hd_prefetch'
   | 'thumbnail_backfill'
   | 'extracting_clip';
 
 export type PollingStopReason =
-  | 'stagnant_hd_prefetch'
   | 'thumbnail_backfill_cap'
   | 'consecutive_errors'
   | 'not_found'
-  | 'hd_prefetch_error'
   | 'extract_ready_cap';
 
 export interface IngestionJobCoordinatorOptions {
   pollIntervalMs?: number;
   maxThumbnailBackfillPolls?: number;
-  maxStagnantHdPrefetchPolls?: number;
   maxConsecutiveErrors?: number;
 }
 
@@ -97,6 +93,7 @@ export interface ClipExtractSpec {
   endTime: number;
   theme?: string;
   whisperModel?: string;
+  initialStatus?: 'fetching' | 'cutting';
 }
 
 export interface HydratedClipBundle {
@@ -122,14 +119,14 @@ export interface HydratedClipBundle {
 }
 
 export interface VideoMetadataUpdate {
+  videoId?: string | null;
   title?: string;
   channel?: string | null;
   duration?: number;
   thumbnailUrl?: string | null;
   fps?: number;
   hasHeatmap?: boolean;
-  hasPreview?: boolean;
-  hdReady?: boolean;
+  hasLocalVideo?: boolean;
   videoUrl?: string | null;
   folderName?: string | null;
 }
@@ -147,7 +144,6 @@ export interface JobUpdateCallbacks {
   onClipReady?: (bundle: HydratedClipBundle) => void;
   onSelfHeal?: (folderName: string, clipId: string) => Promise<void> | void;
   onError?: (error: string, detail?: PipelineErrorDetail | null) => void;
-  onHdPrefetchError?: (error: string | null) => void;
   onPollingStopped?: (reason: PollingStopReason) => void;
 }
 
@@ -157,6 +153,7 @@ interface AnalyzeUrlResponse {
 }
 
 interface CachedVideoPayload {
+  video_id?: string | null;
   title?: string;
   channel?: string | null;
   duration?: number;
@@ -164,9 +161,8 @@ interface CachedVideoPayload {
   fps?: number;
   heatmap?: number[];
   has_heatmap?: boolean;
-  has_preview?: boolean;
-  hd_ready?: boolean;
-  asset_url?: string;
+  has_local_video?: boolean;
+  asset_url?: string | null;
   folder_name?: string;
 }
 
@@ -194,7 +190,6 @@ interface HttpErrorLike {
 }
 
 const DEFAULT_MAX_THUMBNAIL_BACKFILL_POLLS = 8;
-const DEFAULT_MAX_STAGNANT_HD_PREFETCH_POLLS = 45;
 const DEFAULT_MAX_CONSECUTIVE_ERRORS = 3;
 
 export class IngestionJobCoordinator {
@@ -209,7 +204,6 @@ export class IngestionJobCoordinator {
   private activeJobId: string | null = null;
   private pollIntervalMs: number;
   private maxThumbnailBackfillPolls: number;
-  private maxStagnantHdPrefetchPolls: number;
   private maxConsecutiveErrors: number;
 
   constructor(
@@ -223,16 +217,12 @@ export class IngestionJobCoordinator {
     if (typeof pollIntervalMsOrOptions === 'number') {
       this.pollIntervalMs = pollIntervalMsOrOptions;
       this.maxThumbnailBackfillPolls = DEFAULT_MAX_THUMBNAIL_BACKFILL_POLLS;
-      this.maxStagnantHdPrefetchPolls = DEFAULT_MAX_STAGNANT_HD_PREFETCH_POLLS;
       this.maxConsecutiveErrors = DEFAULT_MAX_CONSECUTIVE_ERRORS;
     } else {
       this.pollIntervalMs = pollIntervalMsOrOptions.pollIntervalMs ?? 1000;
       this.maxThumbnailBackfillPolls =
         pollIntervalMsOrOptions.maxThumbnailBackfillPolls ??
         DEFAULT_MAX_THUMBNAIL_BACKFILL_POLLS;
-      this.maxStagnantHdPrefetchPolls =
-        pollIntervalMsOrOptions.maxStagnantHdPrefetchPolls ??
-        DEFAULT_MAX_STAGNANT_HD_PREFETCH_POLLS;
       this.maxConsecutiveErrors =
         pollIntervalMsOrOptions.maxConsecutiveErrors ??
         DEFAULT_MAX_CONSECUTIVE_ERRORS;
@@ -311,14 +301,14 @@ export class IngestionJobCoordinator {
 
   private buildVideoMetaSignature(meta: VideoMetadataUpdate): string {
     return JSON.stringify([
+      meta.videoId ?? '',
       meta.title ?? '',
       meta.channel ?? '',
       meta.duration ?? 0,
       meta.thumbnailUrl ?? '',
       meta.fps ?? 0,
       meta.hasHeatmap ?? false,
-      meta.hasPreview ?? false,
-      meta.hdReady ?? false,
+      meta.hasLocalVideo ?? false,
       meta.videoUrl ?? '',
       meta.folderName ?? ''
     ]);
@@ -331,7 +321,11 @@ export class IngestionJobCoordinator {
     if (!res.video) return null;
     const folder =
       resolvedFolder ?? res.folder_name ?? res.video.folder_name ?? null;
+    const hasLocalVideo = Boolean(
+      res.video.has_local_video ?? res.video.asset_url
+    );
     return {
+      videoId: res.video.video_id ?? null,
       title: res.video.title,
       channel: res.video.channel ?? null,
       duration: res.video.duration,
@@ -341,25 +335,12 @@ export class IngestionJobCoordinator {
       ),
       fps: res.video.fps,
       hasHeatmap: res.video.has_heatmap || false,
-      hasPreview: res.video.has_preview,
-      hdReady: res.video.hd_ready,
+      hasLocalVideo,
       videoUrl: res.video.asset_url
         ? `${this.apiBase}${res.video.asset_url}`
         : null,
       folderName: folder
     };
-  }
-
-  private resolveIsHdReady(
-    res: Pick<JobApiResponse, 'status' | 'download_percent' | 'video'>
-  ): boolean {
-    if (res.video?.hd_ready !== undefined) {
-      return Boolean(res.video.hd_ready);
-    }
-    if (res.download_percent !== undefined) {
-      return res.download_percent >= 100;
-    }
-    return res.status === 'ready';
   }
 
   public async analyzeUrl(
@@ -370,7 +351,6 @@ export class IngestionJobCoordinator {
     const sessionToken = ++this.jobSessionToken;
     callbacks.onStatusChange?.('queued');
     callbacks.onDownloadProgress?.(0);
-    callbacks.onHdPrefetchError?.(null);
     callbacks.onStageProgress?.([], null);
 
     try {
@@ -421,7 +401,7 @@ export class IngestionJobCoordinator {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
     callbacks.onStatusChange?.('queued');
-    callbacks.onHdPrefetchError?.(null);
+    callbacks.onDownloadProgress?.(0);
     callbacks.onStageProgress?.([], null);
 
     try {
@@ -456,16 +436,16 @@ export class IngestionJobCoordinator {
         );
       }
 
-      if (res.status === 'ready' || res.status === 'hooks_ready') {
+      if (res.status === 'ready') {
         const videoData = res.video || res.video_info;
         const respFolder = videoData?.folder_name || res.folder_name || null;
-        const isHdReady =
-          videoData?.hd_ready !== undefined
-            ? Boolean(videoData.hd_ready)
-            : res.status === 'ready';
 
         if (videoData) {
+          const hasLocalVideo = Boolean(
+            videoData.has_local_video ?? videoData.asset_url
+          );
           callbacks.onVideoMetadata?.({
+            videoId: videoData.video_id ?? spec.videoId ?? null,
             title: videoData.title,
             channel: videoData.channel ?? null,
             duration: videoData.duration,
@@ -477,22 +457,18 @@ export class IngestionJobCoordinator {
             hasHeatmap: Array.isArray(videoData.heatmap)
               ? videoData.heatmap.length > 0
               : Boolean(videoData.has_heatmap),
-            hasPreview: videoData.has_preview ?? false,
-            hdReady: isHdReady,
-            videoUrl: videoData.asset_url
-              ? `${this.apiBase}${videoData.asset_url}`
-              : null,
+            hasLocalVideo,
+            videoUrl:
+              hasLocalVideo && videoData.asset_url
+                ? `${this.apiBase}${videoData.asset_url}`
+                : null,
             folderName: respFolder
           });
-        } else if (isHdReady || respFolder) {
+        } else {
           callbacks.onVideoMetadata?.({
-            hdReady: isHdReady,
+            videoId: spec.videoId ?? null,
             folderName: respFolder
           });
-        }
-
-        if (isHdReady) {
-          callbacks.onDownloadProgress?.(100);
         }
 
         const discoveredHooks = Array.isArray(res.hooks) ? res.hooks : null;
@@ -522,39 +498,20 @@ export class IngestionJobCoordinator {
           }
         }
 
-        const shouldBackfillThumbnails =
-          this.hooksNeedThumbnailBackfill(discoveredHooks);
-
-        if (res.status === 'ready' && isHdReady) {
-          if (shouldBackfillThumbnails) {
-            this.startPolling(
-              res.job_id,
-              {
-                folderName: respFolder,
-                phase: 'thumbnail_backfill',
-                skipInitialSavedHooks: Boolean(respFolder),
-                delayFirstPoll: true,
-                initialStatus: res.status,
-                initialHooks: discoveredHooks
-              },
-              callbacks
-            );
-          }
-          return res.job_id;
+        if (this.hooksNeedThumbnailBackfill(discoveredHooks)) {
+          this.startPolling(
+            res.job_id,
+            {
+              folderName: respFolder,
+              phase: 'thumbnail_backfill',
+              skipInitialSavedHooks: Boolean(respFolder),
+              delayFirstPoll: true,
+              initialStatus: res.status,
+              initialHooks: discoveredHooks
+            },
+            callbacks
+          );
         }
-
-        this.startPolling(
-          res.job_id,
-          {
-            folderName: respFolder,
-            phase: 'hd_prefetch',
-            skipInitialSavedHooks: Boolean(respFolder),
-            delayFirstPoll: true,
-            initialStatus: res.status,
-            initialHooks: discoveredHooks
-          },
-          callbacks
-        );
         return res.job_id;
       }
 
@@ -579,7 +536,9 @@ export class IngestionJobCoordinator {
   ): Promise<ExtractClipResponse> {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
-    callbacks.onStatusChange?.('cutting');
+    const optimisticStatus = spec.initialStatus || 'fetching';
+    callbacks.onStatusChange?.(optimisticStatus);
+    callbacks.onDownloadProgress?.(0);
 
     try {
       const res = await this.executeFetch<ExtractClipResponse>(
@@ -600,8 +559,20 @@ export class IngestionJobCoordinator {
         return res;
       }
 
+      const confirmedStatus = res?.status || optimisticStatus;
+      if (confirmedStatus !== optimisticStatus) {
+        callbacks.onStatusChange?.(confirmedStatus);
+      }
+
       this.activeJobId = spec.jobId;
-      this.startPolling(spec.jobId, { phase: 'extracting_clip' }, callbacks);
+      this.startPolling(
+        spec.jobId,
+        {
+          phase: 'extracting_clip',
+          initialStatus: confirmedStatus === 'ready' ? null : confirmedStatus
+        },
+        callbacks
+      );
       return res;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to extract clip';
@@ -642,12 +613,8 @@ export class IngestionJobCoordinator {
         ? context.folderName
         : null;
     let thumbnailBackfillTicks = 0;
-    let stagnantHdTicks = 0;
-    let hasHdProgressSample = false;
-    let lastHdProgressSample: number | null = null;
     let stagnantExtractReadyTicks = 0;
     let consecutiveErrors = 0;
-    let lastHdPrefetchError: string | null = null;
 
     const scheduleNextTick = () => {
       if (
@@ -718,16 +685,6 @@ export class IngestionJobCoordinator {
 
         const respFolder =
           res.folder_name || (res.video ? res.video.folder_name : null);
-
-        const nextPrefetchError = res.hd_prefetch_error ?? null;
-        if (
-          (res.hd_prefetch_error !== undefined ||
-            lastHdPrefetchError !== null) &&
-          nextPrefetchError !== lastHdPrefetchError
-        ) {
-          lastHdPrefetchError = nextPrefetchError;
-          callbacks.onHdPrefetchError?.(nextPrefetchError);
-        }
 
         const metaPayload = this.buildVideoMetadataUpdate(res, respFolder);
         if (metaPayload) {
@@ -845,62 +802,7 @@ export class IngestionJobCoordinator {
         }
 
         if (this.pollingPhase !== 'extracting_clip') {
-          const isHdReady = this.resolveIsHdReady(res);
-
-          if (
-            res.status === 'hooks_ready' &&
-            this.pollingPhase === 'analyzing'
-          ) {
-            this.pollingPhase = 'hd_prefetch';
-            stagnantHdTicks = 0;
-            hasHdProgressSample = true;
-            lastHdProgressSample = res.download_percent ?? null;
-          } else if (
-            this.pollingPhase === 'hd_prefetch' &&
-            !(res.status === 'ready' && isHdReady) &&
-            !res.hd_prefetch_error
-          ) {
-            const progressSample = res.download_percent ?? null;
-            if (!hasHdProgressSample) {
-              hasHdProgressSample = true;
-              lastHdProgressSample = progressSample;
-            } else if (progressSample === lastHdProgressSample) {
-              stagnantHdTicks += 1;
-            } else {
-              lastHdProgressSample = progressSample;
-              stagnantHdTicks = 0;
-            }
-
-            if (stagnantHdTicks >= this.maxStagnantHdPrefetchPolls) {
-              this.haltPollTimer();
-              callbacks.onPollingStopped?.('stagnant_hd_prefetch');
-              return;
-            }
-          }
-
-          if (
-            this.pollingPhase === 'hd_prefetch' &&
-            Boolean(res.hd_prefetch_error) &&
-            !isHdReady
-          ) {
-            this.haltPollTimer();
-            callbacks.onPollingStopped?.('hd_prefetch_error');
-            return;
-          }
-
-          if (res.status === 'ready' && isHdReady) {
-            if (
-              res.download_percent === undefined &&
-              lastDownloadPercent !== 100
-            ) {
-              lastDownloadPercent = 100;
-              callbacks.onDownloadProgress?.(100);
-            }
-            if (lastHdPrefetchError !== null) {
-              lastHdPrefetchError = null;
-              callbacks.onHdPrefetchError?.(null);
-            }
-
+          if (res.status === 'ready') {
             if (!this.hooksNeedThumbnailBackfill(res.hooks)) {
               this.haltPollTimer();
               return;
@@ -1006,23 +908,16 @@ export class IngestionJobCoordinator {
 
     callbacks.onStatusChange?.(res.status);
 
-    const isHdReady = this.resolveIsHdReady(res);
     if (res.download_percent !== undefined) {
       callbacks.onDownloadProgress?.(res.download_percent);
-    } else if (res.status === 'ready' && isHdReady) {
-      callbacks.onDownloadProgress?.(100);
     }
 
     const metaPayload = this.buildVideoMetadataUpdate(res);
     if (metaPayload) {
-      if (metaPayload.hdReady === undefined && isHdReady) {
-        metaPayload.hdReady = true;
-      }
       callbacks.onVideoMetadata?.(metaPayload);
-    } else if (res.status === 'ready' && isHdReady) {
+    } else if (res.folder_name) {
       callbacks.onVideoMetadata?.({
-        hdReady: true,
-        folderName: res.folder_name ?? null
+        folderName: res.folder_name
       });
     }
 
@@ -1042,10 +937,6 @@ export class IngestionJobCoordinator {
         callbacks.onError?.(msg);
       }
     }
-
-    callbacks.onHdPrefetchError?.(
-      isHdReady ? null : (res.hd_prefetch_error ?? null)
-    );
 
     return res;
   }

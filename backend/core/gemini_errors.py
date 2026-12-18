@@ -60,6 +60,43 @@ def _has_status_code(text: str, status_code: int) -> bool:
     return re.search(rf"\b{status_code}\b", text) is not None
 
 
+_URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
+_SERVICE_UNAVAILABLE_TOKEN_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_#-])UNAVAILABLE(?:[^A-Za-z0-9_-]|$)"
+)
+_STATUS_UNAVAILABLE_JSON_RE = re.compile(
+    r"""['"]status['"]\s*:\s*['"]unavailable['"]""",
+    re.IGNORECASE,
+)
+
+
+def _is_service_unavailable_text(raw_text: str) -> bool:
+    """Match explicit 503/service unavailable signals without matching URL path/query/fragment tokens."""
+    cleaned = _URL_PATTERN.sub(" ", raw_text)
+    lower = cleaned.lower()
+    return (
+        "service unavailable" in lower
+        or "temporarily unavailable" in lower
+        or _STATUS_UNAVAILABLE_JSON_RE.search(cleaned) is not None
+        or _SERVICE_UNAVAILABLE_TOKEN_RE.search(cleaned) is not None
+    )
+
+
+def _is_billing_or_free_tier_403(lower: str) -> bool:
+    """Return True when a 403 PERMISSION_DENIED payload indicates project billing/free-tier setup is needed."""
+    return any(
+        token in lower
+        for token in (
+            "free tier is not available",
+            "set up billing",
+            "upgrade to the paid tier",
+            "aistudio.google.com/billing",
+            "billing must be enabled",
+            "enable billing",
+        )
+    )
+
+
 @dataclass(frozen=True)
 class ErrorDetail:
     """Structured failure payload attributed by Error Origin for UI and API responses."""
@@ -258,6 +295,8 @@ def is_auth_error(exc: Exception) -> bool:
     code = _extract_status_code(exc)
     if code in (401, 403):
         return True
+    if code is not None and code not in (400, 401, 403):
+        return False
     lower = str(exc).lower()
     if _has_status_code(lower, 401) or _has_status_code(lower, 403):
         return True
@@ -310,20 +349,25 @@ def is_5xx_or_overload_error(exc: Exception) -> bool:
     code = _extract_status_code(exc)
     if isinstance(exc, (json.JSONDecodeError, TimeoutError, ConnectionError)) and code is None:
         return False
+    if code is not None and 400 <= code < 500:
+        return False
     if code in (500, 502, 503, 504):
         return True
-    lower = str(exc).lower()
+    if is_auth_error(exc) or is_quota_error(exc) or is_invalid_request_error(exc):
+        return False
+    raw_text = str(exc)
+    lower = raw_text.lower()
+    if _has_status_code(lower, 404) or "not_found" in lower:
+        return False
     if any(_has_status_code(lower, s) for s in (500, 502, 503, 504)):
         return True
-    return any(
+    return _is_service_unavailable_text(raw_text) or any(
         token in lower
         for token in (
-            "unavailable",
             "high demand",
             "overloaded",
             "deadline_exceeded",
             "internal server error",
-            "service unavailable",
         )
     )
 
@@ -504,104 +548,29 @@ def classify_gemini_exception(
             )
         )
 
-    # 5. Quota / rate limit (429)
-    if is_quota_error(exc):
-        return HookDiscoveryQuotaError(
-            model_name=model_name,
-            raw_error=raw_text,
-            model_label=label,
-        )
-
-    # 5. High demand / 503 UNAVAILABLE on Gemini's side
-    if (
-        code == 503
-        or _has_status_code(lower, 503)
-        or "unavailable" in lower
-        or "high demand" in lower
-        or "overloaded" in lower
+    # 5. Auth / permission errors (403, then 401/key rejection) before 5xx substring scans
+    if code == 403 or (
+        code is None and (_has_status_code(lower, 403) or "permission_denied" in lower)
     ):
-        return HookDiscoveryError(
-            ErrorDetail(
-                origin="provider",
-                code="high_demand",
-                title="Gemini is experiencing high demand",
-                message=(
-                    f"Google's Gemini service is temporarily overloaded for {label} ({model_name}) (503). "
-                    "This is an issue on Gemini's side, not a bug in Yonru Clip."
-                ),
-                hint="Wait a moment and retry, or switch to another Hook Discovery Model in Settings > AI Model.",
-                model=model_name,
-                raw_error=raw_text or None,
-                retryable=True,
+        if _is_billing_or_free_tier_403(lower):
+            return HookDiscoveryError(
+                ErrorDetail(
+                    origin="config",
+                    code="auth_error",
+                    title="Gemini API billing required for this project",
+                    message=(
+                        "Permission denied (403): the Gemini API free tier is not available for this Google Cloud project. "
+                        "Google requires billing to be enabled on this project before it can call the Gemini API."
+                    ),
+                    hint=(
+                        "Enable billing in Google AI Studio (https://aistudio.google.com/billing) "
+                        "or switch to an API key from another project in Settings > AI Model."
+                    ),
+                    model=model_name,
+                    raw_error=raw_text or None,
+                    retryable=False,
+                )
             )
-        )
-
-    # 6. Gemini 504 DEADLINE_EXCEEDED or streaming ReadTimeout
-    if is_deadline_timeout_error(exc):
-        is_read_timeout = type(exc).__name__ == "ReadTimeout" and code != 504 and "504" not in lower
-        reason_label = "before completing transcript analysis" if is_read_timeout else "(504 DEADLINE_EXCEEDED) before completing transcript analysis"
-        return HookDiscoveryError(
-            ErrorDetail(
-                origin="provider",
-                code="provider_error",
-                title="Gemini timed out analyzing transcript",
-                message=(
-                    f"{label} ({model_name}) timed out {reason_label}. "
-                    "This is a timeout on Gemini's side, not a bug in Yonru Clip."
-                ),
-                hint=(
-                    "Retry analysis, or switch to a faster Hook Discovery Model such as "
-                    "Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model."
-                ),
-                model=model_name,
-                raw_error=raw_text or None,
-                retryable=True,
-            )
-        )
-
-    # 7. Other temporary Gemini 5xx server errors
-    if (
-        code in (500, 502)
-        or _has_status_code(lower, 500)
-        or _has_status_code(lower, 502)
-        or "internal server error" in lower
-        or ("internal" in lower and "error" in lower)
-    ):
-        return HookDiscoveryError(
-            ErrorDetail(
-                origin="provider",
-                code="provider_error",
-                title="Gemini service temporarily unavailable",
-                message=(
-                    f"Google's Gemini service returned a temporary server error for {label} ({model_name}). "
-                    "This is an issue on Gemini's side, not a bug in Yonru Clip."
-                ),
-                hint="Wait a few seconds and retry.",
-                model=model_name,
-                raw_error=raw_text or None,
-                retryable=True,
-            )
-        )
-
-    # 7. Model not found / unavailable for key or region (404)
-    if code == 404 or _has_status_code(lower, 404) or "not_found" in lower:
-        return HookDiscoveryError(
-            ErrorDetail(
-                origin="provider",
-                code="model_unavailable",
-                title="Selected Gemini model is unavailable",
-                message=(
-                    f"{label} ({model_name}) is currently not available for this API key or region (404)."
-                ),
-                hint="Choose another Hook Discovery Model in Settings > AI Model.",
-                model=model_name,
-                raw_error=raw_text or None,
-                retryable=False,
-            )
-        )
-
-    # 8. Auth / permission errors (403, then 401/key rejection)
-    if code == 403 or _has_status_code(lower, 403) or "permission_denied" in lower:
         return HookDiscoveryError(
             ErrorDetail(
                 origin="config",
@@ -631,6 +600,104 @@ def classify_gemini_exception(
                 model=model_name,
                 raw_error=raw_text or None,
                 retryable=False,
+            )
+        )
+
+    # 6. Model not found / unavailable for key or region (404)
+    if code == 404 or (
+        code is None and (_has_status_code(lower, 404) or "not_found" in lower)
+    ):
+        return HookDiscoveryError(
+            ErrorDetail(
+                origin="provider",
+                code="model_unavailable",
+                title="Selected Gemini model is unavailable",
+                message=(
+                    f"{label} ({model_name}) is currently not available for this API key or region (404)."
+                ),
+                hint="Choose another Hook Discovery Model in Settings > AI Model.",
+                model=model_name,
+                raw_error=raw_text or None,
+                retryable=False,
+            )
+        )
+
+    # 7. Quota / rate limit (429)
+    if is_quota_error(exc):
+        return HookDiscoveryQuotaError(
+            model_name=model_name,
+            raw_error=raw_text,
+            model_label=label,
+        )
+
+    # 8. High demand / 503 UNAVAILABLE on Gemini's side
+    if (
+        code == 503
+        or _has_status_code(lower, 503)
+        or _is_service_unavailable_text(raw_text)
+        or "high demand" in lower
+        or "overloaded" in lower
+    ):
+        return HookDiscoveryError(
+            ErrorDetail(
+                origin="provider",
+                code="high_demand",
+                title="Gemini is experiencing high demand",
+                message=(
+                    f"Google's Gemini service is temporarily overloaded for {label} ({model_name}) (503). "
+                    "This is an issue on Gemini's side, not a bug in Yonru Clip."
+                ),
+                hint="Wait a moment and retry, or switch to another Hook Discovery Model in Settings > AI Model.",
+                model=model_name,
+                raw_error=raw_text or None,
+                retryable=True,
+            )
+        )
+
+    # 9. Gemini 504 DEADLINE_EXCEEDED or streaming ReadTimeout
+    if is_deadline_timeout_error(exc):
+        is_read_timeout = type(exc).__name__ == "ReadTimeout" and code != 504 and "504" not in lower
+        reason_label = "before completing transcript analysis" if is_read_timeout else "(504 DEADLINE_EXCEEDED) before completing transcript analysis"
+        return HookDiscoveryError(
+            ErrorDetail(
+                origin="provider",
+                code="provider_error",
+                title="Gemini timed out analyzing transcript",
+                message=(
+                    f"{label} ({model_name}) timed out {reason_label}. "
+                    "This is a timeout on Gemini's side, not a bug in Yonru Clip."
+                ),
+                hint=(
+                    "Retry analysis, or switch to a faster Hook Discovery Model such as "
+                    "Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model."
+                ),
+                model=model_name,
+                raw_error=raw_text or None,
+                retryable=True,
+            )
+        )
+
+    # 10. Other temporary Gemini 5xx server errors
+    if (
+        code in (500, 502)
+        or _has_status_code(lower, 500)
+        or _has_status_code(lower, 502)
+        or "internal server error" in lower
+        or ("internal" in lower and "error" in lower)
+    ):
+        return HookDiscoveryError(
+            ErrorDetail(
+                origin="provider",
+                code="provider_error",
+                title="Gemini service temporarily unavailable",
+                message=(
+                    f"Google's Gemini service returned a temporary server error for {label} ({model_name}). "
+                    "This is an issue on Gemini's side, not a bug in Yonru Clip."
+                ),
+                hint="Wait a few seconds and retry.",
+                model=model_name,
+                raw_error=raw_text or None,
+                retryable=True,
             )
         )
 

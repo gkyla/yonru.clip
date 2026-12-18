@@ -150,4 +150,52 @@ describe('CachedVideoLibrary Component', () => {
     expect(mockState.fetchCached).toHaveBeenCalledTimes(1);
     expect(mockState.fetchCached).toHaveBeenCalledWith(false, { force: true });
   });
+
+  it('resolves relative and absolute thumbnail URLs cleanly and tailors Delete modal copy to has_local_video', async () => {
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: [
+          {
+            video_id: 'stream-vid-1',
+            title: 'Stream Backed Video',
+            duration: 180,
+            folder_name: 'stream_folder',
+            thumbnail_url: 'https://i.ytimg.com/vi/stream-vid-1/hqdefault.jpg',
+            has_local_video: false
+          },
+          {
+            video_id: 'local-vid-2',
+            title: 'Local Source Video',
+            duration: 200,
+            folder_name: 'local_folder',
+            thumbnail_url: '/assets/sources/local_folder/thumb.jpg',
+            has_local_video: true
+          }
+        ],
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: { stubs: { Icon: true } }
+    });
+
+    const imgs = wrapper.findAll('img');
+    expect(imgs[0]?.attributes('src')).toBe(
+      'https://i.ytimg.com/vi/stream-vid-1/hqdefault.jpg'
+    );
+    expect(imgs[1]?.attributes('src')).toContain(
+      '/assets/sources/local_folder/thumb.jpg'
+    );
+
+    const deleteButtons = wrapper.findAll('button[title="Delete"]');
+    expect(deleteButtons.length).toBeGreaterThanOrEqual(2);
+
+    await deleteButtons[0]!.trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('Cached metadata, storyboard hook previews');
+    expect(wrapper.text()).not.toContain('Raw high-resolution');
+
+    await deleteButtons[1]!.trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('Local video file');
+  });
 });

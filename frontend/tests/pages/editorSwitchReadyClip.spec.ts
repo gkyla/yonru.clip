@@ -246,6 +246,7 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
     state.isSwitchingClip.value = false;
     state.isNavigatingToEditor.value = false;
     state.isPlaying.value = false;
+    state.hasLocalVideo.value = true;
     state.videoUrl.value = '/assets/clips/test_folder/8_25_Hook_A/video.mp4';
     state.hooks.value = [hookA, hookB, hookC];
     state.savedHooks.value = [];
@@ -1756,8 +1757,7 @@ describe('Editor ready-clip switching & Clip Preparation Overlay lifecycle', () 
               duration: 120,
               folder_name: 'test_folder',
               asset_url: '/assets/sources/test_folder/full.mp4',
-              hd_ready: true,
-              has_preview: true,
+              has_local_video: true,
               has_heatmap: false,
               heatmap_segments: 0
             },

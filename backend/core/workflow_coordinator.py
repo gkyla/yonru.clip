@@ -1,15 +1,17 @@
 import inspect
 import os
 import json
+import tempfile
 import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from typing import Optional, Dict, Any, List, Callable, Tuple
+from typing import Optional, Dict, Any, List, Callable, Tuple, TypeGuard
 from core.clip_session_store import ClipSessionStore, CANONICAL_DEFAULT_STYLE_SETTINGS, CANONICAL_DEFAULT_COVER_CONFIG
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
 from core.gemini_models import DEFAULT_GEMINI_MODEL, normalize_gemini_model
 from core.hook_discovery_engine import HookDiscoveryOptions
+from core.youtube_client import AbstractYouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError, YouTubeDownloadError
 
 class ClipWorkflowCoordinator:
@@ -73,6 +75,65 @@ class ClipWorkflowCoordinator:
             return {}
         raw = job.get("video_info")
         return raw if isinstance(raw, dict) else {}
+
+    def _resolve_source_dir(
+        self,
+        video_info: Optional[Dict[str, Any]],
+        *,
+        full_path: Optional[str] = None,
+    ) -> Optional[str]:
+        if isinstance(video_info, dict):
+            folder_path = video_info.get("folder_path")
+            if isinstance(folder_path, str) and folder_path:
+                return folder_path
+            file_path = video_info.get("file_path")
+            if isinstance(file_path, str) and file_path:
+                return os.path.dirname(file_path)
+        if isinstance(full_path, str) and full_path:
+            return os.path.dirname(full_path)
+        if isinstance(video_info, dict):
+            folder_name = video_info.get("folder_name")
+            source_root = getattr(self.asset_repository, "source_dir", None)
+            if isinstance(folder_name, str) and folder_name and isinstance(source_root, str) and source_root:
+                return os.path.join(source_root, folder_name)
+        return None
+
+    def _resolve_folder_name(self, video_info: Optional[Dict[str, Any]]) -> Optional[str]:
+        if not isinstance(video_info, dict):
+            return None
+        folder_name = video_info.get("folder_name")
+        if isinstance(folder_name, str) and folder_name:
+            return folder_name
+        file_path = video_info.get("file_path")
+        if isinstance(file_path, str) and file_path:
+            return os.path.basename(os.path.dirname(file_path))
+        folder_path = video_info.get("folder_path")
+        if isinstance(folder_path, str) and folder_path:
+            return os.path.basename(folder_path)
+        return None
+
+    @staticmethod
+    def _has_local_source_file(file_path: Any) -> TypeGuard[str]:
+        return bool(
+            isinstance(file_path, str)
+            and file_path
+            and os.path.basename(file_path) != "preview.mp4"
+            and os.path.exists(file_path)
+        )
+
+    def _resolve_video_id_from_job(self, job: Optional[Dict[str, Any]], video_info: Dict[str, Any]) -> Optional[str]:
+        vid = video_info.get("video_id")
+        if isinstance(vid, str) and vid:
+            return vid
+        url = job.get("url") if isinstance(job, dict) else None
+        if isinstance(url, str) and url and hasattr(self.youtube_client, "extract_video_id"):
+            try:
+                extracted = self.youtube_client.extract_video_id(url)
+                if isinstance(extracted, str) and extracted:
+                    return extracted
+            except Exception:
+                pass
+        return None
 
     @staticmethod
     def _build_stage_entry(
@@ -271,38 +332,6 @@ class ClipWorkflowCoordinator:
                     detail=reason or stage.get("detail"),
                 )
 
-    def _stop_cancelled_sibling_stage(self, job_id: str, stage_id: str, detail: str) -> None:
-        """Stop an interrupted parallel sibling without falsely marking it as failed."""
-        job = self.jobs.get_job(job_id)
-        if not job:
-            return
-        stages = job.get("stages")
-        if not isinstance(stages, list):
-            return
-        for stage in stages:
-            if isinstance(stage, dict) and stage.get("id") == stage_id:
-                if stage.get("status") == "active":
-                    self.jobs.update_stage(
-                        job_id,
-                        stage_id,
-                        status="pending",
-                        percent=0.0,
-                        eta_seconds=None,
-                        detail=detail,
-                    )
-                return
-
-    @staticmethod
-    def _has_received_download_bytes(percent: float, detail: Optional[Dict[str, Any]]) -> bool:
-        """Return True once preview download telemetry proves stream bytes have arrived."""
-        if isinstance(detail, dict):
-            if detail.get("status") == "finished":
-                return True
-            downloaded_bytes = detail.get("downloaded_bytes")
-            if isinstance(downloaded_bytes, (int, float)) and not isinstance(downloaded_bytes, bool):
-                return downloaded_bytes > 0
-        return isinstance(percent, (int, float)) and not isinstance(percent, bool) and percent > 0.0
-
     def get_or_create_crop_map(
         self, folder_name: str, clip_id: str, tracker: Optional[Any] = None
     ) -> Dict[str, Any]:
@@ -323,56 +352,6 @@ class ClipWorkflowCoordinator:
         )
         return {"status": "ready", "crop_map": points}
 
-    def _reconcile_hd_source_state(self, job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
-        """Upgrade stale non-HD job snapshots when AssetRepository reports a local 1080p source."""
-        status = job.get("status", "unknown")
-        if status in ("cutting", "transcribing", "error", "cancelled"):
-            return job
-
-        video_info = job.get("video_info")
-        is_stale_hd = (
-            status == "hooks_ready"
-            or (isinstance(video_info, dict) and video_info.get("hd_ready") is False)
-        )
-        if not is_stale_hd:
-            return job
-
-        folder_name: Optional[str] = None
-        if isinstance(video_info, dict):
-            folder_name = video_info.get("folder_name")
-            if not folder_name and video_info.get("file_path"):
-                folder_name = os.path.basename(os.path.dirname(str(video_info["file_path"])))
-
-        refreshed: Any = None
-        if folder_name and hasattr(self.asset_repository, "get_cached_video_by_folder"):
-            try:
-                refreshed = self.asset_repository.get_cached_video_by_folder(folder_name)
-            except Exception:
-                refreshed = None
-
-        if (
-            not (isinstance(refreshed, dict) and refreshed.get("hd_ready") is True)
-            and job.get("url")
-            and hasattr(self.asset_repository, "get_cached_video")
-        ):
-            try:
-                refreshed = self.asset_repository.get_cached_video(job["url"])
-            except Exception:
-                refreshed = None
-
-        if not (isinstance(refreshed, dict) and refreshed.get("hd_ready") is True):
-            return job
-
-        updates: Dict[str, Any] = {
-            "video_info": refreshed,
-            "full_video_path": refreshed.get("file_path") or job.get("full_video_path"),
-            "download_percent": 100.0,
-            "hd_prefetch_error": None,
-        }
-        if status == "hooks_ready":
-            updates["status"] = "ready"
-        return self.jobs.update_job(job_id, **updates) or job
-
     def get_job_summary(self, job_id: str) -> Dict[str, Any]:
         """
         Return a lightweight JobStore poll projection for job status, video metadata, and cut clip summary.
@@ -381,37 +360,38 @@ class ClipWorkflowCoordinator:
         if not job:
             raise KeyError(f"Job {job_id} not found")
 
-        job = self._reconcile_hd_source_state(job_id, job)
-
-        response = {
+        response: Dict[str, Any] = {
             "job_id": job_id,
             "status": job.get("status", "unknown"),
             "error": job.get("error"),
             "error_detail": job.get("error_detail"),
-            "hd_prefetch_error": job.get("hd_prefetch_error"),
             "download_percent": job.get("download_percent", 0.0),
         }
 
-        if job.get("video_info"):
-            _heatmap = job["video_info"].get("heatmap") or []
-            folder_name = (
-                os.path.basename(os.path.dirname(job["video_info"].get("file_path", "")))
-                if job["video_info"].get("file_path")
-                else None
+        vinfo = job.get("video_info")
+        if isinstance(vinfo, dict) and vinfo:
+            _heatmap = vinfo.get("heatmap") or []
+            folder_name = self._resolve_folder_name(vinfo)
+            has_local_video = (
+                bool(vinfo.get("has_local_video"))
+                if isinstance(vinfo.get("has_local_video"), bool)
+                else self._has_local_source_file(vinfo.get("file_path"))
             )
+            video_id = self._resolve_video_id_from_job(job, vinfo)
             response["video"] = {
-                "title": job["video_info"].get("title"),
-                "channel": job["video_info"].get("channel"),
-                "duration": job["video_info"].get("duration"),
-                "thumbnail_url": job["video_info"].get("thumbnail_url"),
+                "video_id": video_id,
+                "title": vinfo.get("title"),
+                "channel": vinfo.get("channel"),
+                "duration": vinfo.get("duration"),
+                "thumbnail_url": vinfo.get("thumbnail_url"),
                 "has_heatmap": len(_heatmap) > 0,
                 "heatmap_segments": len(_heatmap),
-                "asset_url": job["video_info"].get("asset_url"),
+                "asset_url": vinfo.get("asset_url") if has_local_video else None,
                 "folder_name": folder_name,
-                "hd_ready": job["video_info"].get("hd_ready", False),
-                "has_preview": job["video_info"].get("has_preview", False),
+                "has_local_video": has_local_video,
             }
-            response["folder_name"] = folder_name
+            if folder_name is not None:
+                response["folder_name"] = folder_name
         elif job.get("clip_path"):
             artifacts = self.clip_session_store.resolve_clip_artifacts(
                 video_path=job["clip_path"]
@@ -562,7 +542,10 @@ class ClipWorkflowCoordinator:
         if not hooks or all(h.get("thumbnail_url") for h in hooks):
             return
         file_path = video_info.get("file_path")
-        if not file_path or not os.path.exists(str(file_path)):
+        has_local_media = bool(file_path and os.path.exists(str(file_path)))
+        storyboards = video_info.get("storyboards")
+        has_storyboards = isinstance(storyboards, list) and len(storyboards) > 0
+        if not has_local_media and not has_storyboards:
             return
 
         video_snapshot = dict(video_info)
@@ -598,24 +581,19 @@ class ClipWorkflowCoordinator:
     ) -> Dict[str, Any]:
         """
         Re-analyze or instantly replay a cached video using titled folder lookup.
-        If cached hooks exist and force is False, returns instant ready/hooks_ready status and triggers HD prefetch if needed.
+        If cached hooks exist and force is False, returns instant ready status and schedules hook thumbnail backfill if needed.
         Otherwise schedules full background analysis.
         """
         cached = self.asset_repository.get_cached_video(f"https://youtube.com/watch?v={video_id}")
         if not cached:
             raise FileNotFoundError(f"Cached video for ID {video_id} not found in titled folders")
 
-        # If force is False, and hooks.json exists, load it immediately and return status ready/hooks_ready
-        if not force and cached.get("file_path"):
-            folder_name = os.path.basename(os.path.dirname(cached["file_path"]))
+        if not force and cached:
+            folder_name = self._resolve_folder_name(cached)
             filtered = self.hook_discovery_engine.load_cached_hooks(cached)
             if filtered is not None:
                 try:
                     job_id = str(uuid.uuid4())[:8]
-                    is_hd_ready = cached.get("hd_ready", False)
-                    job_status = "ready" if is_hd_ready else "hooks_ready"
-                    download_percent = 100.0 if is_hd_ready else 0.0
-
                     now = time.time()
                     cache_stage = self._build_stage_entry(
                         "cache_lookup",
@@ -629,41 +607,28 @@ class ClipWorkflowCoordinator:
                         completed_at=now,
                         duration_seconds=0.0,
                     )
+                    has_local_video = (
+                        bool(cached.get("has_local_video"))
+                        if isinstance(cached.get("has_local_video"), bool)
+                        else self._has_local_source_file(cached.get("file_path"))
+                    )
+                    resolved_video_id = cached.get("video_id") or video_id
                     self.jobs.create_job(job_id, {
-                        "status": job_status,
-                        "url": f"https://youtube.com/watch?v={video_id}",
+                        "status": "ready",
+                        "url": f"https://youtube.com/watch?v={resolved_video_id}",
                         "video_info": cached,
-                        "full_video_path": cached["file_path"],
+                        "full_video_path": cached.get("file_path"),
                         "audio_path": None,
                         "clip_path": None,
                         "clip_duration": None,
                         "hooks": filtered,
                         "fps": cached.get("fps", 30.0),
-                        "download_percent": download_percent,
-                        "hd_prefetch_error": None,
+                        "download_percent": 0.0,
                         "error": None,
                         "pipeline_started_at": now,
                         "stages": [cache_stage],
                     })
-
-                    if not is_hd_ready:
-                        if background_tasks is not None:
-                            background_tasks.add_task(
-                                self.run_source_download,
-                                job_id,
-                                f"https://youtube.com/watch?v={video_id}"
-                            )
-                        else:
-                            import threading
-                            t = threading.Thread(
-                                target=self.run_source_download,
-                                args=(job_id, f"https://youtube.com/watch?v={video_id}")
-                            )
-                            t.daemon = True
-                            t.start()
-                        print(f"[cache] Triggered background prefetch of HD source for {video_id}")
-                    else:
-                        print(f"[cache] Video and hooks loaded instantly from cache for {video_id}")
+                    print(f"[cache] Video metadata and hooks loaded instantly from cache for {resolved_video_id}")
 
                     self._schedule_hook_thumbnail_backfill(
                         job_id,
@@ -674,28 +639,28 @@ class ClipWorkflowCoordinator:
 
                     _heatmap = cached.get("heatmap") or []
                     video_dict = {
+                        "video_id": resolved_video_id,
                         "title": cached.get("title"),
                         "channel": cached.get("channel"),
                         "duration": cached.get("duration"),
                         "thumbnail_url": cached.get("thumbnail_url"),
                         "has_heatmap": len(_heatmap) > 0,
                         "heatmap_segments": len(_heatmap),
-                        "asset_url": cached.get("asset_url"),
+                        "asset_url": cached.get("asset_url") if has_local_video else None,
                         "folder_name": folder_name,
                         "fps": cached.get("fps", 30.0),
-                        "hd_ready": is_hd_ready,
-                        "has_preview": cached.get("has_preview", False)
+                        "has_local_video": has_local_video,
                     }
                     return {
                         "job_id": job_id,
-                        "status": job_status,
+                        "status": "ready",
                         "hooks": filtered,
                         "folder_name": folder_name,
                         "video": video_dict,
                         "video_info": video_dict,
                         "stages": [cache_stage],
                         "pipeline_started_at": now,
-                        "cached": True
+                        "cached": True,
                     }
                 except Exception as e:
                     print(f"[cache] Failed to load cached hooks for {video_id}: {e}")
@@ -710,7 +675,7 @@ class ClipWorkflowCoordinator:
             "status": "queued",
             "url": f"https://youtube.com/watch?v={video_id}",
             "video_info": cached,
-            "full_video_path": cached["file_path"],
+            "full_video_path": cached.get("file_path"),
             "audio_path": None,
             "clip_path": None,
             "clip_duration": None,
@@ -718,7 +683,7 @@ class ClipWorkflowCoordinator:
             "fps": cached.get("fps", 30.0),
             "pipeline_started_at": now,
             "stages": reanalysis_stages,
-            "error": None
+            "error": None,
         })
 
         if background_tasks is not None:
@@ -779,16 +744,16 @@ class ClipWorkflowCoordinator:
         """
         Idempotent clip provisioning.
         If ready on disk: populates missing artifacts, updates JobStore, returns {"job_id": job_id, "status": "ready"}.
-        If not ready: schedules background cut & transcribe, returns {"job_id": job_id, "status": "cutting"}.
+        If not ready: schedules background on-demand fetch/cut & transcribe, returns {"job_id": job_id, "status": "fetching"|"cutting"}.
         """
         job = self.jobs.get_job(job_id)
         if not job:
             raise KeyError(f"Job {job_id} not found")
 
         cached_info = job.get("video_info")
+        folder_name = self._resolve_folder_name(cached_info)
         resolved_clip_id: Optional[str] = None
-        if cached_info and cached_info.get("file_path"):
-            folder_name = cached_info.get("folder_name") or os.path.basename(os.path.dirname(cached_info["file_path"]))
+        if folder_name:
             clip_id = self.clip_session_store.derive_clip_id(start_time, end_time, theme=theme)
             resolved_clip_id = clip_id
             inspection = self.clip_session_store.inspect_clip(
@@ -814,7 +779,7 @@ class ClipWorkflowCoordinator:
                     clip_path=inspection.video_path,
                     clip_duration=end_time - start_time,
                     clip_start=start_time,
-                    fps=cached_info.get("fps", 30.0),
+                    fps=(cached_info or {}).get("fps", 30.0),
                     clip={
                         "asset_url": inspection.asset_url or f"/assets/clips/{folder_name}/{clip_id}/video.mp4",
                         "thumbnail_url": f"/assets/clips/{folder_name}/{clip_id}/thumbnail.jpg",
@@ -826,6 +791,9 @@ class ClipWorkflowCoordinator:
                 )
                 return {"job_id": job_id, "status": "ready"}
 
+        full_path = job.get("full_video_path") or ((cached_info or {}).get("file_path"))
+        initial_status = "cutting" if self._has_local_source_file(full_path) else "fetching"
+
         # Clear previous clip state to prevent UI race conditions atomically
         self.jobs.update_job(
             job_id,
@@ -836,18 +804,20 @@ class ClipWorkflowCoordinator:
             clip_end=None,
             clip_theme=None,
             clip_id=resolved_clip_id,
-            status="cutting",
+            download_percent=0.0,
+            error=None,
+            error_detail=None,
+            status=initial_status,
         )
 
         if background_tasks is not None:
             background_tasks.add_task(self.run_local_cut, job_id, start_time, end_time, theme, whisper_model)
         else:
-            import threading
             t = threading.Thread(target=self.run_local_cut, args=(job_id, start_time, end_time, theme, whisper_model))
             t.daemon = True
             t.start()
 
-        return {"job_id": job_id, "status": "cutting"}
+        return {"job_id": job_id, "status": initial_status}
 
     def load_ready_clip(
         self,
@@ -908,7 +878,8 @@ class ClipWorkflowCoordinator:
         sources_dir = getattr(self.asset_repository, "source_dir", os.path.join("temp_assets", "sources"))
         hook_video_info = {
             **video_info,
-            "file_path": video_info.get("file_path") or os.path.join(sources_dir, folder_name, "full.mp4"),
+            "file_path": video_info.get("file_path"),
+            "folder_path": video_info.get("folder_path") or os.path.join(sources_dir, folder_name),
             "folder_name": video_info.get("folder_name") or folder_name,
         }
         source_duration = hook_video_info.get("duration")
@@ -994,11 +965,14 @@ class ClipWorkflowCoordinator:
 
 
     @staticmethod
-    def _cache_youtube_transcript(video_file_path: str, transcript_segments: list) -> None:
-        """Persist youtube-transcript.json alongside the downloaded source video if missing."""
-        if not video_file_path or not transcript_segments:
+    def _cache_youtube_transcript(source_dir_or_path: str, transcript_segments: list) -> None:
+        """Persist youtube-transcript.json inside the source folder if missing."""
+        if not source_dir_or_path or not transcript_segments:
             return
-        video_folder = os.path.dirname(video_file_path)
+        if os.path.isdir(source_dir_or_path) or not os.path.splitext(source_dir_or_path)[1]:
+            video_folder = source_dir_or_path
+        else:
+            video_folder = os.path.dirname(source_dir_or_path)
         transcript_cache_path = os.path.join(video_folder, "youtube-transcript.json")
         if os.path.exists(transcript_cache_path):
             return
@@ -1010,6 +984,445 @@ class ClipWorkflowCoordinator:
             print(f"[cache] Saved YouTube transcript to {transcript_cache_path}")
         except Exception as e:
             print(f"[cache] Failed to cache YouTube transcript: {e}")
+
+    def _run_ingestion_stage(
+        self,
+        job_id: str,
+        url: str,
+        cached_video: Optional[Dict[str, Any]],
+        is_cached_reanalysis: bool,
+    ) -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]]:
+        """Stage 1: Verify transcript, 1080p format compatibility, metadata, and storyboards."""
+        self.jobs.update_job(job_id, status="checking_transcript", error=None, error_detail=None)
+        video_id = self.youtube_client.extract_video_id(url)
+        early_raw_info: Optional[Dict[str, Any]] = None
+        early_valid_info: Optional[Dict[str, Any]] = None
+
+        def _safe_fast_info() -> Optional[Dict[str, Any]]:
+            try:
+                raw = self.youtube_client.get_video_info_fast(url)
+                return raw if isinstance(raw, dict) else None
+            except Exception as exc:
+                print(f"[workflow] Fast video info lookup skipped: {exc}")
+                return None
+
+        if not video_id:
+            early_raw_info = _safe_fast_info()
+            if early_raw_info:
+                raw_id = early_raw_info.get("id")
+                if isinstance(raw_id, str) and raw_id:
+                    video_id = raw_id
+                early_valid_info = self._hydrate_early_video_info(job_id, early_raw_info, video_id)
+                if early_valid_info is None:
+                    early_raw_info = None
+
+        if not video_id:
+            self._mark_active_stages_error(job_id, "Could not extract video ID")
+            self.jobs.update_job(job_id, status="error", error="Could not extract video ID from URL.")
+            return None
+
+        transcript_segments: Optional[List[Dict[str, Any]]] = None
+        cached_source_dir = self._resolve_source_dir(cached_video)
+        if cached_source_dir:
+            transcript_cache_path = os.path.join(cached_source_dir, "youtube-transcript.json")
+            if os.path.exists(transcript_cache_path):
+                try:
+                    with open(transcript_cache_path, "r", encoding="utf-8") as f:
+                        transcript_segments = json.load(f)
+                    print(f"[cache] Loaded YouTube transcript from {transcript_cache_path}")
+                except Exception as e:
+                    print(f"[cache] Failed to read cached transcript: {e}")
+                    transcript_segments = None
+
+        if not transcript_segments:
+            if is_cached_reanalysis or early_raw_info is not None:
+                transcript_segments = self.youtube_client.fetch_transcript(video_id)
+            else:
+                with ThreadPoolExecutor(max_workers=2) as ingest_executor:
+                    transcript_future = ingest_executor.submit(self.youtube_client.fetch_transcript, video_id)
+                    info_future = ingest_executor.submit(_safe_fast_info)
+                    early_raw_info = info_future.result()
+                    if early_raw_info:
+                        early_valid_info = self._hydrate_early_video_info(job_id, early_raw_info, video_id)
+                        if early_valid_info is not None:
+                            self.jobs.update_stage(job_id, "ingestion", percent=50.0, eta_seconds=3.0)
+                        else:
+                            early_raw_info = None
+                    transcript_segments = transcript_future.result()
+
+        if not transcript_segments or len(transcript_segments) == 0:
+            self._mark_active_stages_error(job_id, "No transcript found")
+            self.jobs.update_job(
+                job_id,
+                status="error",
+                error="No transcript found. Yonru requires videos with available closed-captions to guarantee accurate frame synchronization.",
+            )
+            return None
+
+        video_info: Optional[Dict[str, Any]] = None
+        if not is_cached_reanalysis:
+            self.jobs.update_stage(
+                job_id,
+                "ingestion",
+                percent=65.0,
+                eta_seconds=2.5,
+                detail="Checking 1080p format compatibility",
+            )
+            validated_info: Optional[Dict[str, Any]] = None
+            validate_fn = getattr(self.youtube_client, "validate_download_format", None)
+            if callable(validate_fn):
+                res_val = validate_fn(url, quality="1080p")
+                if isinstance(res_val, dict):
+                    validated_info = res_val
+                    if early_valid_info is None:
+                        hydrated = self._hydrate_early_video_info(job_id, validated_info, video_id)
+                        if hydrated is not None:
+                            early_valid_info = hydrated
+                            early_raw_info = validated_info
+
+            self.jobs.update_stage(
+                job_id,
+                "ingestion",
+                percent=80.0,
+                eta_seconds=1.5,
+                detail="Saving metadata & storyboards",
+            )
+            rich_info: Optional[Dict[str, Any]] = None
+            meta_fn = getattr(self.youtube_client, "get_video_metadata", None)
+            meta_impl = getattr(type(self.youtube_client), "get_video_metadata", None)
+            needs_rich_meta = (
+                callable(meta_fn)
+                and (
+                    early_valid_info is None
+                    or meta_impl is not AbstractYouTubeClient.get_video_metadata
+                )
+            )
+            if needs_rich_meta and callable(meta_fn):
+                raw_meta = meta_fn(url)
+                if isinstance(raw_meta, dict) and raw_meta.get("id"):
+                    rich_info = raw_meta
+                    hydrated = self._hydrate_early_video_info(job_id, rich_info, video_id)
+                    if hydrated is not None:
+                        early_valid_info = hydrated
+
+            if rich_info is None:
+                rich_info = validated_info or early_raw_info
+
+            ensure_fn = getattr(self.asset_repository, "ensure_source_entry", None)
+            if callable(ensure_fn):
+                candidate = (
+                    ensure_fn(url, prefetched_info=rich_info)
+                    if rich_info is not None
+                    and self._accepts_kwarg(ensure_fn, "prefetched_info", allow_var_keyword=False)
+                    else ensure_fn(url)
+                )
+                if isinstance(candidate, dict):
+                    video_info = candidate
+
+            if not video_info:
+                self._mark_active_stages_error(job_id, "Failed to save video metadata")
+                self.jobs.update_job(job_id, status="error", error="Failed to save video metadata")
+                return None
+        else:
+            assert cached_video is not None
+            video_info = dict(cached_video)
+            if (
+                not video_info.get("storyboards")
+                and not self._has_local_source_file(video_info.get("file_path"))
+            ):
+                meta_fn = getattr(self.youtube_client, "get_video_metadata", None)
+                if callable(meta_fn):
+                    try:
+                        raw_meta = meta_fn(url)
+                        if isinstance(raw_meta, dict) and isinstance(raw_meta.get("storyboards"), list):
+                            video_info["storyboards"] = raw_meta["storyboards"]
+                    except Exception:
+                        pass
+
+        source_dir = self._resolve_source_dir(video_info)
+        if source_dir:
+            self._cache_youtube_transcript(source_dir, transcript_segments)
+        self.jobs.update_job(
+            job_id,
+            video_info=video_info,
+            full_video_path=video_info.get("file_path"),
+        )
+
+        first_stage_id = "cache_lookup" if is_cached_reanalysis else "ingestion"
+        self.jobs.update_stage(
+            job_id,
+            first_stage_id,
+            status="completed",
+            percent=100.0,
+            eta_seconds=0.0,
+            detail="Verified transcript & metadata" if not is_cached_reanalysis else "Verified cached assets",
+        )
+        return video_info, transcript_segments, early_valid_info
+
+    def _run_discovery_stage(
+        self,
+        job_id: str,
+        video_info: Dict[str, Any],
+        transcript_segments: List[Dict[str, Any]],
+        grouped_segments: Any,
+        options: HookDiscoveryOptions,
+        active_model: str,
+        cached_video: Optional[Dict[str, Any]],
+        early_valid_info: Optional[Dict[str, Any]],
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, bytes]]:
+        """Stage 2: Run AI hook discovery concurrently with best-effort storyboard sprite prefetch."""
+        self.jobs.update_job(job_id, status="generating_hooks")
+
+        raw_dur = (
+            video_info.get("duration")
+            or (cached_video.get("duration") if cached_video else None)
+            or (early_valid_info.get("duration") if early_valid_info else None)
+        )
+        discovery_video_info: Optional[Dict[str, Any]] = None
+        if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0:
+            discovery_video_info = {"duration": float(raw_dur)}
+
+        est_analysis = self._estimate_analysis_seconds(
+            transcript_segments,
+            raw_dur,
+            model_name=active_model,
+        )
+        self.jobs.update_stage(
+            job_id,
+            "analysis",
+            status="active",
+            percent=0.0,
+            eta_seconds=est_analysis,
+            estimated_seconds=est_analysis,
+            is_estimated=True,
+            attempt=1,
+            max_attempts=3,
+            detail="Analyzing transcript for hooks",
+        )
+
+        analysis_cancel_event = threading.Event()
+        analysis_lock = threading.Lock()
+
+        def on_analysis_attempt(attempt: int, max_attempts: int, state: str) -> None:
+            if state == "retrying":
+                next_attempt = min(max_attempts, attempt + 1)
+                stage_fields: Dict[str, Any] = {
+                    "status": "active",
+                    "attempt": next_attempt,
+                    "max_attempts": max_attempts,
+                    "detail": f"Retrying AI analysis ({next_attempt}/{max_attempts})",
+                }
+            else:
+                msg = (
+                    f"Retrying AI analysis ({attempt}/{max_attempts})"
+                    if attempt > 1
+                    else "Analyzing transcript for hooks"
+                )
+                stage_fields = {
+                    "status": "active",
+                    "attempt": attempt,
+                    "max_attempts": max_attempts,
+                    "detail": msg,
+                }
+            with analysis_lock:
+                if analysis_cancel_event.is_set():
+                    return
+                self.jobs.update_stage(job_id, "analysis", **stage_fields)
+
+        discover_kwargs: Dict[str, Any] = {
+            "video_info": discovery_video_info,
+            "options": options,
+            "grouped_segments": grouped_segments,
+        }
+        if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "on_attempt"):
+            discover_kwargs["on_attempt"] = on_analysis_attempt
+        if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "cancel_event"):
+            discover_kwargs["cancel_event"] = analysis_cancel_event
+
+        storyboard_extractor = getattr(self.hook_discovery_engine, "storyboard_extractor", None)
+        storyboards = video_info.get("storyboards")
+        best_sb_spec = (
+            storyboard_extractor.pick_best_storyboard(storyboards)
+            if storyboard_extractor is not None
+            and isinstance(storyboards, list)
+            and len(storyboards) > 0
+            and not self._has_local_source_file(video_info.get("file_path"))
+            else None
+        )
+
+        def _safe_prefetch_storyboards() -> Dict[str, bytes]:
+            if storyboard_extractor is None or best_sb_spec is None:
+                return {}
+            try:
+                prefetched = storyboard_extractor.prefetch_sheets(
+                    best_sb_spec,
+                    cancel_event=analysis_cancel_event,
+                )
+                return prefetched if isinstance(prefetched, dict) else {}
+            except Exception as sb_exc:
+                print(f"[workflow] Storyboard prefetch skipped (fallback to on-demand/cover): {sb_exc}")
+                return {}
+
+        prefetched_sheets: Dict[str, bytes] = {}
+        raw_hooks: List[Dict[str, Any]] = []
+
+        if best_sb_spec is not None:
+            executor = ThreadPoolExecutor(max_workers=2)
+            discover_future = executor.submit(
+                self.hook_discovery_engine.discover_from_transcript,
+                transcript_segments,
+                **discover_kwargs,
+            )
+            prefetch_future = executor.submit(_safe_prefetch_storyboards)
+            try:
+                raw_hooks = discover_future.result()
+            except Exception as exc:
+                analysis_cancel_event.set()
+                if not isinstance(exc, HookDiscoveryCancelledError):
+                    self.jobs.update_stage(
+                        job_id,
+                        "analysis",
+                        status="error",
+                        detail=str(exc) or "Hook discovery failed",
+                    )
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
+            else:
+                try:
+                    if prefetch_future.done():
+                        prefetched_sheets = prefetch_future.result() or {}
+                    else:
+                        prefetched_sheets = prefetch_future.result(timeout=5.0) or {}
+                except Exception:
+                    prefetched_sheets = {}
+                executor.shutdown(wait=False)
+        else:
+            try:
+                raw_hooks = self.hook_discovery_engine.discover_from_transcript(
+                    transcript_segments,
+                    **discover_kwargs,
+                )
+            except Exception as exc:
+                analysis_cancel_event.set()
+                if not isinstance(exc, HookDiscoveryCancelledError):
+                    self.jobs.update_stage(
+                        job_id,
+                        "analysis",
+                        status="error",
+                        detail=str(exc) or "Hook discovery failed",
+                    )
+                raise
+
+        self.jobs.update_stage(
+            job_id,
+            "analysis",
+            status="completed",
+            percent=100.0,
+            eta_seconds=0.0,
+            detail=f"Found {len(raw_hooks)} hook candidates",
+        )
+        return raw_hooks, prefetched_sheets
+
+    def _run_preview_stage(
+        self,
+        job_id: str,
+        video_info: Dict[str, Any],
+        raw_hooks: List[Dict[str, Any]],
+        transcript_segments: List[Dict[str, Any]],
+        grouped_segments: Any,
+        options: HookDiscoveryOptions,
+        prefetched_sheets: Dict[str, bytes],
+        force_reanalyze: bool,
+    ) -> None:
+        """Stage 3: Slice storyboard or local frame thumbnails per hook and mark the job ready."""
+        self.jobs.update_job(job_id, status="extracting_previews")
+        self.jobs.update_stage(
+            job_id,
+            "previews",
+            status="active",
+            percent=0.0,
+            eta_seconds=None,
+            is_estimated=False,
+            detail="Extracting visual previews",
+        )
+        previews_started = time.time()
+
+        def on_preview_frames(done: int, total: int) -> None:
+            if total <= 0:
+                return
+            elapsed = max(0.05, time.time() - previews_started)
+            pct = (float(done) / float(total)) * 100.0
+            remaining = max(0, total - done)
+            eta = 0.0 if remaining == 0 else ((elapsed / float(done)) * float(remaining) if done > 0 else None)
+            self.jobs.update_stage(
+                job_id,
+                "previews",
+                status="active",
+                percent=pct,
+                eta_seconds=eta,
+                is_estimated=False,
+                completed_items=done,
+                total_items=total,
+                detail=f"Extracted {done}/{total} thumbnails",
+            )
+
+        finalize_kwargs: Dict[str, Any] = {
+            "options": options,
+            "grouped_segments": grouped_segments,
+        }
+        if self._accepts_kwarg(self.hook_discovery_engine.finalize_discovered_hooks, "on_frame_progress"):
+            finalize_kwargs["on_frame_progress"] = on_preview_frames
+        if (
+            prefetched_sheets
+            and self._accepts_kwarg(
+                self.hook_discovery_engine.finalize_discovered_hooks,
+                "prefetched_storyboard_sheets",
+            )
+        ):
+            finalize_kwargs["prefetched_storyboard_sheets"] = prefetched_sheets
+
+        filtered = self.hook_discovery_engine.finalize_discovered_hooks(
+            raw_hooks,
+            video_info,
+            **finalize_kwargs,
+        )
+
+        if (
+            not filtered
+            and transcript_segments
+            and len(transcript_segments) > 0
+            and (force_reanalyze or not self.hook_discovery_engine.load_cached_hooks(video_info))
+        ):
+            active_model = self._resolve_active_model_name()
+            empty_err = no_hooks_found_error(active_model)
+            self.jobs.update_stage(job_id, "previews", status="error", detail="No hooks extracted")
+            self.jobs.update_job(
+                job_id,
+                status="error",
+                error=empty_err.detail.message,
+                error_detail=empty_err.detail.to_dict(),
+            )
+            return
+
+        self.jobs.update_stage(
+            job_id,
+            "previews",
+            status="completed",
+            percent=100.0,
+            eta_seconds=0.0,
+            completed_items=len(filtered),
+            total_items=len(filtered),
+            detail=f"Extracted {len(filtered)} thumbnails" if filtered else "Thumbnails ready",
+        )
+
+        self.jobs.update_job(
+            job_id,
+            hooks=filtered or [],
+            status="ready",
+            download_percent=0.0,
+            error=None,
+            error_detail=None,
+        )
 
     def run_full_analysis(
         self,
@@ -1026,12 +1439,12 @@ class ClipWorkflowCoordinator:
         min_duration: int = 30,
         max_duration: int = 180
     ):
-        """Background: check transcript → overlap 360p preview download & Gemini hook discovery → extract hook previews → prefetch 1080p."""
+        """Background: 3-stage pipeline (Ingestion -> AI Analysis + Storyboard Prefetch -> Visual Previews) with 0 video bytes written."""
         try:
             cached_video: Optional[Dict[str, Any]] = self.asset_repository.get_cached_video(url)
 
-            # Step -1: Check for cached video and hooks FIRST to avoid YouTube network calls
-            if not force_reanalyze and cached_video and cached_video.get("file_path"):
+            # Cache hit: return immediately without contacting YouTube or Gemini
+            if not force_reanalyze and cached_video:
                 filtered = self.hook_discovery_engine.load_cached_hooks(cached_video)
                 if filtered is not None:
                     now = time.time()
@@ -1053,35 +1466,25 @@ class ClipWorkflowCoordinator:
                         ],
                         started_at=now,
                     )
-                    print(f"[cache] Video and hooks found locally for {url}. Skipping YouTube network calls.")
-                    updates: Dict[str, Any] = {
-                        "video_info": cached_video,
-                        "full_video_path": cached_video["file_path"],
-                        "fps": cached_video.get("fps", 30.0),
-                        "hooks": filtered,
-                    }
-                    if cached_video.get("hd_ready"):
-                        updates["status"] = "ready"
-                        updates["download_percent"] = 100.0
-                        updates["hd_prefetch_error"] = None
-                        self.jobs.update_job(job_id, **updates)
-                    else:
-                        updates["status"] = "hooks_ready"
-                        updates["download_percent"] = 0.0
-                        updates["hd_prefetch_error"] = None
-                        self.jobs.update_job(job_id, **updates)
-                        # Trigger background HD prefetch
-                        t = threading.Thread(target=self.run_source_download, args=(job_id, url))
-                        t.daemon = True
-                        t.start()
-
+                    print(f"[cache] Video metadata and hooks found locally for {url}. Skipping YouTube network calls.")
+                    self.jobs.update_job(
+                        job_id,
+                        video_info=cached_video,
+                        full_video_path=cached_video.get("file_path"),
+                        fps=cached_video.get("fps", 30.0),
+                        hooks=filtered,
+                        status="ready",
+                        download_percent=0.0,
+                        error=None,
+                        error_detail=None,
+                    )
                     self._schedule_hook_thumbnail_backfill(job_id, cached_video, filtered)
-                    print(f"[cache] successfully load from cache")
+                    print("[cache] successfully load from cache")
                     return
 
             active_model = self._resolve_active_model_name()
             initial_est = self._estimate_analysis_seconds(model_name=active_model)
-            is_cached_reanalysis = bool(cached_video and cached_video.get("file_path"))
+            is_cached_reanalysis = bool(cached_video)
             now = time.time()
             if is_cached_reanalysis:
                 self.jobs.init_stages(
@@ -1105,16 +1508,6 @@ class ClipWorkflowCoordinator:
                             started_at=now,
                         ),
                         self._build_stage_entry(
-                            "preview_download",
-                            "Fast Preview",
-                            status="pending",
-                            percent=0.0,
-                            eta_seconds=None,
-                            is_estimated=False,
-                            parallel_group="download_and_analyze",
-                            detail="Waiting",
-                        ),
-                        self._build_stage_entry(
                             "analysis",
                             "AI Analysis",
                             status="pending",
@@ -1122,7 +1515,6 @@ class ClipWorkflowCoordinator:
                             eta_seconds=None,
                             estimated_seconds=initial_est,
                             is_estimated=True,
-                            parallel_group="download_and_analyze",
                             detail="Waiting",
                         ),
                         self._build_stage_entry(
@@ -1138,113 +1530,10 @@ class ClipWorkflowCoordinator:
                     started_at=now,
                 )
 
-            # Step 0: Check Transcript FIRST (and hydrate metadata early for fresh URLs)
-            self.jobs.update_job(job_id, status="checking_transcript", error=None, error_detail=None)
-            video_id = self.youtube_client.extract_video_id(url)
-            early_raw_info: Optional[Dict[str, Any]] = None
-            early_valid_info: Optional[Dict[str, Any]] = None
-
-            def _safe_fast_info() -> Optional[Dict[str, Any]]:
-                try:
-                    raw = self.youtube_client.get_video_info_fast(url)
-                    return raw if isinstance(raw, dict) else None
-                except Exception as exc:
-                    print(f"[workflow] Fast video info lookup skipped: {exc}")
-                    return None
-
-            if not video_id:
-                early_raw_info = _safe_fast_info()
-                if early_raw_info:
-                    raw_id = early_raw_info.get("id")
-                    if isinstance(raw_id, str) and raw_id:
-                        video_id = raw_id
-                    early_valid_info = self._hydrate_early_video_info(job_id, early_raw_info, video_id)
-                    if early_valid_info is None:
-                        early_raw_info = None
-
-            if not video_id:
-                self._mark_active_stages_error(job_id, "Could not extract video ID")
-                self.jobs.update_job(job_id, status="error", error="Could not extract video ID from URL.")
+            ingested = self._run_ingestion_stage(job_id, url, cached_video, is_cached_reanalysis)
+            if ingested is None:
                 return
-
-            transcript_segments = None
-            if cached_video and cached_video.get("file_path"):
-                folder_path = os.path.dirname(cached_video["file_path"])
-                transcript_cache_path = os.path.join(folder_path, "youtube-transcript.json")
-                if os.path.exists(transcript_cache_path):
-                    try:
-                        with open(transcript_cache_path, "r", encoding="utf-8") as f:
-                            transcript_segments = json.load(f)
-                        print(f"[cache] Loaded YouTube transcript from {transcript_cache_path}")
-                    except Exception as e:
-                        print(f"[cache] Failed to read cached transcript: {e}")
-                        transcript_segments = None
-
-            if not transcript_segments:
-                if is_cached_reanalysis or early_raw_info is not None:
-                    transcript_segments = self.youtube_client.fetch_transcript(video_id)
-                else:
-                    with ThreadPoolExecutor(max_workers=2) as ingest_executor:
-                        transcript_future = ingest_executor.submit(self.youtube_client.fetch_transcript, video_id)
-                        info_future = ingest_executor.submit(_safe_fast_info)
-                        early_raw_info = info_future.result()
-                        if early_raw_info:
-                            early_valid_info = self._hydrate_early_video_info(job_id, early_raw_info, video_id)
-                            if early_valid_info is not None:
-                                self.jobs.update_stage(job_id, "ingestion", percent=55.0, eta_seconds=3.0)
-                            else:
-                                early_raw_info = None
-                        transcript_segments = transcript_future.result()
-
-            if not transcript_segments or len(transcript_segments) == 0:
-                self._mark_active_stages_error(job_id, "No transcript found")
-                self.jobs.update_job(
-                    job_id,
-                    status="error",
-                    error="No transcript found. Yonru requires videos with available closed-captions to guarantee accurate frame synchronization.",
-                )
-                return
-
-            first_stage_id = "cache_lookup" if is_cached_reanalysis else "ingestion"
-            self.jobs.update_stage(
-                job_id,
-                first_stage_id,
-                status="completed",
-                percent=100.0,
-                eta_seconds=0.0,
-                detail="Verified transcript & metadata" if not is_cached_reanalysis else "Verified cached assets",
-            )
-
-            initial_status = (
-                "generating_hooks"
-                if is_cached_reanalysis
-                else "downloading_video"
-            )
-            self.jobs.update_job(job_id, status=initial_status)
-
-            if not is_cached_reanalysis:
-                self.jobs.update_stage(
-                    job_id,
-                    "preview_download",
-                    status="active",
-                    percent=0.0,
-                    eta_seconds=None,
-                    is_estimated=False,
-                    detail="Checking available video formats",
-                )
-                validate_fn = getattr(self.youtube_client, "validate_download_format", None)
-                if callable(validate_fn):
-                    validated_info = validate_fn(url, quality="360p")
-                    if isinstance(validated_info, dict) and early_valid_info is None:
-                        hydrated_info = self._hydrate_early_video_info(job_id, validated_info, video_id)
-                        if hydrated_info is not None:
-                            early_valid_info = hydrated_info
-                            early_raw_info = validated_info
-                self.jobs.update_stage(
-                    job_id,
-                    "preview_download",
-                    detail="Downloading 360p preview",
-                )
+            video_info, transcript_segments, early_valid_info = ingested
 
             options = HookDiscoveryOptions(
                 num_hooks=num_hooks or 10,
@@ -1257,373 +1546,26 @@ class ClipWorkflowCoordinator:
                 max_duration=max_duration or 180,
             )
             grouped_segments = self.hook_discovery_engine.group_transcript_segments(transcript_segments)
-
-            discovery_video_info: Optional[Dict[str, Any]] = None
-            raw_dur = (
-                cached_video.get("duration")
-                if cached_video
-                else (early_valid_info.get("duration") if early_valid_info else None)
-            )
-            if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0:
-                discovery_video_info = {"duration": float(raw_dur)}
-
-            est_analysis = self._estimate_analysis_seconds(
-                transcript_segments,
-                raw_dur,
-                model_name=active_model,
-            )
-
-            def _activate_analysis_stage() -> None:
-                self.jobs.update_stage(
-                    job_id,
-                    "analysis",
-                    status="active",
-                    percent=0.0,
-                    eta_seconds=est_analysis,
-                    estimated_seconds=est_analysis,
-                    is_estimated=True,
-                    attempt=1,
-                    max_attempts=3,
-                    detail="Analyzing transcript for hooks",
-                )
-
-            cancel_event = threading.Event()
-            preview_ready_event = threading.Event()
-            stage_guard_lock = threading.Lock()
-
-            def _cancel_and_stop_sibling(stage_id: str, detail: str) -> None:
-                with stage_guard_lock:
-                    cancel_event.set()
-                    self._stop_cancelled_sibling_stage(job_id, stage_id, detail)
-
-            def on_preview_progress(percent: float, detail: Optional[Dict[str, Any]] = None) -> None:
-                if is_cached_reanalysis:
-                    return
-                eta_val: Optional[float] = None
-                if isinstance(detail, dict):
-                    raw_eta = detail.get("eta_seconds")
-                    if isinstance(raw_eta, (int, float)) and not isinstance(raw_eta, bool):
-                        eta_val = float(raw_eta)
-                with stage_guard_lock:
-                    if cancel_event.is_set():
-                        return
-                    self.jobs.update_stage(
-                        job_id,
-                        "preview_download",
-                        status="active",
-                        percent=percent,
-                        eta_seconds=eta_val,
-                        is_estimated=False,
-                        detail="Downloading 360p preview",
-                    )
-                    if self._has_received_download_bytes(percent, detail):
-                        preview_ready_event.set()
-
-            def on_analysis_attempt(attempt: int, max_attempts: int, state: str) -> None:
-                if state == "retrying":
-                    next_attempt = min(max_attempts, attempt + 1)
-                    stage_fields: Dict[str, Any] = {
-                        "status": "active",
-                        "attempt": next_attempt,
-                        "max_attempts": max_attempts,
-                        "detail": f"Retrying AI analysis ({next_attempt}/{max_attempts})",
-                    }
-                else:
-                    msg = (
-                        f"Retrying AI analysis ({attempt}/{max_attempts})"
-                        if attempt > 1
-                        else "Analyzing transcript for hooks"
-                    )
-                    stage_fields = {
-                        "status": "active",
-                        "attempt": attempt,
-                        "max_attempts": max_attempts,
-                        "detail": msg,
-                    }
-                with stage_guard_lock:
-                    if cancel_event.is_set():
-                        return
-                    self.jobs.update_stage(job_id, "analysis", **stage_fields)
-
-            source_kwargs: Dict[str, Any] = {"quality": "360p"}
-            if self._accepts_kwarg(self.asset_repository.get_or_create_source, "progress_callback"):
-                source_kwargs["progress_callback"] = on_preview_progress
-            if self._accepts_kwarg(self.asset_repository.get_or_create_source, "cancel_event"):
-                source_kwargs["cancel_event"] = cancel_event
-            if (
-                early_raw_info is not None
-                and early_raw_info.get("id")
-                and self._accepts_kwarg(
-                    self.asset_repository.get_or_create_source,
-                    "prefetched_info",
-                    allow_var_keyword=False,
-                )
-            ):
-                source_kwargs["prefetched_info"] = early_raw_info
-
-            discover_kwargs: Dict[str, Any] = {
-                "video_info": discovery_video_info,
-                "options": options,
-                "grouped_segments": grouped_segments,
-            }
-            if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "on_attempt"):
-                discover_kwargs["on_attempt"] = on_analysis_attempt
-            if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "cancel_event"):
-                discover_kwargs["cancel_event"] = cancel_event
-
-            # Overlap fast 360p download with caption-only Gemini hook discovery
-            video_info: Optional[Dict[str, Any]] = None
-            raw_hooks: List[Dict[str, Any]] = []
-            download_error: Optional[Exception] = None
-            discover_error: Optional[Exception] = None
-            failed_fast = False
-
-            def _consume_download_future(fut: Future[Any], *, cancel_sibling: bool) -> bool:
-                nonlocal video_info, download_error, failed_fast
-                try:
-                    video_info = fut.result()
-                    if video_info:
-                        if not is_cached_reanalysis:
-                            self.jobs.update_stage(
-                                job_id,
-                                "preview_download",
-                                status="completed",
-                                percent=100.0,
-                                eta_seconds=0.0,
-                                detail="Preview ready",
-                            )
-                        if video_info.get("file_path"):
-                            self._cache_youtube_transcript(video_info["file_path"], transcript_segments)
-                            self.jobs.update_job(
-                                job_id,
-                                video_info=video_info,
-                                full_video_path=video_info["file_path"],
-                                status="generating_hooks",
-                            )
-                        return True
-                    failed_fast = True
-                    if not is_cached_reanalysis:
-                        self.jobs.update_stage(
-                            job_id,
-                            "preview_download",
-                            status="error",
-                            detail="Preview download failed",
-                        )
-                    if cancel_sibling:
-                        _cancel_and_stop_sibling(
-                            "analysis",
-                            "Stopped after preview download failed",
-                        )
-                    return False
-                except Exception as exc:
-                    download_error = exc
-                    failed_fast = True
-                    if not is_cached_reanalysis and not isinstance(exc, YouTubeDownloadCancelledError):
-                        self.jobs.update_stage(
-                            job_id,
-                            "preview_download",
-                            status="error",
-                            detail=str(exc) or "Preview download failed",
-                        )
-                    if cancel_sibling:
-                        _cancel_and_stop_sibling(
-                            "analysis",
-                            "Stopped after preview download failed",
-                        )
-                    return False
-
-            executor = ThreadPoolExecutor(max_workers=2)
-            try:
-                download_future = executor.submit(self.asset_repository.get_or_create_source, url, **source_kwargs)
-                future_roles: Dict[Future[Any], str] = {}
-
-                if is_cached_reanalysis:
-                    _activate_analysis_stage()
-                    discover_future = executor.submit(
-                        self.hook_discovery_engine.discover_from_transcript,
-                        transcript_segments,
-                        **discover_kwargs,
-                    )
-                    future_roles = {download_future: "download", discover_future: "discover"}
-                else:
-                    # Gate Gemini until the 360p stream delivers its first bytes (or finishes cleanly)
-                    # so CDN-level HTTP 403 / immediate download failures spend 0 Gemini calls.
-                    download_future.add_done_callback(lambda _f: preview_ready_event.set())
-                    preview_ready_event.wait()
-
-                    download_ok = True
-                    if download_future.done():
-                        download_ok = _consume_download_future(download_future, cancel_sibling=False)
-                    else:
-                        future_roles[download_future] = "download"
-
-                    if download_ok:
-                        _activate_analysis_stage()
-                        discover_future = executor.submit(
-                            self.hook_discovery_engine.discover_from_transcript,
-                            transcript_segments,
-                            **discover_kwargs,
-                        )
-                        future_roles[discover_future] = "discover"
-
-                for done_future in as_completed(future_roles):
-                    role = future_roles[done_future]
-                    if role == "download":
-                        if not _consume_download_future(done_future, cancel_sibling=True):
-                            break
-                    else:
-                        try:
-                            raw_hooks = done_future.result()
-                            self.jobs.update_stage(
-                                job_id,
-                                "analysis",
-                                status="completed",
-                                percent=100.0,
-                                eta_seconds=0.0,
-                                detail=f"Found {len(raw_hooks)} hook candidates",
-                            )
-                        except Exception as exc:
-                            discover_error = exc
-                            cancel_event.set()
-                            failed_fast = True
-                            if not isinstance(exc, HookDiscoveryCancelledError):
-                                self.jobs.update_stage(
-                                    job_id,
-                                    "analysis",
-                                    status="error",
-                                    detail=str(exc) or "Hook discovery failed",
-                                )
-                            if not is_cached_reanalysis:
-                                if download_future.done() and not download_future.cancelled() and video_info is None:
-                                    try:
-                                        harvested = download_future.result()
-                                        if harvested:
-                                            video_info = harvested
-                                            self.jobs.update_stage(
-                                                job_id,
-                                                "preview_download",
-                                                status="completed",
-                                                percent=100.0,
-                                                eta_seconds=0.0,
-                                                detail="Preview ready",
-                                            )
-                                            if harvested.get("file_path"):
-                                                self._cache_youtube_transcript(harvested["file_path"], transcript_segments)
-                                    except Exception:
-                                        _cancel_and_stop_sibling(
-                                            "preview_download",
-                                            "Stopped after AI analysis failed",
-                                        )
-                                else:
-                                    _cancel_and_stop_sibling(
-                                        "preview_download",
-                                        "Stopped after AI analysis failed",
-                                    )
-                            break
-            finally:
-                if failed_fast:
-                    cancel_event.set()
-                    executor.shutdown(wait=False, cancel_futures=True)
-                else:
-                    executor.shutdown(wait=True)
-
-            if download_error is not None:
-                raise download_error
-            if discover_error is not None:
-                raise discover_error
-            if not video_info:
-                self._mark_active_stages_error(job_id, "Failed to download preview video")
-                self.jobs.update_job(job_id, status="error", error="Failed to download preview video")
-                return
-
-            self.jobs.update_job(job_id, status="extracting_previews")
-            self.jobs.update_stage(
+            raw_hooks, prefetched_sheets = self._run_discovery_stage(
                 job_id,
-                "previews",
-                status="active",
-                percent=0.0,
-                eta_seconds=None,
-                is_estimated=False,
-                detail="Extracting hook thumbnails",
-            )
-            previews_started = time.time()
-
-            def on_preview_frames(done: int, total: int) -> None:
-                if total <= 0:
-                    return
-                elapsed = max(0.05, time.time() - previews_started)
-                pct = (float(done) / float(total)) * 100.0
-                remaining = max(0, total - done)
-                eta = 0.0 if remaining == 0 else ((elapsed / float(done)) * float(remaining) if done > 0 else None)
-                self.jobs.update_stage(
-                    job_id,
-                    "previews",
-                    status="active",
-                    percent=pct,
-                    eta_seconds=eta,
-                    is_estimated=False,
-                    completed_items=done,
-                    total_items=total,
-                    detail=f"Extracted {done}/{total} thumbnails",
-                )
-
-            finalize_kwargs: Dict[str, Any] = {
-                "options": options,
-                "grouped_segments": grouped_segments,
-            }
-            if self._accepts_kwarg(self.hook_discovery_engine.finalize_discovered_hooks, "on_frame_progress"):
-                finalize_kwargs["on_frame_progress"] = on_preview_frames
-
-            filtered = self.hook_discovery_engine.finalize_discovered_hooks(
-                raw_hooks,
                 video_info,
-                **finalize_kwargs,
+                transcript_segments,
+                grouped_segments,
+                options,
+                active_model,
+                cached_video,
+                early_valid_info,
             )
-
-            if not filtered and transcript_segments and len(transcript_segments) > 0 and (force_reanalyze or not self.hook_discovery_engine.load_cached_hooks(video_info)):
-                active_model = self._resolve_active_model_name()
-                empty_err = no_hooks_found_error(active_model)
-                self.jobs.update_stage(job_id, "previews", status="error", detail="No hooks extracted")
-                self.jobs.update_job(
-                    job_id,
-                    status="error",
-                    error=empty_err.detail.message,
-                    error_detail=empty_err.detail.to_dict(),
-                )
-                return
-
-            self.jobs.update_stage(
+            self._run_preview_stage(
                 job_id,
-                "previews",
-                status="completed",
-                percent=100.0,
-                eta_seconds=0.0,
-                completed_items=len(filtered),
-                total_items=len(filtered),
-                detail=f"Extracted {len(filtered)} thumbnails" if filtered else "Thumbnails ready",
+                video_info,
+                raw_hooks,
+                transcript_segments,
+                grouped_segments,
+                options,
+                prefetched_sheets,
+                force_reanalyze,
             )
-
-            if video_info.get("hd_ready") is True:
-                self.jobs.update_job(
-                    job_id,
-                    hooks=filtered or [],
-                    status="ready",
-                    download_percent=100.0,
-                    hd_prefetch_error=None,
-                )
-            else:
-                self.jobs.update_job(
-                    job_id,
-                    hooks=filtered or [],
-                    status="hooks_ready",
-                    download_percent=0.0,
-                    hd_prefetch_error=None,
-                )
-
-                # Start background prefetch of the high-res 1080p source video
-                t = threading.Thread(target=self.run_source_download, args=(job_id, url))
-                t.daemon = True
-                t.start()
 
         except HookDiscoveryError as e:
             print(f"[workflow] Hook discovery failed ({e.detail.origin}/{e.detail.code}) for job {job_id}: {e}")
@@ -1647,99 +1589,190 @@ class ClipWorkflowCoordinator:
             self._mark_active_stages_error(job_id, str(e))
             self.jobs.update_job(job_id, status="error", error=str(e), error_detail=None)
 
-    def run_source_download(self, job_id: str, url: str):
-        """Silently download 1080p source video in background with progress reporting"""
-        try:
-            print(f"[prefetch] Starting background 1080p prefetch for job {job_id} ({url})")
-            
-            def progress_callback(percent: float):
-                self.jobs.set_download_progress(job_id, percent)
-            
-            # Download 1080p stream
-            video_info = self.asset_repository.get_or_create_source(
-                url=url,
-                force_download=True,
-                quality="1080p",
-                progress_callback=progress_callback
-            )
+    def _fetch_stream_backed_clip(
+        self,
+        job_id: str,
+        url: str,
+        folder_name: str,
+        start_time: float,
+        end_time: float,
+        theme: Optional[str],
+    ) -> Dict[str, Any]:
+        """Download and extract a [start_time, end_time] 1080p clip on demand."""
+        def on_fetch_progress(pct: float, _detail: Optional[Dict[str, Any]] = None) -> None:
+            try:
+                self.jobs.set_download_progress(job_id, float(pct))
+            except Exception:
+                pass
 
-            job = self.jobs.get_job(job_id)
-            if isinstance(video_info, dict) and video_info.get("hd_ready") is False:
-                if job and job.get("status") not in ["cutting", "transcribing", "error", "cancelled", "ready"]:
-                    self.jobs.update_job(
-                        job_id,
-                        video_info=video_info,
-                        hd_prefetch_error="1080p source video was not created locally.",
+        resolve_fn = getattr(self.youtube_client, "resolve_clip_streams", None)
+        primary_err: Optional[Exception] = None
+        if callable(resolve_fn) and hasattr(self.clip_session_store, "create_clip_from_streams"):
+            for attempt_idx in range(2):
+                try:
+                    bundle = resolve_fn(url, quality="1080p", force_refresh=(attempt_idx > 0))
+                    if (
+                        isinstance(bundle, dict)
+                        and isinstance(bundle.get("video"), dict)
+                        and isinstance(bundle["video"].get("url"), str)
+                        and bundle["video"]["url"].startswith(("http://", "https://"))
+                    ):
+                        video_track = bundle["video"]
+                        audio_track = bundle.get("audio") if isinstance(bundle.get("audio"), dict) else None
+                        return self.clip_session_store.create_clip_from_streams(
+                            folder_name,
+                            video_track["url"],
+                            start_time,
+                            end_time,
+                            theme=theme,
+                            audio_url=audio_track.get("url") if audio_track else None,
+                            video_headers=video_track.get("headers"),
+                            audio_headers=audio_track.get("headers") if audio_track else None,
+                            extract_audio=True,
+                            progress_callback=on_fetch_progress,
+                        )
+                    break
+                except YouTubeDownloadCancelledError:
+                    raise
+                except Exception as exc:
+                    primary_err = exc
+                    print(
+                        f"[fetch] Primary 1080p stream extraction attempt {attempt_idx + 1} failed for {url}: {exc}"
                     )
-                return
 
-            # Once complete, update job
-            if job:
-                updates: Dict[str, Any] = {
-                    "video_info": video_info,
-                    "full_video_path": video_info["file_path"],
-                    "download_percent": 100.0,
-                    "hd_prefetch_error": None,
-                }
-                if job.get("status") not in ["cutting", "transcribing", "error", "cancelled"]:
-                    updates["status"] = "ready"
-                self.jobs.update_job(job_id, **updates)
-                print(f"[prefetch] 1080p prefetch complete for job {job_id}")
-                
-        except Exception as e:
-            print(f"[prefetch] Background prefetch failed for job {job_id}: {e}")
-            job = self.jobs.get_job(job_id)
-            if job and job.get("status") not in ["cutting", "transcribing", "error", "cancelled", "ready"]:
-                self.jobs.update_job(
-                    job_id,
-                    hd_prefetch_error=str(e) or "Failed to download 1080p source video.",
-                )
+        download_seg_fn = getattr(self.youtube_client, "download_clip_segment", None)
+        if not callable(download_seg_fn):
+            if primary_err is not None:
+                raise primary_err
+            raise RuntimeError("No stream or segment download strategy available")
 
-    def run_local_cut(self, job_id: str, start_time: float, end_time: float, theme: Optional[str] = None, whisper_model: str = "base"):
-        """Background: cut segment from cached full video via local ffmpeg"""
+        temp_slice_path = os.path.join(
+            tempfile.gettempdir(),
+            f"yonru_slice_{uuid.uuid4().hex}.mp4",
+        )
         try:
-            job = self.jobs.update_job(job_id, status="cutting")
-            full_path = job.get("full_video_path")
-            
-            # If full_path is missing or only contains preview, synchronously fetch the high-res source video
-            if not full_path or not os.path.exists(full_path) or "preview.mp4" in full_path:
-                print(f"[cut] High-res video source not found locally. Triggering synchronous 1080p download...")
-                video_info_dict = self._job_video_info(job)
-                url = video_info_dict.get("youtube_url") or f"https://youtube.com/watch?v={video_info_dict.get('video_id')}"
-                
-                video_info = self.asset_repository.get_or_create_source(
-                    url=url,
-                    force_download=True,
-                    quality="1080p"
-                )
-                full_path = video_info["file_path"]
-                
-                self.jobs.update_job(
-                    job_id,
-                    video_info=video_info,
-                    full_video_path=full_path,
-                    download_percent=100.0,
-                    hd_prefetch_error=None,
-                )
-                
-            if not full_path or not os.path.exists(full_path):
-                self.jobs.update_job(
-                    job_id,
-                    status="error",
-                    error="High-res video source not found and could not be fetched.",
-                )
-                return
-            
-            clip = self.clip_session_store.create_clip(
-                full_path,
+            downloaded_path = download_seg_fn(
+                url,
+                temp_slice_path,
+                start_time,
+                end_time,
+                quality="1080p",
+                progress_callback=on_fetch_progress,
+            )
+            effective_path = (
+                downloaded_path
+                if isinstance(downloaded_path, str) and downloaded_path
+                else temp_slice_path
+            )
+            return self.clip_session_store.create_clip(
+                effective_path,
                 start_time,
                 end_time,
                 theme=theme,
                 extract_audio=True,
+                folder_name=folder_name,
+                source_start_offset=0.0,
             )
+        finally:
+            for candidate in (temp_slice_path, f"{temp_slice_path}.part"):
+                if candidate and os.path.exists(candidate):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
+
+    def run_local_cut(self, job_id: str, start_time: float, end_time: float, theme: Optional[str] = None, whisper_model: str = "base"):
+        """Background: extract segment (from legacy local full.mp4 or on-demand 1080p stream) and transcribe."""
+        try:
+            job = self.jobs.get_job(job_id) or {}
+            video_info_dict = self._job_video_info(job)
+            full_path = job.get("full_video_path") or video_info_dict.get("file_path")
+            folder_name = self._resolve_folder_name(video_info_dict)
+            source_dir = self._resolve_source_dir(video_info_dict, full_path=full_path)
+
+            clip: Optional[Dict[str, Any]] = None
+            if self._has_local_source_file(full_path):
+                self.jobs.update_job(job_id, status="cutting", error=None, error_detail=None)
+                clip = self.clip_session_store.create_clip(
+                    full_path,
+                    start_time,
+                    end_time,
+                    theme=theme,
+                    extract_audio=True,
+                )
+            else:
+                if not folder_name:
+                    vid = self._resolve_video_id_from_job(job, video_info_dict)
+                    cached_lookup = (
+                        self.asset_repository.get_cached_video(job.get("url") or f"https://youtube.com/watch?v={vid}")
+                        if vid and hasattr(self.asset_repository, "get_cached_video")
+                        else None
+                    )
+                    if isinstance(cached_lookup, dict):
+                        video_info_dict = cached_lookup
+                        folder_name = self._resolve_folder_name(video_info_dict)
+                        source_dir = self._resolve_source_dir(video_info_dict)
+
+                if not folder_name:
+                    self.jobs.update_job(
+                        job_id,
+                        status="error",
+                        error="Source metadata folder not found for on-demand clip download.",
+                    )
+                    return
+
+                clip_id = self.clip_session_store.derive_clip_id(start_time, end_time, theme=theme)
+                existing_inspection = self.clip_session_store.inspect_clip(folder_name, clip_id)
+                if existing_inspection.has_video:
+                    self.clip_session_store.ensure_clip_defaults(folder_name, clip_id)
+                    duration = round(end_time - start_time, 2)
+                    thumb_url = f"/assets/clips/{folder_name}/{clip_id}/thumbnail.jpg"
+                    clip = {
+                        "file_path": existing_inspection.video_path,
+                        "asset_url": existing_inspection.asset_url or f"/assets/clips/{folder_name}/{clip_id}/video.mp4",
+                        "thumbnail_url": thumb_url,
+                        "poster_url": thumb_url,
+                        "duration": duration,
+                        "clip_id": clip_id,
+                        "folder_name": folder_name,
+                        "start": start_time,
+                        "end": end_time,
+                        "theme": theme,
+                    }
+                else:
+                    self.jobs.update_job(
+                        job_id,
+                        status="fetching",
+                        download_percent=0.0,
+                        error=None,
+                        error_detail=None,
+                    )
+                    vid = self._resolve_video_id_from_job(job, video_info_dict)
+                    url = (
+                        video_info_dict.get("youtube_url")
+                        or job.get("url")
+                        or (f"https://www.youtube.com/watch?v={vid}" if vid else None)
+                    )
+                    if not url:
+                        self.jobs.update_job(
+                            job_id,
+                            status="error",
+                            error="YouTube URL missing for on-demand clip download.",
+                        )
+                        return
+
+                    clip = self._fetch_stream_backed_clip(
+                        job_id,
+                        url,
+                        folder_name,
+                        start_time,
+                        end_time,
+                        theme,
+                    )
+                    self.jobs.set_download_progress(job_id, 100.0)
 
             if not clip:
-                self.jobs.update_job(job_id, status="error", error="Failed to cut segment")
+                self.jobs.update_job(job_id, status="error", error="Failed to extract clip segment")
                 return
 
             ephemeral_audio_path: Optional[str] = clip.pop("audio_path", None)
@@ -1747,20 +1780,20 @@ class ClipWorkflowCoordinator:
             should_cleanup_audio: bool = bool(ephemeral_audio_path)
 
             try:
-                folder_name = clip.get("folder_name")
+                resolved_folder = clip.get("folder_name")
                 clip_id = clip.get("clip_id")
-                if not folder_name or not clip_id:
+                if not resolved_folder or not clip_id:
                     artifacts = self.clip_session_store.resolve_clip_artifacts(
                         video_path=clip["file_path"]
                     )
                     if artifacts is None:
                         raise ValueError(f"Could not resolve clip identity for: {clip.get('file_path')}")
-                    folder_name = artifacts.folder_name
+                    resolved_folder = artifacts.folder_name
                     clip_id = artifacts.clip_id
 
                 # Step 3: Use existing transcript if available (prevents overwriting manual edits)
                 inspection = self.clip_session_store.inspect_clip(
-                    folder_name,
+                    resolved_folder,
                     clip_id,
                     validate_transcript=True,
                 )
@@ -1769,9 +1802,9 @@ class ClipWorkflowCoordinator:
                 if is_transcript_valid:
                     print(f"[transcribe] Reuse existing transcript at {inspection.transcript_path}")
 
-                    self.clip_session_store.ensure_clip_defaults(folder_name, clip_id)
+                    self.clip_session_store.ensure_clip_defaults(resolved_folder, clip_id)
                     self.clip_session_store.ensure_crop_map(
-                        folder_name,
+                        resolved_folder,
                         clip_id,
                         video_path=clip["file_path"],
                         tracker=getattr(self, "face_tracker", None),
@@ -1791,13 +1824,13 @@ class ClipWorkflowCoordinator:
                     return
 
                 self.jobs.update_job(job_id, status="transcribing")
-                self.clip_session_store.ensure_clip_defaults(folder_name, clip_id)
+                self.clip_session_store.ensure_clip_defaults(resolved_folder, clip_id)
 
                 crop_error: Optional[Exception] = None
                 with ThreadPoolExecutor(max_workers=1) as crop_executor:
                     crop_future = crop_executor.submit(
                         self.clip_session_store.ensure_crop_map,
-                        folder_name,
+                        resolved_folder,
                         clip_id,
                         video_path=clip["file_path"],
                         tracker=getattr(self, "face_tracker", None),
@@ -1820,8 +1853,7 @@ class ClipWorkflowCoordinator:
                             except Exception as e:
                                 print(f"[transcribe] Whisper failed for clip, falling back to global: {e}")
 
-                        if not precise_words:
-                            source_dir = os.path.dirname(full_path) if full_path else ""
+                        if not precise_words and source_dir:
                             global_transcript_path = os.path.join(source_dir, "youtube-transcript.json")
                             if os.path.exists(global_transcript_path):
                                 try:
@@ -1849,7 +1881,7 @@ class ClipWorkflowCoordinator:
                         if precise_words:
                             # Save precise transcript atomically via ClipSessionStore
                             self.clip_session_store.save_clip_session(
-                                folder_name, clip_id, {"transcript": precise_words}
+                                resolved_folder, clip_id, {"transcript": precise_words}
                             )
                             print(f"[transcribe] Saved high-precision clip transcript ({len(precise_words)} words)")
 
@@ -1893,5 +1925,13 @@ class ClipWorkflowCoordinator:
                     except OSError:
                         pass
             
+        except YouTubeDownloadError as e:
+            print(f"[fetch] On-demand clip download failed ({e.detail.origin}/{e.detail.code}) for job {job_id}: {e}")
+            self.jobs.update_job(
+                job_id,
+                status="error",
+                error=str(e),
+                error_detail=e.detail.to_dict(),
+            )
         except Exception as e:
-            self.jobs.update_job(job_id, status="error", error=str(e))
+            self.jobs.update_job(job_id, status="error", error=str(e), error_detail=None)

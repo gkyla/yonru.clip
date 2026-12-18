@@ -13,30 +13,9 @@
           >
             <Icon name="ri:fire-fill" class="text-accent-500" />
             <span>Generated Hooks</span>
-            <!-- HD Caching Badge -->
-            <Transition name="scale-fade">
-              <span
-                v-if="!state.hdReady.value && state.downloadPercent.value < 100"
-                class="inline-flex items-center gap-1.5 px-2 border border-accent-500/20 bg-accent-500/[0.05] rounded-none text-[9px] font-black uppercase tracking-wider text-accent-500 animate-pulse"
-              >
-                <span
-                  class="w-1.5 h-1.5 rounded-full bg-accent-500 animate-ping"
-                ></span>
-                Caching HD Source... {{ state.downloadPercent.value }}%
-              </span>
-              <span
-                v-else-if="
-                  state.hdReady.value || state.downloadPercent.value === 100
-                "
-                class="inline-flex items-center gap-1.5 px-2 border border-emerald-500/20 bg-emerald-500/[0.05] rounded-none text-[9px] font-black uppercase tracking-wider text-emerald-400"
-              >
-                <Icon name="ri:checkbox-circle-fill" class="text-[10px]" />
-                HD Ready
-              </span>
-            </Transition>
           </h3>
           <p class="text-slate-400 text-xs">
-            Select a hook to cut the segment and start editing.
+            Select a hook to stream a 720p preview or cut it for the editor.
           </p>
         </div>
         <div
@@ -154,7 +133,9 @@
       v-model="isModalOpen"
       v-model:show-adjust-duration="localShowAdjustDuration"
       :hook="selectedModalHook"
-      :video-url="previewVideoUrl"
+      :video-id="state.videoId.value"
+      :has-local-video="state.hasLocalVideo.value"
+      :video-url="cardPreviewVideoUrl"
       :ready-clips="readyClips"
       :folder-name="state.folderName.value"
       @open-in-editor="onModalOpenInEditor"
@@ -210,19 +191,11 @@ const displayedHooks = computed(() => {
 
 const cardPreviewVideoUrl = computed(() => {
   if (props.previewVideoUrl) return props.previewVideoUrl;
-  if (state.videoUrl.value) {
-    if (
-      state.hasPreview.value &&
-      state.videoUrl.value.includes('/assets/sources/') &&
-      state.videoUrl.value.endsWith('/full.mp4')
-    ) {
-      return state.videoUrl.value.replace('/full.mp4', '/preview.mp4');
-    }
+  if (state.hasLocalVideo.value && state.videoUrl.value) {
     return state.videoUrl.value;
   }
-  if (state.folderName.value) {
-    const filename = state.hasPreview.value ? 'preview.mp4' : 'full.mp4';
-    return `${API_BASE}/assets/sources/${state.folderName.value}/${filename}`;
+  if (state.hasLocalVideo.value && state.folderName.value) {
+    return `${API_BASE}/assets/sources/${state.folderName.value}/full.mp4`;
   }
   return null;
 });
@@ -234,27 +207,7 @@ const modalVideoUrl = computed(() => {
   ) {
     return previewModalRef.value.modalVideoUrl;
   }
-  const isHighRes = state.hdReady.value;
-  if (isHighRes && state.videoUrl.value) return state.videoUrl.value;
-  if (props.previewVideoUrl) return props.previewVideoUrl;
-  if (
-    !isHighRes &&
-    state.videoUrl.value &&
-    state.videoUrl.value.endsWith('/full.mp4') &&
-    state.hasPreview.value
-  ) {
-    return state.videoUrl.value.replace('/full.mp4', '/preview.mp4');
-  }
-  const folder = state.folderName.value;
-  if (folder) {
-    const filename = isHighRes
-      ? 'full.mp4'
-      : state.hasPreview.value
-        ? 'preview.mp4'
-        : 'full.mp4';
-    return `${API_BASE}/assets/sources/${folder}/${filename}`;
-  }
-  return state.videoUrl.value || null;
+  return cardPreviewVideoUrl.value;
 });
 
 function onHookCardClick(hook: Hook) {

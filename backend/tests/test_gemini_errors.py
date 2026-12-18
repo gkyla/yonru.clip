@@ -304,3 +304,73 @@ def test_non_key_400_invalid_argument_separates_from_auth_errors():
         assert classified_auth.detail.code == "auth_error"
         assert classified_auth.detail.retryable is False
 
+
+def test_403_permission_denied_project_unavailable_url_not_misclassified_as_high_demand():
+    """403 PERMISSION_DENIED mentioning #project-unavailable must classify as config/auth_error, never high_demand."""
+    class Status403Error(Exception):
+        def __init__(self, msg: str):
+            super().__init__(msg)
+            self.code = 403
+
+    raw_billing_403 = (
+        "403 PERMISSION_DENIED. {'error': {'code': 403, 'message': "
+        "'The Gemini API free tier is not available for this project. "
+        "To use the Gemini API, please set up billing to upgrade to the paid tier at "
+        "https://aistudio.google.com/billing. For more information, see "
+        "https://aistudio.google.com/docs/troubleshooting#project-unavailable.', "
+        "'status': 'PERMISSION_DENIED'}}"
+    )
+
+    for exc in (RuntimeError(raw_billing_403), Status403Error(raw_billing_403)):
+        assert is_auth_error(exc) is True
+        assert is_5xx_or_overload_error(exc) is False
+
+        classified = classify_gemini_exception(exc, model_name="gemini-4-hydrogen")
+        assert classified.detail.origin == "config"
+        assert classified.detail.code == "auth_error"
+        assert classified.detail.retryable is False
+        assert classified.detail.title == "Gemini API billing required for this project"
+        assert "high demand" not in classified.detail.title.lower()
+        assert "free tier is not available" in classified.detail.message.lower()
+        assert "billing" in classified.detail.message.lower()
+        assert "aistudio.google.com/billing" in classified.detail.hint
+        assert "Settings > AI Model" in classified.detail.hint
+
+        status, _, val_detail = classify_validation_exception(
+            exc, model_name="gemini-4-hydrogen"
+        )
+        assert status == "invalid"
+        assert val_detail.code == "auth_error"
+
+    generic_403 = RuntimeError(
+        "403 PERMISSION_DENIED. See https://aistudio.google.com/docs/troubleshooting#project-unavailable"
+    )
+    classified_generic = classify_gemini_exception(generic_403, model_name="gemini-4-hydrogen")
+    assert classified_generic.detail.origin == "config"
+    assert classified_generic.detail.code == "auth_error"
+    assert classified_generic.detail.retryable is False
+    assert classified_generic.detail.title == "Gemini API permission denied"
+
+    err_404 = RuntimeError("404 NOT_FOUND. Model is unavailable in this region.")
+    assert is_5xx_or_overload_error(err_404) is False
+    classified_404 = classify_gemini_exception(err_404, model_name="gemini-4-hydrogen")
+    assert classified_404.detail.origin == "provider"
+    assert classified_404.detail.code == "model_unavailable"
+    assert classified_404.detail.retryable is False
+
+    assert is_5xx_or_overload_error(
+        RuntimeError("403 PERMISSION_DENIED https://example.com/UNAVAILABLE?status=UNAVAILABLE")
+    ) is False
+
+    for msg_503 in ("503 UNAVAILABLE", "Service Unavailable"):
+        exc_503 = RuntimeError(msg_503)
+        assert is_5xx_or_overload_error(exc_503) is True
+        classified_503 = classify_gemini_exception(exc_503, model_name="gemini-4-hydrogen")
+        assert classified_503.detail.origin == "provider"
+        assert classified_503.detail.code == "high_demand"
+        assert classified_503.detail.retryable is True
+        status_503, _, val_503 = classify_validation_exception(exc_503, model_name="gemini-4-hydrogen")
+        assert status_503 == "unavailable"
+        assert val_503.code == "high_demand"
+
+

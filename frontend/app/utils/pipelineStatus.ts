@@ -13,6 +13,7 @@ export const ANALYSIS_ACTIVE_STATUSES: readonly string[] = [
 
 export const PIPELINE_PROCESSING_STATUSES: readonly string[] = [
   ...ANALYSIS_ACTIVE_STATUSES,
+  'fetching',
   'cutting',
   'extracting_video'
 ];
@@ -27,20 +28,17 @@ export function isProcessingStatus(status: string): boolean {
 
 export function formatPipelineStatusLabel(
   status: string,
-  whisperModel = 'base',
-  options?: { previewMode?: boolean }
+  whisperModel = 'base'
 ): string {
-  const downloadingLabel = options?.previewMode
-    ? 'DOWNLOADING 360p PREVIEW...'
-    : 'DOWNLOADING 1080p VIDEO...';
   const map: Record<string, string> = {
     queued: 'STARTING PIPELINE...',
     checking_transcript: 'VERIFYING TRANSCRIPT ACCESSIBILITY...',
-    downloading_video: downloadingLabel,
+    downloading_video: 'CHECKING STREAM FORMATS...',
     downloading_ai_models: 'FETCHING AI MODELS (FIRST RUN)...',
     transcribing: `TRANSCRIBING WITH WHISPER (${(whisperModel || 'base').toUpperCase()})...`,
     generating_hooks: 'GEMINI AI ANALYZING...',
     extracting_previews: 'EXTRACTING HOOK THUMBNAILS...',
+    fetching: 'FETCHING 1080p CLIP...',
     cutting: 'CUTTING SEGMENT...',
     extracting_video: 'EXTRACTING VIDEO FRAME...'
   };

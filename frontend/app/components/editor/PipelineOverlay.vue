@@ -55,7 +55,7 @@
             @click="emit('error-retry')"
           >
             <Icon name="ri:refresh-line" class="text-sm" aria-hidden="true" />
-            <span>Retry Cut</span>
+            <span>{{ state.hasLocalVideo?.value ? 'Retry Cut' : 'Retry Fetch' }}</span>
           </button>
         </div>
       </div>
@@ -104,12 +104,27 @@
           {{ statusDescription }}
         </p>
 
+        <div
+          v-if="
+            props.pipelineStep === 'fetching' &&
+            !state.isMediaLoading?.value &&
+            !isReadyComplete
+          "
+          data-testid="fetch-progress-bar"
+          class="w-full max-w-xs h-1.5 bg-white/10 rounded-full overflow-hidden -mt-4 mb-6"
+        >
+          <div
+            class="h-full bg-accent-500 transition-all duration-300"
+            :style="{ width: `${fetchProgressPercent}%` }"
+          ></div>
+        </div>
+
         <!-- Connected 3-stage pill stepper -->
         <ol
           aria-label="Clip preparation stages"
           class="flex items-center justify-center gap-2 sm:gap-2.5 mt-0 mx-0 mb-10 flex-nowrap list-none p-0"
         >
-          <template v-for="(stage, idx) in PREPARATION_STAGES" :key="stage.id">
+          <template v-for="(stage, idx) in preparationStages" :key="stage.id">
             <li
               data-testid="pipeline-stepper-stage"
               :aria-current="
@@ -133,7 +148,7 @@
               <span>{{ stage.label }}</span>
             </li>
             <li
-              v-if="idx < PREPARATION_STAGES.length - 1"
+              v-if="idx < preparationStages.length - 1"
               aria-hidden="true"
               class="w-6 sm:w-8 h-px transition-colors duration-300"
               :class="
@@ -172,12 +187,6 @@ import { computed } from 'vue';
 
 type StageState = 'active' | 'completed' | 'pending';
 
-const PREPARATION_STAGES = [
-  { id: 'cut', label: 'Cut', icon: 'ri:scissors-cut-line' },
-  { id: 'transcribe', label: 'Transcribe', icon: 'ri:mic-ai-line' },
-  { id: 'ready', label: 'Ready', icon: 'ri:check-double-line' }
-] as const;
-
 const props = defineProps<{
   pipelineStep: string;
   pipelineStepIdx: number;
@@ -190,6 +199,24 @@ const emit = defineEmits<{
 const state = useClipperState();
 const isOverlayVisible = useState<boolean>('isOverlayVisible', () => false);
 
+const isFetchingFlow = computed(
+  () =>
+    props.pipelineStep === 'fetching' ||
+    (!state.hasLocalVideo?.value && props.pipelineStep !== 'cutting')
+);
+
+const preparationStages = computed(() => [
+  isFetchingFlow.value
+    ? { id: 'fetch', label: 'Fetch', icon: 'ri:download-cloud-2-line' }
+    : { id: 'cut', label: 'Cut', icon: 'ri:scissors-cut-line' },
+  { id: 'transcribe', label: 'Transcribe', icon: 'ri:mic-ai-line' },
+  { id: 'ready', label: 'Ready', icon: 'ri:check-double-line' }
+]);
+
+const fetchProgressPercent = computed(() =>
+  Math.min(100, Math.max(0, Math.round(state.downloadPercent?.value ?? 0)))
+);
+
 const isReadyComplete = computed(
   () => state.jobStatus.value === 'ready' && !state.isMediaLoading?.value
 );
@@ -199,12 +226,14 @@ const whisperModelLabel = computed(() =>
 );
 
 const activeStageIcon = computed(() => {
+  if (props.pipelineStep === 'fetching') return 'ri:download-cloud-2-fill';
   if (props.pipelineStep === 'cutting') return 'ri:scissors-cut-fill';
   if (props.pipelineStep === 'transcribing') return 'ri:mic-ai-fill';
   return 'ri:movie-2-fill';
 });
 
 const statusHeading = computed(() => {
+  if (props.pipelineStep === 'fetching') return 'Fetching 1080p Clip';
   if (props.pipelineStep === 'cutting') return 'Cutting Hook';
   if (props.pipelineStep === 'transcribing') {
     return whisperModelLabel.value
@@ -218,6 +247,11 @@ const statusHeading = computed(() => {
 const statusDescription = computed(() => {
   if (state.isMediaLoading?.value) {
     return 'Synchronizing assets and buffering video stream...';
+  }
+  if (props.pipelineStep === 'fetching') {
+    return fetchProgressPercent.value > 0
+      ? `Downloading 1080p clip segment (${fetchProgressPercent.value}%)...`
+      : 'Downloading 1080p clip segment...';
   }
   if (props.pipelineStep === 'cutting') {
     return 'Extracting clip from cached 1080p video via local FFmpeg...';

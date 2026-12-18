@@ -39,8 +39,8 @@
           class="absolute inset-0 m-auto text-slate-700 text-3xl opacity-50 group-hover:opacity-20 transition-opacity"
         />
         <img
-          v-if="hook.thumbnail_url && !thumbnailError"
-          :src="apiBase + hook.thumbnail_url"
+          v-if="resolvedThumbnailSrc && !thumbnailError"
+          :src="resolvedThumbnailSrc"
           loading="lazy"
           decoding="async"
           class="absolute inset-0 w-full h-full object-cover z-10 select-none pointer-events-none transition-transform duration-500 group-hover:scale-105"
@@ -285,6 +285,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { Hook } from '../../types/clipper';
+import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
 import { useViewportVisibility } from '../../composables/useViewportVisibility';
 import { useHoverVideoPreview } from '../../composables/useHoverVideoPreview';
 
@@ -312,6 +313,10 @@ const cardRef = ref<HTMLElement | null>(null);
 const thumbnailError = ref(false);
 const fallbackVideoError = ref(false);
 
+const resolvedThumbnailSrc = computed(() =>
+  resolveSourceThumbnailUrl(props.hook.thumbnail_url, props.apiBase)
+);
+
 const segmentVideoSrc = computed(() =>
   props.previewVideoUrl
     ? `${props.previewVideoUrl}#t=${props.effectiveStart}`
@@ -320,7 +325,7 @@ const segmentVideoSrc = computed(() =>
 
 const needsFallbackVideo = computed(
   () =>
-    (!props.hook.thumbnail_url || thumbnailError.value) &&
+    (!resolvedThumbnailSrc.value || thumbnailError.value) &&
     Boolean(segmentVideoSrc.value) &&
     !fallbackVideoError.value
 );

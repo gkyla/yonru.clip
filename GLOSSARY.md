@@ -5,7 +5,7 @@ Yonru Clip is an AI-powered short video clipping and re-framing platform that de
 ## Language
 
 **Hook**:
-A high-virality timestamp interval extracted from a source video, containing start and end seconds, a theme title, a virality score, and a sharp extracted static thumbnail (`thumb_{start}.jpg`).
+A high-virality timestamp interval extracted from a source video, containing start and end seconds, a theme title, a virality score, and an extracted static thumbnail (`thumb_{start}.jpg`) sourced from the video's storyboard frames or legacy local footage.
 _Avoid_: Segment, cut, highlight
 
 **Studio Hook Card**:
@@ -41,7 +41,7 @@ The clip session that was most recently explicitly opened into the Studio Editor
 _Avoid_: Recent project, draft, active session
 
 **Source Video / Cached Video**:
-A downloaded or imported full-length source video stored locally with associated transcripts, heatmaps, and hook candidates.
+An analyzed source video entry persisted in the workspace with its metadata, cover thumbnail, transcript, and hook candidates, optionally paired with a legacy full local video file when already present on disk.
 _Avoid_: Raw file, base video, input asset
 
 **Command Palette**:
@@ -113,7 +113,7 @@ The dynamic, tolerance-based alignment mechanism within the Timeline Viewport th
 _Avoid_: Grid lock, hard snap, timeline lock, magnetic grip
 
 **Pipeline Progress Stepper**:
-The framed analysis progress panel in the Home workspace tracking source video analysis across ingestion, parallel preview download and AI hook discovery, and hook thumbnail extraction, with overall and per-stage progress and ETA telemetry.
+The framed analysis progress panel in the Home workspace tracking source video analysis across Ingestion, AI Analysis, and Visual Previews (or Cache Lookup when reloading cached hooks), with overall and per-stage progress and ETA telemetry.
 _Avoid_: Loading spinner, progress modal, analysis bar, bento stepper
 
 **Pipeline Status Card**:
@@ -237,7 +237,7 @@ The presentation viewport layer in Video Preview displaying the final rendered M
 _Avoid_: Export modal, output video popup, finish screen preview
 
 **Studio Playback Control Deck**:
-The matte glassmorphic floating control capsule positioned at the lower tier of the Rendered Clip Preview Canvas, providing clean scrub timeline manipulation, duration readout, audio mute states, keyboard transport shortcuts (Space playback toggle, Escape canvas exit), and cinematic auto-hiding without glow effects or monospace typography.
+The matte glassmorphic floating control capsule shared across the **Rendered Clip Preview Canvas** and the **Cinematic Hook Preview Modal**, providing clean scrub timeline manipulation (scoped to the active **Hook** window in modal preview), duration readout, audio mute states, keyboard transport shortcuts, and cinematic auto-hiding without glow effects or monospace typography.
 _Avoid_: Video bar, player buttons, footer controls, preview scrub strip
 
 **Render Output Explorer Reveal**:
@@ -280,6 +280,10 @@ _Avoid_: Hook list, results screen, card grid, clip browser
 The focused inspection dialog providing synchronized video playback, start/end timestamp adjustments, transcript excerpts, and the AI Virality Rationale breakdown before opening a clip in the Studio Editor.
 _Avoid_: Video preview popup, hook detail modal, player dialog
 
+**Streamed Hook Preview**:
+The ad-free 720p HD preview stream played inside the **Cinematic Hook Preview Modal** under the **Studio Playback Control Deck** without writing full source video files to disk, transparently falling back to local footage when a legacy full **Source Video** exists.
+_Avoid_: YouTube iframe, embedded player, 360p preview, preview.mp4
+
 **Two-Tier Hook Timing Slider**:
 The dual-scale timeline control within the Cinematic Hook Preview Modal comprising a macro source video overview bar and an expanded micro context window for precise hook boundary adjustment without handle collision.
 _Avoid_: Dual slider, time scrub, range picker, clip trimmer
@@ -293,7 +297,7 @@ The transient full-screen loading state displayed while preparing media assets, 
 _Avoid_: Loading screen, wait modal, editor spinner, cinematic loading overlay
 
 **Clip Preparation Overlay**:
-The workspace overlay in the Studio Editor displayed while a selected **Hook** is cut from its source video, transcribed into word-level timestamps, and prepared as an editable **Ready Clip**, tracking progress through Cut, Transcribe, and Ready stages.
+The workspace overlay in the Studio Editor displayed while a selected **Hook** is prepared as an editable **Ready Clip**, tracking progress through **Fetch**, **Transcribe**, and **Ready** stages with live fetch progress (or **Cut**, **Transcribe**, and **Ready** when slicing a legacy local source video).
 _Avoid_: Pipeline loading overlay, cut modal, extraction spinner
 
 **Clip Switch Transition**:

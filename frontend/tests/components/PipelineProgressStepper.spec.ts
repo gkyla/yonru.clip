@@ -979,4 +979,47 @@ describe('PipelineProgressStepper Component', () => {
     expect(stageItem.text()).toContain('In progress');
     expect(stageItem.text()).not.toContain('0%');
   });
+
+  it('renders linear 3-stage layout (ingestion -> analysis -> previews) cleanly in md:grid-cols-3', () => {
+    const linearWrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages: [
+          {
+            id: 'ingestion',
+            name: 'Ingestion',
+            description: 'Checking transcript & stream formats',
+            icon: 'ri:link-m',
+            state: 'completed',
+            percent: 100
+          },
+          {
+            id: 'analysis',
+            name: 'AI Analysis',
+            description: 'Finding viral hooks',
+            icon: 'ri:file-search-line',
+            state: 'active',
+            percent: 50
+          },
+          {
+            id: 'previews',
+            name: 'Visual Previews',
+            description: 'Extracting hook thumbnails',
+            icon: 'ri:film-line',
+            state: 'pending',
+            percent: 0
+          }
+        ],
+        progressPercent: 50,
+        loadingLabel: 'AI ANALYZING...'
+      },
+      global: { stubs: globalStubs }
+    });
+
+    expect(
+      linearWrapper.find('[data-testid="pipeline-stages-list"]').classes()
+    ).toContain('md:grid-cols-3');
+    expect(
+      linearWrapper.findAll('[data-testid="pipeline-stages-list"] > li')
+    ).toHaveLength(3);
+  });
 });

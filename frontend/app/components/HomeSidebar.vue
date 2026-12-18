@@ -396,8 +396,8 @@ const statusColor = computed(() => {
     transcribing: 'bg-violet-500 animate-pulse',
     generating_hooks: 'bg-fuchsia-500 animate-pulse',
     extracting_previews: 'bg-accent-500 animate-pulse',
-    hooks_ready: 'bg-accent-500 shadow-[0_0_8px_#ffd700]',
     extracting_video: 'bg-sky-500 animate-pulse',
+    fetching: 'bg-sky-400 animate-pulse',
     cutting: 'bg-sky-400 animate-pulse',
     ready: 'bg-accent-500 shadow-[0_0_8px_#ffd700]',
     error: 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.6)]'
@@ -607,11 +607,7 @@ async function handleContinueEditingClick() {
     return;
   }
 
-  const previousHdReady = state?.hdReady?.value;
   try {
-    if (state?.hdReady) {
-      state.hdReady.value = true;
-    }
     if (state?.isNavigatingToEditor) {
       state.isNavigatingToEditor.value = true;
     }
@@ -638,9 +634,6 @@ async function handleContinueEditingClick() {
     });
   } catch (e) {
     console.error('[yonru] Failed to continue editing clip:', e);
-    if (state?.hdReady && previousHdReady !== undefined) {
-      state.hdReady.value = previousHdReady;
-    }
     if (state?.isNavigatingToEditor) {
       state.isNavigatingToEditor.value = false;
     }

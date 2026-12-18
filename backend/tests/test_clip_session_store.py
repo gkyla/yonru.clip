@@ -1951,3 +1951,71 @@ def test_get_clip_session_hydrates_backdrop_defaults_and_persists():
         assert clamped_session["cover_config"]["backgroundDim"] == 80
         assert clamped_session["cover_config"]["backgroundBlur"] == 0
 
+
+def test_create_clip_from_streams_and_source_offset_override():
+    """Verify stream-backed clip creation and pre-sliced temp-file offset override."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        adapter = FakeMediaAdapter()
+        transcoder = MediaTranscoder(adapter=adapter)
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir, media_transcoder=transcoder)
+
+        with pytest.raises(ValueError):
+            store.create_clip_from_streams("../escape", "https://example.com/v", 0.0, 10.0)
+
+        pcts = []
+        res = store.create_clip_from_streams(
+            "Streamed_vid123",
+            "https://example.com/v1080",
+            start_time=20.0,
+            end_time=35.0,
+            theme="Hook Highlight",
+            audio_url="https://example.com/a128",
+            extract_audio=True,
+            progress_callback=pcts.append,
+        )
+        assert res["clip_id"] == "20_35_Hook_Highlight"
+        assert res["folder_name"] == "Streamed_vid123"
+        assert res["duration"] == 15.0
+        assert res["asset_url"] == "/assets/clips/Streamed_vid123/20_35_Hook_Highlight/video.mp4"
+        assert res["thumbnail_url"] == "/assets/clips/Streamed_vid123/20_35_Hook_Highlight/thumbnail.jpg"
+        assert os.path.exists(res["file_path"])
+        assert os.path.exists(res["audio_path"])
+        assert len(pcts) >= 1
+
+        # Second call hits existing video.mp4 fast-path without invoking ffmpeg again
+        calls_before = len(adapter.calls)
+        cached_res = store.create_clip_from_streams(
+            "Streamed_vid123",
+            "https://example.com/v1080",
+            start_time=20.0,
+            end_time=35.0,
+            theme="Hook Highlight",
+        )
+        assert cached_res["clip_id"] == "20_35_Hook_Highlight"
+        assert len(adapter.calls) == calls_before
+
+        # Fallback pre-sliced temp file with folder_name + source_start_offset=0.0
+        temp_slice = os.path.join(temp_dir, "yt_slice_temp.mp4")
+        with open(temp_slice, "wb") as f:
+            f.write(b"sliced-mp4")
+
+        fallback_res = store.create_clip(
+            temp_slice,
+            start_time=45.0,
+            end_time=60.0,
+            theme="Fallback Slice",
+            extract_audio=True,
+            folder_name="Streamed_vid123",
+            source_start_offset=0.0,
+        )
+        assert fallback_res["clip_id"] == "45_60_Fallback_Slice"
+        assert fallback_res["folder_name"] == "Streamed_vid123"
+        assert fallback_res["duration"] == 15.0
+        assert os.path.exists(fallback_res["file_path"])
+        last_ffmpeg = [args for name, args in adapter.calls if name == "run_ffmpeg"][-1]
+        ss_idx = last_ffmpeg.index("-ss")
+        assert last_ffmpeg[ss_idx + 1] == "0.0"
+        t_idx = last_ffmpeg.index("-t")
+        assert last_ffmpeg[t_idx + 1] == "15.0"
+

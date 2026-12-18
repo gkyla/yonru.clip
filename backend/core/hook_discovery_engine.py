@@ -37,6 +37,7 @@ from core.gemini_models import (
 from core.prompt_repository import FilePromptRepository, PromptRepository
 from core.modular_prompt_builder import ModularCompositePromptBuilder
 from core.media_transcoder import FrameExtractionRequest, MediaTranscoder
+from core.storyboard_extractor import StoryboardExtractor
 
 
 @dataclass
@@ -67,11 +68,13 @@ class HookDiscoveryEngine:
         modular_builder: Optional[ModularCompositePromptBuilder] = None,
         model_name: str = DEFAULT_GEMINI_MODEL,
         sleep_fn: Callable[[float], None] = time.sleep,
+        storyboard_extractor: Optional[StoryboardExtractor] = None,
     ):
         self.config_store = config_store
         self.model_name = normalize_gemini_model(model_name)
         self.modular_builder = modular_builder or ModularCompositePromptBuilder()
         self.transcoder = media_transcoder or MediaTranscoder(config_store=self.config_store)
+        self.storyboard_extractor = storyboard_extractor or StoryboardExtractor()
         self._sleep = sleep_fn
         self._cache_lock = threading.Lock()
 
@@ -431,11 +434,33 @@ class HookDiscoveryEngine:
                 kept.append(candidate)
         return kept
 
-    def _get_cache_path(self, video_info: dict) -> Optional[str]:
-        file_path = video_info.get("file_path")
-        if not file_path:
+    @staticmethod
+    def _resolve_source_dir(video_info: Optional[dict]) -> Optional[str]:
+        if not isinstance(video_info, dict):
             return None
-        return os.path.join(os.path.dirname(file_path), "hooks.json")
+        folder_path = video_info.get("folder_path")
+        if isinstance(folder_path, str) and folder_path:
+            return folder_path
+        file_path = video_info.get("file_path")
+        if isinstance(file_path, str) and file_path:
+            return os.path.dirname(file_path)
+        return None
+
+    @classmethod
+    def _resolve_folder_name(cls, video_info: Optional[dict]) -> str:
+        if not isinstance(video_info, dict):
+            return ""
+        folder_name = video_info.get("folder_name")
+        if isinstance(folder_name, str) and folder_name:
+            return folder_name
+        source_dir = cls._resolve_source_dir(video_info)
+        return os.path.basename(source_dir) if source_dir else ""
+
+    def _get_cache_path(self, video_info: dict) -> Optional[str]:
+        source_dir = self._resolve_source_dir(video_info)
+        if not source_dir:
+            return None
+        return os.path.join(source_dir, "hooks.json")
 
     def load_cached_hooks(self, video_info: dict) -> Optional[List[Dict[str, Any]]]:
         """Load and sanitize cached hooks from hooks.json without mutating disk or spawning FFmpeg."""
@@ -753,6 +778,7 @@ class HookDiscoveryEngine:
         options: Optional[HookDiscoveryOptions] = None,
         grouped_segments: Optional[list] = None,
         on_frame_progress: Optional[Callable[[int, int], None]] = None,
+        prefetched_storyboard_sheets: Optional[Dict[str, bytes]] = None,
     ) -> List[Dict[str, Any]]:
         """Clamp discovered hooks to video duration, extract thumbnails, and persist hooks.json atomically."""
         if not raw_hooks:
@@ -765,6 +791,7 @@ class HookDiscoveryEngine:
             max_duration=opts.max_duration,
             grouped_segments=grouped_segments,
             on_frame_progress=on_frame_progress,
+            prefetched_storyboard_sheets=prefetched_storyboard_sheets,
         )
         if not sanitized:
             return []
@@ -836,12 +863,11 @@ class HookDiscoveryEngine:
     ) -> List[Dict[str, Any]]:
         """Pure in-memory boundary clamping, quote re-slicing, and disk thumbnail lookup."""
         video_duration = video_info.get("duration", float("inf"))
-        file_path = video_info.get("file_path")
-        if not file_path:
+        target_dir = self._resolve_source_dir(video_info)
+        if not target_dir:
             return []
 
-        folder_name = video_info.get("folder_name") or os.path.basename(os.path.dirname(file_path))
-        target_dir = os.path.dirname(file_path)
+        folder_name = self._resolve_folder_name(video_info)
 
         min_dur = 15.0 if min_duration is None else float(min_duration)
         max_dur = 180.0 if max_duration is None else float(max_duration)
@@ -952,18 +978,22 @@ class HookDiscoveryEngine:
         *,
         persist: bool = False,
         on_frame_progress: Optional[Callable[[int, int], None]] = None,
+        prefetched_storyboard_sheets: Optional[Dict[str, bytes]] = None,
     ) -> List[Dict[str, Any]]:
-        """Batch-extract any missing hook thumbnails via MediaTranscoder and optionally persist to hooks.json."""
+        """Batch-extract missing hook thumbnails via local video or YouTube storyboards, with cover fallback."""
         if not hooks:
             return []
 
         prepared = [dict(h) for h in hooks]
-        file_path = video_info.get("file_path")
-        if not file_path:
+        target_dir = self._resolve_source_dir(video_info)
+        if not target_dir:
             return prepared
 
-        folder_name = video_info.get("folder_name") or os.path.basename(os.path.dirname(file_path))
-        target_dir = os.path.dirname(file_path)
+        folder_name = self._resolve_folder_name(video_info)
+        file_path = video_info.get("file_path")
+        has_local_media = bool(isinstance(file_path, str) and file_path and os.path.exists(file_path))
+        storyboards = video_info.get("storyboards")
+        has_storyboards = isinstance(storyboards, list) and len(storyboards) > 0
 
         requests: List[FrameExtractionRequest] = []
         hook_thumbs: List[Tuple[Dict[str, Any], str, str]] = []
@@ -973,7 +1003,7 @@ class HookDiscoveryEngine:
                 continue
             thumb_name = f"thumb_{int(start_val)}.jpg"
             thumb_local_path = os.path.join(target_dir, thumb_name)
-            thumb_url = f"/assets/sources/{folder_name}/{thumb_name}"
+            thumb_url = f"/assets/sources/{folder_name}/{thumb_name}" if folder_name else thumb_name
             hook_thumbs.append((h, thumb_local_path, thumb_url))
             if not os.path.exists(thumb_local_path):
                 requests.append(
@@ -984,21 +1014,40 @@ class HookDiscoveryEngine:
                 )
 
         extract_results: Dict[str, bool] = {}
-        if requests:
+        existing_done = max(0, len(hook_thumbs) - len(requests))
+        total_thumbs = len(hook_thumbs)
+
+        def _wrapped_progress(done: int, req_total: int) -> None:
+            if on_frame_progress is None:
+                return
+            try:
+                on_frame_progress(
+                    min(total_thumbs, existing_done + done),
+                    total_thumbs or req_total,
+                )
+            except Exception as exc:
+                print(f"[hook-discovery-engine] Frame progress callback error: {exc}")
+
+        if requests and has_local_media and file_path:
             raw_dur = self._safe_float(video_info.get("duration"))
             finite_duration = raw_dur if (raw_dur is not None and raw_dur > 0.0) else None
             extract_kwargs: Dict[str, Any] = {"video_duration": finite_duration}
             if on_frame_progress is not None:
-                existing_done = max(0, len(hook_thumbs) - len(requests))
-                total_thumbs = len(hook_thumbs)
-                extract_kwargs["on_frame_complete"] = lambda done, req_total: on_frame_progress(
-                    min(total_thumbs, existing_done + done),
-                    total_thumbs or req_total,
-                )
+                extract_kwargs["on_frame_complete"] = _wrapped_progress
             res = self.transcoder.extract_frames(
                 file_path,
                 requests,
                 **extract_kwargs,
+            )
+            if isinstance(res, dict):
+                extract_results = res
+        elif requests and has_storyboards and isinstance(storyboards, list):
+            sb_requests = [(r.timestamp, r.output_path) for r in requests]
+            res = self.storyboard_extractor.extract_frames(
+                storyboards,
+                sb_requests,
+                prefetched_sheets=prefetched_storyboard_sheets,
+                on_frame_complete=_wrapped_progress if on_frame_progress is not None else None,
             )
             if isinstance(res, dict):
                 extract_results = res
@@ -1008,16 +1057,23 @@ class HookDiscoveryEngine:
             except Exception as exc:
                 print(f"[hook-discovery-engine] Frame progress callback error: {exc}")
 
+        cover_fallback_url: Optional[str] = None
+        if folder_name and os.path.exists(os.path.join(target_dir, "thumb.jpg")):
+            cover_fallback_url = f"/assets/sources/{folder_name}/thumb.jpg"
+        elif isinstance(video_info.get("thumbnail_url"), str) and video_info.get("thumbnail_url"):
+            cover_fallback_url = str(video_info["thumbnail_url"])
+
         newly_populated: Dict[Tuple[float, float], str] = {}
         for h, thumb_local_path, thumb_url in hook_thumbs:
             exists = os.path.exists(thumb_local_path) or bool(extract_results.get(thumb_local_path))
             prev_url = h.get("thumbnail_url")
-            h["thumbnail_url"] = thumb_url if exists else None
-            if exists and not prev_url:
+            resolved_url = thumb_url if exists else cover_fallback_url
+            h["thumbnail_url"] = resolved_url
+            if resolved_url and not prev_url:
                 s_val = self._safe_float(h.get("start"))
                 e_val = self._safe_float(h.get("end"))
                 if s_val is not None and e_val is not None:
-                    newly_populated[(round(s_val, 2), round(e_val, 2))] = thumb_url
+                    newly_populated[(round(s_val, 2), round(e_val, 2))] = resolved_url
 
         if persist and newly_populated:
             self._merge_persisted_hook_thumbnails(video_info, newly_populated)
@@ -1032,6 +1088,7 @@ class HookDiscoveryEngine:
         max_duration: Optional[float] = None,
         grouped_segments: Optional[list] = None,
         on_frame_progress: Optional[Callable[[int, int], None]] = None,
+        prefetched_storyboard_sheets: Optional[Dict[str, bytes]] = None,
     ) -> List[Dict[str, Any]]:
         """Filter, clamp boundaries, re-slice modified quotes, and batch-extract hook thumbnails."""
         sanitized = self.sanitize_hooks(
@@ -1046,4 +1103,5 @@ class HookDiscoveryEngine:
             video_info,
             persist=False,
             on_frame_progress=on_frame_progress,
+            prefetched_storyboard_sheets=prefetched_storyboard_sheets,
         )

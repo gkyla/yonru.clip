@@ -32,7 +32,6 @@ const mockLastAccessedVideo = ref<any>(null);
 const mockLastAccessedClip = ref<any>(null);
 const mockLoadReadyClipIntoEditor = vi.fn().mockResolvedValue(true);
 const mockIsNavigatingToEditor = ref(false);
-const mockHdReady = ref(false);
 const mockShowToast = vi.fn();
 const mockCheckSystemHealth = vi.fn();
 const mockInstalledVersion = ref('0.3.0');
@@ -51,7 +50,6 @@ vi.mock('~/composables/useWorkspaceShell', () => ({
     lastAccessedClip: mockLastAccessedClip,
     loadReadyClipIntoEditor: mockLoadReadyClipIntoEditor,
     isNavigatingToEditor: mockIsNavigatingToEditor,
-    hdReady: mockHdReady,
     showToast: mockShowToast,
     checkSystemHealth: mockCheckSystemHealth,
     installedVersion: mockInstalledVersion,
@@ -68,7 +66,6 @@ describe('HomeSidebar Component', () => {
     mockLastAccessedVideo.value = null;
     mockLastAccessedClip.value = null;
     mockIsNavigatingToEditor.value = false;
-    mockHdReady.value = false;
     mockLoadReadyClipIntoEditor.mockReset();
     mockLoadReadyClipIntoEditor.mockResolvedValue(true);
     mockInstalledVersion.value = '0.3.0';
@@ -990,7 +987,7 @@ describe('HomeSidebar Component', () => {
     ).toBe(false);
   });
 
-  it('sets hdReady synchronously in fallback Continue Editing flow and restores it on error', async () => {
+  it('sets isNavigatingToEditor synchronously in fallback Continue Editing flow and restores it on error', async () => {
     let rejectLoad!: (err: Error) => void;
     mockLoadReadyClipIntoEditor.mockImplementationOnce(
       () =>
@@ -1036,59 +1033,11 @@ describe('HomeSidebar Component', () => {
 
     await continueBtn!.trigger('click');
     expect(mockIsNavigatingToEditor.value).toBe(true);
-    expect(mockHdReady.value).toBe(true);
 
     rejectLoad(new Error('load failed'));
     await vi.waitFor(() => {
       expect(mockIsNavigatingToEditor.value).toBe(false);
     });
-    expect(mockHdReady.value).toBe(false);
-    expect(pushSpy).not.toHaveBeenCalled();
-  });
-
-  it('preserves pre-existing hdReady true when fallback Continue Editing fails', async () => {
-    mockHdReady.value = true;
-    mockLoadReadyClipIntoEditor.mockRejectedValueOnce(new Error('load failed'));
-
-    const firstClip = {
-      clip_id: '0_30',
-      folder_name: 'test_folder',
-      theme: 'Clip Theme 1'
-    };
-    const firstVideo = {
-      folder_name: 'test_folder',
-      title: 'Test Video',
-      clips: [firstClip]
-    };
-
-    const wrapper = mount(HomeSidebar, {
-      props: {
-        activeView: 'home',
-        cachedVideos: [firstVideo],
-        lastVideo: firstVideo,
-        lastClip: firstClip,
-        isProcessing: false,
-        API_BASE: 'http://localhost:8000',
-        defaultCollapsed: false
-      },
-      global: {
-        stubs: {
-          Icon: true,
-          NuxtIcon: true,
-          NuxtLink: { template: '<a><slot /></a>' }
-        }
-      }
-    });
-
-    const continueBtn = wrapper
-      .findAll('button')
-      .find(b => b.text().includes('Continue editing'));
-    await continueBtn!.trigger('click');
-
-    await vi.waitFor(() => {
-      expect(mockIsNavigatingToEditor.value).toBe(false);
-    });
-    expect(mockHdReady.value).toBe(true);
     expect(pushSpy).not.toHaveBeenCalled();
   });
 
