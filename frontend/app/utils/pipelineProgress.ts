@@ -218,23 +218,9 @@ export function resolveStageTelemetry(
   };
 }
 
-export function isPlainCacheLookupStages(
-  stages: readonly PipelineStepperStage[],
-  isCachedAnalysis?: boolean,
-  isReanalyzingCached?: boolean
-): boolean {
-  if (!isCachedAnalysis || isReanalyzingCached) return false;
-  return !stages.some(s =>
-    ['analysis', 'preview_download', 'previews', 'ingestion'].includes(s.id)
-  );
-}
-
 function getStageWeights(
   stages: readonly PipelineStepperStage[]
 ): Record<string, number> {
-  if (stages.length === 1 && stages[0]?.id === 'cache_lookup') {
-    return { cache_lookup: 100 };
-  }
   const hasPreviewDownload = stages.some(s => s.id === 'preview_download');
   if (hasPreviewDownload) {
     return {
@@ -265,8 +251,7 @@ export function resolvePipelineOverallSummary(
   stages: readonly PipelineStepperStage[],
   fallbackProgressPercent: number,
   pipelineStartedAtEpochSeconds: number | null,
-  nowEpochSeconds: number,
-  isPlainCacheLookup: boolean
+  nowEpochSeconds: number
 ): PipelineOverallSummary {
   const resolvedStages = stages.map(s =>
     resolveStageTelemetry(s, stages, nowEpochSeconds)
@@ -277,23 +262,6 @@ export function resolvePipelineOverallSummary(
     Number.isFinite(pipelineStartedAtEpochSeconds)
       ? Math.max(0, Math.floor(nowEpochSeconds - pipelineStartedAtEpochSeconds))
       : null;
-
-  if (isPlainCacheLookup) {
-    const allCompleted =
-      resolvedStages.length > 0 &&
-      resolvedStages.every(s => s.state === 'completed');
-    const pct = allCompleted
-      ? 100
-      : Math.round(clamp(fallbackProgressPercent || 0, 0, 100));
-    return {
-      resolvedStages,
-      overallPercent: pct,
-      overallEtaSeconds: null,
-      isOverallEtaEstimated: false,
-      isOvertime: false,
-      elapsedSeconds
-    };
-  }
 
   let overallPercent = Math.round(clamp(fallbackProgressPercent, 0, 100));
   const hasTelemetryProgress = stages.some(

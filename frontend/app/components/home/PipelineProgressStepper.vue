@@ -152,7 +152,6 @@
             </p>
 
             <div
-              v-if="!(isPlainCacheLookup && stg.state === 'active')"
               aria-hidden="true"
               class="w-full md:max-w-[180px] h-1 bg-surface-panel overflow-hidden mt-2.5"
             >
@@ -172,14 +171,11 @@
               </template>
 
               <template v-else-if="stg.state === 'active'">
-                <span
-                  v-if="!isPlainCacheLookup"
-                  class="font-semibold text-white"
-                >
+                <span class="font-semibold text-white">
                   {{ stg.displayPercent }}%
                 </span>
                 <span class="text-slate-400">
-                  {{ isPlainCacheLookup ? 'In progress' : stg.statusText }}
+                  {{ stg.statusText }}
                 </span>
               </template>
 
@@ -214,12 +210,7 @@
             class="flex items-center gap-2.5 text-xs font-mono font-mono-numbers text-slate-300"
           >
             <span>Elapsed {{ elapsedClock }}</span>
-            <template
-              v-if="
-                !isPlainCacheLookup &&
-                (allStagesCompleted || !summary.isOvertime)
-              "
-            >
+            <template v-if="allStagesCompleted || !summary.isOvertime">
               <span aria-hidden="true" class="text-surface-border">|</span>
               <span v-if="allStagesCompleted" class="text-emerald-400">
                 Complete
@@ -235,14 +226,7 @@
 
         <progress
           class="yonru-progress-bar w-full h-2 block mt-3"
-          :class="{
-            'is-indeterminate': isPlainCacheLookup && !allStagesCompleted
-          }"
-          :value="
-            isPlainCacheLookup && !allStagesCompleted
-              ? undefined
-              : summary.overallPercent
-          "
+          :value="summary.overallPercent"
           max="100"
           aria-label="Overall video analysis progress"
         ></progress>
@@ -434,7 +418,6 @@ import {
 import {
   formatClockDuration,
   formatCompactDuration,
-  isPlainCacheLookupStages,
   resolvePipelineOverallSummary,
   type ResolvedStageTelemetry
 } from '../../utils/pipelineProgress';
@@ -474,19 +457,8 @@ onUnmounted(() => {
   }
 });
 
-const isPlainCacheLookup = computed(() =>
-  isPlainCacheLookupStages(
-    props.stages,
-    state.isCachedAnalysis?.value,
-    props.isReanalyzingCached
-  )
-);
-
 const isEffectiveReanalysis = computed(() =>
-  Boolean(
-    props.isReanalyzingCached ||
-    (state.isCachedAnalysis?.value && !isPlainCacheLookup.value)
-  )
+  Boolean(props.isReanalyzingCached || state.isCachedAnalysis?.value)
 );
 
 const effectiveStartedAt = computed(
@@ -499,8 +471,7 @@ const summary = computed(() =>
     props.stages,
     props.progressPercent,
     effectiveStartedAt.value,
-    nowEpochSeconds.value,
-    isPlainCacheLookup.value
+    nowEpochSeconds.value
   )
 );
 
@@ -519,7 +490,6 @@ const activeStages = computed(() =>
 );
 
 const dynamicHeading = computed(() => {
-  if (isPlainCacheLookup.value) return 'Loading Cached Hooks';
   if (isEffectiveReanalysis.value) return 'Re-analyzing Video';
   return 'Analyzing Video';
 });
@@ -656,10 +626,6 @@ function formatIntentPreset(preset?: string): string {
 }
 
 const displayPromptTemplate = computed(() => {
-  if (isPlainCacheLookup.value) {
-    return 'Cached Hooks';
-  }
-
   const activeCachedOptions =
     state.isCachedAnalysis?.value &&
     state.lastAnalysisRequest?.value?.type === 'cached'
@@ -776,15 +742,6 @@ const hasVideoMetadata = computed(() => {
   container-type: inline-size;
   background-color: #1a1a1d;
   --progress-bar-fill: #ffd700;
-  --progress-bar-indeterminate-size: 30%;
-  --progress-bar-indeterminate-animation-duration: 1.5s;
-  --progress-bar-indeterminate-animation: yonru-progress-indeterminate
-    var(--progress-bar-indeterminate-animation-duration) infinite linear;
-}
-
-.yonru-progress-bar:dir(rtl) {
-  --progress-bar-indeterminate-animation: yonru-progress-indeterminate
-    var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
 }
 
 .yonru-progress-bar::-webkit-progress-bar {
@@ -801,42 +758,13 @@ const hasVideoMetadata = computed(() => {
   transition: inline-size 300ms ease-out;
 }
 
-.yonru-progress-bar.is-indeterminate::-webkit-progress-value {
-  inline-size: var(--progress-bar-indeterminate-size);
-  margin-right: auto;
-  animation: var(--progress-bar-indeterminate-animation);
-}
-
-.yonru-progress-bar.is-indeterminate::-moz-progress-bar {
-  inline-size: var(--progress-bar-indeterminate-size);
-  margin-right: auto;
-  animation: var(--progress-bar-indeterminate-animation);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .yonru-progress-bar {
-    --progress-bar-indeterminate-animation-duration: 10s;
-  }
-
   .yonru-progress-bar::-webkit-progress-value {
     transition: none;
   }
 
   .yonru-progress-bar::-moz-progress-bar {
     transition: none;
-  }
-}
-
-@keyframes yonru-progress-indeterminate {
-  from {
-    inline-size: var(--progress-bar-indeterminate-size);
-    margin-right: auto;
-    translate: -100%;
-  }
-  to {
-    inline-size: var(--progress-bar-indeterminate-size);
-    margin-right: auto;
-    translate: 100cqi;
   }
 }
 </style>

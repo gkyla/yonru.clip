@@ -184,37 +184,13 @@ describe('pipelineProgress telemetry helpers', () => {
       }
     ];
 
-    const summary = resolvePipelineOverallSummary(stages, 0, 998, 1004, false);
+    const summary = resolvePipelineOverallSummary(stages, 0, 998, 1004);
     // Max of parallel branch (6s vs ~16s remaining) -> not sum (22s)
     expect(summary.overallEtaSeconds).toBe(16);
     expect(summary.isOverallEtaEstimated).toBe(true);
     expect(summary.elapsedSeconds).toBe(6);
     expect(summary.overallPercent).toBeGreaterThan(25);
     expect(summary.overallPercent).toBeLessThan(60);
-  });
-
-  it('returns 100% and omits fake ETA for instant cache lookup', () => {
-    const stages: PipelineStepperStage[] = [
-      {
-        id: 'cache_lookup',
-        name: 'Cache Lookup',
-        description: 'Loaded cached video & hooks',
-        icon: 'ri:database-2-line',
-        state: 'completed',
-        percent: 100,
-        durationSeconds: 0
-      }
-    ];
-
-    const summary = resolvePipelineOverallSummary(
-      stages,
-      100,
-      1000,
-      1001,
-      true
-    );
-    expect(summary.overallPercent).toBe(100);
-    expect(summary.overallEtaSeconds).toBeNull();
   });
 
   it('weights the linear 3-stage pipeline (ingestion 15%, analysis 70%, previews 15%) accurately', () => {
@@ -250,7 +226,7 @@ describe('pipelineProgress telemetry helpers', () => {
       }
     ];
 
-    const summary = resolvePipelineOverallSummary(stages, 0, 997, 1007, false);
+    const summary = resolvePipelineOverallSummary(stages, 0, 997, 1007);
     expect(summary.overallPercent).toBe(50);
     expect(summary.overallEtaSeconds).toBe(10);
   });

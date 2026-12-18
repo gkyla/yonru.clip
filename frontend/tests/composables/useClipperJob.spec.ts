@@ -1757,4 +1757,50 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps workspace intact, guards double-clicks, and shows error toast when instant analyzeCached fails', async () => {
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const notifier = {
+      toast: ref<{
+        message: string;
+        type: 'success' | 'error' | 'info';
+      } | null>(null),
+      showToast: vi.fn(),
+      dismissToast: vi.fn()
+    };
+    const existingHook: Hook = { start: 1, end: 11, theme: 'Keep Me' };
+    hooksState.value = [existingHook];
+
+    let rejectRequest: ((err: Error) => void) | null = null;
+    const fetchSpy = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRequest = reject;
+        })
+    );
+    vi.stubGlobal('$fetch', fetchSpy);
+
+    const job = useClipperJob({ notifier });
+    job.jobStatus.value = 'idle';
+
+    const first = job.analyzeCached('missing-vid', false);
+    // Double-click while in flight must be ignored
+    const second = job.analyzeCached('missing-vid', false);
+
+    expect(job.openingCachedVideoId.value).toBe('missing-vid');
+    expect(job.jobStatus.value).toBe('idle');
+    expect(hooksState.value).toEqual([existingHook]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    rejectRequest!(new Error('Video deleted on disk'));
+    await Promise.all([first, second]);
+
+    expect(job.openingCachedVideoId.value).toBeNull();
+    expect(job.jobStatus.value).toBe('idle');
+    expect(hooksState.value).toEqual([existingHook]);
+    expect(notifier.showToast).toHaveBeenCalledWith(
+      'Video deleted on disk',
+      'error'
+    );
+  });
 });

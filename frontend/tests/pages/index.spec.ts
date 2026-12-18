@@ -4,6 +4,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import index from '../../app/pages/index.vue';
 import HookResultsGallery from '../../app/components/home/HookResultsGallery.vue';
 import CachedVideoLibrary from '../../app/components/home/CachedVideoLibrary.vue';
+import PipelineProgressStepper from '../../app/components/home/PipelineProgressStepper.vue';
 import { ref } from 'vue';
 import { useRouter, useState } from '#imports';
 import type {
@@ -668,14 +669,18 @@ describe('Index Page & Sub-Modules', () => {
     expect(vm.stages[1].state).toBe('active');
     expect(vm.stages[2].state).toBe('pending');
 
-    // 3. Test status in cached mode (isCachedAnalysis = true, isReanalyzingCached = false - Load Cache Hooks)
+    // 3. Test status in cached mode (always 3 stages: cache_lookup -> analysis -> previews)
     mockState.isCachedAnalysis.value = true;
     vm.isReanalyzingCached = false;
     mockState.jobStatus.value = 'queued';
     await wrapper.vm.$nextTick();
-    expect(vm.stages).toHaveLength(1);
+    expect(vm.stages).toHaveLength(3);
     expect(vm.stages[0].id).toBe('cache_lookup');
     expect(vm.stages[0].state).toBe('active');
+    expect(vm.stages[1].id).toBe('analysis');
+    expect(vm.stages[1].state).toBe('pending');
+    expect(vm.stages[2].id).toBe('previews');
+    expect(vm.stages[2].state).toBe('pending');
     expect(vm.progressPercent).toBe(15);
 
     mockState.jobStatus.value = 'ready';
@@ -701,6 +706,134 @@ describe('Index Page & Sub-Modules', () => {
     expect(vm.stages[0].state).toBe('completed');
     expect(vm.stages[1].state).toBe('active');
     expect(vm.stages[2].state).toBe('pending');
+  });
+
+  it('skips the stepper and 1000ms hold on instant cache hit, while keeping the hold after active reanalysis', async () => {
+    vi.useFakeTimers();
+    try {
+      mockState.jobStatus.value = 'idle';
+      mockState.hooks.value = [];
+
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.findComponent(PipelineProgressStepper).exists()).toBe(
+        false
+      );
+
+      // Instant cache hit: idle -> ready with hooks skips stepper and 1000ms hold
+      const scrollSpy = vi.fn();
+      const origGetEl = document.getElementById.bind(document);
+      const getElSpy = vi
+        .spyOn(document, 'getElementById')
+        .mockImplementation((id: string) => {
+          if (id === 'hooks-header') {
+            return { scrollIntoView: scrollSpy } as unknown as HTMLElement;
+          }
+          return origGetEl(id);
+        });
+      try {
+        mockState.hooks.value = [{ start: 1, end: 20, theme: 'Instant Hook' }];
+        mockState.jobStatus.value = 'ready';
+        await wrapper.vm.$nextTick();
+        await wrapper.vm.$nextTick();
+        expect(wrapper.findComponent(PipelineProgressStepper).exists()).toBe(
+          false
+        );
+        expect(scrollSpy).toHaveBeenCalled();
+
+        // Real multi-stage run: queued -> ready keeps overlay for 1000ms completion hold
+        scrollSpy.mockClear();
+        mockState.jobStatus.value = 'queued';
+        await wrapper.vm.$nextTick();
+        expect(wrapper.findComponent(PipelineProgressStepper).exists()).toBe(
+          true
+        );
+
+        mockState.jobStatus.value = 'ready';
+        await wrapper.vm.$nextTick();
+        expect(wrapper.findComponent(PipelineProgressStepper).exists()).toBe(
+          true
+        );
+
+        await vi.advanceTimersByTimeAsync(999);
+        expect(wrapper.findComponent(PipelineProgressStepper).exists()).toBe(
+          true
+        );
+
+        await vi.advanceTimersByTimeAsync(1);
+        await wrapper.vm.$nextTick();
+        expect(wrapper.findComponent(PipelineProgressStepper).exists()).toBe(
+          false
+        );
+      } finally {
+        getElSpy.mockRestore();
+        wrapper.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('scrolls to hooks-header after delayed out-in transition mount on instant cache hit', async () => {
+    vi.useFakeTimers();
+    try {
+      mockState.jobStatus.value = 'idle';
+      mockState.hooks.value = [];
+
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await wrapper.vm.$nextTick();
+
+      let headerMounted = false;
+      const scrollSpy = vi.fn();
+      const origGetEl = document.getElementById.bind(document);
+      const getElSpy = vi
+        .spyOn(document, 'getElementById')
+        .mockImplementation((id: string) => {
+          if (id === 'hooks-header') {
+            return headerMounted
+              ? ({ scrollIntoView: scrollSpy } as unknown as HTMLElement)
+              : null;
+          }
+          return origGetEl(id);
+        });
+      try {
+        // Simulate instant cache hit while key="library" is still leaving
+        mockState.hooks.value = [{ start: 1, end: 20, theme: 'Cached Hook' }];
+        mockState.jobStatus.value = 'ready';
+        await wrapper.vm.$nextTick();
+        await wrapper.vm.$nextTick();
+        expect(scrollSpy).not.toHaveBeenCalled();
+
+        // Simulate hooks-header mounting after the 200ms fade-out transition
+        headerMounted = true;
+        await vi.advanceTimersByTimeAsync(300);
+        expect(scrollSpy).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'start'
+        });
+      } finally {
+        getElSpy.mockRestore();
+        wrapper.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders Return to Library button that resets status to idle when clicked', async () => {

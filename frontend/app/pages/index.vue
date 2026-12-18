@@ -90,7 +90,7 @@
     </div>
 
     <!-- Main Dynamic Content Sections -->
-    <Transition name="fade-layout" mode="out-in">
+    <Transition name="fade-layout" mode="out-in" @enter="handleContentEnter">
       <!-- 2. Pipeline Progress Stepper Sub-Module -->
       <HomePipelineProgressStepper
         v-if="showProcessingOverlay"
@@ -157,10 +157,7 @@ import {
   isProcessingStatus,
   PIPELINE_PROCESSING_STATUSES
 } from '../utils/pipelineStatus';
-import {
-  isPlainCacheLookupStages,
-  resolvePipelineOverallSummary
-} from '../utils/pipelineProgress';
+import { resolvePipelineOverallSummary } from '../utils/pipelineProgress';
 import type {
   CachedAnalysisOptions,
   CachedVideo,
@@ -242,6 +239,7 @@ const showProcessingOverlay = ref(false);
 const isReanalyzingCached = ref(false);
 let processingTimeout: ReturnType<typeof setTimeout> | null = null;
 let scrollTimeout: ReturnType<typeof setTimeout> | null = null;
+let pendingScrollToHooks = false;
 
 const isProcessing = computed(() => {
   return isProcessingStatus(state.jobStatus.value);
@@ -258,47 +256,80 @@ const previewVideoUrl = computed(() => {
   return null;
 });
 
+function clearOverlayTimers() {
+  if (processingTimeout) {
+    clearTimeout(processingTimeout);
+    processingTimeout = null;
+  }
+  if (scrollTimeout) {
+    clearTimeout(scrollTimeout);
+    scrollTimeout = null;
+  }
+  pendingScrollToHooks = false;
+}
+
+function scrollToHooksHeader(): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.getElementById('hooks-header');
+  if (!el) return false;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  return true;
+}
+
+function scheduleScrollToHooks() {
+  pendingScrollToHooks = true;
+  // Wait for the out-in fade transition to mount #hooks-header before scrolling.
+  nextTick(() => {
+    if (!pendingScrollToHooks || state.jobStatus.value !== 'ready') return;
+    if (scrollToHooksHeader()) {
+      pendingScrollToHooks = false;
+      return;
+    }
+    if (!scrollTimeout) {
+      scrollTimeout = setTimeout(() => {
+        scrollTimeout = null;
+        if (!pendingScrollToHooks || state.jobStatus.value !== 'ready') return;
+        if (scrollToHooksHeader()) {
+          pendingScrollToHooks = false;
+        }
+      }, 300);
+    }
+  });
+}
+
+function handleContentEnter(el: Element) {
+  if (el.id !== 'hooks-header' || !pendingScrollToHooks) return;
+  if (state.jobStatus.value !== 'ready') return;
+  if (scrollTimeout) {
+    clearTimeout(scrollTimeout);
+    scrollTimeout = null;
+  }
+  pendingScrollToHooks = false;
+  scrollToHooksHeader();
+}
+
 watch(
   [() => isAnalyzing.value, () => state.jobStatus.value],
   ([active, status]) => {
     if (active) {
-      if (processingTimeout) {
-        clearTimeout(processingTimeout);
-        processingTimeout = null;
-      }
-      if (scrollTimeout) {
-        clearTimeout(scrollTimeout);
-        scrollTimeout = null;
-      }
+      clearOverlayTimers();
       showProcessingOverlay.value = true;
-    } else {
-      if (status === 'ready') {
+    } else if (status === 'ready') {
+      if (showProcessingOverlay.value) {
         if (!processingTimeout) {
           processingTimeout = setTimeout(() => {
             showProcessingOverlay.value = false;
             processingTimeout = null;
-            scrollTimeout = setTimeout(() => {
-              if (typeof document !== 'undefined') {
-                const el = document.getElementById('hooks-header');
-                if (el) {
-                  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                }
-              }
-              scrollTimeout = null;
-            }, 300);
+            scheduleScrollToHooks();
           }, 1000);
         }
       } else {
-        if (processingTimeout) {
-          clearTimeout(processingTimeout);
-          processingTimeout = null;
-        }
-        if (scrollTimeout) {
-          clearTimeout(scrollTimeout);
-          scrollTimeout = null;
-        }
-        showProcessingOverlay.value = false;
+        clearOverlayTimers();
+        scheduleScrollToHooks();
       }
+    } else {
+      clearOverlayTimers();
+      showProcessingOverlay.value = false;
     }
   },
   { immediate: true }
@@ -353,33 +384,6 @@ const stages = computed<PipelineStepperStage[]>(() => {
 
   const currentStatus = state.jobStatus.value;
   const isCached = state.isCachedAnalysis.value;
-
-  if (isCached && !isReanalyzingCached.value) {
-    const stage1Statuses = [
-      'queued',
-      'checking_transcript',
-      'downloading_video',
-      'downloading_ai_models',
-      'generating_hooks',
-      'extracting_previews',
-      'cutting',
-      'extracting_video'
-    ];
-    return [
-      {
-        id: 'cache_lookup',
-        name: 'Cache Lookup',
-        description: 'Verifying local video assets & transcripts',
-        icon: STAGE_ICONS.cache_lookup ?? 'ri:database-2-line',
-        state: resolveStageStateFromStatuses(
-          currentStatus,
-          stage1Statuses,
-          stage1Statuses
-        ),
-        isEstimated: false
-      }
-    ];
-  }
 
   if (isCached) {
     const stage1Statuses = ['queued', 'checking_transcript'];
@@ -440,11 +444,7 @@ const stages = computed<PipelineStepperStage[]>(() => {
     ];
   }
 
-  const stage1Statuses = [
-    'queued',
-    'checking_transcript',
-    'downloading_video'
-  ];
+  const stage1Statuses = ['queued', 'checking_transcript', 'downloading_video'];
   const stage2Statuses = [
     'downloading_ai_models',
     'transcribing',
@@ -456,11 +456,7 @@ const stages = computed<PipelineStepperStage[]>(() => {
     'cutting',
     'extracting_video'
   ];
-  const allStatuses = [
-    ...stage1Statuses,
-    ...stage2Statuses,
-    ...stage3Statuses
-  ];
+  const allStatuses = [...stage1Statuses, ...stage2Statuses, ...stage3Statuses];
 
   return [
     {
@@ -542,12 +538,7 @@ const progressPercent = computed(() => {
       stages.value,
       fallback,
       state.pipelineStartedAt?.value ?? null,
-      Date.now() / 1000,
-      isPlainCacheLookupStages(
-        stages.value,
-        state.isCachedAnalysis.value,
-        isReanalyzingCached.value
-      )
+      Date.now() / 1000
     );
     return summary.overallPercent;
   }
@@ -905,14 +896,7 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
-  if (processingTimeout) {
-    clearTimeout(processingTimeout);
-    processingTimeout = null;
-  }
-  if (scrollTimeout) {
-    clearTimeout(scrollTimeout);
-    scrollTimeout = null;
-  }
+  clearOverlayTimers();
   if (typewriterTimer) {
     clearTimeout(typewriterTimer);
     typewriterTimer = null;

@@ -486,38 +486,21 @@ def delete_prompt(id: str):
 
 @app.post("/api/analyze-url")
 def analyze_url(req: AnalyzeRequest, background_tasks: BackgroundTasks, force: bool = False):
-    """Phase 1: Download full 1080p → extract audio → generate hooks"""
-    import uuid
-    job_id = str(uuid.uuid4())[:8]
-    
-    jobs.create_job(job_id, {
-        "status": "queued",
-        "url": req.url,
-        "video_info": None,
-        "full_video_path": None,
-        "audio_path": None,
-        "clip_path": None,
-        "clip_duration": None,
-        "hooks": None,
-        "error": None
-    })
-    
-    background_tasks.add_task(
-        workflow_coordinator.run_full_analysis,
-        job_id,
-        req.url,
-        req.language,
-        force,
-        req.prompt_file or "prompt.json",
-        req.num_hooks or 10,
-        req.auto_hooks or False,
-        req.extraction_mode or "preset",
-        req.preset_id or "auto",
-        req.focus_topic,
-        req.min_duration or 30,
-        req.max_duration or 180
+    """Phase 1: Return instant ready hooks on cache hit (force=False), otherwise queue background analysis."""
+    return workflow_coordinator.start_url_analysis(
+        url=req.url,
+        language=req.language,
+        background_tasks=background_tasks,
+        force=force,
+        prompt_file=req.prompt_file or "prompt.json",
+        num_hooks=req.num_hooks or 10,
+        auto_hooks=req.auto_hooks or False,
+        extraction_mode=req.extraction_mode or "preset",
+        preset_id=req.preset_id or "auto",
+        focus_topic=req.focus_topic,
+        min_duration=req.min_duration or 30,
+        max_duration=req.max_duration or 180,
     )
-    return {"job_id": job_id, "status": "queued"}
 
 @app.post("/api/extract-clip")
 def extract_clip(req: ExtractRequest, background_tasks: BackgroundTasks):

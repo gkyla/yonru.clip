@@ -131,6 +131,11 @@ function createWorkspaceShell() {
   );
   const startSafetyBuffer = useState<number>('startSafetyBuffer', () => 2.0);
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
+  const openingCachedVideoId = useState<string | null>(
+    'openingCachedVideoId',
+    () => null
+  );
+  let shellOpenCachedInFlight = false;
   const downloadPercent = useState<number>('downloadPercent', () => 0);
   const fetchEtaSeconds = useState<number | null>(
     'fetchEtaSeconds',
@@ -305,8 +310,20 @@ function createWorkspaceShell() {
     force = false,
     options?: CachedAnalysisOptions
   ) {
-    const editorState = await loadEditorState();
-    return editorState.analyzeCached(videoId, force, options);
+    if (!force) {
+      if (shellOpenCachedInFlight) return;
+      shellOpenCachedInFlight = true;
+      openingCachedVideoId.value = videoId;
+    }
+    try {
+      const editorState = await loadEditorState();
+      return await editorState.analyzeCached(videoId, force, options);
+    } finally {
+      if (!force) {
+        shellOpenCachedInFlight = false;
+        openingCachedVideoId.value = null;
+      }
+    }
   }
 
   async function retryLastAnalysis() {
@@ -467,6 +484,7 @@ function createWorkspaceShell() {
     hydratedSession,
     startSafetyBuffer,
     isCachedAnalysis,
+    openingCachedVideoId,
     downloadPercent,
     fetchEtaSeconds,
     fetchFromCache,

@@ -1244,4 +1244,156 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       );
     });
   });
+
+  describe('Instant Load Hooks (no premature queued state)', () => {
+    it('analyzeCached skips queued status on instant ready response and emits hooks before ready', async () => {
+      mockFetcher.mockResolvedValueOnce({
+        job_id: 'job-instant-1',
+        status: 'ready',
+        video: {
+          video_id: 'vid-instant',
+          title: 'Instant Cached',
+          duration: 120,
+          fps: 30,
+          folder_name: 'instant_folder',
+          has_local_video: false
+        },
+        hooks: [
+          {
+            theme: 'Instant Hook',
+            start: 10,
+            end: 30,
+            thumbnail_url: '/assets/sources/instant_folder/thumb_10.jpg'
+          }
+        ],
+        saved_hooks: []
+      });
+
+      const order: string[] = [];
+      const statusSpy = vi.fn((status: string) =>
+        order.push(`status:${status}`)
+      );
+      const hooksSpy = vi.fn(() => order.push('hooks'));
+
+      await coordinator.analyzeCached(
+        { videoId: 'vid-instant', force: false },
+        { onStatusChange: statusSpy, onHooksDiscovered: hooksSpy }
+      );
+
+      expect(statusSpy).not.toHaveBeenCalledWith('queued');
+      expect(statusSpy).toHaveBeenCalledWith('ready');
+      expect(order.indexOf('hooks')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('hooks')).toBeLessThan(
+        order.indexOf('status:ready')
+      );
+      expect(coordinator.isPolling()).toBe(false);
+    });
+
+    it('analyzeCached emits queued and polls only when backend falls back to active job', async () => {
+      mockFetcher.mockResolvedValueOnce({
+        job_id: 'job-fallback-1',
+        status: 'queued',
+        stages: [
+          {
+            id: 'cache_lookup',
+            label: 'Cache Lookup',
+            status: 'active',
+            percent: 10
+          }
+        ]
+      });
+      mockFetcher.mockResolvedValue({
+        status: 'generating_hooks'
+      });
+
+      const statusSpy = vi.fn();
+      await coordinator.analyzeCached(
+        { videoId: 'vid-missing-hooks', force: false },
+        { onStatusChange: statusSpy }
+      );
+
+      expect(statusSpy).toHaveBeenCalledTimes(1);
+      expect(statusSpy).toHaveBeenCalledWith('queued');
+      expect(coordinator.isPolling()).toBe(true);
+    });
+
+    it('analyzeCached with force=false does not emit queued or error status when request fails', async () => {
+      mockFetcher.mockRejectedValueOnce(new Error('Cached video not found'));
+      const statusSpy = vi.fn();
+      const errorSpy = vi.fn();
+
+      await expect(
+        coordinator.analyzeCached(
+          { videoId: 'vid-deleted', force: false },
+          { onStatusChange: statusSpy, onError: errorSpy }
+        )
+      ).rejects.toThrow('Cached video not found');
+
+      expect(statusSpy).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledWith('Cached video not found');
+    });
+
+    it('analyzeUrl handles synchronous ready response without emitting queued or polling when thumbnails exist', async () => {
+      mockFetcher.mockResolvedValueOnce({
+        job_id: 'job-url-ready',
+        status: 'ready',
+        folder_name: 'url_cached_folder',
+        video: {
+          video_id: 'url-vid-1',
+          title: 'Unpaginated Cached Video',
+          channel: 'Creator',
+          duration: 150,
+          fps: 30,
+          has_local_video: false,
+          folder_name: 'url_cached_folder'
+        },
+        hooks: [
+          {
+            theme: 'URL Hook',
+            start: 5,
+            end: 25,
+            thumbnail_url: '/assets/sources/url_cached_folder/thumb_5.jpg'
+          }
+        ],
+        saved_hooks: [{ id: 'sh-url', theme: 'Saved', start: 5, end: 25 }]
+      });
+
+      const order: string[] = [];
+      const statusSpy = vi.fn((status: string) =>
+        order.push(`status:${status}`)
+      );
+      const metaSpy = vi.fn();
+      const hooksSpy = vi.fn(() => order.push('hooks'));
+      const savedHooksSpy = vi.fn();
+
+      const jobId = await coordinator.analyzeUrl(
+        { url: 'https://youtube.com/watch?v=url-vid-1', force: false },
+        {
+          onStatusChange: statusSpy,
+          onVideoMetadata: metaSpy,
+          onHooksDiscovered: hooksSpy,
+          onSavedHooksDiscovered: savedHooksSpy
+        }
+      );
+
+      expect(jobId).toBe('job-url-ready');
+      expect(statusSpy).not.toHaveBeenCalledWith('queued');
+      expect(statusSpy).toHaveBeenCalledWith('ready');
+      expect(order.indexOf('hooks')).toBeLessThan(
+        order.indexOf('status:ready')
+      );
+      expect(metaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          videoId: 'url-vid-1',
+          title: 'Unpaginated Cached Video',
+          folderName: 'url_cached_folder'
+        })
+      );
+      expect(hooksSpy).toHaveBeenCalledTimes(1);
+      expect(savedHooksSpy).toHaveBeenCalledWith([
+        { id: 'sh-url', theme: 'Saved', start: 5, end: 25 }
+      ]);
+      expect(coordinator.isPolling()).toBe(false);
+    });
+  });
 });

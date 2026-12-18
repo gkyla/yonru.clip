@@ -146,9 +146,18 @@ export interface JobUpdateCallbacks {
   onPollingStopped?: (reason: PollingStopReason) => void;
 }
 
-interface AnalyzeUrlResponse {
+interface AnalyzeResponse {
   job_id: string;
   status: string;
+  fps?: number;
+  folder_name?: string;
+  pipeline_started_at?: number | null;
+  stages?: PipelineStageTelemetry[];
+  video?: CachedVideoPayload;
+  video_info?: CachedVideoPayload;
+  hooks?: Hook[];
+  saved_hooks?: Hook[];
+  cached?: boolean;
 }
 
 interface CachedVideoPayload {
@@ -163,19 +172,6 @@ interface CachedVideoPayload {
   has_local_video?: boolean;
   asset_url?: string | null;
   folder_name?: string;
-}
-
-interface CachedAnalyzeResponse {
-  job_id: string;
-  status: string;
-  fps?: number;
-  folder_name?: string;
-  pipeline_started_at?: number | null;
-  stages?: PipelineStageTelemetry[];
-  video?: CachedVideoPayload;
-  video_info?: CachedVideoPayload;
-  hooks?: Hook[];
-  saved_hooks?: Hook[];
 }
 
 interface ExtractClipResponse {
@@ -342,20 +338,141 @@ export class IngestionJobCoordinator {
     };
   }
 
+  private async applyReadyAnalysisResponse(
+    res: AnalyzeResponse,
+    fallbackVideoId: string | null,
+    sessionToken: number,
+    callbacks: JobUpdateCallbacks
+  ): Promise<void> {
+    callbacks.onDownloadProgress?.(0);
+    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
+    if (Array.isArray(res.stages)) {
+      callbacks.onStageProgress?.(res.stages, res.pipeline_started_at ?? null);
+    }
+
+    const videoData = res.video || res.video_info;
+    const respFolder = videoData?.folder_name || res.folder_name || null;
+
+    if (videoData) {
+      const hasLocalVideo = Boolean(
+        videoData.has_local_video ?? videoData.asset_url
+      );
+      callbacks.onVideoMetadata?.({
+        videoId: videoData.video_id ?? fallbackVideoId ?? null,
+        title: videoData.title,
+        channel: videoData.channel ?? null,
+        duration: videoData.duration,
+        thumbnailUrl: resolveSourceThumbnailUrl(
+          videoData.thumbnail_url,
+          this.apiBase
+        ),
+        fps: videoData.fps || res.fps || 30,
+        hasHeatmap: Array.isArray(videoData.heatmap)
+          ? videoData.heatmap.length > 0
+          : Boolean(videoData.has_heatmap),
+        hasLocalVideo,
+        videoUrl:
+          hasLocalVideo && videoData.asset_url
+            ? `${this.apiBase}${videoData.asset_url}`
+            : null,
+        folderName: respFolder
+      });
+    } else {
+      callbacks.onVideoMetadata?.({
+        videoId: fallbackVideoId ?? null,
+        folderName: respFolder
+      });
+    }
+
+    const discoveredHooks = Array.isArray(res.hooks) ? res.hooks : null;
+    if (discoveredHooks) {
+      callbacks.onHooksDiscovered?.(
+        discoveredHooks,
+        discoveredHooks[0] ?? null
+      );
+    }
+
+    const hasInlineSavedHooks =
+      Array.isArray(res.saved_hooks) && res.saved_hooks.length > 0;
+    if (hasInlineSavedHooks && res.saved_hooks) {
+      if (respFolder) {
+        getWorkspaceCatalogCache().prime(
+          buildSavedHooksCacheKey(respFolder),
+          res.saved_hooks,
+          CATALOG_TTLS.savedHooks
+        );
+      }
+      callbacks.onSavedHooksDiscovered?.(res.saved_hooks);
+    }
+
+    // Emit ready after metadata/hooks are populated so the gallery mounts without an empty frame.
+    callbacks.onStatusChange?.(res.status);
+
+    if (!hasInlineSavedHooks && respFolder) {
+      const saved = await this.fetchSavedHooks(respFolder);
+      if (sessionToken !== this.jobSessionToken) {
+        return;
+      }
+      if (saved.length > 0) {
+        callbacks.onSavedHooksDiscovered?.(saved);
+      }
+    }
+
+    if (this.hooksNeedThumbnailBackfill(discoveredHooks)) {
+      this.startPolling(
+        res.job_id,
+        {
+          folderName: respFolder,
+          phase: 'thumbnail_backfill',
+          skipInitialSavedHooks: Boolean(respFolder),
+          delayFirstPoll: true,
+          initialStatus: res.status,
+          initialHooks: discoveredHooks
+        },
+        callbacks
+      );
+    }
+  }
+
+  private resetPendingAnalysisCallbacks(callbacks: JobUpdateCallbacks): void {
+    callbacks.onStatusChange?.('queued');
+    callbacks.onDownloadProgress?.(0);
+    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
+    callbacks.onStageProgress?.([], null);
+  }
+
+  private handleNonReadyAnalysisResponse(
+    res: AnalyzeResponse,
+    callbacks: JobUpdateCallbacks
+  ): string {
+    callbacks.onDownloadProgress?.(0);
+    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
+    callbacks.onStageProgress?.(
+      Array.isArray(res.stages) ? res.stages : [],
+      res.pipeline_started_at ?? null
+    );
+    callbacks.onStatusChange?.(res.status);
+    this.startPolling(
+      res.job_id,
+      { phase: 'analyzing', initialStatus: res.status },
+      callbacks
+    );
+    return res.job_id;
+  }
+
   public async analyzeUrl(
     spec: AnalysisSpec,
     callbacks: JobUpdateCallbacks = {}
   ): Promise<string> {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
-    callbacks.onStatusChange?.('queued');
-    callbacks.onDownloadProgress?.(0);
-    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
-    callbacks.onStageProgress?.([], null);
+    if (spec.force) {
+      this.resetPendingAnalysisCallbacks(callbacks);
+    }
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
-      const res = await this.executeFetch<AnalyzeUrlResponse>(
+      const res = await this.executeFetch<AnalyzeResponse>(
         `${this.apiBase}/api/analyze-url${forceQuery}`,
         {
           method: 'POST',
@@ -379,13 +496,17 @@ export class IngestionJobCoordinator {
       }
 
       this.activeJobId = res.job_id;
-      callbacks.onStatusChange?.(res.status);
-      this.startPolling(
-        res.job_id,
-        { phase: 'analyzing', initialStatus: res.status },
-        callbacks
-      );
-      return res.job_id;
+      if (res.status === 'ready') {
+        await this.applyReadyAnalysisResponse(
+          res,
+          null,
+          sessionToken,
+          callbacks
+        );
+        return res.job_id;
+      }
+
+      return this.handleNonReadyAnalysisResponse(res, callbacks);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to start analysis';
       callbacks.onStatusChange?.('error');
@@ -400,14 +521,13 @@ export class IngestionJobCoordinator {
   ): Promise<string> {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
-    callbacks.onStatusChange?.('queued');
-    callbacks.onDownloadProgress?.(0);
-    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
-    callbacks.onStageProgress?.([], null);
+    if (spec.force) {
+      this.resetPendingAnalysisCallbacks(callbacks);
+    }
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
-      const res = await this.executeFetch<CachedAnalyzeResponse>(
+      const res = await this.executeFetch<AnalyzeResponse>(
         `${this.apiBase}/api/analyze-cached/${spec.videoId}${forceQuery}`,
         {
           method: 'POST',
@@ -429,103 +549,23 @@ export class IngestionJobCoordinator {
       }
 
       this.activeJobId = res.job_id;
-      callbacks.onStatusChange?.(res.status);
-      if (Array.isArray(res.stages)) {
-        callbacks.onStageProgress?.(
-          res.stages,
-          res.pipeline_started_at ?? null
-        );
-      }
-
       if (res.status === 'ready') {
-        const videoData = res.video || res.video_info;
-        const respFolder = videoData?.folder_name || res.folder_name || null;
-
-        if (videoData) {
-          const hasLocalVideo = Boolean(
-            videoData.has_local_video ?? videoData.asset_url
-          );
-          callbacks.onVideoMetadata?.({
-            videoId: videoData.video_id ?? spec.videoId ?? null,
-            title: videoData.title,
-            channel: videoData.channel ?? null,
-            duration: videoData.duration,
-            thumbnailUrl: resolveSourceThumbnailUrl(
-              videoData.thumbnail_url,
-              this.apiBase
-            ),
-            fps: videoData.fps || res.fps || 30,
-            hasHeatmap: Array.isArray(videoData.heatmap)
-              ? videoData.heatmap.length > 0
-              : Boolean(videoData.has_heatmap),
-            hasLocalVideo,
-            videoUrl:
-              hasLocalVideo && videoData.asset_url
-                ? `${this.apiBase}${videoData.asset_url}`
-                : null,
-            folderName: respFolder
-          });
-        } else {
-          callbacks.onVideoMetadata?.({
-            videoId: spec.videoId ?? null,
-            folderName: respFolder
-          });
-        }
-
-        const discoveredHooks = Array.isArray(res.hooks) ? res.hooks : null;
-        if (discoveredHooks) {
-          callbacks.onHooksDiscovered?.(
-            discoveredHooks,
-            discoveredHooks[0] ?? null
-          );
-        }
-
-        if (Array.isArray(res.saved_hooks) && res.saved_hooks.length > 0) {
-          if (respFolder) {
-            getWorkspaceCatalogCache().prime(
-              buildSavedHooksCacheKey(respFolder),
-              res.saved_hooks,
-              CATALOG_TTLS.savedHooks
-            );
-          }
-          callbacks.onSavedHooksDiscovered?.(res.saved_hooks);
-        } else if (respFolder) {
-          const saved = await this.fetchSavedHooks(respFolder);
-          if (sessionToken !== this.jobSessionToken) {
-            return res.job_id;
-          }
-          if (saved.length > 0) {
-            callbacks.onSavedHooksDiscovered?.(saved);
-          }
-        }
-
-        if (this.hooksNeedThumbnailBackfill(discoveredHooks)) {
-          this.startPolling(
-            res.job_id,
-            {
-              folderName: respFolder,
-              phase: 'thumbnail_backfill',
-              skipInitialSavedHooks: Boolean(respFolder),
-              delayFirstPoll: true,
-              initialStatus: res.status,
-              initialHooks: discoveredHooks
-            },
-            callbacks
-          );
-        }
+        await this.applyReadyAnalysisResponse(
+          res,
+          spec.videoId ?? null,
+          sessionToken,
+          callbacks
+        );
         return res.job_id;
       }
 
-      this.startPolling(
-        res.job_id,
-        { phase: 'analyzing', initialStatus: res.status },
-        callbacks
-      );
-      return res.job_id;
+      return this.handleNonReadyAnalysisResponse(res, callbacks);
     } catch (e: unknown) {
       const msg =
         e instanceof Error ? e.message : 'Failed to analyze cached video';
-      callbacks.onStatusChange?.('error');
+      if (spec.force) {
+        callbacks.onStatusChange?.('error');
+      }
       callbacks.onError?.(msg);
       throw e;
     }

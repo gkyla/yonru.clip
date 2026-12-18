@@ -113,7 +113,7 @@ The dynamic, tolerance-based alignment mechanism within the Timeline Viewport th
 _Avoid_: Grid lock, hard snap, timeline lock, magnetic grip
 
 **Pipeline Progress Stepper**:
-The framed analysis progress panel in the Home workspace tracking source video analysis across Ingestion, AI Analysis, and Visual Previews (or Cache Lookup when reloading cached hooks), with overall and per-stage progress and ETA telemetry.
+The framed analysis progress panel in the Home workspace tracking source video analysis across Ingestion, AI Analysis, and Visual Previews (or Cache Lookup as Stage 1 during cached video reanalysis or missing-hooks fallback), with overall and per-stage progress and ETA telemetry.
 _Avoid_: Loading spinner, progress modal, analysis bar, bento stepper
 
 **Pipeline Status Card**:
@@ -293,8 +293,8 @@ The dual-scale timeline control within the **Cinematic Hook Preview Modal** comp
 _Avoid_: Dual slider, time scrub, range picker, clip trimmer
 
 **Cached Video Library**:
-The local storage repository and grid interface showcasing previously ingested and processed source videos for instant re-analysis, hook replay, or offline management without re-downloading.
-_Avoid_: Download history, video cache list, saved files
+The local storage repository and grid interface showcasing previously ingested and processed source videos for reanalysis, instant **Load Hooks** access, or local management without re-downloading.
+_Avoid_: Download history, video cache list, saved files, Load Cache Hooks, Open Hooks
 
 **Editor Transition Overlay**:
 The transient full-screen loading state displayed while preparing media assets, timeline tracks, and studio components when transitioning from the Home workspace to the Studio Editor.

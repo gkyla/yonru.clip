@@ -619,6 +619,210 @@ class ClipWorkflowCoordinator:
             t.daemon = True
             t.start()
 
+    def _build_cached_ready_response(
+        self,
+        cached: Dict[str, Any],
+        filtered: List[Dict[str, Any]],
+        *,
+        url: str,
+        fallback_video_id: Optional[str] = None,
+        background_tasks: Any = None,
+    ) -> Dict[str, Any]:
+        """Create a ready JobStore record for a local cache hit and schedule optional thumbnail backfill."""
+        folder_name = self._resolve_folder_name(cached)
+        job_id = str(uuid.uuid4())[:8]
+        now = time.time()
+        cache_stage = self._build_stage_entry(
+            "cache_lookup",
+            "Cache Lookup",
+            status="completed",
+            percent=100.0,
+            eta_seconds=0.0,
+            is_estimated=False,
+            detail="Loaded cached video & hooks",
+            started_at=now,
+            completed_at=now,
+            duration_seconds=0.0,
+        )
+        has_local_video = (
+            bool(cached.get("has_local_video"))
+            if isinstance(cached.get("has_local_video"), bool)
+            else self._has_local_source_file(cached.get("file_path"))
+        )
+        resolved_video_id = cached.get("video_id") or fallback_video_id
+        resolved_url = (
+            f"https://youtube.com/watch?v={resolved_video_id}"
+            if resolved_video_id
+            else url
+        )
+        self.jobs.create_job(job_id, {
+            "status": "ready",
+            "url": resolved_url,
+            "video_info": cached,
+            "full_video_path": cached.get("file_path"),
+            "audio_path": None,
+            "clip_path": None,
+            "clip_duration": None,
+            "hooks": filtered,
+            "fps": cached.get("fps", 30.0),
+            "download_percent": 0.0,
+            "error": None,
+            "pipeline_started_at": now,
+            "stages": [cache_stage],
+        })
+        print(f"[cache] Video metadata and hooks loaded instantly from cache for {resolved_video_id or url}")
+
+        self._schedule_hook_thumbnail_backfill(
+            job_id,
+            cached,
+            filtered,
+            background_tasks=background_tasks,
+        )
+
+        _heatmap = cached.get("heatmap") or []
+        video_dict = {
+            "video_id": resolved_video_id,
+            "title": cached.get("title"),
+            "channel": cached.get("channel"),
+            "duration": cached.get("duration"),
+            "thumbnail_url": cached.get("thumbnail_url"),
+            "has_heatmap": len(_heatmap) > 0,
+            "heatmap_segments": len(_heatmap),
+            "asset_url": cached.get("asset_url") if has_local_video else None,
+            "folder_name": folder_name,
+            "fps": cached.get("fps", 30.0),
+            "has_local_video": has_local_video,
+        }
+        return {
+            "job_id": job_id,
+            "status": "ready",
+            "hooks": filtered,
+            "folder_name": folder_name,
+            "video": video_dict,
+            "video_info": video_dict,
+            "stages": [cache_stage],
+            "pipeline_started_at": now,
+            "cached": True,
+        }
+
+    def _enqueue_analysis_job(
+        self,
+        *,
+        url: str,
+        language: str,
+        background_tasks: Any,
+        force: bool,
+        cached: Optional[Dict[str, Any]],
+        prompt_file: Optional[str],
+        num_hooks: int,
+        auto_hooks: bool,
+        extraction_mode: str,
+        preset_id: str,
+        focus_topic: Optional[str],
+        min_duration: int,
+        max_duration: int,
+    ) -> Dict[str, Any]:
+        """Create a queued analysis job (with cache_lookup stages when cached) and schedule run_full_analysis."""
+        now = time.time()
+        job_id = str(uuid.uuid4())[:8]
+        reanalysis_stages: Optional[List[Dict[str, Any]]] = None
+
+        job_payload: Dict[str, Any] = {
+            "status": "queued",
+            "url": url,
+            "video_info": cached,
+            "full_video_path": cached.get("file_path") if cached else None,
+            "audio_path": None,
+            "clip_path": None,
+            "clip_duration": None,
+            "hooks": None,
+            "error": None,
+        }
+        if cached:
+            reanalysis_stages = self._build_cached_reanalysis_stages(
+                now,
+                analysis_estimated_seconds=self._estimate_analysis_seconds(model_name=self._resolve_active_model_name()),
+            )
+            job_payload["fps"] = cached.get("fps", 30.0)
+            job_payload["pipeline_started_at"] = now
+            job_payload["stages"] = reanalysis_stages
+
+        self.jobs.create_job(job_id, job_payload)
+
+        task_args = (
+            job_id,
+            url,
+            language,
+            force,
+            prompt_file or "prompt.json",
+            num_hooks or 10,
+            auto_hooks or False,
+            extraction_mode or "preset",
+            preset_id or "auto",
+            focus_topic,
+            min_duration or 30,
+            max_duration or 180,
+        )
+        if background_tasks is not None:
+            background_tasks.add_task(self.run_full_analysis, *task_args)
+        else:
+            t = threading.Thread(target=self.run_full_analysis, args=task_args)
+            t.daemon = True
+            t.start()
+
+        response: Dict[str, Any] = {"job_id": job_id, "status": "queued"}
+        if cached and reanalysis_stages is not None:
+            response["cached"] = True
+            response["stages"] = reanalysis_stages
+            response["pipeline_started_at"] = now
+        return response
+
+    def start_url_analysis(
+        self,
+        url: str,
+        language: str = "id",
+        background_tasks: Any = None,
+        force: bool = False,
+        prompt_file: Optional[str] = "prompt.json",
+        num_hooks: int = 10,
+        auto_hooks: bool = False,
+        extraction_mode: str = "preset",
+        preset_id: str = "auto",
+        focus_topic: Optional[str] = None,
+        min_duration: int = 30,
+        max_duration: int = 180,
+    ) -> Dict[str, Any]:
+        """Return instant ready response on cache hit when force=False; otherwise queue background analysis."""
+        cached = self.asset_repository.get_cached_video(url)
+        if not force and cached:
+            filtered = self.hook_discovery_engine.load_cached_hooks(cached)
+            if filtered is not None:
+                try:
+                    return self._build_cached_ready_response(
+                        cached,
+                        filtered,
+                        url=url,
+                        background_tasks=background_tasks,
+                    )
+                except Exception as e:
+                    print(f"[cache] Failed to load cached hooks for {url}: {e}")
+
+        return self._enqueue_analysis_job(
+            url=url,
+            language=language,
+            background_tasks=background_tasks,
+            force=force,
+            cached=cached,
+            prompt_file=prompt_file,
+            num_hooks=num_hooks,
+            auto_hooks=auto_hooks,
+            extraction_mode=extraction_mode,
+            preset_id=preset_id,
+            focus_topic=focus_topic,
+            min_duration=min_duration,
+            max_duration=max_duration,
+        )
+
     def replay_cached_analysis(
         self,
         video_id: str,
@@ -638,153 +842,40 @@ class ClipWorkflowCoordinator:
         If cached hooks exist and force is False, returns instant ready status and schedules hook thumbnail backfill if needed.
         Otherwise schedules full background analysis.
         """
-        cached = self.asset_repository.get_cached_video(f"https://youtube.com/watch?v={video_id}")
+        url = f"https://youtube.com/watch?v={video_id}"
+        cached = self.asset_repository.get_cached_video(url)
         if not cached:
             raise FileNotFoundError(f"Cached video for ID {video_id} not found in titled folders")
 
         if not force and cached:
-            folder_name = self._resolve_folder_name(cached)
             filtered = self.hook_discovery_engine.load_cached_hooks(cached)
             if filtered is not None:
                 try:
-                    job_id = str(uuid.uuid4())[:8]
-                    now = time.time()
-                    cache_stage = self._build_stage_entry(
-                        "cache_lookup",
-                        "Cache Lookup",
-                        status="completed",
-                        percent=100.0,
-                        eta_seconds=0.0,
-                        is_estimated=False,
-                        detail="Loaded cached video & hooks",
-                        started_at=now,
-                        completed_at=now,
-                        duration_seconds=0.0,
-                    )
-                    has_local_video = (
-                        bool(cached.get("has_local_video"))
-                        if isinstance(cached.get("has_local_video"), bool)
-                        else self._has_local_source_file(cached.get("file_path"))
-                    )
-                    resolved_video_id = cached.get("video_id") or video_id
-                    self.jobs.create_job(job_id, {
-                        "status": "ready",
-                        "url": f"https://youtube.com/watch?v={resolved_video_id}",
-                        "video_info": cached,
-                        "full_video_path": cached.get("file_path"),
-                        "audio_path": None,
-                        "clip_path": None,
-                        "clip_duration": None,
-                        "hooks": filtered,
-                        "fps": cached.get("fps", 30.0),
-                        "download_percent": 0.0,
-                        "error": None,
-                        "pipeline_started_at": now,
-                        "stages": [cache_stage],
-                    })
-                    print(f"[cache] Video metadata and hooks loaded instantly from cache for {resolved_video_id}")
-
-                    self._schedule_hook_thumbnail_backfill(
-                        job_id,
+                    return self._build_cached_ready_response(
                         cached,
                         filtered,
+                        url=url,
+                        fallback_video_id=video_id,
                         background_tasks=background_tasks,
                     )
-
-                    _heatmap = cached.get("heatmap") or []
-                    video_dict = {
-                        "video_id": resolved_video_id,
-                        "title": cached.get("title"),
-                        "channel": cached.get("channel"),
-                        "duration": cached.get("duration"),
-                        "thumbnail_url": cached.get("thumbnail_url"),
-                        "has_heatmap": len(_heatmap) > 0,
-                        "heatmap_segments": len(_heatmap),
-                        "asset_url": cached.get("asset_url") if has_local_video else None,
-                        "folder_name": folder_name,
-                        "fps": cached.get("fps", 30.0),
-                        "has_local_video": has_local_video,
-                    }
-                    return {
-                        "job_id": job_id,
-                        "status": "ready",
-                        "hooks": filtered,
-                        "folder_name": folder_name,
-                        "video": video_dict,
-                        "video_info": video_dict,
-                        "stages": [cache_stage],
-                        "pipeline_started_at": now,
-                        "cached": True,
-                    }
                 except Exception as e:
                     print(f"[cache] Failed to load cached hooks for {video_id}: {e}")
 
-        now = time.time()
-        reanalysis_stages = self._build_cached_reanalysis_stages(
-            now,
-            analysis_estimated_seconds=self._estimate_analysis_seconds(model_name=self._resolve_active_model_name()),
+        return self._enqueue_analysis_job(
+            url=url,
+            language="id",
+            background_tasks=background_tasks,
+            force=force,
+            cached=cached,
+            prompt_file=prompt_file,
+            num_hooks=num_hooks,
+            auto_hooks=auto_hooks,
+            extraction_mode=extraction_mode,
+            preset_id=preset_id,
+            focus_topic=focus_topic,
+            min_duration=min_duration,
+            max_duration=max_duration,
         )
-        job_id = str(uuid.uuid4())[:8]
-        self.jobs.create_job(job_id, {
-            "status": "queued",
-            "url": f"https://youtube.com/watch?v={video_id}",
-            "video_info": cached,
-            "full_video_path": cached.get("file_path"),
-            "audio_path": None,
-            "clip_path": None,
-            "clip_duration": None,
-            "hooks": None,
-            "fps": cached.get("fps", 30.0),
-            "pipeline_started_at": now,
-            "stages": reanalysis_stages,
-            "error": None,
-        })
-
-        if background_tasks is not None:
-            background_tasks.add_task(
-                self.run_full_analysis,
-                job_id,
-                f"https://youtube.com/watch?v={video_id}",
-                "id",
-                force,
-                prompt_file or "prompt.json",
-                num_hooks or 10,
-                auto_hooks or False,
-                extraction_mode or "preset",
-                preset_id or "auto",
-                focus_topic,
-                min_duration or 30,
-                max_duration or 180
-            )
-        else:
-            import threading
-            t = threading.Thread(
-                target=self.run_full_analysis,
-                args=(
-                    job_id,
-                    f"https://youtube.com/watch?v={video_id}",
-                    "id",
-                    force,
-                    prompt_file or "prompt.json",
-                    num_hooks or 10,
-                    auto_hooks or False,
-                    extraction_mode or "preset",
-                    preset_id or "auto",
-                    focus_topic,
-                    min_duration or 30,
-                    max_duration or 180
-                )
-            )
-            t.daemon = True
-            t.start()
-
-        return {
-            "job_id": job_id,
-            "status": "queued",
-            "cached": True,
-            "stages": reanalysis_stages,
-            "pipeline_started_at": now,
-        }
 
     def provision_clip(
         self,

@@ -3463,6 +3463,81 @@ def test_provision_clip_deduplicates_inflight_same_job_and_clip(mock_dependencie
     assert bg3.add_task.call_count == 1
 
 
+def test_analyze_url_endpoint_returns_ready_synchronously_on_cache_hit(tmp_path, monkeypatch):
+    """POST /api/analyze-url returns status=ready directly when hooks.json exists and force=false, and queues on force=true or missing hooks."""
+    from fastapi.testclient import TestClient
+    import main
+
+    source_dir = tmp_path / "sources" / "unpaginated_vid"
+    source_dir.mkdir(parents=True)
+    hooks_file = source_dir / "hooks.json"
+    hooks_file.write_text(
+        json.dumps([
+            {
+                "start": 10.0,
+                "end": 35.0,
+                "duration": 25.0,
+                "theme": "Unpaginated Hook",
+                "thumbnail_url": "/assets/sources/unpaginated_vid/thumb_10.jpg",
+            }
+        ]),
+        encoding="utf-8",
+    )
+    (source_dir / "thumb_10.jpg").write_bytes(b"\xff\xd8\xff")
+
+    cached_entry = {
+        "video_id": "abc12345678",
+        "title": "Unpaginated Cached Video",
+        "channel": "Channel One",
+        "duration": 180.0,
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "unpaginated_vid",
+        "has_local_video": False,
+        "fps": 30.0,
+        "asset_url": None,
+        "thumbnail_url": "/assets/sources/unpaginated_vid/thumb.jpg",
+    }
+
+    queued_calls = []
+
+    def fake_run_full_analysis(*args, **kwargs):
+        queued_calls.append((args, kwargs))
+
+    monkeypatch.setattr(main.workflow_coordinator.asset_repository, "get_cached_video", lambda _url: cached_entry)
+    monkeypatch.setattr(main.workflow_coordinator, "run_full_analysis", fake_run_full_analysis)
+
+    client = TestClient(main.app)
+    payload = {"url": "https://youtube.com/watch?v=abc12345678", "language": "id"}
+
+    res = client.post("/api/analyze-url", json=payload)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ready"
+    assert body["cached"] is True
+    assert body["folder_name"] == "unpaginated_vid"
+    assert body["video"]["title"] == "Unpaginated Cached Video"
+    assert body["hooks"][0]["theme"] == "Unpaginated Hook"
+    assert queued_calls == []
+
+    # force=true bypasses cache and queues background analysis
+    res_force = client.post("/api/analyze-url?force=true", json=payload)
+    assert res_force.status_code == 200
+    assert res_force.json()["status"] == "queued"
+    assert len(queued_calls) == 1
+
+    # missing hooks.json also queues background analysis with cache_lookup as Stage 1
+    hooks_file.unlink()
+    res_missing = client.post("/api/analyze-url", json=payload)
+    assert res_missing.status_code == 200
+    missing_body = res_missing.json()
+    assert missing_body["status"] == "queued"
+    assert missing_body["cached"] is True
+    assert [s["id"] for s in missing_body["stages"]] == ["cache_lookup", "analysis", "previews"]
+    assert len(queued_calls) == 2
+
+
+
 
 
 

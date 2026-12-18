@@ -581,42 +581,6 @@ describe('PipelineProgressStepper Component', () => {
     expect(wrapper.text()).not.toContain('Template One');
   });
 
-  it('displays Cached Hooks instead of a stale template name during plain cache lookup', () => {
-    mockVideoTitle.value = 'Cached Episode';
-    mockVideoDuration.value = 1200;
-    mockIsCachedAnalysis.value = true;
-    mockExtractionMode.value = 'custom';
-    mockSelectedPrompt.value = 'uuid-1';
-    mockPromptsList.value = [
-      { id: 'uuid-1', name: 'Podcast Blak-Blakan V2 (Deep & Raw)' }
-    ];
-
-    const wrapper = mount(PipelineProgressStepper, {
-      props: {
-        stages: [
-          {
-            id: 'cache_lookup',
-            name: 'Cache Lookup',
-            description: 'Loaded cached video & hooks',
-            icon: 'ri:database-2-line',
-            state: 'completed',
-            percent: 100
-          }
-        ],
-        progressPercent: 100,
-        loadingLabel: 'LOADING FROM CACHE...'
-      },
-      global: {
-        stubs: globalStubs
-      }
-    });
-
-    expect(wrapper.find('h3').text()).toBe('Loading Cached Hooks');
-    expect(wrapper.text()).not.toContain('ETA');
-    expect(wrapper.text()).toContain('Cached Hooks');
-    expect(wrapper.text()).not.toContain('Podcast Blak-Blakan V2 (Deep & Raw)');
-  });
-
   it('shows multi-stage ETA and Re-analyzing Video when cached video runs full discovery without cached hooks', () => {
     mockVideoTitle.value = 'Cached Without Hooks';
     mockVideoDuration.value = 600;
@@ -948,36 +912,6 @@ describe('PipelineProgressStepper Component', () => {
     expect(configCol.text()).toContain('Hook Discovery Model');
     expect(configCol.text()).toContain('Whisper Model');
     expect(configCol.text()).toContain('(for clips)');
-  });
-
-  it('uses indeterminate overall progress bar and hides stage percentage during active plain cache lookup', () => {
-    mockIsCachedAnalysis.value = true;
-    const wrapper = mount(PipelineProgressStepper, {
-      props: {
-        stages: [
-          {
-            id: 'cache_lookup',
-            name: 'Cache Lookup',
-            description: 'Loading cached video & hooks',
-            icon: 'ri:database-2-line',
-            state: 'active',
-            percent: 0
-          }
-        ],
-        progressPercent: 55,
-        loadingLabel: 'LOADING FROM CACHE...'
-      },
-      global: { stubs: globalStubs }
-    });
-
-    const progressEl = wrapper.find('progress');
-    expect(progressEl.classes()).toContain('is-indeterminate');
-    expect(progressEl.attributes('value')).toBeUndefined();
-    expect(wrapper.text()).not.toContain('ETA');
-
-    const stageItem = wrapper.find('[data-stage-id="cache_lookup"]');
-    expect(stageItem.text()).toContain('In progress');
-    expect(stageItem.text()).not.toContain('0%');
   });
 
   it('renders linear 3-stage layout (ingestion -> analysis -> previews) cleanly in md:grid-cols-3', () => {
