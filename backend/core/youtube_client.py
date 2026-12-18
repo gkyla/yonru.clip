@@ -9,7 +9,9 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
+from urllib.parse import parse_qs, urlparse
 
+from core.storyboard_extractor import parse_positive_float, parse_positive_int
 from core.youtube_errors import (
     YouTubeDownloadCancelledError,
     classify_youtube_download_exception,
@@ -19,12 +21,25 @@ from core.youtube_errors import (
 
 
 def _format_spec_for_quality(quality: str) -> str:
-    """Return a yt-dlp format selector for 360p previews or 1080p source videos."""
+    """Return a yt-dlp format selector for 360p or up-to-1080p stream/clip sources."""
     if quality == "360p":
         return (
             "18/bestvideo[height<=360]+bestaudio/best[height<=360][vcodec!=?none]"
             "/worst[height<=720][vcodec!=?none][acodec!=?none]"
             "/worstvideo+bestaudio/worst[vcodec!=?none][acodec!=?none]/best[vcodec!=?none]"
+        )
+    if quality == "1080p_stream":
+        return (
+            "bestvideo[height<=1080][vcodec^=avc1][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
+            "+bestaudio[acodec^=mp4a][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[height<=1080][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
+            "+bestaudio[ext=m4a][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[width<=1080][height<=1920][protocol^=http][protocol!=http_dash_segments]"
+            "+bestaudio[protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[height<=1080][protocol^=http][protocol!=http_dash_segments]"
+            "+bestaudio[protocol^=http][protocol!=http_dash_segments]"
+            "/best[height<=1080][vcodec!=?none][acodec!=?none][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo+bestaudio/best[vcodec!=?none]"
         )
     return (
         "bestvideo[height=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height=1080]+bestaudio"
@@ -116,9 +131,21 @@ class AbstractYouTubeClient(ABC):
         """Get video title, ID, channel, and duration without downloading."""
         pass
 
-    def validate_download_format(self, url: str, quality: str = "360p") -> Optional[dict]:
+    def validate_download_format(self, url: str, quality: str = "1080p") -> Optional[dict]:
         """Validate that a downloadable video format exists for the requested quality."""
         return None
+
+    def get_video_metadata(self, url: str) -> dict:
+        """Return extended video metadata (dimensions, fps, thumbnail, storyboards)."""
+        info = self.get_video_info_fast(url)
+        return {
+            **info,
+            "width": 0,
+            "height": 0,
+            "fps": 30.0,
+            "thumbnail": None,
+            "storyboards": [],
+        }
 
     @abstractmethod
     def fetch_transcript(self, video_id: str) -> list:
@@ -136,6 +163,78 @@ class AbstractYouTubeClient(ABC):
     ) -> None:
         """Download video at the requested quality (1080p or 360p) into target directory."""
         pass
+
+    def resolve_preview_streams(self, url: str, *, force_refresh: bool = False) -> dict:
+        """Resolve direct up-to-1080p preview video/audio stream URLs."""
+        vid = self.extract_video_id(url) or "mock_id"
+        return {
+            "video_id": vid,
+            "video": {
+                "url": f"https://mock.invalid/preview_{vid}.mp4",
+                "format_id": "137",
+                "headers": {},
+                "mime_type": "video/mp4",
+                "width": 1920,
+                "height": 1080,
+                "filesize": None,
+            },
+            "audio": {
+                "url": f"https://mock.invalid/preview_{vid}.m4a",
+                "format_id": "140",
+                "headers": {},
+                "mime_type": "audio/mp4",
+                "filesize": None,
+            },
+            "muxed": False,
+            "duration": None,
+            "expires_at": 0.0,
+        }
+
+    def resolve_clip_streams(
+        self,
+        url: str,
+        *,
+        quality: str = "1080p",
+        force_refresh: bool = False,
+    ) -> dict:
+        """Resolve direct high-resolution stream URLs for on-demand clip fetching."""
+        vid = self.extract_video_id(url) or "mock_id"
+        return {
+            "video_id": vid,
+            "video": {
+                "url": f"https://mock.invalid/clip_{vid}_{quality}.mp4",
+                "format_id": "137",
+                "headers": {},
+                "mime_type": "video/mp4",
+                "width": 1920,
+                "height": 1080,
+                "filesize": None,
+            },
+            "audio": {
+                "url": f"https://mock.invalid/clip_{vid}.m4a",
+                "format_id": "140",
+                "headers": {},
+                "mime_type": "audio/mp4",
+                "filesize": None,
+            },
+            "muxed": False,
+            "duration": None,
+            "expires_at": 0.0,
+        }
+
+    def download_clip_segment(
+        self,
+        url: str,
+        output_path: str,
+        start_time: float,
+        end_time: float,
+        *,
+        quality: str = "1080p",
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        """Download a bounded [start_time, end_time] clip segment via yt-dlp range fallback."""
+        raise NotImplementedError("download_clip_segment is not implemented")
 
 
 class YouTubeClient(AbstractYouTubeClient):
@@ -155,6 +254,9 @@ class YouTubeClient(AbstractYouTubeClient):
         self._info_cache: OrderedDict[CacheKey, Tuple[float, Dict[str, Any]]] = OrderedDict()
         self._cookieless_override: OrderedDict[CacheKey, float] = OrderedDict()
         self._extract_error_cache: OrderedDict[CacheKey, Tuple[float, Exception]] = OrderedDict()
+        self._stream_cache: OrderedDict[Tuple[str, str, CookieToken], Dict[str, Any]] = OrderedDict()
+        self._stream_locks_guard = threading.Lock()
+        self._stream_locks: Dict[str, threading.Lock] = {}
 
     def _resolve_cookiefile(self) -> Optional[str]:
         return self.cookie_path if self.cookie_path and os.path.exists(self.cookie_path) else None
@@ -323,6 +425,545 @@ class YouTubeClient(AbstractYouTubeClient):
             "duration": self._parse_duration(info.get("duration")),
         }
 
+    _positive_int = staticmethod(parse_positive_int)
+    _positive_float = staticmethod(parse_positive_float)
+
+    @classmethod
+    def _extract_storyboards(cls, info: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Parse and rank YouTube storyboard sprite sheets highest-resolution first."""
+        formats = info.get("formats")
+        if not isinstance(formats, list):
+            return []
+        boards: List[Dict[str, Any]] = []
+        for fmt in formats:
+            if not isinstance(fmt, dict):
+                continue
+            ext = str(fmt.get("ext") or "").lower()
+            note = str(fmt.get("format_note") or "").lower()
+            fid = str(fmt.get("format_id") or "").lower()
+            is_sb = ext == "mhtml" or "storyboard" in note or fid.startswith("sb")
+            if not is_sb:
+                continue
+            rows = cls._positive_int(fmt.get("rows"))
+            columns = cls._positive_int(fmt.get("columns"))
+            raw_fragments = fmt.get("fragments")
+            if rows is None or columns is None or not isinstance(raw_fragments, list):
+                continue
+            fragments = []
+            for frag in raw_fragments:
+                if not isinstance(frag, dict):
+                    continue
+                frag_url = frag.get("url")
+                if not isinstance(frag_url, str) or not frag_url.strip():
+                    continue
+                frag_dur = cls._positive_float(frag.get("duration")) or 0.0
+                fragments.append({"url": frag_url, "duration": frag_dur})
+            if not fragments:
+                continue
+            width = cls._positive_int(fmt.get("width")) or 160
+            height = cls._positive_int(fmt.get("height")) or 90
+            boards.append({
+                "format_id": str(fmt.get("format_id") or f"sb_{len(boards)}"),
+                "width": width,
+                "height": height,
+                "rows": rows,
+                "columns": columns,
+                "fps": cls._positive_float(fmt.get("fps")),
+                "fragments": fragments,
+            })
+        boards.sort(key=lambda b: (b["width"] * b["height"], len(b["fragments"])), reverse=True)
+        return boards
+
+    def _format_rich_video_metadata(self, url: str, info: Dict[str, Any]) -> dict:
+        base = self._format_video_info(url, info)
+        vid = base.get("id")
+        best_w = self._positive_int(info.get("width")) or 0
+        best_h = self._positive_int(info.get("height")) or 0
+        best_fps = self._positive_float(info.get("fps")) or 0.0
+
+        formats = info.get("formats")
+        if isinstance(formats, list):
+            best_area = best_w * best_h
+            for fmt in formats:
+                if not isinstance(fmt, dict):
+                    continue
+                if fmt.get("vcodec") in (None, "none"):
+                    continue
+                fw = self._positive_int(fmt.get("width")) or 0
+                fh = self._positive_int(fmt.get("height")) or 0
+                ffps = self._positive_float(fmt.get("fps")) or 0.0
+                area = fw * fh
+                if area > best_area or (area == best_area and ffps > best_fps):
+                    best_area = area
+                    best_w = fw
+                    best_h = fh
+                    best_fps = ffps
+
+        thumb = info.get("thumbnail")
+        if not isinstance(thumb, str) or not thumb.strip():
+            thumb = None
+            thumbs = info.get("thumbnails")
+            if isinstance(thumbs, list):
+                for item in reversed(thumbs):
+                    if isinstance(item, dict) and isinstance(item.get("url"), str) and item["url"].strip():
+                        thumb = item["url"]
+                        break
+        if thumb is None and isinstance(vid, str) and vid:
+            thumb = f"https://img.youtube.com/vi/{vid}/hqdefault.jpg"
+
+        return {
+            **base,
+            "width": best_w,
+            "height": best_h,
+            "fps": best_fps if best_fps > 0.0 else 30.0,
+            "thumbnail": thumb,
+            "storyboards": self._extract_storyboards(info),
+        }
+
+    def _extract_raw_info_dict(self, url: str, *, allow_cookieless_retry: bool = True) -> Dict[str, Any]:
+        """Extract or reuse cached raw yt-dlp info dictionary with optional cookieless fallback."""
+        configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
+        cached_ie = self._get_cached_ie_result(url, active_cookiefile)
+        if cached_ie is not None:
+            return cached_ie
+
+        last_err: Optional[Exception] = None
+        opts: Any = {
+            'quiet': True,
+            'no_warnings': True,
+            'noplaylist': True,
+            'cookiefile': active_cookiefile,
+        }
+        try:
+            with _open_youtube_dl(opts) as ydl:
+                ydl_any: Any = ydl
+                raw_info: Any = ydl_any.extract_info(url, download=False, process=False)
+                if not isinstance(raw_info, dict):
+                    raise RuntimeError("No video formats found!")
+                if raw_info.get("_type") in (None, "video"):
+                    formats = raw_info.get("formats")
+                    if isinstance(formats, list) and len(formats) > 0:
+                        self._cache_ie_result_for_url(url, active_cookiefile, raw_info)
+                    return raw_info
+                resolved = ydl_any.process_ie_result(raw_info, download=False)
+                return resolved if isinstance(resolved, dict) else {}
+        except Exception as exc:
+            last_err = exc
+
+        if (
+            allow_cookieless_retry
+            and active_cookiefile is not None
+            and last_err is not None
+            and _should_retry_cookieless(last_err)
+        ):
+            self._evict_cached_ie_result(url, None)
+            self._pop_extract_error(url, None)
+            retry_opts: Any = {
+                'quiet': True,
+                'no_warnings': True,
+                'noplaylist': True,
+                'cookiefile': None,
+            }
+            try:
+                with _open_youtube_dl(retry_opts) as ydl_retry:
+                    ydl_retry_any: Any = ydl_retry
+                    raw_retry: Any = ydl_retry_any.extract_info(url, download=False, process=False)
+                    if not isinstance(raw_retry, dict):
+                        raise RuntimeError("No video formats found!")
+                    if raw_retry.get("_type") in (None, "video"):
+                        formats = raw_retry.get("formats")
+                        if isinstance(formats, list) and len(formats) > 0:
+                            self._cache_ie_result_for_url(url, None, raw_retry)
+                    resolved_id = raw_retry.get("id")
+                    self._set_cookieless_override(
+                        url,
+                        configured_cookiefile,
+                        resolved_id=resolved_id if isinstance(resolved_id, str) else None,
+                    )
+                    return raw_retry
+            except Exception as retry_err:
+                last_err = retry_err
+
+        assert last_err is not None
+        raise classify_youtube_download_exception(
+            last_err,
+            used_cookies=(configured_cookiefile is not None),
+        ) from last_err
+
+    def get_video_metadata(self, url: str) -> dict:
+        """Return extended video metadata (dimensions, fps, thumbnail, and storyboard sheets)."""
+        try:
+            raw_info = self._extract_raw_info_dict(url)
+            return self._format_rich_video_metadata(url, raw_info)
+        except Exception as e:
+            print(f"[youtube-client] Metadata Extraction Error: {e}")
+            return self._format_rich_video_metadata(url, self._empty_video_info(url))
+
+    def _get_stream_lock(self, key: str) -> threading.Lock:
+        with self._stream_locks_guard:
+            lock = self._stream_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._stream_locks[key] = lock
+            return lock
+
+    @staticmethod
+    def _is_direct_http_format(fmt: Dict[str, Any]) -> bool:
+        url = fmt.get("url")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            return False
+        ext = str(fmt.get("ext") or "").lower()
+        if ext == "mhtml":
+            return False
+        protocol = str(fmt.get("protocol") or "").lower()
+        if protocol in ("m3u8", "m3u8_native", "http_dash_segments"):
+            return False
+        if ".m3u8" in url.lower().split("?", 1)[0]:
+            return False
+        return True
+
+    @staticmethod
+    def _clean_headers(raw_headers: Any) -> Dict[str, str]:
+        if not isinstance(raw_headers, dict):
+            return {}
+        return {
+            str(k): str(v)
+            for k, v in raw_headers.items()
+            if isinstance(k, str) and v is not None and k.lower() not in ("host", "content-length", "range")
+        }
+
+    @staticmethod
+    def _exact_filesize(fmt: Dict[str, Any]) -> Optional[int]:
+        raw = fmt.get("filesize")
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+        return None
+
+    @staticmethod
+    def _video_mime(fmt: Dict[str, Any]) -> str:
+        ext = str(fmt.get("ext") or "").lower()
+        vcodec = str(fmt.get("vcodec") or "").lower()
+        if ext == "webm" or vcodec.startswith(("vp9", "vp09", "vp8", "av01")):
+            return "video/webm"
+        return "video/mp4"
+
+    @staticmethod
+    def _audio_mime(fmt: Dict[str, Any]) -> str:
+        ext = str(fmt.get("ext") or "").lower()
+        acodec = str(fmt.get("acodec") or "").lower()
+        if ext == "webm" or "opus" in acodec or "vorbis" in acodec:
+            return "audio/webm"
+        return "audio/mp4"
+
+    def _compute_stream_expiry(self, *stream_urls: Optional[str]) -> float:
+        clock_now = self._clock()
+        wall_now = time.time()
+        min_ttl: Optional[float] = None
+        for stream_url in stream_urls:
+            if not stream_url:
+                continue
+            try:
+                qs = parse_qs(urlparse(stream_url).query)
+                exp_values = qs.get("expire")
+                if exp_values:
+                    exp_epoch = float(exp_values[0])
+                    ttl = max(60.0, min(1800.0, (exp_epoch - wall_now) - 120.0))
+                    min_ttl = ttl if min_ttl is None else min(min_ttl, ttl)
+            except Exception:
+                continue
+        if min_ttl is None:
+            fallback_ttl = min(max(60.0, self._info_cache_ttl or 600.0), 600.0)
+            return clock_now + fallback_ttl
+        return clock_now + min_ttl
+
+    @classmethod
+    def _collect_direct_formats(cls, resolved: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Gather unique direct-HTTP format entries, prioritizing yt-dlp's resolved selection."""
+        candidates: List[Dict[str, Any]] = []
+        seen: set[Tuple[Optional[str], str]] = set()
+
+        def _add(fmt: Any) -> None:
+            if not isinstance(fmt, dict) or not cls._is_direct_http_format(fmt):
+                return
+            key = (str(fmt.get("format_id") or ""), str(fmt["url"]))
+            if key in seen:
+                return
+            seen.add(key)
+            candidates.append(fmt)
+
+        req_fmts = resolved.get("requested_formats")
+        if isinstance(req_fmts, list):
+            for fmt in req_fmts:
+                _add(fmt)
+
+        if isinstance(resolved.get("url"), str) and (
+            resolved.get("vcodec") not in (None, "none") or resolved.get("acodec") not in (None, "none")
+        ):
+            _add(resolved)
+
+        raw_fmts = resolved.get("formats")
+        if isinstance(raw_fmts, list):
+            for fmt in raw_fmts:
+                _add(fmt)
+
+        return candidates
+
+    def _select_stream_bundle(
+        self,
+        resolved: Dict[str, Any],
+        *,
+        max_height: int,
+        url: str,
+    ) -> Dict[str, Any]:
+        """Select optimal DASH video+audio pair (with portrait & muxed fallbacks)."""
+        candidates = self._collect_direct_formats(resolved)
+        default_headers = self._clean_headers(resolved.get("http_headers"))
+
+        def _short_edge(fmt: Dict[str, Any]) -> Optional[int]:
+            w = self._positive_int(fmt.get("width"))
+            h = self._positive_int(fmt.get("height"))
+            if w is not None and h is not None:
+                return min(w, h)
+            return h or w
+
+        def _is_video_only(fmt: Dict[str, Any]) -> bool:
+            return fmt.get("vcodec") not in (None, "none") and fmt.get("acodec") in (None, "none")
+
+        def _is_audio_only(fmt: Dict[str, Any]) -> bool:
+            return fmt.get("acodec") not in (None, "none") and fmt.get("vcodec") in (None, "none")
+
+        def _is_muxed(fmt: Dict[str, Any]) -> bool:
+            return fmt.get("vcodec") not in (None, "none") and fmt.get("acodec") not in (None, "none")
+
+        def _video_rank(fmt: Dict[str, Any]) -> Tuple[Any, ...]:
+            short = _short_edge(fmt) or 0
+            ext = str(fmt.get("ext") or "").lower()
+            vcodec = str(fmt.get("vcodec") or "").lower()
+            is_h264_mp4 = ext == "mp4" and (vcodec.startswith("avc1") or "avc" in vcodec)
+            is_mp4 = ext == "mp4"
+            is_vp9_webm = ext == "webm" and vcodec.startswith(("vp9", "vp09"))
+            is_av1 = vcodec.startswith("av01")
+            bitrate = float(fmt.get("tbr") or fmt.get("vbr") or 0.0)
+            return (
+                1 if short == max_height else 0,
+                short,
+                1 if is_h264_mp4 else 0,
+                1 if is_mp4 else 0,
+                1 if is_vp9_webm else 0,
+                0 if is_av1 else 1,
+                bitrate,
+            )
+
+        def _audio_rank(fmt: Dict[str, Any]) -> Tuple[Any, ...]:
+            ext = str(fmt.get("ext") or "").lower()
+            acodec = str(fmt.get("acodec") or "").lower()
+            is_m4a_aac = ext in ("m4a", "mp4") and ("mp4a" in acodec or acodec == "aac" or ext == "m4a")
+            is_webm_opus = ext == "webm" and "opus" in acodec
+            bitrate = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
+            return (1 if is_m4a_aac else 0, 1 if is_webm_opus else 0, bitrate)
+
+        dash_videos = [
+            f for f in candidates
+            if _is_video_only(f) and ((_short_edge(f) or 0) <= max_height)
+        ]
+        if not dash_videos:
+            # Allow nearest available DASH video if every stream exceeds target or lacks dimensions
+            dash_videos = [f for f in candidates if _is_video_only(f)]
+
+        dash_audios = [f for f in candidates if _is_audio_only(f)]
+        video_id = str(resolved.get("id") or self.extract_video_id(url) or "")
+        duration = self._parse_duration(resolved.get("duration"))
+
+        def _format_id(fmt: Dict[str, Any]) -> Optional[str]:
+            raw = fmt.get("format_id")
+            if raw is None:
+                return None
+            cleaned = str(raw).strip()
+            return cleaned or None
+
+        if dash_videos and dash_audios:
+            best_v = max(dash_videos, key=_video_rank)
+            best_a = max(dash_audios, key=_audio_rank)
+            v_headers = {**default_headers, **self._clean_headers(best_v.get("http_headers"))}
+            a_headers = {**default_headers, **self._clean_headers(best_a.get("http_headers"))}
+            return {
+                "video_id": video_id,
+                "video": {
+                    "url": str(best_v["url"]),
+                    "format_id": _format_id(best_v),
+                    "headers": v_headers,
+                    "mime_type": self._video_mime(best_v),
+                    "width": self._positive_int(best_v.get("width")),
+                    "height": self._positive_int(best_v.get("height")),
+                    "filesize": self._exact_filesize(best_v),
+                },
+                "audio": {
+                    "url": str(best_a["url"]),
+                    "format_id": _format_id(best_a),
+                    "headers": a_headers,
+                    "mime_type": self._audio_mime(best_a),
+                    "filesize": self._exact_filesize(best_a),
+                },
+                "muxed": False,
+                "duration": duration,
+                "expires_at": self._compute_stream_expiry(best_v["url"], best_a["url"]),
+            }
+
+        muxed_videos = [
+            f for f in candidates
+            if _is_muxed(f) and ((_short_edge(f) or 0) <= max_height)
+        ] or [f for f in candidates if _is_muxed(f)]
+
+        if muxed_videos:
+            best_m = max(muxed_videos, key=_video_rank)
+            m_headers = {**default_headers, **self._clean_headers(best_m.get("http_headers"))}
+            return {
+                "video_id": video_id,
+                "video": {
+                    "url": str(best_m["url"]),
+                    "format_id": _format_id(best_m),
+                    "headers": m_headers,
+                    "mime_type": self._video_mime(best_m),
+                    "width": self._positive_int(best_m.get("width")),
+                    "height": self._positive_int(best_m.get("height")),
+                    "filesize": self._exact_filesize(best_m),
+                },
+                "audio": None,
+                "muxed": True,
+                "duration": duration,
+                "expires_at": self._compute_stream_expiry(best_m["url"]),
+            }
+
+        raise RuntimeError("Requested format is not available")
+
+    def _resolve_streams_for_profile(
+        self,
+        url: str,
+        *,
+        profile: str,
+        format_spec: str,
+        max_height: int,
+        force_refresh: bool = False,
+    ) -> dict:
+        video_id = self.extract_video_id(url) or url
+        lock = self._get_stream_lock(f"{video_id}:{profile}")
+        with lock:
+            configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
+            cookie_token = self._cookie_cache_token(active_cookiefile)
+            stream_key = (video_id, profile, cookie_token)
+
+            if force_refresh:
+                with self._info_cache_lock:
+                    self._stream_cache.pop(stream_key, None)
+                self._evict_cached_ie_result(url, active_cookiefile)
+                self._pop_extract_error(url, active_cookiefile)
+            else:
+                with self._info_cache_lock:
+                    cached_stream = self._stream_cache.get(stream_key)
+                    if cached_stream is not None:
+                        if self._clock() < float(cached_stream.get("expires_at") or 0.0):
+                            self._stream_cache.move_to_end(stream_key)
+                            return copy.deepcopy(cached_stream)
+                        self._stream_cache.pop(stream_key, None)
+
+            last_err: Optional[Exception] = None
+            resolved: Optional[Dict[str, Any]] = None
+            cached_ie = None if force_refresh else self._get_cached_ie_result(url, active_cookiefile)
+            if cached_ie is not None:
+                try:
+                    resolved = self._validate_cached_ie_result(
+                        cached_ie,
+                        format_spec=format_spec,
+                        cookiefile=active_cookiefile,
+                    )
+                except Exception as cache_err:
+                    self._evict_cached_ie_result(url, active_cookiefile)
+                    last_err = cache_err
+
+            if resolved is None:
+                try:
+                    resolved = self._extract_and_validate_format(
+                        url,
+                        format_spec=format_spec,
+                        cookiefile=active_cookiefile,
+                    )
+                except Exception as primary_err:
+                    last_err = primary_err
+
+            if resolved is not None:
+                try:
+                    bundle = self._select_stream_bundle(resolved, max_height=max_height, url=url)
+                    resolved_cookie_token = self._cookie_cache_token(active_cookiefile)
+                    final_key = (bundle.get("video_id") or video_id, profile, resolved_cookie_token)
+                    with self._info_cache_lock:
+                        self._stream_cache[stream_key] = copy.deepcopy(bundle)
+                        self._stream_cache[final_key] = copy.deepcopy(bundle)
+                        self._stream_cache.move_to_end(final_key)
+                        while len(self._stream_cache) > self._info_cache_max_entries:
+                            self._stream_cache.popitem(last=False)
+                    return bundle
+                except Exception as select_err:
+                    last_err = select_err
+
+            if active_cookiefile is not None and last_err is not None and _should_retry_cookieless(last_err):
+                self._evict_cached_ie_result(url, None)
+                self._pop_extract_error(url, None)
+                try:
+                    resolved_no_cookies = self._extract_and_validate_format(
+                        url,
+                        format_spec=format_spec,
+                        cookiefile=None,
+                    )
+                    bundle = self._select_stream_bundle(resolved_no_cookies, max_height=max_height, url=url)
+                    resolved_id = resolved_no_cookies.get("id")
+                    self._set_cookieless_override(
+                        url,
+                        configured_cookiefile,
+                        resolved_id=resolved_id if isinstance(resolved_id, str) else None,
+                    )
+                    cookieless_key = (bundle.get("video_id") or video_id, profile, None)
+                    with self._info_cache_lock:
+                        self._stream_cache[cookieless_key] = copy.deepcopy(bundle)
+                        self._stream_cache.move_to_end(cookieless_key)
+                        while len(self._stream_cache) > self._info_cache_max_entries:
+                            self._stream_cache.popitem(last=False)
+                    return bundle
+                except Exception as fallback_err:
+                    last_err = fallback_err
+
+            assert last_err is not None
+            raise classify_youtube_download_exception(
+                last_err,
+                used_cookies=(configured_cookiefile is not None),
+            ) from last_err
+
+    def resolve_preview_streams(self, url: str, *, force_refresh: bool = False) -> dict:
+        """Resolve up-to-1080p direct stream URLs shared with on-demand clip creation."""
+        return self._resolve_streams_for_profile(
+            url,
+            profile="1080p_stream",
+            format_spec=_format_spec_for_quality("1080p_stream"),
+            max_height=1080,
+            force_refresh=force_refresh,
+        )
+
+    def resolve_clip_streams(
+        self,
+        url: str,
+        *,
+        quality: str = "1080p",
+        force_refresh: bool = False,
+    ) -> dict:
+        """Resolve direct stream URLs for bounded clip segment fetching (shares 1080p preview profile)."""
+        del quality  # Shared 1080p profile per ADR-0046
+        return self._resolve_streams_for_profile(
+            url,
+            profile="1080p_stream",
+            format_spec=_format_spec_for_quality("1080p_stream"),
+            max_height=1080,
+            force_refresh=force_refresh,
+        )
+
     def get_video_info_fast(self, url: str) -> dict:
         """Get video title, ID, channel, and duration without downloading, caching raw extraction for download reuse."""
         _, cookiefile = self._resolve_cookie_pair(url)
@@ -413,7 +1054,7 @@ class YouTubeClient(AbstractYouTubeClient):
                 self._cache_ie_result_for_url(url, cookiefile, raw_info)
             return resolved
 
-    def validate_download_format(self, url: str, quality: str = "360p") -> Optional[dict]:
+    def validate_download_format(self, url: str, quality: str = "1080p") -> Optional[dict]:
         """Validate that a downloadable video format exists before starting parallel work."""
         configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
         format_spec = _format_spec_for_quality(quality)
@@ -729,6 +1370,110 @@ class YouTubeClient(AbstractYouTubeClient):
         ) from last_err
 
 
+    def download_clip_segment(
+        self,
+        url: str,
+        output_path: str,
+        start_time: float,
+        end_time: float,
+        *,
+        quality: str = "1080p",
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        """Download a bounded [start_time, end_time] clip segment via yt-dlp range fallback."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+        if end_time <= start_time or start_time < 0:
+            raise ValueError(f"Invalid clip segment range: start={start_time}, end={end_time}")
+
+        from yt_dlp.utils import download_range_func
+
+        abs_out = os.path.abspath(output_path)
+        target_dir = os.path.dirname(abs_out)
+        stem = os.path.splitext(os.path.basename(abs_out))[0]
+        os.makedirs(target_dir, exist_ok=True)
+        format_spec = _format_spec_for_quality(quality)
+        download_range_fn: Any = download_range_func
+        range_fn = download_range_fn((), [(float(start_time), float(end_time))])
+
+        configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
+        ydl_opts, _ = self._build_download_opts(
+            format_spec=format_spec,
+            target_dir=target_dir,
+            filename_prefix=stem,
+            cookiefile=active_cookiefile,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+        ydl_opts["download_ranges"] = range_fn
+        ydl_opts["force_keyframes_at_cuts"] = True
+
+        def _cleanup_segment_artifacts() -> None:
+            abs_dir = os.path.abspath(target_dir)
+            if not stem or not os.path.isdir(abs_dir):
+                return
+            try:
+                for entry in os.scandir(abs_dir):
+                    if not entry.name.startswith(stem) or entry.is_symlink():
+                        continue
+                    candidate = os.path.abspath(entry.path)
+                    if os.path.commonpath([abs_dir, candidate]) != abs_dir:
+                        continue
+                    if entry.is_file(follow_symlinks=False):
+                        try:
+                            os.remove(candidate)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+
+        last_err: Optional[Exception] = None
+        try:
+            with _open_youtube_dl(ydl_opts) as ydl:
+                ydl_any: Any = ydl
+                ydl_any.download([url])
+            if not os.path.isfile(abs_out):
+                raise RuntimeError(f"Segment download did not produce expected file: {abs_out}")
+            return output_path
+        except Exception as primary_err:
+            _cleanup_segment_artifacts()
+            if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(primary_err):
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.") from primary_err
+            last_err = primary_err
+
+        if active_cookiefile is not None and last_err is not None and _should_retry_cookieless(last_err):
+            cookieless_opts, _ = self._build_download_opts(
+                format_spec=format_spec,
+                target_dir=target_dir,
+                filename_prefix=stem,
+                cookiefile=None,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            cookieless_opts["download_ranges"] = range_fn
+            cookieless_opts["force_keyframes_at_cuts"] = True
+            try:
+                with _open_youtube_dl(cookieless_opts) as ydl_retry:
+                    ydl_retry_any: Any = ydl_retry
+                    ydl_retry_any.download([url])
+                if not os.path.isfile(abs_out):
+                    raise RuntimeError(f"Segment download did not produce expected file: {abs_out}")
+                self._set_cookieless_override(url, configured_cookiefile)
+                return output_path
+            except Exception as fallback_err:
+                _cleanup_segment_artifacts()
+                if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(fallback_err):
+                    raise YouTubeDownloadCancelledError("YouTube download cancelled.") from fallback_err
+                last_err = fallback_err
+
+        assert last_err is not None
+        raise classify_youtube_download_exception(
+            last_err,
+            used_cookies=(configured_cookiefile is not None),
+        ) from last_err
+
+
 class MockYouTubeClient(AbstractYouTubeClient):
     def __init__(self, mock_info: Optional[dict] = None, mock_transcript: Optional[list] = None):
         self.mock_info = mock_info or {"title": "Mock Video", "id": "mock_id_123", "channel": "Mock Channel"}
@@ -773,3 +1518,24 @@ class MockYouTubeClient(AbstractYouTubeClient):
             else:
                 progress_callback(50.0)
                 progress_callback(100.0)
+
+    def download_clip_segment(
+        self,
+        url: str,
+        output_path: str,
+        start_time: float,
+        end_time: float,
+        *,
+        quality: str = "1080p",
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+        self.downloaded_urls.append(url)
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        with open(output_path, "wb") as f:
+            f.write(b"mock_segment_video")
+        if progress_callback:
+            progress_callback(100.0)
+        return output_path

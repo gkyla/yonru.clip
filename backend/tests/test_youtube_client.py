@@ -1,6 +1,7 @@
 import os
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
@@ -1199,6 +1200,350 @@ def test_real_yt_dlp_subclass_with_cookies_leaves_cookie_file_untouched_and_reus
     assert extract_calls == [(str(cookie_file), url), (None, url)]
     assert cookie_file.read_text(encoding="utf-8") == original_cookies
     assert (stat_after.st_mtime_ns, stat_after.st_size) == (stat_before.st_mtime_ns, stat_before.st_size)
+
+
+def test_get_video_metadata_parses_storyboards_and_validate_defaults_to_1080p():
+    url = "https://www.youtube.com/watch?v=meta1234567"
+    raw_ie_result = {
+        "id": "meta1234567",
+        "title": "Metadata Rich Video",
+        "channel": "Studio Channel",
+        "duration": 300,
+        "thumbnail": "https://i.ytimg.com/vi/meta1234567/maxresdefault.jpg",
+        "formats": [
+            {
+                "format_id": "sb1",
+                "ext": "mhtml",
+                "format_note": "storyboard",
+                "width": 80,
+                "height": 45,
+                "rows": 10,
+                "columns": 10,
+                "fps": 0.5,
+                "fragments": [{"url": "https://i.ytimg.com/sb/sb1_0.jpg", "duration": 200.0}],
+            },
+            {
+                "format_id": "sb0",
+                "ext": "mhtml",
+                "format_note": "storyboard",
+                "width": 160,
+                "height": 90,
+                "rows": 5,
+                "columns": 5,
+                "fps": 0.5,
+                "fragments": [
+                    {"url": "https://i.ytimg.com/sb/sb0_0.jpg", "duration": 150.0},
+                    {"url": "https://i.ytimg.com/sb/sb0_1.jpg", "duration": 150.0},
+                ],
+            },
+            {
+                "format_id": "137",
+                "ext": "mp4",
+                "vcodec": "avc1.640028",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "fps": 60,
+                "url": "https://rr1.googlevideo.com/videoplayback?id=137",
+            },
+        ],
+    }
+    created_opts = []
+    extract_calls = []
+
+    def extract_fn(_opts, target_url, download, process):
+        extract_calls.append((target_url, download, process))
+        return raw_ie_result
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn, created_opts=created_opts)
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        validated = client.validate_download_format(url)
+        metadata = client.get_video_metadata(url)
+        fast = client.get_video_info_fast(url)
+
+    assert validated is not None and validated["id"] == "meta1234567"
+    assert "height=1080" in (created_opts[0].get("format") or "")
+    assert len(extract_calls) == 1
+    assert fast == {
+        "title": "Metadata Rich Video",
+        "id": "meta1234567",
+        "channel": "Studio Channel",
+        "duration": 300.0,
+    }
+    assert metadata["id"] == "meta1234567"
+    assert metadata["title"] == "Metadata Rich Video"
+    assert metadata["channel"] == "Studio Channel"
+    assert metadata["duration"] == 300.0
+    assert metadata["width"] == 1920
+    assert metadata["height"] == 1080
+    assert metadata["fps"] == 60.0
+    assert metadata["thumbnail"] == "https://i.ytimg.com/vi/meta1234567/maxresdefault.jpg"
+    assert len(metadata["storyboards"]) == 2
+    assert metadata["storyboards"][0]["format_id"] == "sb0"
+    assert metadata["storyboards"][0]["width"] == 160
+    assert metadata["storyboards"][0]["rows"] == 5
+    assert metadata["storyboards"][0]["columns"] == 5
+
+
+def test_resolve_preview_and_clip_streams_ranking_expiry_and_fallbacks():
+    now_clock = [1000.0]
+    url = "https://www.youtube.com/watch?v=strm1234567"
+    extract_calls = []
+
+    def extract_fn(_opts, target_url, download, process):
+        extract_calls.append(len(extract_calls) + 1)
+        expire_ts = int(time.time()) + 900  # 15m from wall clock
+        return {
+            "id": "strm1234567",
+            "title": "Stream Ranked Video",
+            "duration": 240,
+            "http_headers": {"User-Agent": "TestUA/1.0"},
+            "formats": [
+                # HLS m3u8 must be skipped
+                {
+                    "format_id": "95",
+                    "ext": "mp4",
+                    "protocol": "m3u8_native",
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "width": 1280,
+                    "height": 720,
+                    "url": "https://manifest.googlevideo.com/index.m3u8",
+                },
+                # 1080p DASH video (preferred for BOTH up-to-1080p preview and 1080p clip)
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "tbr": 4200,
+                    "filesize": 90_000_000,
+                    "url": f"https://rr1.googlevideo.com/v1080?expire={expire_ts}&c={len(extract_calls)}",
+                },
+                # 720p AV1 (lower preference than H.264/MP4)
+                {
+                    "format_id": "398",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "av01.0.05M.08",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 1900,
+                    "url": f"https://rr1.googlevideo.com/v720_av1?expire={expire_ts}",
+                },
+                # 720p H.264 MP4 (fallback when 1080p unavailable; filesize_approx must be ignored)
+                {
+                    "format_id": "136",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 1800,
+                    "filesize_approx": 44_000_000,
+                    "url": f"https://rr1.googlevideo.com/v720_h264?expire={expire_ts}&c={len(extract_calls)}",
+                },
+                # Opus audio
+                {
+                    "format_id": "251",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 160,
+                    "url": f"https://rr1.googlevideo.com/a_opus?expire={expire_ts}",
+                },
+                # M4A AAC audio (preferred)
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "filesize": 3_800_000,
+                    "url": f"https://rr1.googlevideo.com/a_m4a?expire={expire_ts}&c={len(extract_calls)}",
+                },
+            ],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn)
+    client = YouTubeClient(clock=lambda: now_clock[0])
+
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        preview = client.resolve_preview_streams(url)
+        preview_cached = client.resolve_preview_streams(url)
+        clip_streams = client.resolve_clip_streams(url, quality="1080p")
+        refreshed = client.resolve_preview_streams(url, force_refresh=True)
+
+    assert len(extract_calls) == 2  # initial extract + force_refresh
+    assert preview["muxed"] is False
+    assert preview["video"]["format_id"] == "137"
+    assert preview["video"]["width"] == 1920
+    assert preview["video"]["height"] == 1080
+    assert preview["video"]["mime_type"] == "video/mp4"
+    assert "v1080" in preview["video"]["url"]
+    assert preview["video"]["filesize"] == 90_000_000
+    assert preview["video"]["headers"]["User-Agent"] == "TestUA/1.0"
+    assert preview["audio"]["format_id"] == "140"
+    assert preview["audio"]["mime_type"] == "audio/mp4"
+    assert preview["audio"]["filesize"] == 3_800_000
+    assert preview_cached["video"]["url"] == preview["video"]["url"]
+    assert clip_streams["video"]["url"] == preview["video"]["url"]
+    assert clip_streams["video"]["format_id"] == "137"
+    assert "c=2" in refreshed["video"]["url"]
+
+
+def test_resolve_preview_streams_falls_back_below_1080p_and_ignores_filesize_approx():
+    url = "https://www.youtube.com/watch?v=fb720123456"
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {
+            "id": "fb720123456",
+            "duration": 120,
+            "formats": [
+                {
+                    "format_id": "136",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 1800,
+                    "filesize_approx": 44_000_000,
+                    "url": "https://rr1.googlevideo.com/v720_h264",
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "url": "https://rr1.googlevideo.com/a140",
+                },
+            ],
+        }
+    )
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        preview = client.resolve_preview_streams(url)
+    assert preview["video"]["format_id"] == "136"
+    assert preview["video"]["height"] == 720
+    assert preview["video"]["filesize"] is None
+    assert preview["audio"]["format_id"] == "140"
+
+
+def test_resolve_preview_streams_supports_portrait_shorts_and_muxed_fallback():
+    url_portrait = "https://www.youtube.com/shorts/port1234567"
+    fake_portrait = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {
+            "id": "port1234567",
+            "duration": 55,
+            "formats": [
+                {
+                    "format_id": "v720p",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "width": 720,
+                    "height": 1280,
+                    "url": "https://rr1.googlevideo.com/portrait720",
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "mp4a",
+                    "url": "https://rr1.googlevideo.com/audio140",
+                },
+            ],
+        }
+    )
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_portrait):
+        portrait = client.resolve_preview_streams(url_portrait)
+    assert portrait["muxed"] is False
+    assert portrait["video"]["width"] == 720
+    assert portrait["video"]["height"] == 1280
+
+    url_muxed = "https://www.youtube.com/watch?v=muxd1234567"
+    fake_muxed = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _url, _dl, _proc: {
+            "id": "muxd1234567",
+            "duration": 40,
+            "formats": [
+                {
+                    "format_id": "22",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "width": 1280,
+                    "height": 720,
+                    "url": "https://rr1.googlevideo.com/muxed720",
+                }
+            ],
+        }
+    )
+    with patch("core.youtube_client._create_youtube_dl", fake_muxed):
+        muxed = client.resolve_preview_streams(url_muxed)
+    assert muxed["muxed"] is True
+    assert muxed["audio"] is None
+    assert "muxed720" in muxed["video"]["url"]
+
+
+def test_download_clip_segment_passes_download_ranges_and_retries_cookieless(tmp_path):
+    url = "https://www.youtube.com/watch?v=segm1234567"
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    out_file = tmp_path / "clip_segment.mp4"
+    seen_opts = []
+
+    def download_fn(opts, _urls):
+        seen_opts.append(opts)
+        if opts.get("cookiefile") is not None:
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        out_file.write_bytes(b"mp4bytes")
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=lambda *a: {}, download_fn=download_fn)
+    client = YouTubeClient(cookie_path=str(cookie_file))
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        result_path = client.download_clip_segment(url, str(out_file), 12.5, 42.5, quality="1080p")
+
+    assert result_path == str(out_file)
+    assert len(seen_opts) == 2
+    for opts in seen_opts:
+        assert opts.get("force_keyframes_at_cuts") is True
+        ranges = list(opts["download_ranges"]({}, None))
+        assert ranges == [{"start_time": 12.5, "end_time": 42.5}]
+
+
+def test_download_clip_segment_verifies_output_exists_and_cleans_fragments_on_error(tmp_path):
+    url = "https://www.youtube.com/watch?v=segm1234567"
+    out_file = tmp_path / "clip_segment.mp4"
+    frag_file = tmp_path / "clip_segment.f137.mp4.part"
+
+    def missing_download_fn(_opts, _urls):
+        frag_file.write_bytes(b"partial-frag")
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=lambda *a: {}, download_fn=missing_download_fn)
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        with pytest.raises(YouTubeDownloadError):
+            client.download_clip_segment(url, str(out_file), 0.0, 10.0, quality="1080p")
+
+    assert not frag_file.exists()
+
+
 
 
 

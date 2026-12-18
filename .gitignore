@@ -73,6 +73,7 @@ weights/
 temp_assets/
 scratch/
 .agents/teamwork/
+*.ses
 
 # Shared Remotion Generated Assets
 shared/remotion/public/source_render_*

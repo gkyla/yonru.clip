@@ -49,12 +49,13 @@ const mockState = {
   clipId: ref(''),
   jobStatus: ref('idle'),
   activeHook: ref(null),
-  hdReady: ref(false),
+  videoId: ref<string | null>(null),
+  hasLocalVideo: ref(true),
   downloadPercent: ref(0),
   videoUrl: ref<string | null>(
     'http://localhost:8000/static/test_folder/full.mp4'
   ),
-  hasPreview: ref(true),
+  videoThumbnailUrl: ref<string | null>(null),
   videoDuration: ref(300),
   startSafetyBuffer: ref(2),
   saveHook: vi.fn(),
@@ -79,7 +80,8 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     mockState.videoUrl.value =
       'http://localhost:8000/static/test_folder/full.mp4';
     mockState.folderName.value = 'test_folder';
-    mockState.hasPreview.value = true;
+    mockState.hasLocalVideo.value = true;
+    mockState.videoId.value = null;
     mockState.savedHooks.value = [
       {
         start: 10,
@@ -214,6 +216,10 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     expect(wrapper.text()).toContain('00:10');
     expect(wrapper.text()).toContain('00:40');
     expect(wrapper.text()).toContain('Preview Segment');
+    expect(wrapper.text()).toContain(
+      'Select a hook to stream a preview or cut it for the editor.'
+    );
+    expect(wrapper.text()).not.toContain('720p');
   });
 
   it('renders saved hooks tab with amber styling and active bookmark state', async () => {
@@ -244,10 +250,10 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     expect(text).toContain('How AI Automation Works');
   });
 
-  it('resolves fallback source url from folderName when videoUrl and previewVideoUrl are null', async () => {
+  it('resolves local full.mp4 fallback url from folderName when hasLocalVideo is true and previewVideoUrl is null', async () => {
     mockState.videoUrl.value = null;
     mockState.folderName.value = 'fallback_folder';
-    mockState.hasPreview.value = true;
+    mockState.hasLocalVideo.value = true;
 
     const wrapper = mount(HookResultsGallery, {
       props: {
@@ -262,21 +268,48 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
       }
     });
 
-    const vm = wrapper.vm as any;
-    vm.selectedModalHook = mockState.hooks.value[0];
+    const cards = wrapper.findAll('[data-testid="hook-result-card"]');
+    expect(cards.length).toBeGreaterThan(0);
+    await cards[0]!.trigger('click');
     await wrapper.vm.$nextTick();
 
-    expect(vm.modalVideoUrl).toBe(
-      'http://localhost:8765/assets/sources/fallback_folder/preview.mp4'
-    );
-    const modalVideo = wrapper.find('video[controls]');
+    const modalVideo = wrapper.find('[data-testid="modal-video-element"]');
     expect(modalVideo.exists()).toBe(true);
+    expect(modalVideo.attributes('controls')).toBeUndefined();
     expect(modalVideo.attributes('src')).toBe(
-      'http://localhost:8765/assets/sources/fallback_folder/preview.mp4'
+      'http://localhost:8765/assets/sources/fallback_folder/full.mp4'
     );
   });
 
-  it('displays fallback message gracefully when video triggers an error event', async () => {
+  it('never mounts card video elements when hasLocalVideo is false and previewVideoUrl is null', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'yt_stream_99';
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: null,
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    expect(
+      wrapper.find('[data-testid="hook-card-fallback-video"]').exists()
+    ).toBe(false);
+    expect(wrapper.find('[data-testid="hook-card-hover-video"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.text()).not.toContain('Caching HD Source');
+    expect(wrapper.text()).not.toContain('HD Ready');
+  });
+
+  it('displays stream error recovery UI when video triggers an error event', async () => {
     mockState.videoUrl.value =
       'http://localhost:8000/assets/sources/broken/full.mp4';
 
@@ -293,20 +326,22 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
       }
     });
 
-    const vm = wrapper.vm as any;
-    vm.selectedModalHook = mockState.hooks.value[0];
+    const cards = wrapper.findAll('[data-testid="hook-result-card"]');
+    expect(cards.length).toBeGreaterThan(0);
+    await cards[0]!.trigger('click');
     await wrapper.vm.$nextTick();
 
-    const modalVideo = wrapper.find('video[controls]');
+    const modalVideo = wrapper.find('[data-testid="modal-video-element"]');
     expect(modalVideo.exists()).toBe(true);
 
     // Trigger video error on modal video
     await modalVideo.trigger('error');
     await wrapper.vm.$nextTick();
 
-    // Modal video should unmount and fallback message should be visible
-    expect(wrapper.find('video[controls]').exists()).toBe(false);
-    expect(wrapper.text()).toContain('Video source unavailable');
+    expect(wrapper.find('[data-testid="modal-stream-error"]').exists()).toBe(
+      true
+    );
+    expect(wrapper.text()).toContain('Stream preview unavailable');
   });
 
   it('renders Two-Tier Hook Timing Slider with Full Video Overview and Zoomed Window', async () => {
@@ -403,10 +438,11 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     wrapper.unmount();
   });
 
-  it('previews playback delta from old end to new end when extending end time', async () => {
+  it('preserves Playhead when extending end time inside bounds and loops at new end', async () => {
     const wrapper = mount(HookResultsGallery, {
       props: {
-        previewVideoUrl: 'http://localhost:8000/static/test_folder/preview.mp4',
+        previewVideoUrl:
+          'http://localhost:8000/assets/sources/test_folder/full.mp4',
         readyClips: []
       },
       global: {
@@ -422,11 +458,32 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     vm.showAdjustDuration = true;
     await wrapper.vm.$nextTick();
 
-    const mockPlay = vi.fn().mockResolvedValue(undefined);
-    vm.modalVideoPlayer = {
-      currentTime: 0,
-      play: mockPlay
-    };
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    let currentTime = 10;
+    Object.defineProperty(videoEl, 'currentTime', {
+      configurable: true,
+      get: () => currentTime,
+      set: (val: number) => {
+        currentTime = val;
+      }
+    });
+    const mockPlay = vi.spyOn(videoEl, 'play').mockImplementation(async () => {
+      Object.defineProperty(videoEl, 'paused', {
+        configurable: true,
+        writable: true,
+        value: false
+      });
+      videoEl.dispatchEvent(new Event('playing'));
+    });
+
+    // Simulate active playback and advance Playhead to 22s inside [8, 40)
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await Promise.resolve();
+    currentTime = 22;
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    await wrapper.vm.$nextTick();
+    mockPlay.mockClear();
 
     // User starts dragging end from 40s
     vm.startDrag('end');
@@ -436,33 +493,22 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     vm.selectedModalHook.end = 65;
     vm.stopDragging();
 
-    // Must seek to previous end time (40s) and play forward to preview newly added segment!
-    expect(vm.modalVideoPlayer.currentTime).toBe(40);
-    expect(mockPlay).toHaveBeenCalled();
-    expect(vm.isPreviewingDelta).toBe(true);
+    // Must preserve Playhead at 22s and keep playing forward without dead preview state
+    expect(currentTime).toBe(22);
+    expect(videoEl.paused).toBe(false);
 
-    // When video reaches new end (65s), timeupdate should reset playback to effectiveStart (10 - 2 = 8s)
-    let currentTime = 65;
-    vm.onModalTimeUpdate({
-      target: {
-        get currentTime() {
-          return currentTime;
-        },
-        set currentTime(val: number) {
-          currentTime = val;
-          vm.modalVideoPlayer.currentTime = val;
-        }
-      }
-    } as any);
+    // When video reaches new end (65s), player timeupdate loops back to effectiveStart (10 - 2 = 8s)
+    currentTime = 65;
+    videoEl.dispatchEvent(new Event('timeupdate'));
 
-    expect(vm.modalVideoPlayer.currentTime).toBe(8);
-    expect(vm.isPreviewingDelta).toBe(false);
+    expect(currentTime).toBe(8);
   });
 
-  it('previews tail context when shortening end time', async () => {
+  it('preserves Playhead when shortened end still covers it and loops to start when shortened past Playhead', async () => {
     const wrapper = mount(HookResultsGallery, {
       props: {
-        previewVideoUrl: 'http://localhost:8000/static/test_folder/preview.mp4',
+        previewVideoUrl:
+          'http://localhost:8000/assets/sources/test_folder/full.mp4',
         readyClips: []
       },
       global: {
@@ -478,24 +524,61 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     vm.showAdjustDuration = true;
     await wrapper.vm.$nextTick();
 
-    const mockPlay = vi.fn().mockResolvedValue(undefined);
-    vm.modalVideoPlayer = {
-      currentTime: 0,
-      play: mockPlay
-    };
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    let currentTime = 10;
+    Object.defineProperty(videoEl, 'currentTime', {
+      configurable: true,
+      get: () => currentTime,
+      set: (val: number) => {
+        currentTime = val;
+      }
+    });
+    const mockPlay = vi.spyOn(videoEl, 'play').mockImplementation(async () => {
+      Object.defineProperty(videoEl, 'paused', {
+        configurable: true,
+        writable: true,
+        value: false
+      });
+      videoEl.dispatchEvent(new Event('playing'));
+    });
 
-    // User starts dragging end from 40s
+    // 1. While playing at 22s: shorten end to 30s -> stays at 22s and plays forward
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await Promise.resolve();
+    currentTime = 22;
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    await wrapper.vm.$nextTick();
+    mockPlay.mockClear();
+
     vm.startDrag('end');
     expect(vm.dragInitialEnd).toBe(40);
 
-    // Shorten end to 30s
     vm.selectedModalHook.end = 30;
     vm.stopDragging();
 
-    // Must seek to tail review (30 - 3 = 27s) and play forward
-    expect(vm.modalVideoPlayer.currentTime).toBe(27);
-    expect(mockPlay).toHaveBeenCalled();
-    expect(vm.isPreviewingDelta).toBe(true);
+    expect(currentTime).toBe(22);
+    expect(videoEl.paused).toBe(false);
+
+    // 2. While paused at 22s: shorten end past Playhead to 20s -> loops to effectiveStart (8s) and stays paused
+    vi.spyOn(videoEl, 'pause').mockImplementation(() => {
+      Object.defineProperty(videoEl, 'paused', {
+        configurable: true,
+        writable: true,
+        value: true
+      });
+      videoEl.dispatchEvent(new Event('pause'));
+    });
+    await wrapper.find('[data-testid="player-play-btn"]').trigger('click');
+    mockPlay.mockClear();
+
+    vm.startDrag('end');
+    vm.selectedModalHook.end = 20;
+    vm.stopDragging();
+
+    expect(currentTime).toBe(8);
+    expect(videoEl.paused).toBe(true);
+    expect(mockPlay).not.toHaveBeenCalled();
   });
 
   it('prevents runaway window expansion and sensitivity explosion when scrubbing near slider boundary', async () => {

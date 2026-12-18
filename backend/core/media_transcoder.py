@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import json
+from urllib.parse import urlparse
 from typing import Optional, Dict, Any, List, Literal, Tuple, Callable, Set, Sequence, TypeGuard, Union
 from dataclasses import dataclass
 
@@ -651,6 +652,52 @@ def _is_missing_audio_stream_error(message: str) -> bool:
     return any(token in lowered for token in _MISSING_AUDIO_STREAM_ERROR_TOKENS)
 
 
+def _format_ffmpeg_headers(headers: Optional[Dict[str, str]]) -> Optional[str]:
+    """Serialize HTTP headers for FFmpeg `-headers`, stripping CR/LF characters."""
+    if not headers:
+        return None
+    lines: List[str] = []
+    for raw_key, raw_val in headers.items():
+        if raw_key is None or raw_val is None:
+            continue
+        clean_key = str(raw_key).replace("\r", "").replace("\n", "").strip()
+        if not clean_key:
+            continue
+        clean_val = str(raw_val).replace("\r", "").replace("\n", "").strip()
+        lines.append(f"{clean_key}: {clean_val}")
+    if not lines:
+        return None
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _is_valid_http_url(url: Optional[str]) -> bool:
+    if not isinstance(url, str) or not url.strip():
+        return False
+    parsed = urlparse(url.strip())
+    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc)
+
+
+def _parse_ffmpeg_out_time_line(line: str) -> Optional[float]:
+    stripped = line.strip()
+    if stripped.startswith("out_time_us="):
+        raw = stripped.split("=", 1)[1].strip()
+        if raw.isdigit():
+            return int(raw) / 1_000_000.0
+    elif stripped.startswith("out_time_ms="):
+        raw = stripped.split("=", 1)[1].strip()
+        if raw.isdigit():
+            return int(raw) / 1_000_000.0
+    elif stripped.startswith("out_time="):
+        raw = stripped.split("=", 1)[1].strip()
+        parts = raw.split(":")
+        if len(parts) == 3:
+            try:
+                return int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2])
+            except ValueError:
+                return None
+    return None
+
+
 def resolve_video_encoder(
     metrics: HostHardwareMetrics,
     *,
@@ -703,6 +750,25 @@ class MediaProcessAdapter(ABC):
         """Executes ffmpeg arguments, returning True on success or raising RuntimeError."""
         pass
 
+    def run_ffmpeg_with_progress(
+        self,
+        args: List[str],
+        *,
+        duration: float = 0.0,
+        progress_callback: Optional[Callable[[float], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Executes ffmpeg with optional progress updates and cancellation support."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("FFmpeg cancelled")
+        ok = self.run_ffmpeg(args)
+        if progress_callback is not None:
+            try:
+                progress_callback(99.0)
+            except Exception:
+                pass
+        return ok
+
     @abstractmethod
     def ffprobe_info(self, file_path: str) -> Dict[str, Any]:
         """Inspects media file via ffprobe and returns raw parsed dictionary."""
@@ -752,6 +818,154 @@ class SubprocessMediaAdapter(MediaProcessAdapter):
         )
         if result.returncode != 0:
             error_msg = result.stderr.strip()[-500:] or f"ffmpeg failed with code {result.returncode}"
+            print(f"[ffmpeg] Error: {error_msg}")
+            raise RuntimeError(f"FFmpeg Error: {error_msg}")
+        return True
+
+    def run_ffmpeg_with_progress(
+        self,
+        args: List[str],
+        *,
+        duration: float = 0.0,
+        progress_callback: Optional[Callable[[float], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("FFmpeg cancelled")
+
+        clean_args = list(args)
+        if clean_args and clean_args[0] == "ffmpeg":
+            clean_args = clean_args[1:]
+
+        progress_prefix: List[str] = []
+        if "-progress" not in clean_args:
+            progress_prefix.extend(["-progress", "pipe:1"])
+        if "-nostats" not in clean_args:
+            progress_prefix.append("-nostats")
+        cmd = ["ffmpeg"] + progress_prefix + clean_args
+        env = self._build_env()
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+
+        stderr_chunks: List[str] = []
+        stop_watcher = threading.Event()
+        terminate_lock = threading.Lock()
+        terminate_done = threading.Event()
+        terminate_started = False
+
+        def _terminate_and_escalate() -> None:
+            nonlocal terminate_started
+            with terminate_lock:
+                if terminate_started:
+                    should_run = False
+                else:
+                    terminate_started = True
+                    should_run = True
+            if not should_run:
+                terminate_done.wait(timeout=5.0)
+                return
+            try:
+                if proc.poll() is not None:
+                    return
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+                except Exception:
+                    pass
+            finally:
+                terminate_done.set()
+
+        def _drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            try:
+                for chunk in proc.stderr:
+                    stderr_chunks.append(chunk)
+                    if len(stderr_chunks) > 200:
+                        del stderr_chunks[:100]
+            except Exception:
+                pass
+
+        def _watch_cancel() -> None:
+            if cancel_event is None:
+                return
+            while not stop_watcher.is_set():
+                if cancel_event.wait(0.1):
+                    _terminate_and_escalate()
+                    break
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_thread.start()
+        watcher_thread = (
+            threading.Thread(target=_watch_cancel, daemon=True)
+            if cancel_event is not None
+            else None
+        )
+        if watcher_thread is not None:
+            watcher_thread.start()
+
+        last_pct = -1.0
+
+        def _emit(pct: float) -> None:
+            nonlocal last_pct
+            if progress_callback is None or pct <= last_pct:
+                return
+            last_pct = pct
+            try:
+                progress_callback(pct)
+            except Exception as exc:
+                print(f"[ffmpeg] Progress callback error: {exc}")
+
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    if cancel_event is not None and cancel_event.is_set():
+                        _terminate_and_escalate()
+                        break
+                    stripped = line.strip()
+                    elapsed = _parse_ffmpeg_out_time_line(stripped)
+                    if elapsed is not None and duration > 0.0 and math.isfinite(elapsed):
+                        pct = round(min(99.0, max(0.0, (elapsed / duration) * 100.0)), 1)
+                        if last_pct < 0.0 or pct - last_pct >= 0.5 or pct == 99.0:
+                            _emit(pct)
+                    elif stripped == "progress=end":
+                        _emit(99.0)
+            if cancel_event is not None and cancel_event.is_set():
+                _terminate_and_escalate()
+            else:
+                proc.wait()
+        finally:
+            stop_watcher.set()
+            stderr_thread.join(timeout=2.0)
+            if watcher_thread is not None:
+                watcher_thread.join(timeout=1.0)
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("FFmpeg cancelled")
+        if proc.returncode != 0:
+            stderr_text = "".join(stderr_chunks).strip()[-500:]
+            error_msg = stderr_text or f"ffmpeg failed with code {proc.returncode}"
             print(f"[ffmpeg] Error: {error_msg}")
             raise RuntimeError(f"FFmpeg Error: {error_msg}")
         return True
@@ -809,7 +1023,7 @@ class FakeMediaAdapter(MediaProcessAdapter):
         self.ffmpeg_side_effect = ffmpeg_side_effect
 
     _FFMPEG_BOOL_FLAGS = frozenset({
-        "-y", "-n", "-vn", "-an", "-sn", "-dn", "-accurate_seek", "-nostdin", "-stats",
+        "-y", "-n", "-vn", "-an", "-sn", "-dn", "-accurate_seek", "-nostdin", "-stats", "-nostats",
     })
 
     @classmethod
@@ -874,6 +1088,25 @@ class FakeMediaAdapter(MediaProcessAdapter):
                     except Exception:
                         pass
         return True
+
+    def run_ffmpeg_with_progress(
+        self,
+        args: List[str],
+        *,
+        duration: float = 0.0,
+        progress_callback: Optional[Callable[[float], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("FFmpeg cancelled")
+        ok = self.run_ffmpeg(args)
+        if progress_callback is not None:
+            for pct in (50.0, 99.0):
+                try:
+                    progress_callback(pct)
+                except Exception:
+                    pass
+        return ok
 
     def ffprobe_info(self, file_path: str) -> Dict[str, Any]:
         with self._lock:
@@ -1304,7 +1537,61 @@ class MediaTranscoder:
         return self.extract_frame(video_path, timestamp, output_path, quality)
 
     @staticmethod
+    def _cleanup_partial_outputs(paths: List[Optional[str]]) -> None:
+        for path in paths:
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _append_clip_bundle_outputs(
+        cmd: List[str],
+        *,
+        duration: float,
+        output_video_path: str,
+        encoder: VideoEncoderSpec,
+        audio_map_optional: str = "0:a?",
+        audio_map_required: str = "0:a:0",
+        output_thumbnail_path: Optional[str] = None,
+        output_audio_path: Optional[str] = None,
+        thumbnail_quality: int = 2,
+        audio_sample_rate: int = 16000,
+    ) -> List[str]:
+        cmd.extend([
+            "-map", "0:v:0",
+            "-map", audio_map_optional,
+            "-t", str(duration),
+            *encoder.args,
+            "-c:a", "aac",
+            "-avoid_negative_ts", "auto",
+            "-movflags", "+faststart",
+            output_video_path,
+        ])
+        if output_thumbnail_path:
+            cmd.extend([
+                "-map", "0:v:0",
+                "-frames:v", "1",
+                "-q:v", str(thumbnail_quality),
+                "-update", "1",
+                output_thumbnail_path,
+            ])
+        if output_audio_path:
+            cmd.extend([
+                "-map", audio_map_required,
+                "-t", str(duration),
+                "-vn",
+                "-acodec", "pcm_s16le",
+                "-ar", str(audio_sample_rate),
+                "-ac", "1",
+                output_audio_path,
+            ])
+        return cmd
+
+    @classmethod
     def _build_clip_bundle_cmd(
+        cls,
         video_path: str,
         start_time: float,
         duration: float,
@@ -1321,43 +1608,143 @@ class MediaTranscoder:
             "-accurate_seek",
             "-ss", str(start_time),
             "-i", video_path,
-            "-map", "0:v:0",
-            "-map", "0:a?",
-            "-t", str(duration),
-            *encoder.args,
-            "-c:a", "aac",
-            "-avoid_negative_ts", "auto",
-            "-movflags", "+faststart",
-            output_video_path,
         ]
-        if output_thumbnail_path:
-            cmd.extend([
-                "-map", "0:v:0",
-                "-frames:v", "1",
-                "-q:v", str(thumbnail_quality),
-                "-update", "1",
-                output_thumbnail_path,
-            ])
-        if output_audio_path:
-            cmd.extend([
-                "-map", "0:a:0",
-                "-t", str(duration),
-                "-vn",
-                "-acodec", "pcm_s16le",
-                "-ar", str(audio_sample_rate),
-                "-ac", "1",
-                output_audio_path,
-            ])
-        return cmd
+        return cls._append_clip_bundle_outputs(
+            cmd,
+            duration=duration,
+            output_video_path=output_video_path,
+            encoder=encoder,
+            output_thumbnail_path=output_thumbnail_path,
+            output_audio_path=output_audio_path,
+            thumbnail_quality=thumbnail_quality,
+            audio_sample_rate=audio_sample_rate,
+        )
 
-    @staticmethod
-    def _cleanup_partial_outputs(paths: List[Optional[str]]) -> None:
-        for path in paths:
-            if path and os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+    @classmethod
+    def _build_stream_clip_bundle_cmd(
+        cls,
+        video_url: str,
+        start_time: float,
+        duration: float,
+        output_video_path: str,
+        encoder: VideoEncoderSpec,
+        *,
+        audio_url: Optional[str] = None,
+        video_headers: Optional[Dict[str, str]] = None,
+        audio_headers: Optional[Dict[str, str]] = None,
+        output_thumbnail_path: Optional[str] = None,
+        output_audio_path: Optional[str] = None,
+        thumbnail_quality: int = 2,
+        audio_sample_rate: int = 16000,
+    ) -> List[str]:
+        cmd: List[str] = ["-y"]
+
+        def _append_http_input(url: str, headers: Optional[Dict[str, str]]) -> None:
+            cmd.extend([
+                "-rw_timeout", "15000000",
+                "-reconnect", "1",
+                "-reconnect_streamed", "1",
+                "-reconnect_delay_max", "5",
+            ])
+            formatted_headers = _format_ffmpeg_headers(headers)
+            if formatted_headers:
+                cmd.extend(["-headers", formatted_headers])
+            cmd.extend([
+                "-accurate_seek",
+                "-ss", str(start_time),
+                "-i", url,
+            ])
+
+        _append_http_input(video_url, video_headers)
+        if audio_url:
+            _append_http_input(audio_url, audio_headers)
+            audio_map_optional = "1:a:0"
+            audio_map_required = "1:a:0"
+        else:
+            audio_map_optional = "0:a?"
+            audio_map_required = "0:a:0"
+
+        return cls._append_clip_bundle_outputs(
+            cmd,
+            duration=duration,
+            output_video_path=output_video_path,
+            encoder=encoder,
+            audio_map_optional=audio_map_optional,
+            audio_map_required=audio_map_required,
+            output_thumbnail_path=output_thumbnail_path,
+            output_audio_path=output_audio_path,
+            thumbnail_quality=thumbnail_quality,
+            audio_sample_rate=audio_sample_rate,
+        )
+
+    def _run_clip_extraction_retries(
+        self,
+        build_cmd: Callable[[VideoEncoderSpec, Optional[str], Optional[str]], List[str]],
+        output_video_path: str,
+        output_thumbnail_path: Optional[str],
+        output_audio_path: Optional[str],
+        *,
+        initial_audio_url: Optional[str] = None,
+        duration: float = 0.0,
+        progress_callback: Optional[Callable[[float], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> ClipExtractionResult:
+        for target in (output_video_path, output_thumbnail_path, output_audio_path):
+            if target:
+                os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+
+        active_encoder = self._resolve_video_encoder()
+        active_audio_path = output_audio_path
+        active_audio_url = initial_audio_url
+
+        for _ in range(3):
+            cmd = build_cmd(active_encoder, active_audio_path, active_audio_url)
+            try:
+                self.adapter.run_ffmpeg_with_progress(
+                    cmd,
+                    duration=duration,
+                    progress_callback=progress_callback,
+                    cancel_event=cancel_event,
+                )
+                break
+            except RuntimeError as err:
+                self._cleanup_partial_outputs([
+                    output_video_path,
+                    output_thumbnail_path,
+                    active_audio_path,
+                ])
+                if cancel_event is not None and cancel_event.is_set():
+                    raise
+                if (
+                    initial_audio_url is None
+                    and _is_missing_audio_stream_error(str(err))
+                    and active_audio_path is not None
+                ):
+                    print(f"[media_transcoder] Source has no audio stream; retrying clip extraction without audio: {err}")
+                    active_audio_path = None
+                    active_audio_url = None
+                    continue
+                if active_encoder.is_hardware:
+                    print(f"[media_transcoder] Hardware encoder '{active_encoder.codec}' failed; falling back to libx264: {err}")
+                    active_encoder = SOFTWARE_H264_ENCODER
+                    continue
+                raise
+
+        self.invalidate_probe_cache(output_video_path)
+        return ClipExtractionResult(
+            video_path=output_video_path,
+            thumbnail_path=(
+                output_thumbnail_path
+                if (output_thumbnail_path and os.path.exists(output_thumbnail_path))
+                else None
+            ),
+            audio_path=(
+                active_audio_path
+                if (active_audio_path and os.path.exists(active_audio_path))
+                else None
+            ),
+            encoder=active_encoder.codec,
+        )
 
     def extract_clip_bundle(
         self,
@@ -1381,58 +1768,77 @@ class MediaTranscoder:
             raise ValueError(f"Invalid clip boundaries: start={start_time}, end={end_time}")
 
         duration = round(end_time - start_time, 2)
-        for target in (output_video_path, output_thumbnail_path, output_audio_path):
-            if target:
-                os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
-
-        active_encoder = self._resolve_video_encoder()
-        active_audio_path = output_audio_path
-
-        for _ in range(3):
-            cmd = self._build_clip_bundle_cmd(
+        return self._run_clip_extraction_retries(
+            lambda enc, aud_path, _aud_url: self._build_clip_bundle_cmd(
                 video_path,
                 start_time,
                 duration,
                 output_video_path,
-                active_encoder,
+                enc,
                 output_thumbnail_path=output_thumbnail_path,
-                output_audio_path=active_audio_path,
+                output_audio_path=aud_path,
                 thumbnail_quality=thumbnail_quality,
                 audio_sample_rate=audio_sample_rate,
-            )
-            try:
-                self.run_ffmpeg(cmd)
-                break
-            except RuntimeError as err:
-                self._cleanup_partial_outputs([
-                    output_video_path,
-                    output_thumbnail_path,
-                    active_audio_path,
-                ])
-                if active_audio_path is not None and _is_missing_audio_stream_error(str(err)):
-                    print(f"[media_transcoder] Source has no audio stream; retrying clip extraction without WAV: {err}")
-                    active_audio_path = None
-                    continue
-                if active_encoder.is_hardware:
-                    print(f"[media_transcoder] Hardware encoder '{active_encoder.codec}' failed; falling back to libx264: {err}")
-                    active_encoder = SOFTWARE_H264_ENCODER
-                    continue
-                raise
+            ),
+            output_video_path,
+            output_thumbnail_path,
+            output_audio_path,
+            duration=duration,
+        )
 
-        self.invalidate_probe_cache(output_video_path)
-        return ClipExtractionResult(
-            video_path=output_video_path,
-            thumbnail_path=(
-                output_thumbnail_path
-                if (output_thumbnail_path and os.path.exists(output_thumbnail_path))
-                else None
+    def extract_clip_bundle_from_streams(
+        self,
+        video_url: str,
+        start_time: float,
+        end_time: float,
+        output_video_path: str,
+        *,
+        audio_url: Optional[str] = None,
+        video_headers: Optional[Dict[str, str]] = None,
+        audio_headers: Optional[Dict[str, str]] = None,
+        output_thumbnail_path: Optional[str] = None,
+        output_audio_path: Optional[str] = None,
+        thumbnail_quality: int = 2,
+        audio_sample_rate: int = 16000,
+        progress_callback: Optional[Callable[[float], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> ClipExtractionResult:
+        """
+        Extracts a [start_time, end_time] clip directly from remote HTTP(S) DASH or
+        muxed streams in one FFmpeg pass without downloading the full source file.
+        """
+        if not _is_valid_http_url(video_url):
+            raise ValueError(f"Invalid stream video URL: {video_url!r}")
+        if audio_url is not None and not _is_valid_http_url(audio_url):
+            raise ValueError(f"Invalid stream audio URL: {audio_url!r}")
+        if start_time < 0 or end_time <= start_time:
+            raise ValueError(f"Invalid clip boundaries: start={start_time}, end={end_time}")
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("FFmpeg cancelled")
+
+        duration = round(end_time - start_time, 2)
+        return self._run_clip_extraction_retries(
+            lambda enc, aud_path, aud_url: self._build_stream_clip_bundle_cmd(
+                video_url,
+                start_time,
+                duration,
+                output_video_path,
+                enc,
+                audio_url=aud_url,
+                video_headers=video_headers,
+                audio_headers=audio_headers,
+                output_thumbnail_path=output_thumbnail_path,
+                output_audio_path=aud_path,
+                thumbnail_quality=thumbnail_quality,
+                audio_sample_rate=audio_sample_rate,
             ),
-            audio_path=(
-                active_audio_path
-                if (active_audio_path and os.path.exists(active_audio_path))
-                else None
-            ),
-            encoder=active_encoder.codec,
+            output_video_path,
+            output_thumbnail_path,
+            output_audio_path,
+            initial_audio_url=audio_url,
+            duration=duration,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
         )
 
     def slice_video(

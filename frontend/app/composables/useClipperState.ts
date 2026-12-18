@@ -181,9 +181,11 @@ function createClipperState() {
     startSafetyBuffer,
     isCachedAnalysis,
     downloadPercent,
-    hdReady,
-    hdPrefetchError,
+    fetchEtaSeconds,
+    fetchFromCache,
     lastPollingStopReason,
+    videoId,
+    hasLocalVideo,
     videoChannel,
     videoThumbnailUrl,
     pipelineStages,
@@ -313,7 +315,6 @@ function createClipperState() {
   const videoTitle = useState<string>('videoTitle', () => '');
   const videoDuration = useState<number>('videoDuration', () => 0);
   const hasHeatmap = useState<boolean>('hasHeatmap', () => false);
-  const hasPreview = useState<boolean>('hasPreview', () => false);
   const videoUrl = useState<string | null>('videoUrl', () => null);
 
   const activeSafeZone = useState<'none' | 'tiktok' | 'reels' | 'shorts'>(
@@ -487,8 +488,10 @@ function createClipperState() {
     isMediaLoading.value = false;
     isCachedAnalysis.value = false;
     downloadPercent.value = 0;
-    hdReady.value = false;
-    hdPrefetchError.value = null;
+    fetchEtaSeconds.value = null;
+    fetchFromCache.value = null;
+    videoId.value = null;
+    hasLocalVideo.value = false;
     lastPollingStopReason.value = null;
     resetPipelineTelemetryRefs({
       videoTitle,
@@ -562,10 +565,11 @@ function createClipperState() {
     isSwitchingClip,
     clipSwitchGeneration,
     downloadPercent,
-    hdReady,
-    hdPrefetchError,
+    fetchEtaSeconds,
+    fetchFromCache,
     lastPollingStopReason,
     startSafetyBuffer,
+    videoId,
     videoTitle,
     videoChannel,
     videoDuration,
@@ -573,7 +577,7 @@ function createClipperState() {
     pipelineStages,
     pipelineStartedAt,
     hasHeatmap,
-    hasPreview,
+    hasLocalVideo,
     videoUrl,
     videoFps,
     hooks,

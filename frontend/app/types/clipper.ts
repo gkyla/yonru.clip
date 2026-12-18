@@ -73,10 +73,23 @@ export interface CachedVideo {
   added_at?: number;
   mtime?: number;
   has_heatmap?: boolean;
+  has_local_video?: boolean;
   fps?: number;
   asset_url?: string;
   thumbnail?: string;
   thumbnail_url?: string;
+}
+
+export interface StreamPreviewInfo {
+  video_id: string;
+  mode: 'dash' | 'muxed';
+  video_url: string;
+  audio_url: string | null;
+  video_mime?: string;
+  audio_mime?: string | null;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
 }
 
 export interface ThumbnailTextOverlay {
@@ -499,6 +512,11 @@ export interface PipelineStepperStage {
   durationSeconds?: number | null;
 }
 
+export interface DownloadProgressTelemetry {
+  etaSeconds?: number | null;
+  fromCache?: boolean | null;
+}
+
 export interface JobApiResponse {
   job_id?: string;
   status: string;
@@ -506,21 +524,22 @@ export interface JobApiResponse {
   fps?: number;
   error?: string;
   error_detail?: PipelineErrorDetail | null;
-  hd_prefetch_error?: string | null;
   download_percent?: number;
+  fetch_eta_seconds?: number | null;
+  fetch_from_cache?: boolean | null;
   pipeline_started_at?: number | null;
   stages?: PipelineStageTelemetry[];
   video?: {
+    video_id?: string | null;
     title?: string;
     channel?: string | null;
     duration?: number;
     thumbnail_url?: string | null;
     fps?: number;
     has_heatmap?: boolean;
-    asset_url?: string;
+    has_local_video?: boolean;
+    asset_url?: string | null;
     folder_name?: string;
-    hd_ready?: boolean;
-    has_preview?: boolean;
   };
   clip?: {
     asset_url?: string;

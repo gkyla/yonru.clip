@@ -1951,3 +1951,216 @@ def test_get_clip_session_hydrates_backdrop_defaults_and_persists():
         assert clamped_session["cover_config"]["backgroundDim"] == 80
         assert clamped_session["cover_config"]["backgroundBlur"] == 0
 
+
+def test_create_clip_from_streams_and_source_offset_override():
+    """Verify stream-backed clip creation and pre-sliced temp-file offset override."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        adapter = FakeMediaAdapter()
+        transcoder = MediaTranscoder(adapter=adapter)
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir, media_transcoder=transcoder)
+
+        with pytest.raises(ValueError):
+            store.create_clip_from_streams("../escape", "https://example.com/v", 0.0, 10.0)
+
+        pcts = []
+        res = store.create_clip_from_streams(
+            "Streamed_vid123",
+            "https://example.com/v1080",
+            start_time=20.0,
+            end_time=35.0,
+            theme="Hook Highlight",
+            audio_url="https://example.com/a128",
+            extract_audio=True,
+            progress_callback=pcts.append,
+        )
+        assert res["clip_id"] == "20_35_Hook_Highlight"
+        assert res["folder_name"] == "Streamed_vid123"
+        assert res["duration"] == 15.0
+        assert res["asset_url"] == "/assets/clips/Streamed_vid123/20_35_Hook_Highlight/video.mp4"
+        assert res["thumbnail_url"] == "/assets/clips/Streamed_vid123/20_35_Hook_Highlight/thumbnail.jpg"
+        assert os.path.exists(res["file_path"])
+        assert os.path.exists(res["audio_path"])
+        assert len(pcts) >= 1
+
+        # Second call hits existing video.mp4 fast-path without invoking ffmpeg again
+        calls_before = len(adapter.calls)
+        cached_res = store.create_clip_from_streams(
+            "Streamed_vid123",
+            "https://example.com/v1080",
+            start_time=20.0,
+            end_time=35.0,
+            theme="Hook Highlight",
+        )
+        assert cached_res["clip_id"] == "20_35_Hook_Highlight"
+        assert len(adapter.calls) == calls_before
+
+        # Fallback pre-sliced temp file with folder_name + source_start_offset=0.0
+        temp_slice = os.path.join(temp_dir, "yt_slice_temp.mp4")
+        with open(temp_slice, "wb") as f:
+            f.write(b"sliced-mp4")
+
+        fallback_res = store.create_clip(
+            temp_slice,
+            start_time=45.0,
+            end_time=60.0,
+            theme="Fallback Slice",
+            extract_audio=True,
+            folder_name="Streamed_vid123",
+            source_start_offset=0.0,
+        )
+        assert fallback_res["clip_id"] == "45_60_Fallback_Slice"
+        assert fallback_res["folder_name"] == "Streamed_vid123"
+        assert fallback_res["duration"] == 15.0
+        assert os.path.exists(fallback_res["file_path"])
+        last_ffmpeg = [args for name, args in adapter.calls if name == "run_ffmpeg"][-1]
+        ss_idx = last_ffmpeg.index("-ss")
+        assert last_ffmpeg[ss_idx + 1] == "0.0"
+        t_idx = last_ffmpeg.index("-t")
+        assert last_ffmpeg[t_idx + 1] == "15.0"
+
+
+def test_finalize_clip_creation_serializes_concurrent_writers_and_writes_atomically():
+    """Concurrent create_clip_from_streams calls for one clip extract once via a sibling temp file."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        entered = threading.Event()
+        release = threading.Event()
+        seen_video_targets = []
+        target_existed_during_write = []
+        calls_lock = threading.Lock()
+
+        def side_effect(args):
+            # Capture the MP4 output path passed to FFmpeg (before thumbnail/audio outputs)
+            mp4_targets = [
+                tok for tok in args
+                if isinstance(tok, str) and tok.endswith(".mp4") and not tok.startswith("http")
+            ]
+            target = mp4_targets[-1]
+            final_video = os.path.join(os.path.dirname(target), "video.mp4")
+            with calls_lock:
+                seen_video_targets.append(target)
+                target_existed_during_write.append(os.path.exists(final_video))
+            entered.set()
+            release.wait(timeout=3.0)
+            with open(target, "wb") as f:
+                f.write(b"atomic-mp4-bytes")
+
+        adapter = FakeMediaAdapter(ffmpeg_side_effect=side_effect)
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=adapter),
+        )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(
+                store.create_clip_from_streams,
+                "VidRace",
+                "https://example.com/v1080",
+                10.0,
+                25.0,
+                "Race Hook",
+            )
+            assert entered.wait(timeout=2.0)
+            f2 = pool.submit(
+                store.create_clip_from_streams,
+                "VidRace",
+                "https://example.com/v1080",
+                10.0,
+                25.0,
+                "Race Hook",
+            )
+            # While extraction is in flight, final video.mp4 must not exist half-written
+            # and the second caller must block on the per-clip lock rather than entering FFmpeg.
+            clip_dir = os.path.join(clips_dir, "VidRace", "10_25_Race_Hook")
+            assert not f2.done()
+            assert not os.path.exists(os.path.join(clip_dir, "video.mp4"))
+            release.set()
+            r1 = f1.result(timeout=3.0)
+            r2 = f2.result(timeout=3.0)
+
+        assert len(seen_video_targets) == 1
+        assert seen_video_targets[0] != os.path.join(clip_dir, "video.mp4")
+        assert target_existed_during_write == [False]
+        assert r1["file_path"] == os.path.join(clip_dir, "video.mp4")
+        assert r2["file_path"] == os.path.join(clip_dir, "video.mp4")
+        with open(os.path.join(clip_dir, "video.mp4"), "rb") as f:
+            assert f.read() == b"atomic-mp4-bytes"
+        assert not [n for n in os.listdir(clip_dir) if ".tmp." in n]
+
+        # Failed extraction leaves no final video.mp4 and no leftover temp files
+        def fail_side_effect(args):
+            mp4_targets = [
+                tok for tok in args
+                if isinstance(tok, str) and tok.endswith(".mp4") and not tok.startswith("http")
+            ]
+            with open(mp4_targets[-1], "wb") as f:
+                f.write(b"partial-bad")
+            raise RuntimeError("boom")
+
+        failing_store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter(ffmpeg_side_effect=fail_side_effect)),
+        )
+        with pytest.raises(RuntimeError, match="boom"):
+            failing_store.create_clip_from_streams(
+                "VidRace",
+                "https://example.com/v1080",
+                30.0,
+                40.0,
+                "Fail Hook",
+            )
+        fail_dir = os.path.join(clips_dir, "VidRace", "30_40_Fail_Hook")
+        assert not os.path.exists(os.path.join(fail_dir, "video.mp4"))
+        assert not [n for n in os.listdir(fail_dir) if ".tmp." in n]
+
+
+def test_create_clip_from_streams_raises_on_missing_video_and_cleans_temp_audio():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        os.makedirs(clips_dir, exist_ok=True)
+        seen_audio = []
+
+        # Adapter returns without writing output video -> must raise RuntimeError and remove temp WAV
+        def noop_side_effect(args):
+            for tok in args:
+                if isinstance(tok, str) and tok.endswith(".wav"):
+                    seen_audio.append(tok)
+                    with open(tok, "wb") as f:
+                        f.write(b"RIFFtemp")
+
+        class NoopAdapter(FakeMediaAdapter):
+            def run_ffmpeg_with_progress(
+                self,
+                args,
+                *,
+                duration=0.0,
+                progress_callback=None,
+                cancel_event=None,
+            ):
+                noop_side_effect(args)
+                return True
+
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=NoopAdapter()),
+        )
+        with pytest.raises(RuntimeError, match="output video"):
+            store.create_clip_from_streams(
+                "VidMissing",
+                "https://example.com/v",
+                0.0,
+                10.0,
+                "Missing Hook",
+                extract_audio=True,
+            )
+        assert len(seen_audio) == 1
+        assert not os.path.exists(seen_audio[0])
+        assert not os.path.exists(os.path.join(clips_dir, "VidMissing", "0_10_Missing_Hook", "video.mp4"))
+
+

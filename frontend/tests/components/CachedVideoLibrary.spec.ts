@@ -15,6 +15,7 @@ const mockState = {
   cachedVideosPage: ref(1),
   hooks: ref([]),
   folderName: ref(''),
+  openingCachedVideoId: ref<string | null>(null),
   fetchCached: vi.fn()
 };
 
@@ -53,6 +54,7 @@ describe('CachedVideoLibrary Component', () => {
     mockState.cachedVideosFetchError.value = false;
     mockState.cachedVideosPage.value = 1;
     mockState.hooks.value = [];
+    mockState.openingCachedVideoId.value = null;
     mockState.fetchCached.mockClear();
   });
 
@@ -149,5 +151,246 @@ describe('CachedVideoLibrary Component', () => {
     expect(mockState.cachedVideosPage.value).toBe(2);
     expect(mockState.fetchCached).toHaveBeenCalledTimes(1);
     expect(mockState.fetchCached).toHaveBeenCalledWith(false, { force: true });
+  });
+
+  it('resolves relative and absolute thumbnail URLs cleanly and tailors Delete modal copy to has_local_video', async () => {
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: [
+          {
+            video_id: 'stream-vid-1',
+            title: 'Stream Backed Video',
+            duration: 180,
+            folder_name: 'stream_folder',
+            thumbnail_url: 'https://i.ytimg.com/vi/stream-vid-1/hqdefault.jpg',
+            has_local_video: false
+          },
+          {
+            video_id: 'local-vid-2',
+            title: 'Local Source Video',
+            duration: 200,
+            folder_name: 'local_folder',
+            thumbnail_url: '/assets/sources/local_folder/thumb.jpg',
+            has_local_video: true
+          }
+        ],
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: { stubs: { Icon: true } }
+    });
+
+    const imgs = wrapper.findAll('img');
+    expect(imgs[0]?.attributes('src')).toBe(
+      'https://i.ytimg.com/vi/stream-vid-1/hqdefault.jpg'
+    );
+    expect(imgs[1]?.attributes('src')).toContain(
+      '/assets/sources/local_folder/thumb.jpg'
+    );
+
+    const deleteButtons = wrapper.findAll('button[title="Delete"]');
+    expect(deleteButtons.length).toBeGreaterThanOrEqual(2);
+
+    await deleteButtons[0]!.trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain(
+      'Cached metadata, storyboard hook previews'
+    );
+    expect(wrapper.text()).not.toContain('Raw high-resolution');
+
+    await deleteButtons[1]!.trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('Local video file');
+  });
+
+  it('uses centered Load Hooks and Reanalyze Hooks copy across grid, list, and duplicate modal', async () => {
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: sampleVideos,
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: { stubs: { Icon: true } }
+    });
+
+    const gridLoadBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Load Hooks');
+    const gridReanalyzeBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks');
+    expect(gridLoadBtn?.classes()).toContain('justify-center');
+    expect(gridLoadBtn?.classes()).toContain('text-center');
+    expect(gridReanalyzeBtn?.classes()).toContain('justify-center');
+    expect(gridReanalyzeBtn?.classes()).toContain('text-center');
+    expect(wrapper.text()).not.toContain('Load Cache Hooks');
+    expect(wrapper.text()).not.toContain('Open Hooks');
+
+    const listButton = wrapper
+      .findAll('button')
+      .find(b => b.html().includes('ri:list-check'));
+    expect(listButton).toBeDefined();
+    await listButton!.trigger('click');
+    await wrapper.vm.$nextTick();
+    const listLoadBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Load Hooks');
+    const listReanalyzeBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks');
+    expect(listLoadBtn?.classes()).toContain('justify-center');
+    expect(listLoadBtn?.classes()).toContain('text-center');
+    expect(listReanalyzeBtn?.classes()).toContain('justify-center');
+    expect(listReanalyzeBtn?.classes()).toContain('text-center');
+    expect(wrapper.text()).not.toContain('Load Cache Hooks');
+    expect(wrapper.text()).not.toContain('Open Hooks');
+
+    (
+      wrapper.vm as unknown as {
+        openDuplicateModal: (videoId: string) => void;
+      }
+    ).openDuplicateModal('vid-12345678');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('Load Hooks');
+    expect(wrapper.text()).not.toContain('Load Existing Hooks');
+    expect(wrapper.text()).not.toContain('Open Hooks');
+  });
+
+  it('keeps duplicate modal open with delayed spinner until opening finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(CachedVideoLibrary, {
+        props: {
+          cachedVideos: sampleVideos,
+          isCachedLoading: false,
+          isProcessing: false
+        },
+        global: {
+          stubs: { Icon: true }
+        }
+      });
+
+      (
+        wrapper.vm as unknown as {
+          openDuplicateModal: (videoId: string) => void;
+        }
+      ).openDuplicateModal('vid-unpaginated');
+      await wrapper.vm.$nextTick();
+
+      const modalBtn = () =>
+        wrapper
+          .findAll('button')
+          .filter(b => b.text().trim() === 'Load Hooks')
+          .at(-1);
+
+      await modalBtn()!.trigger('click');
+      expect(wrapper.emitted('analyze-cached')).toEqual([
+        ['vid-unpaginated', false]
+      ]);
+      expect(wrapper.text()).toContain('Video Already In Library');
+
+      mockState.openingCachedVideoId.value = 'vid-unpaginated';
+      await vi.advanceTimersByTimeAsync(150);
+      await wrapper.vm.$nextTick();
+      expect(modalBtn()?.attributes('aria-busy')).toBe('true');
+      expect(modalBtn()?.html()).toContain('loader-4-line');
+      expect(modalBtn()?.html()).toContain('animate-spin');
+
+      mockState.openingCachedVideoId.value = null;
+      await wrapper.vm.$nextTick();
+      expect(wrapper.text()).not.toContain('Video Already In Library');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows inline spinner only after 150ms and guards double-clicks while opening', async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(CachedVideoLibrary, {
+        props: {
+          cachedVideos: sampleVideos,
+          isCachedLoading: false,
+          isProcessing: false
+        },
+        global: {
+          stubs: { Icon: true }
+        }
+      });
+
+      const firstOpenBtn = () =>
+        wrapper.findAll('button').find(b => b.text().trim() === 'Load Hooks');
+
+      expect(firstOpenBtn()?.attributes('aria-busy')).toBe('false');
+      expect(firstOpenBtn()?.attributes('disabled')).toBeUndefined();
+
+      mockState.openingCachedVideoId.value = 'vid-12345678';
+      await wrapper.vm.$nextTick();
+
+      // Immediately disabled, no spinner yet before 150ms
+      expect(firstOpenBtn()?.attributes('disabled')).toBeDefined();
+      expect(firstOpenBtn()?.attributes('aria-busy')).toBe('false');
+
+      await firstOpenBtn()!.trigger('click');
+      expect(wrapper.emitted('analyze-cached')).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(150);
+      await wrapper.vm.$nextTick();
+      expect(firstOpenBtn()?.attributes('aria-busy')).toBe('true');
+
+      mockState.openingCachedVideoId.value = null;
+      await wrapper.vm.$nextTick();
+      expect(firstOpenBtn()?.attributes('aria-busy')).toBe('false');
+      expect(firstOpenBtn()?.attributes('disabled')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('disables Reanalyze Hooks buttons across grid, list, and duplicate modal while opening', async () => {
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: sampleVideos,
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+
+    mockState.openingCachedVideoId.value = 'vid-12345678';
+    await wrapper.vm.$nextTick();
+
+    const gridReanalyze = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks');
+    expect(gridReanalyze?.attributes('disabled')).toBeDefined();
+
+    // Switch to list view
+    const listToggle = wrapper
+      .findAll('button')
+      .find(b => b.attributes('title') === 'List View');
+    if (listToggle) {
+      await listToggle.trigger('click');
+      await wrapper.vm.$nextTick();
+      const listReanalyze = wrapper
+        .findAll('button')
+        .find(b => b.text().trim() === 'Reanalyze Hooks');
+      expect(listReanalyze?.attributes('disabled')).toBeDefined();
+    }
+
+    // Open duplicate modal and check Reanalyze Hooks Only
+    (
+      wrapper.vm as { openDuplicateModal?: (id: string) => void }
+    ).openDuplicateModal?.('vid-12345678');
+    await wrapper.vm.$nextTick();
+    const dupReanalyze = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks Only');
+    if (dupReanalyze) {
+      expect(dupReanalyze.attributes('disabled')).toBeDefined();
+    }
+    mockState.openingCachedVideoId.value = null;
   });
 });

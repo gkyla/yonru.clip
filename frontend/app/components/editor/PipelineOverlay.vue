@@ -55,7 +55,9 @@
             @click="emit('error-retry')"
           >
             <Icon name="ri:refresh-line" class="text-sm" aria-hidden="true" />
-            <span>Retry Cut</span>
+            <span>{{
+              state.hasLocalVideo?.value ? 'Retry Cut' : 'Retry Fetch'
+            }}</span>
           </button>
         </div>
       </div>
@@ -104,12 +106,23 @@
           {{ statusDescription }}
         </p>
 
+        <div
+          v-if="props.pipelineStep === 'fetching' && !isReadyComplete"
+          data-testid="fetch-progress-bar"
+          class="w-full max-w-xs h-1.5 bg-white/10 rounded-full overflow-hidden -mt-4 mb-6"
+        >
+          <div
+            class="h-full bg-accent-500 transition-all duration-300"
+            :style="{ width: `${fetchProgressPercent}%` }"
+          ></div>
+        </div>
+
         <!-- Connected 3-stage pill stepper -->
         <ol
           aria-label="Clip preparation stages"
           class="flex items-center justify-center gap-2 sm:gap-2.5 mt-0 mx-0 mb-10 flex-nowrap list-none p-0"
         >
-          <template v-for="(stage, idx) in PREPARATION_STAGES" :key="stage.id">
+          <template v-for="(stage, idx) in preparationStages" :key="stage.id">
             <li
               data-testid="pipeline-stepper-stage"
               :aria-current="
@@ -133,7 +146,7 @@
               <span>{{ stage.label }}</span>
             </li>
             <li
-              v-if="idx < PREPARATION_STAGES.length - 1"
+              v-if="idx < preparationStages.length - 1"
               aria-hidden="true"
               class="w-6 sm:w-8 h-px transition-colors duration-300"
               :class="
@@ -169,14 +182,9 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { formatCompactDuration } from '../../utils/pipelineProgress';
 
 type StageState = 'active' | 'completed' | 'pending';
-
-const PREPARATION_STAGES = [
-  { id: 'cut', label: 'Cut', icon: 'ri:scissors-cut-line' },
-  { id: 'transcribe', label: 'Transcribe', icon: 'ri:mic-ai-line' },
-  { id: 'ready', label: 'Ready', icon: 'ri:check-double-line' }
-] as const;
 
 const props = defineProps<{
   pipelineStep: string;
@@ -190,6 +198,35 @@ const emit = defineEmits<{
 const state = useClipperState();
 const isOverlayVisible = useState<boolean>('isOverlayVisible', () => false);
 
+const isFetchingFlow = computed(
+  () =>
+    props.pipelineStep === 'fetching' ||
+    (!state.hasLocalVideo?.value && props.pipelineStep !== 'cutting')
+);
+
+const preparationStages = computed(() => [
+  isFetchingFlow.value
+    ? { id: 'fetch', label: 'Fetch', icon: 'ri:download-cloud-2-line' }
+    : { id: 'cut', label: 'Cut', icon: 'ri:scissors-cut-line' },
+  { id: 'transcribe', label: 'Transcribe', icon: 'ri:mic-ai-line' },
+  { id: 'ready', label: 'Ready', icon: 'ri:check-double-line' }
+]);
+
+const fetchProgressPercent = computed(() =>
+  Math.min(100, Math.max(0, Math.round(state.downloadPercent?.value ?? 0)))
+);
+
+const isFetchFromCache = computed(() => state.fetchFromCache?.value === true);
+
+const formattedFetchEta = computed(() => {
+  if (isFetchFromCache.value) return null;
+  const raw = state.fetchEtaSeconds?.value;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return null;
+  }
+  return formatCompactDuration(raw);
+});
+
 const isReadyComplete = computed(
   () => state.jobStatus.value === 'ready' && !state.isMediaLoading?.value
 );
@@ -199,12 +236,14 @@ const whisperModelLabel = computed(() =>
 );
 
 const activeStageIcon = computed(() => {
+  if (props.pipelineStep === 'fetching') return 'ri:download-cloud-2-fill';
   if (props.pipelineStep === 'cutting') return 'ri:scissors-cut-fill';
   if (props.pipelineStep === 'transcribing') return 'ri:mic-ai-fill';
   return 'ri:movie-2-fill';
 });
 
 const statusHeading = computed(() => {
+  if (props.pipelineStep === 'fetching') return 'Fetching Clip';
   if (props.pipelineStep === 'cutting') return 'Cutting Hook';
   if (props.pipelineStep === 'transcribing') {
     return whisperModelLabel.value
@@ -216,8 +255,16 @@ const statusHeading = computed(() => {
 });
 
 const statusDescription = computed(() => {
-  if (state.isMediaLoading?.value) {
-    return 'Synchronizing assets and buffering video stream...';
+  if (props.pipelineStep === 'fetching') {
+    if (isFetchFromCache.value) {
+      return 'Preparing clip from cached stream...';
+    }
+    if (fetchProgressPercent.value > 0) {
+      return formattedFetchEta.value
+        ? `Downloading clip segment (${fetchProgressPercent.value}%, ~${formattedFetchEta.value} left)...`
+        : `Downloading clip segment (${fetchProgressPercent.value}%)...`;
+    }
+    return 'Downloading clip segment...';
   }
   if (props.pipelineStep === 'cutting') {
     return 'Extracting clip from cached 1080p video via local FFmpeg...';
@@ -226,6 +273,9 @@ const statusDescription = computed(() => {
     return whisperModelLabel.value
       ? `Running Whisper ${whisperModelLabel.value} for word-level timestamps...`
       : 'Running Whisper for word-level timestamps...';
+  }
+  if (state.isMediaLoading?.value) {
+    return 'Synchronizing assets and buffering video stream...';
   }
   return 'Finalizing assets and preparing editor...';
 });

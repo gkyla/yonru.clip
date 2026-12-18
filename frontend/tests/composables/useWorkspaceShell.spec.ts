@@ -101,7 +101,8 @@ describe('useWorkspaceShell Composable', () => {
     shell.videoUrl.value = 'http://localhost:8765/video.mp4';
     shell.isMediaLoading.value = true;
     shell.downloadPercent.value = 50;
-    shell.hdReady.value = true;
+    shell.videoId.value = 'vid-99';
+    shell.hasLocalVideo.value = true;
 
     expect(shell.isPolling()).toBe(false);
     shell.stopPolling();
@@ -113,7 +114,8 @@ describe('useWorkspaceShell Composable', () => {
     expect(shell.videoUrl.value).toBeNull();
     expect(shell.isMediaLoading.value).toBe(false);
     expect(shell.downloadPercent.value).toBe(0);
-    expect(shell.hdReady.value).toBe(false);
+    expect(shell.videoId.value).toBeNull();
+    expect(shell.hasLocalVideo.value).toBe(false);
   });
 
   it('delegates polling, resetWorkspace, analyzeCached, and openReadyClipInEditor to registered editor bridge', async () => {
@@ -199,22 +201,9 @@ describe('useWorkspaceShell Composable', () => {
     expect(shell.toast.value?.message).toBe('Failed to load clip data');
   });
 
-  it('leaves hdReady false when openReadyClipInEditor receives incomplete clip metadata', async () => {
+  it('sets isNavigatingToEditor synchronously before lazy-loading editor state on cold start', async () => {
     const shell = useWorkspaceShell();
     const router = { push: vi.fn() };
-
-    const incompleteOk = await shell.openReadyClipInEditor(
-      { folder_name: '', clip_id: '' },
-      router
-    );
-    expect(incompleteOk).toBe(false);
-    expect(shell.hdReady.value).toBe(false);
-  });
-
-  it('sets hdReady synchronously before lazy-loading editor state on cold start', async () => {
-    const shell = useWorkspaceShell();
-    const router = { push: vi.fn() };
-    expect(shell.hdReady.value).toBe(false);
     expect(shell.downloadPercent.value).toBe(0);
 
     let resolveDeferred!: (val: boolean) => void;
@@ -237,21 +226,19 @@ describe('useWorkspaceShell Composable', () => {
         router
       );
       expect(shell.isNavigatingToEditor.value).toBe(true);
-      expect(shell.hdReady.value).toBe(true);
 
       await vi.waitFor(() => {
         expect(deferredBridgeOpen).toHaveBeenCalledTimes(1);
       });
       resolveDeferred(true);
       expect(await pendingOpen).toBe(true);
-      expect(shell.hdReady.value).toBe(true);
     } finally {
       vi.doUnmock('../../app/composables/useClipperState');
       registerClipperStateBridge(null);
     }
   });
 
-  it('restores hdReady to false when openReadyClipInEditor returns false or throws', async () => {
+  it('restores isNavigatingToEditor to false when openReadyClipInEditor returns false or throws', async () => {
     const shell = useWorkspaceShell();
     const router = { push: vi.fn() };
 
@@ -266,7 +253,6 @@ describe('useWorkspaceShell Composable', () => {
         router
       )
     ).toBe(false);
-    expect(shell.hdReady.value).toBe(false);
     expect(shell.isNavigatingToEditor.value).toBe(false);
 
     registerClipperStateBridge(
@@ -282,27 +268,6 @@ describe('useWorkspaceShell Composable', () => {
         router
       )
     ).toBe(false);
-    expect(shell.hdReady.value).toBe(false);
-    expect(shell.isNavigatingToEditor.value).toBe(false);
-  });
-
-  it('preserves pre-existing hdReady true when openReadyClipInEditor fails', async () => {
-    const shell = useWorkspaceShell();
-    const router = { push: vi.fn() };
-    shell.hdReady.value = true;
-
-    registerClipperStateBridge(
-      makeBridgeStub({
-        openReadyClipInEditor: vi.fn().mockResolvedValue(false)
-      })
-    );
-    expect(
-      await shell.openReadyClipInEditor(
-        { folder_name: 'f1', clip_id: 'c1' },
-        router
-      )
-    ).toBe(false);
-    expect(shell.hdReady.value).toBe(true);
     expect(shell.isNavigatingToEditor.value).toBe(false);
   });
 
@@ -409,7 +374,7 @@ describe('useWorkspaceShell Composable', () => {
     }
   });
 
-  it('leaves isNavigatingToEditor false while setting hdReady true when opening an already-hydrated clip', async () => {
+  it('leaves isNavigatingToEditor false when opening an already-hydrated clip', async () => {
     const shell = useWorkspaceShell();
     const router = { push: vi.fn() };
     const bridgeOpen = vi.fn().mockResolvedValue(true);
@@ -423,7 +388,6 @@ describe('useWorkspaceShell Composable', () => {
     shell.jobStatus.value = 'ready';
     shell.isMediaLoading.value = false;
     shell.videoUrl.value = '/assets/clips/f1/c1/video.mp4';
-    shell.hdReady.value = false;
     shell.isNavigatingToEditor.value = false;
 
     let navigatingDuringBridgeCall: boolean | null = null;
@@ -442,7 +406,6 @@ describe('useWorkspaceShell Composable', () => {
     );
 
     expect(ok).toBe(true);
-    expect(shell.hdReady.value).toBe(true);
     expect(navigatingDuringBridgeCall).toBe(false);
     expect(shell.isNavigatingToEditor.value).toBe(false);
   });

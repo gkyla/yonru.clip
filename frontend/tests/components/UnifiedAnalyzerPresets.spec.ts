@@ -91,7 +91,7 @@ const mockState = {
     }
   ]),
   jobId: ref('job-456'),
-  jobStatus: ref('hooks_ready'),
+  jobStatus: ref('ready'),
   clipId: ref(''),
   savedHooks: ref([]),
   activeHook: ref(null),
@@ -114,9 +114,9 @@ const mockState = {
   cachedVideosLimit: ref(6),
   cachedVideosSearch: ref(''),
   cachedVideosSortBy: ref('date'),
-  downloadPercent: ref(100),
-  hdReady: ref(true),
-  hasPreview: ref(false),
+  downloadPercent: ref(0),
+  videoId: ref<string | null>(null),
+  hasLocalVideo: ref(false),
   cachedVideosSortOrder: ref('desc'),
   cachedVideosHasMore: ref(false),
   formatDuration: (sec: number) => {
@@ -256,7 +256,7 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
   });
 
   it('renders virality score badges with correct color tiers and scores', async () => {
-    mockState.jobStatus.value = 'hooks_ready';
+    mockState.jobStatus.value = 'ready';
     mockState.hooks.value = [
       {
         theme: 'High Retention Moment',

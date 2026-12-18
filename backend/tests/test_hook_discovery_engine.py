@@ -1671,6 +1671,107 @@ def test_discover_non_key_400_invalid_argument_fails_fast_without_retry(
     assert exc_info.value.detail.retryable is False
 
 
+def test_storyboard_and_cover_fallback_for_metadata_only_source(tmp_path, monkeypatch):
+    """Stream-backed sources (file_path=None) slice storyboard frames first and fall back to thumb.jpg."""
+    import cv2
+    import numpy as np
+
+    source_dir = tmp_path / "sources" / "Stream_vid"
+    source_dir.mkdir(parents=True)
+    (source_dir / "thumb.jpg").write_bytes(b"\xff\xd8\xff\xe0cover")
+
+    # Build synthetic 320x180 sprite sheet with 2x2 tiles (each 160x90)
+    sheet_img = np.full((180, 320, 3), 120, dtype=np.uint8)
+    ok, encoded = cv2.imencode(".jpg", sheet_img)
+    assert ok
+    sheet_bytes = encoded.tobytes()
+
+    from core.genai_client import MockGenAIClient
+    from core.storyboard_extractor import StoryboardExtractor
+
+    sb_extractor = StoryboardExtractor(fetch_bytes=lambda url: sheet_bytes)
+    engine = HookDiscoveryEngine(
+        genai_client=MockGenAIClient("[]"),
+        storyboard_extractor=sb_extractor,
+    )
+
+    video_info = {
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "Stream_vid",
+        "duration": 60.0,
+        "thumbnail_url": "/assets/sources/Stream_vid/thumb.jpg",
+        "storyboards": [
+            {
+                "width": 160,
+                "height": 90,
+                "rows": 2,
+                "columns": 2,
+                "fps": 0.5,
+                "fragments": [{"url": "https://i.ytimg.com/sb/s0.jpg", "duration": 8.0}],
+            }
+        ],
+    }
+    raw_hooks = [{"start": 2.0, "end": 22.0, "theme": "SB Hook", "transcript_quote": "quote"}]
+    finalized = engine.finalize_discovered_hooks(raw_hooks, video_info)
+    assert len(finalized) == 1
+    assert finalized[0]["thumbnail_url"] == "/assets/sources/Stream_vid/thumb_2.jpg"
+    assert (source_dir / "thumb_2.jpg").exists()
+    assert (source_dir / "hooks.json").exists()
+
+    # Empty storyboards gracefully fall back to cover thumb.jpg
+    no_sb_info = {
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "Stream_vid",
+        "duration": 60.0,
+        "thumbnail_url": "/assets/sources/Stream_vid/thumb.jpg",
+        "storyboards": [],
+    }
+    fallback_hooks = [{"start": 14.0, "end": 34.0, "theme": "Cover Fallback", "transcript_quote": "q"}]
+    prepared = engine.ensure_hook_thumbnails(fallback_hooks, no_sb_info)
+    assert prepared[0]["thumbnail_url"] == "/assets/sources/Stream_vid/thumb.jpg"
+
+
+def test_cover_fallback_is_not_persisted_so_hook_thumb_can_replace_it(tmp_path):
+    source_dir = tmp_path / "sources" / "Fallback_vid"
+    source_dir.mkdir(parents=True)
+    (source_dir / "thumb.jpg").write_bytes(b"\xff\xd8\xff\xe0cover")
+    hooks_path = source_dir / "hooks.json"
+    hooks_path.write_text(
+        json.dumps([{"start": 10.0, "end": 30.0, "theme": "Delayed Thumb", "thumbnail_url": None}]),
+        encoding="utf-8",
+    )
+
+    from core.genai_client import MockGenAIClient
+
+    engine = HookDiscoveryEngine(genai_client=MockGenAIClient("[]"))
+    video_info = {
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "Fallback_vid",
+        "duration": 60.0,
+        "thumbnail_url": "/assets/sources/Fallback_vid/thumb.jpg",
+        "storyboards": [],
+    }
+    prepared = engine.ensure_hook_thumbnails(
+        [{"start": 10.0, "end": 30.0, "theme": "Delayed Thumb", "thumbnail_url": None}],
+        video_info,
+        persist=True,
+    )
+    # In-memory response still uses cover fallback, but hooks.json must NOT persist it
+    assert prepared[0]["thumbnail_url"] == "/assets/sources/Fallback_vid/thumb.jpg"
+    persisted = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert persisted[0]["thumbnail_url"] is None
+
+    # Once thumb_10.jpg exists, persisting replaces the missing thumbnail cleanly
+    (source_dir / "thumb_10.jpg").write_bytes(b"\xff\xd8\xff\xe0real")
+    prepared_after = engine.ensure_hook_thumbnails(prepared, video_info, persist=True)
+    assert prepared_after[0]["thumbnail_url"] == "/assets/sources/Fallback_vid/thumb_10.jpg"
+    persisted_after = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert persisted_after[0]["thumbnail_url"] == "/assets/sources/Fallback_vid/thumb_10.jpg"
+
+
 
 
 

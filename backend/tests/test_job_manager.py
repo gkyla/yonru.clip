@@ -111,7 +111,8 @@ def test_json_file_store_single_file_atomic_writes_and_no_save_leaks(tmp_path):
 def test_set_download_progress_is_pure_in_memory_until_completion(tmp_path):
     store_dir = tmp_path / "jobs"
     store = JSONFileJobStore(str(store_dir))
-    store.create_job("dl_job", {"status": "hooks_ready", "download_percent": 0.0})
+    store.create_job("dl_job", {"status": "fetching", "download_percent": 0.0})
+    assert {"job_id": "dl_job", "status": "fetching"} in store.list_active_jobs()
 
     with patch.object(store, "_persist_job") as spy_persist:
         for step in range(1, 100):
@@ -489,7 +490,7 @@ def test_init_stages_and_update_stage_are_pure_in_memory_and_clamp_timestamps(tm
 
     initial_stages = [
         {"id": "ingestion", "label": "Ingestion", "status": "pending", "percent": 0.0, "eta_seconds": 6.0},
-        {"id": "preview_download", "label": "Fast Preview", "status": "pending", "percent": 0.0, "eta_seconds": None},
+        {"id": "analysis", "label": "AI Analysis", "status": "pending", "percent": 0.0, "eta_seconds": None},
     ]
 
     initial_disk_bytes = (store_dir / "stage_job.json").read_bytes()

@@ -8,6 +8,10 @@ import PipelineOverlay from '../../app/components/editor/PipelineOverlay.vue';
 const mockState = {
   jobStatus: ref('cutting'),
   jobError: ref<string | null>(null),
+  hasLocalVideo: ref(true),
+  downloadPercent: ref(0),
+  fetchEtaSeconds: ref<number | null>(null),
+  fetchFromCache: ref<boolean | null>(null),
   whisperModel: ref('base'),
   isMediaLoading: ref(false),
   activeHook: ref<{ theme: string; start: number; end: number } | null>({
@@ -35,6 +39,10 @@ describe('PipelineOverlay Component', () => {
     useState<boolean>('isOverlayVisible', () => false).value = true;
     mockState.jobStatus.value = 'cutting';
     mockState.jobError.value = null;
+    mockState.hasLocalVideo.value = true;
+    mockState.downloadPercent.value = 0;
+    mockState.fetchEtaSeconds.value = null;
+    mockState.fetchFromCache.value = null;
     mockState.whisperModel.value = 'base';
     mockState.isMediaLoading.value = false;
     mockState.activeHook.value = {
@@ -153,5 +161,105 @@ describe('PipelineOverlay Component', () => {
     for (const marker of GLOW_MARKERS) {
       expect(wrapper.html()).not.toContain(marker);
     }
+  });
+
+  it('displays Fetch -> Transcribe -> Ready, determinate percentage bar, and Retry Fetch for streamed clips', () => {
+    mockState.hasLocalVideo.value = false;
+    mockState.jobStatus.value = 'fetching';
+    mockState.downloadPercent.value = 45;
+
+    const fetchingWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'fetching', pipelineStepIdx: 0 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+
+    expect(fetchingWrapper.text()).toContain('Fetching Clip');
+    expect(fetchingWrapper.text()).toContain(
+      'Downloading clip segment (45%)...'
+    );
+    expect(fetchingWrapper.text()).not.toContain('1080p');
+    expect(
+      fetchingWrapper.find('[data-testid="fetch-progress-bar"]').exists()
+    ).toBe(true);
+    const stages = fetchingWrapper.findAll(
+      '[data-testid="pipeline-stepper-stage"]'
+    );
+    expect(stages.map(s => s.text())).toEqual(['Fetch', 'Transcribe', 'Ready']);
+    expect(stages[0]!.attributes('aria-current')).toBe('step');
+
+    mockState.jobStatus.value = 'error';
+    mockState.jobError.value = 'Segment fetch failed';
+    const errorWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'error', pipelineStepIdx: 0 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+    expect(errorWrapper.text()).toContain('Retry Fetch');
+  });
+
+  it('shows cached stream copy when fetchFromCache is true and live ETA when downloading gaps', () => {
+    mockState.hasLocalVideo.value = false;
+    mockState.jobStatus.value = 'fetching';
+    mockState.downloadPercent.value = 35;
+    mockState.fetchFromCache.value = true;
+    mockState.fetchEtaSeconds.value = 9;
+
+    const cachedWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'fetching', pipelineStepIdx: 0 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+    expect(cachedWrapper.text()).toContain(
+      'Preparing clip from cached stream...'
+    );
+    expect(cachedWrapper.text()).not.toContain('9s left');
+
+    mockState.fetchFromCache.value = false;
+    mockState.downloadPercent.value = 60;
+    mockState.fetchEtaSeconds.value = 14;
+    const etaWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'fetching', pipelineStepIdx: 0 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+    expect(etaWrapper.text()).toContain(
+      'Downloading clip segment (60%, ~14s left)...'
+    );
+    expect(etaWrapper.text()).not.toContain('1080p');
+  });
+
+  it('keeps fetch progress bar, percent, and ETA visible while isMediaLoading is true during extraction', () => {
+    mockState.hasLocalVideo.value = false;
+    mockState.jobStatus.value = 'fetching';
+    mockState.isMediaLoading.value = true;
+    mockState.downloadPercent.value = 42;
+    mockState.fetchFromCache.value = false;
+    mockState.fetchEtaSeconds.value = 11;
+
+    const fetchingWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'fetching', pipelineStepIdx: 0 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+
+    expect(fetchingWrapper.text()).toContain('Fetching Clip');
+    expect(fetchingWrapper.text()).toContain(
+      'Downloading clip segment (42%, ~11s left)...'
+    );
+    expect(fetchingWrapper.text()).not.toContain(
+      'Synchronizing assets and buffering video stream...'
+    );
+    const bar = fetchingWrapper.find('[data-testid="fetch-progress-bar"]');
+    expect(bar.exists()).toBe(true);
+    expect(bar.find('div').attributes('style')).toContain('width: 42%');
+
+    mockState.jobStatus.value = 'ready';
+    const loadingMediaWrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'ready', pipelineStepIdx: 2 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+    expect(loadingMediaWrapper.text()).toContain('Loading Media...');
+    expect(loadingMediaWrapper.text()).toContain(
+      'Synchronizing assets and buffering video stream...'
+    );
+    expect(
+      loadingMediaWrapper.find('[data-testid="fetch-progress-bar"]').exists()
+    ).toBe(false);
   });
 });

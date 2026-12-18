@@ -447,12 +447,7 @@ export const useClipEditorSession = (
       minDelayMs > 0
         ? new Promise<void>(resolve => setTimeout(resolve, minDelayMs))
         : null;
-    const previousHdReady = job.hdReady?.value;
-
     try {
-      if (job.hdReady) {
-        job.hdReady.value = true;
-      }
       if (!alreadyHydrated && job.isNavigatingToEditor) {
         job.isNavigatingToEditor.value = true;
       }
@@ -516,9 +511,6 @@ export const useClipEditorSession = (
       return true;
     } catch (e) {
       console.error('[yonru] Failed to load ready clip:', e);
-      if (job.hdReady && previousHdReady !== undefined) {
-        job.hdReady.value = previousHdReady;
-      }
       if (job.isNavigatingToEditor) {
         job.isNavigatingToEditor.value = false;
       }

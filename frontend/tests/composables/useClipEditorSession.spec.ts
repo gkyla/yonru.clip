@@ -1221,7 +1221,6 @@ describe('useClipEditorSession Composable', () => {
       baseJob.jobStatus.value = 'idle';
       baseJob.isMediaLoading.value = false;
       baseJob.isNavigatingToEditor.value = false;
-      baseJob.hdReady.value = false;
       baseJob.hydratedSession.value = null;
       baseLibrary.cachedVideos.value = [];
       baseLibrary.savedHooks.value = [];
@@ -1240,7 +1239,7 @@ describe('useClipEditorSession Composable', () => {
       return { baseJob, videoUrl, loadReadySpy, pushSpy, session };
     }
 
-    it('sets job.hdReady synchronously while loadReadyClipIntoEditor is pending and restores false on error', async () => {
+    it('sets job.isNavigatingToEditor synchronously while loadReadyClipIntoEditor is pending and restores false on error', async () => {
       const { baseJob, loadReadySpy, pushSpy, session } =
         setupOpenReadySession();
       let rejectLoad!: (err: Error) => void;
@@ -1258,7 +1257,6 @@ describe('useClipEditorSession Composable', () => {
       );
 
       expect(baseJob.isNavigatingToEditor.value).toBe(true);
-      expect(baseJob.hdReady.value).toBe(true);
 
       await vi.waitFor(() => {
         expect(loadReadySpy).toHaveBeenCalledTimes(1);
@@ -1266,29 +1264,11 @@ describe('useClipEditorSession Composable', () => {
 
       rejectLoad(new Error('network error'));
       expect(await pendingOpen).toBe(false);
-      expect(baseJob.hdReady.value).toBe(false);
       expect(baseJob.isNavigatingToEditor.value).toBe(false);
       expect(pushSpy).not.toHaveBeenCalled();
     });
 
-    it('keeps pre-existing job.hdReady true when openReadyClipInEditor fails', async () => {
-      const { baseJob, loadReadySpy, pushSpy, session } =
-        setupOpenReadySession();
-      baseJob.hdReady.value = true;
-      loadReadySpy.mockRejectedValueOnce(new Error('network error'));
-
-      const ok = await session.openReadyClipInEditor(
-        { folder_name: 'f1', clip_id: '8_25_clip' },
-        { push: pushSpy },
-        { minDelayMs: 0 }
-      );
-
-      expect(ok).toBe(false);
-      expect(baseJob.hdReady.value).toBe(true);
-      expect(baseJob.isNavigatingToEditor.value).toBe(false);
-    });
-
-    it('sets job.hdReady synchronously on the already-hydrated fast path without reloading or showing overlay', async () => {
+    it('keeps isNavigatingToEditor false on the already-hydrated fast path without reloading or showing overlay', async () => {
       const { baseJob, videoUrl, loadReadySpy, pushSpy, session } =
         setupOpenReadySession();
       baseJob.hydratedSession.value = {
@@ -1299,7 +1279,6 @@ describe('useClipEditorSession Composable', () => {
       baseJob.jobStatus.value = 'ready';
       videoUrl.value =
         'http://localhost:8000/assets/clips/f1/8_25_clip/video.mp4';
-      baseJob.hdReady.value = false;
       baseJob.isNavigatingToEditor.value = false;
 
       const ok = await session.openReadyClipInEditor(
@@ -1309,7 +1288,6 @@ describe('useClipEditorSession Composable', () => {
 
       expect(ok).toBe(true);
       expect(loadReadySpy).not.toHaveBeenCalled();
-      expect(baseJob.hdReady.value).toBe(true);
       expect(baseJob.isNavigatingToEditor.value).toBe(false);
       expect(pushSpy).toHaveBeenCalledTimes(1);
     });

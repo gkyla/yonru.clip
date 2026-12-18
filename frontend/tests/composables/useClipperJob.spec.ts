@@ -530,16 +530,16 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
         if (urlStr.includes('/api/analyze-cached/cached-123')) {
           return Promise.resolve({
             job_id: 'job-cached-123',
-            status: 'hooks_ready',
+            status: 'ready',
             video: {
+              video_id: 'cached-123',
               title: 'Sample Video',
               duration: 120,
               fps: 30,
               has_heatmap: false,
+              has_local_video: true,
               asset_url: '/assets/sources/sample_folder/full.mp4',
-              folder_name: 'sample_folder',
-              hd_ready: true,
-              has_preview: true
+              folder_name: 'sample_folder'
             },
             hooks: [{ theme: 'First Hook', start: 5, end: 25, duration: 20 }]
           });
@@ -548,9 +548,11 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       })
     );
 
-    const { analyzeCached } = useClipperJob();
+    const { analyzeCached, videoId, hasLocalVideo } = useClipperJob();
     await analyzeCached('cached-123');
 
+    expect(videoId.value).toBe('cached-123');
+    expect(hasLocalVideo.value).toBe(true);
     expect(videoUrl.value).toBe(
       `${resolveApiBase()}/assets/sources/sample_folder/full.mp4`
     );
@@ -1275,14 +1277,15 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       '$fetch',
       vi.fn().mockResolvedValue({
         job_id: 'job-cached-reset',
-        status: 'hooks_ready',
+        status: 'ready',
         video: {
+          video_id: 'vid-reset',
           title: 'Source Video',
           duration: 90,
           fps: 30,
+          has_local_video: true,
           asset_url: '/assets/sources/folder/full.mp4',
-          folder_name: 'folder',
-          hd_ready: true
+          folder_name: 'folder'
         },
         hooks: []
       })
@@ -1331,13 +1334,12 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     job.stopPolling();
   });
 
-  it('refreshJobStatus updates hdReady, downloadPercent, jobStatus, and hdPrefetchError from /api/job/{id}', async () => {
+  it('refreshJobStatus updates videoId, hasLocalVideo, downloadPercent, and jobStatus from /api/job/{id}', async () => {
     const job = useClipperJob();
     job.jobId.value = 'job-sync-1';
-    job.jobStatus.value = 'hooks_ready';
-    job.hdReady.value = false;
+    job.jobStatus.value = 'extracting_previews';
+    job.hasLocalVideo.value = false;
     job.downloadPercent.value = 0;
-    job.hdPrefetchError.value = 'stale err';
 
     vi.stubGlobal(
       '$fetch',
@@ -1345,14 +1347,13 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
         job_id: 'job-sync-1',
         status: 'ready',
         download_percent: 100,
-        hd_prefetch_error: null,
         folder_name: 'folder-sync',
         video: {
+          video_id: 'vid-sync-1',
           title: 'Synced Video',
           duration: 120,
           fps: 30,
-          hd_ready: true,
-          has_preview: true,
+          has_local_video: true,
           asset_url: '/assets/sources/folder-sync/full.mp4',
           folder_name: 'folder-sync'
         }
@@ -1363,9 +1364,46 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
 
     expect(res?.status).toBe('ready');
     expect(job.jobStatus.value).toBe('ready');
-    expect(job.hdReady.value).toBe(true);
+    expect(job.videoId.value).toBe('vid-sync-1');
+    expect(job.hasLocalVideo.value).toBe(true);
     expect(job.downloadPercent.value).toBe(100);
-    expect(job.hdPrefetchError.value).toBeNull();
+    job.stopPolling();
+  });
+
+  it('extractClip sets optimistic jobStatus to fetching for stream-backed videos and cutting for local videos', async () => {
+    const job = useClipperJob();
+    job.jobId.value = 'job-extract-mode';
+    job.hasLocalVideo.value = false;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((_url: string, opts?: any) => {
+        if (String(_url).includes('/api/extract-clip')) {
+          return Promise.resolve({
+            status: opts?.body ? 'fetching' : 'cutting'
+          });
+        }
+        return Promise.resolve({ status: 'fetching', download_percent: 10 });
+      })
+    );
+
+    await job.extractClip({ start: 10, end: 30, duration: 20, theme: 'T1' });
+    expect(job.jobStatus.value).toBe('fetching');
+    job.stopPolling();
+
+    job.hasLocalVideo.value = true;
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (String(url).includes('/api/extract-clip')) {
+          return Promise.resolve({ status: 'cutting' });
+        }
+        return Promise.resolve({ status: 'cutting', download_percent: 0 });
+      })
+    );
+
+    await job.extractClip({ start: 10, end: 30, duration: 20, theme: 'T2' });
+    expect(job.jobStatus.value).toBe('cutting');
     job.stopPolling();
   });
 
@@ -1429,12 +1467,13 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       // Re-prime cache before polling metadata brings newly materialized folderName
       cache.prime(cachedKey, { videos: [], total: 0, has_more: false });
       resolvePoll({
-        status: 'hooks_ready',
+        status: 'extracting_previews',
         folder_name: 'new_url_folder',
         video: {
+          video_id: 'inv12345678',
           title: 'Materialized Video',
           folder_name: 'new_url_folder',
-          hd_ready: false
+          has_local_video: false
         },
         hooks: []
       });
@@ -1476,7 +1515,7 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
                 title: 'Raw Hooks Video',
                 duration: 60,
                 folder_name: 'raw_folder',
-                hd_ready: true
+                has_local_video: false
               },
               hooks: [
                 {
@@ -1553,7 +1592,7 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
               title: 'Cached Video',
               duration: 90,
               folder_name: 'cached_folder_keep',
-              hd_ready: true
+              has_local_video: false
             },
             hooks: [
               {
@@ -1715,6 +1754,142 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       });
     } finally {
       job.stopPolling();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps workspace intact, guards double-clicks, and shows error toast when instant analyzeCached fails', async () => {
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const notifier = {
+      toast: ref<{
+        message: string;
+        type: 'success' | 'error' | 'info';
+      } | null>(null),
+      showToast: vi.fn(),
+      dismissToast: vi.fn()
+    };
+    const existingHook: Hook = { start: 1, end: 11, theme: 'Keep Me' };
+    hooksState.value = [existingHook];
+
+    let rejectRequest: ((err: Error) => void) | null = null;
+    const fetchSpy = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRequest = reject;
+        })
+    );
+    vi.stubGlobal('$fetch', fetchSpy);
+
+    const job = useClipperJob({ notifier });
+    job.jobStatus.value = 'idle';
+
+    const first = job.analyzeCached('missing-vid', false);
+    // Double-click while in flight must be ignored
+    const second = job.analyzeCached('missing-vid', false);
+
+    expect(job.openingCachedVideoId.value).toBe('missing-vid');
+    expect(job.jobStatus.value).toBe('idle');
+    expect(hooksState.value).toEqual([existingHook]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    rejectRequest!(new Error('Video deleted on disk'));
+    await Promise.all([first, second]);
+
+    expect(job.openingCachedVideoId.value).toBeNull();
+    expect(job.jobStatus.value).toBe('idle');
+    expect(hooksState.value).toEqual([existingHook]);
+    expect(notifier.showToast).toHaveBeenCalledWith(
+      'Video deleted on disk',
+      'error'
+    );
+  });
+
+  it('updates jobId before jobStatus flips to ready while saved_hooks fetch is still pending', async () => {
+    const jobId = useState<string | null>('jobId', () => 'old-job');
+    jobId.value = 'old-job';
+    let observedJobIdOnReady: string | null = null;
+    let resolveSavedHooks: ((val: { saved_hooks: Hook[] }) => void) | null =
+      null;
+
+    const fetchSpy = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/analyze-cached/new-vid')) {
+        return Promise.resolve({
+          job_id: 'new-job-99',
+          status: 'ready',
+          video: {
+            video_id: 'new-vid',
+            title: 'New Video',
+            duration: 120,
+            folder_name: 'new_folder',
+            has_local_video: false
+          },
+          hooks: [{ start: 5, end: 25, theme: 'Hook 1' }]
+        });
+      }
+      if (url.includes('/api/cached/new_folder/saved_hooks')) {
+        return new Promise(resolve => {
+          resolveSavedHooks = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    vi.stubGlobal('$fetch', fetchSpy);
+
+    const job = useClipperJob();
+    const stopWatch = watch(job.jobStatus, status => {
+      if (status === 'ready') {
+        observedJobIdOnReady = job.jobId.value;
+      }
+    });
+
+    const pending = job.analyzeCached('new-vid', false);
+    await vi.waitFor(() => {
+      expect(job.jobStatus.value).toBe('ready');
+    });
+    expect(job.jobId.value).toBe('new-job-99');
+    expect(observedJobIdOnReady).toBe('new-job-99');
+
+    resolveSavedHooks!({ saved_hooks: [] });
+    await pending;
+    stopWatch();
+  });
+
+  it('uses baseCallbacks (sets jobError) when thumbnail_backfill polling fails after instant analyzeCached succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi.fn((url: string) => {
+        if (url.includes('/api/analyze-cached/backfill-vid')) {
+          return Promise.resolve({
+            job_id: 'backfill-job-1',
+            status: 'ready',
+            folder_name: 'Backfill_Folder',
+            hooks: [
+              { start: 0, end: 15, theme: 'Hook A', thumbnail_url: null }
+            ],
+            saved_hooks: []
+          });
+        }
+        if (url.includes('/api/job/backfill-job-1')) {
+          return Promise.resolve({
+            job_id: 'backfill-job-1',
+            status: 'error',
+            error: 'Thumbnail backfill failed'
+          });
+        }
+        return Promise.resolve({});
+      });
+      vi.stubGlobal('$fetch', fetchSpy);
+
+      const job = useClipperJob();
+      await job.analyzeCached('backfill-vid', false);
+      expect(job.jobStatus.value).toBe('ready');
+
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.waitFor(() => {
+        expect(job.jobStatus.value).toBe('error');
+      });
+      expect(job.jobError.value).toBe('Thumbnail backfill failed');
+    } finally {
       vi.useRealTimers();
     }
   });

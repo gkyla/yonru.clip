@@ -8,7 +8,7 @@ import hashlib
 import tempfile
 import threading
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, FrozenSet, List, Set, Tuple, cast
+from typing import Callable, Optional, Dict, Any, FrozenSet, List, Set, Tuple, cast
 from core.media_library import MediaKind, WorkspaceMediaLibrary
 from core.media_transcoder import MediaSpecs, MediaTranscoder, MediaProcessAdapter, parse_data_audio_uri
 
@@ -123,6 +123,8 @@ class ClipSessionStore:
         self._face_tracker_lock = threading.Lock()
         self._crop_map_locks_guard = threading.Lock()
         self._crop_map_locks: Dict[Tuple[str, str], threading.Lock] = {}
+        self._clip_creation_locks_guard = threading.Lock()
+        self._clip_creation_locks: Dict[Tuple[str, str], threading.Lock] = {}
         self.media_library = media_library
         self._index_lock = threading.RLock()
         self._cache_epoch: int = 0
@@ -727,6 +729,15 @@ class ClipSessionStore:
                 self._crop_map_locks[key] = lock
             return lock
 
+    def _get_clip_creation_lock(self, folder_name: str, clip_id: str) -> threading.Lock:
+        key = (folder_name, clip_id)
+        with self._clip_creation_locks_guard:
+            lock = self._clip_creation_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._clip_creation_locks[key] = lock
+            return lock
+
     @staticmethod
     def _normalize_cached_crop_map(existing: Any) -> Optional[List[Dict[str, Any]]]:
         if isinstance(existing, list) and len(existing) > 0:
@@ -818,26 +829,20 @@ class ClipSessionStore:
             return f"{int(start_time)}_{int(end_time)}_{safe_theme}"
         return f"{int(start_time)}_{int(end_time)}"
 
-    def create_clip(
+    def _finalize_clip_creation(
         self,
-        video_path: str,
+        folder_name: str,
         start_time: float,
         end_time: float,
-        theme: Optional[str] = None,
+        theme: Optional[str],
         *,
-        extract_audio: bool = False,
+        extract_audio: bool,
+        run_extraction: Callable[[str, str, Optional[str]], Any],
     ) -> Dict[str, Any]:
-        """
-        Cuts a Ready Clip (video.mp4) and frame-0 Clip Thumbnail (thumbnail.jpg) in one
-        FFmpeg pass (optionally producing an ephemeral WAV for transcription), and seeds
-        default manifests (style, cover, transcript).
-        """
-        if not video_path or not os.path.exists(video_path):
-            raise FileNotFoundError(f"Source video not found: {video_path}")
+        """Shared preparation, single-pass FFmpeg invocation, defaults, and cache invalidation."""
         if start_time < 0 or end_time <= start_time:
             raise ValueError(f"Invalid clip boundaries: start={start_time}, end={end_time}")
 
-        folder_name = os.path.basename(os.path.dirname(video_path))
         clip_id = self.derive_clip_id(start_time, end_time, theme)
         target_dir = self.resolve_clip_dir(folder_name, clip_id)
         os.makedirs(target_dir, exist_ok=True)
@@ -865,35 +870,144 @@ class ClipSessionStore:
             "theme": theme,
         }
 
-        if os.path.exists(out_path):
-            self.ensure_clip_defaults(folder_name, clip_id)
-            return result
+        with self._get_clip_creation_lock(folder_name, clip_id):
+            if os.path.exists(out_path):
+                self.ensure_clip_defaults(folder_name, clip_id)
+                return result
 
-        requested_audio_path = (
-            os.path.join(tempfile.gettempdir(), f"yonru_clip_audio_{uuid.uuid4().hex}.wav")
-            if extract_audio
-            else None
+            tmp_token = uuid.uuid4().hex
+            tmp_video_path = os.path.join(target_dir, f".video.{tmp_token}.tmp.mp4")
+            tmp_thumb_path = os.path.join(target_dir, f".thumbnail.{tmp_token}.tmp.jpg")
+            requested_audio_path = (
+                os.path.join(tempfile.gettempdir(), f"yonru_clip_audio_{uuid.uuid4().hex}.wav")
+                if extract_audio
+                else None
+            )
+            kept_audio = False
+            try:
+                extraction = run_extraction(tmp_video_path, tmp_thumb_path, requested_audio_path)
+                if not os.path.exists(tmp_video_path):
+                    raise RuntimeError(f"Clip extraction did not produce output video: {out_path}")
+                os.replace(tmp_video_path, out_path)
+                if os.path.exists(tmp_thumb_path):
+                    os.replace(tmp_thumb_path, thumb_path)
+
+                self.ensure_clip_defaults(folder_name, clip_id)
+                self._invalidate_clip_specs_cache(folder_name, clip_id)
+                self.invalidate_ready_clips_cache(folder_name, clip_id)
+
+                if extract_audio:
+                    if extraction.audio_path and os.path.exists(extraction.audio_path):
+                        result["audio_path"] = extraction.audio_path
+                        kept_audio = extraction.audio_path == requested_audio_path
+                    else:
+                        result["audio_missing"] = True
+
+                return result
+            finally:
+                for leftover in (tmp_video_path, tmp_thumb_path):
+                    if os.path.exists(leftover):
+                        try:
+                            os.remove(leftover)
+                        except OSError:
+                            pass
+                if (
+                    requested_audio_path
+                    and not kept_audio
+                    and os.path.exists(requested_audio_path)
+                ):
+                    try:
+                        os.remove(requested_audio_path)
+                    except OSError:
+                        pass
+
+    def create_clip(
+        self,
+        video_path: str,
+        start_time: float,
+        end_time: float,
+        theme: Optional[str] = None,
+        *,
+        extract_audio: bool = False,
+        folder_name: Optional[str] = None,
+        source_start_offset: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Cuts a Ready Clip (video.mp4) and frame-0 Clip Thumbnail (thumbnail.jpg) in one
+        FFmpeg pass (optionally producing an ephemeral WAV for transcription), and seeds
+        default manifests (style, cover, transcript).
+        """
+        if not video_path or not os.path.exists(video_path):
+            raise FileNotFoundError(f"Source video not found: {video_path}")
+        if start_time < 0 or end_time <= start_time:
+            raise ValueError(f"Invalid clip boundaries: start={start_time}, end={end_time}")
+
+        resolved_folder = folder_name or os.path.basename(os.path.dirname(video_path))
+        duration = round(end_time - start_time, 2)
+        extract_start = (
+            float(source_start_offset)
+            if source_start_offset is not None
+            else float(start_time)
         )
-        extraction = self.transcoder.extract_clip_bundle(
-            video_path,
+        if extract_start < 0:
+            raise ValueError(f"Invalid source_start_offset: {source_start_offset}")
+        extract_end = extract_start + duration
+
+        return self._finalize_clip_creation(
+            resolved_folder,
             start_time,
             end_time,
-            out_path,
-            output_thumbnail_path=thumb_path,
-            output_audio_path=requested_audio_path,
+            theme,
+            extract_audio=extract_audio,
+            run_extraction=lambda out_path, thumb_path, req_audio_path: self.transcoder.extract_clip_bundle(
+                video_path,
+                extract_start,
+                extract_end,
+                out_path,
+                output_thumbnail_path=thumb_path,
+                output_audio_path=req_audio_path,
+            ),
         )
 
-        self.ensure_clip_defaults(folder_name, clip_id)
-        self._invalidate_clip_specs_cache(folder_name, clip_id)
-        self.invalidate_ready_clips_cache(folder_name, clip_id)
-
-        if extract_audio:
-            if extraction.audio_path:
-                result["audio_path"] = extraction.audio_path
-            else:
-                result["audio_missing"] = True
-
-        return result
+    def create_clip_from_streams(
+        self,
+        folder_name: str,
+        video_url: str,
+        start_time: float,
+        end_time: float,
+        theme: Optional[str] = None,
+        *,
+        audio_url: Optional[str] = None,
+        video_headers: Optional[Dict[str, str]] = None,
+        audio_headers: Optional[Dict[str, str]] = None,
+        extract_audio: bool = False,
+        progress_callback: Optional[Callable[[float], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Dict[str, Any]:
+        """
+        Downloads and transcodes a [start_time, end_time] Ready Clip directly from remote
+        HTTP(S) DASH or muxed streams into the target clip folder without a local full.mp4.
+        """
+        return self._finalize_clip_creation(
+            folder_name,
+            start_time,
+            end_time,
+            theme,
+            extract_audio=extract_audio,
+            run_extraction=lambda out_path, thumb_path, req_audio_path: self.transcoder.extract_clip_bundle_from_streams(
+                video_url,
+                start_time,
+                end_time,
+                out_path,
+                audio_url=audio_url,
+                video_headers=video_headers,
+                audio_headers=audio_headers,
+                output_thumbnail_path=thumb_path,
+                output_audio_path=req_audio_path,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            ),
+        )
 
     def extract_clip_audio(
         self,

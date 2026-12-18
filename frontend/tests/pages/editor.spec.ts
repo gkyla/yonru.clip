@@ -1,6 +1,6 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import editor from '../../app/pages/editor.vue';
 import {
@@ -15,6 +15,8 @@ import { useRouter } from '#imports';
 
 const mockJobStatus = ref('idle');
 const mockJobError = ref<string | null>(null);
+const mockHasLocalVideo = ref(false);
+const mockDownloadPercent = ref(0);
 const mockIsMediaLoading = ref(false);
 const mockIsPlaying = ref(false);
 const mockFlushSessionSaves = vi.fn().mockResolvedValue(undefined);
@@ -71,6 +73,8 @@ vi.mock('../../app/composables/useClipperState', () => ({
     videoTitle: { value: '' },
     jobStatus: mockJobStatus,
     jobError: mockJobError,
+    hasLocalVideo: mockHasLocalVideo,
+    downloadPercent: mockDownloadPercent,
     whisperModel: { value: 'base' },
     isNavigatingToEditor: { value: false },
     isMediaLoading: mockIsMediaLoading,
@@ -109,6 +113,8 @@ describe('Editor Page', () => {
   beforeEach(() => {
     mockJobStatus.value = 'idle';
     mockJobError.value = null;
+    mockHasLocalVideo.value = false;
+    mockDownloadPercent.value = 0;
     mockIsMediaLoading.value = false;
     mockIsPlaying.value = false;
     mockFlushSessionSaves.mockClear();
@@ -247,7 +253,7 @@ describe('Editor Page', () => {
     // Find back & retry buttons
     const buttons = wrapper.findAll('button');
     const backBtn = buttons.find(b => b.text().includes('Go Back'));
-    const retryBtn = buttons.find(b => b.text().includes('Retry Cut'));
+    const retryBtn = buttons.find(b => b.text().includes('Retry Fetch'));
 
     expect(backBtn).toBeDefined();
     expect(retryBtn).toBeDefined();
@@ -361,8 +367,8 @@ describe('Editor Page', () => {
     expect(getHookButton()).toBeDefined();
     expect(getHookButton()!.text()).toContain('Ready');
 
-    // 4. Now, simulate the user running a cut job for this hook
-    mockJobStatus.value = 'cutting';
+    // 4. Now, simulate the user running a fetch job for this hook
+    mockJobStatus.value = 'fetching';
     mockActiveHook.value = hook;
     mockClipId.value = ''; // Reset when starting job
 
@@ -370,6 +376,11 @@ describe('Editor Page', () => {
 
     // 5. The hook is now currently being processed by the active job.
     // The "Ready" badge MUST NOT be displayed!
+    expect(getHookButton()!.text()).not.toContain('Ready');
+
+    // Also verify Cutting hides the Ready badge similarly
+    mockJobStatus.value = 'cutting';
+    await wrapper.vm.$nextTick();
     expect(getHookButton()!.text()).not.toContain('Ready');
 
     // 6. Once the job transitions to 'ready', the badge should reappear
@@ -827,5 +838,44 @@ describe('Editor Page', () => {
     );
     expect(readyClipFetchCalls).toHaveLength(0);
     vi.unstubAllGlobals();
+  });
+
+  it('does not re-trigger extractClip when restoring an already-active fetching job', async () => {
+    const router = useRouter();
+    await router.replace({
+      query: {
+        job_id: 'job-123',
+        folder: 'test_folder',
+        hook_index: '0'
+      }
+    });
+    const hook = { start: 10, end: 25, theme: 'Active Hook', score: 9 };
+    mockHooks.value = [hook];
+    mockJobStatus.value = 'fetching';
+    mockActivateClipSession.mockResolvedValueOnce({
+      action: 'already_polling'
+    });
+
+    const wrapper = mount(editor, {
+      global: {
+        stubs: {
+          HomeSidebar: true,
+          SidebarSettings: true,
+          VideoPreview: true,
+          TimelinePanel: true,
+          TimelineEditor: true,
+          BlacklistSettings: true,
+          TranscriptEditor: true,
+          AuditLogsPanel: true,
+          RenderingOverlay: true,
+          Icon: true
+        }
+      }
+    });
+
+    await flushPromises();
+
+    expect(mockActiveHook.value).toEqual(hook);
+    expect(mockExtractClip).not.toHaveBeenCalled();
   });
 });

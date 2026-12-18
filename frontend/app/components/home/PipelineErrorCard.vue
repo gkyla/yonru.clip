@@ -181,6 +181,37 @@ const normalizedDetail = computed<PipelineErrorDetail>(() => {
   }
 
   if (
+    lower.includes('permission_denied') ||
+    (/\b403\b/.test(lower) &&
+      (lower.includes('gemini') ||
+        lower.includes('aistudio') ||
+        lower.includes('api key')))
+  ) {
+    const isBillingRequired =
+      lower.includes('free tier is not available') ||
+      lower.includes('set up billing') ||
+      lower.includes('upgrade to the paid tier') ||
+      lower.includes('aistudio.google.com/billing') ||
+      lower.includes('billing must be enabled') ||
+      lower.includes('enable billing');
+    return {
+      origin: 'config',
+      code: 'auth_error',
+      title: isBillingRequired
+        ? 'Gemini API billing required for this project'
+        : 'Gemini API permission denied',
+      message: isBillingRequired
+        ? 'Permission denied (403): the Gemini API free tier is not available for this Google Cloud project. Google requires billing to be enabled on this project before it can call the Gemini API.'
+        : 'Permission denied (403): your API key or Google Cloud project cannot access the Gemini API.',
+      hint: isBillingRequired
+        ? 'Enable billing in Google AI Studio (https://aistudio.google.com/billing) or switch to an API key from another project in Settings > AI Model.'
+        : 'Enable the Generative Language API in Google AI Studio or replace the key in Settings > AI Model.',
+      raw_error: rawMsg,
+      retryable: false
+    };
+  }
+
+  if (
     lower.includes('youtube download error') ||
     lower.includes('unable to download video data') ||
     lower.includes('http error 403') ||
@@ -283,10 +314,16 @@ const normalizedDetail = computed<PipelineErrorDetail>(() => {
     };
   }
 
+  const textWithoutUrls = rawMsg.replace(/https?:\/\/\S+/gi, ' ');
+  const lowerWithoutUrls = textWithoutUrls.toLowerCase();
+
   if (
     /\b503\b/.test(lower) ||
     lower.includes('high demand') ||
-    lower.includes('unavailable')
+    lower.includes('overloaded') ||
+    lowerWithoutUrls.includes('service unavailable') ||
+    lowerWithoutUrls.includes('temporarily unavailable') ||
+    /(^|[^A-Za-z0-9_#-])UNAVAILABLE([^A-Za-z0-9_-]|$)/.test(textWithoutUrls)
   ) {
     return {
       origin: 'provider',

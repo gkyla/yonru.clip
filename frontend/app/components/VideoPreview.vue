@@ -98,142 +98,24 @@
         </div>
 
         <!-- Studio Playback Control Deck (Bottom Floating Deck) -->
-        <div
-          data-testid="studio-control-deck"
-          class="absolute bottom-10 left-8 right-8 z-40 bg-[#060608]/90 backdrop-blur-2xl border border-white/10 rounded-[32px] px-8 py-5 flex items-center gap-6 shadow-2xl transition-opacity duration-300 ease-out pointer-events-auto"
-          :class="
-            isControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-          "
-        >
-          <!-- Play / Pause Button -->
-          <button
-            data-testid="player-play-btn"
-            class="text-white hover:text-accent-500 transition-colors shrink-0 flex items-center justify-center p-2 rounded-xl active:scale-95"
-            @click.stop="toggleRenderedPlayback"
-          >
-            <Icon
-              :name="isRenderedPlaying ? 'ri:pause-fill' : 'ri:play-fill'"
-              class="text-[44px]"
-            />
-          </button>
-
-          <!-- Scrubber Container -->
-          <div
-            ref="scrubberTrackRef"
-            data-testid="player-scrubber"
-            class="flex-1 relative flex items-center h-12 cursor-pointer group/scrub"
-            @mousedown="startRenderedScrub"
-            @touchstart.passive="startRenderedScrubTouch"
-          >
-            <!-- Background Track -->
-            <div
-              class="w-full h-3 bg-white/20 rounded-full overflow-hidden group-hover/scrub:h-4 transition-all"
-            >
-              <!-- Filled Progress Track (Matte Gold, NO glow) -->
-              <div
-                class="h-full bg-accent-500 rounded-full"
-                :style="{ width: `${renderedProgressPercent}%` }"
-              ></div>
-            </div>
-
-            <!-- Scrubber Thumb (White circle) -->
-            <div
-              class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-7 h-7 rounded-full bg-white border-2 border-black/40 shadow-md group-hover/scrub:scale-125 transition-transform pointer-events-none"
-              :style="{ left: `${renderedProgressPercent}%` }"
-            ></div>
-          </div>
-
-          <!-- Time Display (Sans-serif, Tabular Nums, NO Monospace) -->
-          <div
-            data-testid="player-time-display"
-            class="text-slate-300 font-sans font-medium tabular-nums text-[26px] tracking-normal shrink-0 select-none whitespace-nowrap"
-          >
-            {{ formatTimeDisplay(renderedCurrentTime) }} /
-            {{ formatTimeDisplay(renderedDuration) }}
-          </div>
-
-          <!-- Volume Control with Vertical Slider Popover -->
-          <div
-            data-testid="player-volume-control"
-            class="relative shrink-0 flex items-center justify-center group/volume"
-            @mouseenter="onVolumeMouseEnter"
-            @mouseleave="onVolumeMouseLeave"
-          >
-            <!-- Vertical Volume Slider Popover -->
-            <div
-              data-testid="player-volume-popover"
-              class="absolute bottom-full mb-4 left-1/2 -translate-x-1/2 bg-[#060608]/95 backdrop-blur-2xl border border-white/10 rounded-[24px] py-4 px-3 flex flex-col items-center gap-3 shadow-2xl select-none z-50 w-16 transition-all duration-200"
-              :class="
-                isVolumePopoverOpen
-                  ? 'opacity-100 translate-y-0 pointer-events-auto'
-                  : 'opacity-0 translate-y-2 pointer-events-none group-hover/volume:opacity-100 group-hover/volume:translate-y-0 group-hover/volume:pointer-events-auto'
-              "
-            >
-              <!-- Percentage text (clean sans-serif, tabular-nums, no monospace) -->
-              <span
-                data-testid="player-volume-percent"
-                class="text-[20px] font-sans font-medium tabular-nums text-slate-300"
-              >
-                {{ Math.round((isRenderedMuted ? 0 : renderedVolume) * 100) }}%
-              </span>
-
-              <!-- Vertical Track Container -->
-              <div
-                ref="volumeTrackRef"
-                data-testid="player-vertical-volume-bar"
-                class="w-8 h-36 relative flex items-center justify-center cursor-pointer group/vtrack py-1"
-                @mousedown="startVolumeScrub"
-                @touchstart.passive="startVolumeScrubTouch"
-              >
-                <!-- Background Track -->
-                <div
-                  class="w-2.5 h-full bg-white/20 rounded-full relative overflow-hidden group-hover/vtrack:w-3.5 transition-all flex flex-col justify-end"
-                >
-                  <!-- Filled Level Track (Matte Gold) -->
-                  <div
-                    class="w-full bg-accent-500 rounded-full transition-all"
-                    :style="{
-                      height: `${isRenderedMuted ? 0 : renderedVolume * 100}%`
-                    }"
-                  ></div>
-                </div>
-
-                <!-- Volume Thumb Handle -->
-                <div
-                  class="absolute left-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-white border-2 border-black/40 shadow-md group-hover/vtrack:scale-125 transition-transform pointer-events-none"
-                  :style="{
-                    bottom: `calc(${isRenderedMuted ? 0 : renderedVolume * 100}% - 12px)`
-                  }"
-                ></div>
-              </div>
-            </div>
-
-            <!-- Mute / Unmute Button -->
-            <button
-              data-testid="player-mute-btn"
-              class="text-slate-300 hover:text-white transition-colors p-2 rounded-xl active:scale-95 flex items-center justify-center"
-              @click.stop="toggleRenderedMute"
-            >
-              <Icon :name="renderedVolumeIcon" class="text-[36px]" />
-            </button>
-          </div>
-
-          <!-- Fullscreen Button -->
-          <button
-            data-testid="player-fullscreen-btn"
-            class="text-slate-300 hover:text-white transition-colors shrink-0 p-2 rounded-xl active:scale-95"
-            @click.stop="toggleRenderedFullscreen"
-          >
-            <Icon
-              :name="
-                isRenderedFullscreen
-                  ? 'ri:fullscreen-exit-line'
-                  : 'ri:fullscreen-line'
-              "
-              class="text-[36px]"
-            />
-          </button>
-        </div>
+        <StudioPlaybackControlDeck
+          density="canvas"
+          :is-playing="isRenderedPlaying"
+          :current-time="renderedCurrentTime"
+          :duration="renderedDuration"
+          :volume="renderedVolume"
+          :is-muted="isRenderedMuted"
+          :is-fullscreen="isRenderedFullscreen"
+          :is-visible="isControlsVisible || isDeckFocused"
+          @toggle-play="toggleRenderedPlayback"
+          @seek="seekRenderedVideo"
+          @scrub-start="onRenderedScrubStart"
+          @scrub-end="onRenderedScrubEnd"
+          @toggle-mute="toggleRenderedMute"
+          @set-volume="setRenderedVolume"
+          @toggle-fullscreen="toggleRenderedFullscreen"
+          @focus-change="onDeckFocusChange"
+        />
       </div>
 
       <!-- Draggable crop preview -->
@@ -960,6 +842,7 @@ import TikTokSafeZoneOverlay from './preview/TikTokSafeZoneOverlay.vue';
 import ReelsSafeZoneOverlay from './preview/ReelsSafeZoneOverlay.vue';
 import YouTubeShortsSafeZoneOverlay from './preview/YouTubeShortsSafeZoneOverlay.vue';
 import SplitFramingOverlay from './editor/SplitFramingOverlay.vue';
+import StudioPlaybackControlDeck from './shared/StudioPlaybackControlDeck.vue';
 
 const state = useClipperState();
 const { activeSafeZone, safeZoneOpacity, safeZoneColor } = state;
@@ -980,42 +863,12 @@ const lastUnmutedVolume = ref(1);
 const isRenderedMuted = ref(false);
 const isRenderedFullscreen = ref(false);
 const isControlsVisible = ref(true);
-const isVolumePopoverOpen = ref(false);
+const isDeckFocused = ref(false);
 const showCenterPlayFlash = ref(false);
 const isScrubbingRendered = ref(false);
-const scrubberTrackRef = ref<HTMLElement | null>(null);
-const isScrubbingVolume = ref(false);
-const volumeTrackRef = ref<HTMLElement | null>(null);
 
 let controlsHideTimer: ReturnType<typeof setTimeout> | null = null;
 let centerFlashTimer: ReturnType<typeof setTimeout> | null = null;
-let volumePopoverTimer: ReturnType<typeof setTimeout> | null = null;
-
-function onVolumeMouseEnter() {
-  isVolumePopoverOpen.value = true;
-  if (volumePopoverTimer) {
-    clearTimeout(volumePopoverTimer);
-    volumePopoverTimer = null;
-  }
-}
-
-function onVolumeMouseLeave() {
-  volumePopoverTimer = setTimeout(() => {
-    if (!isScrubbingVolume.value) {
-      isVolumePopoverOpen.value = false;
-    }
-  }, 350);
-}
-
-const renderedVolumeIcon = computed(() => {
-  if (isRenderedMuted.value || renderedVolume.value === 0) {
-    return 'ri:volume-mute-fill';
-  }
-  if (renderedVolume.value < 0.5) {
-    return 'ri:volume-down-fill';
-  }
-  return 'ri:volume-up-fill';
-});
 
 function resetControlsHideTimer() {
   isControlsVisible.value = true;
@@ -1023,10 +876,25 @@ function resetControlsHideTimer() {
     clearTimeout(controlsHideTimer);
     controlsHideTimer = null;
   }
-  if (isRenderedPlaying.value) {
+  if (isRenderedPlaying.value && !isDeckFocused.value) {
     controlsHideTimer = setTimeout(() => {
-      isControlsVisible.value = false;
+      if (!isDeckFocused.value) {
+        isControlsVisible.value = false;
+      }
     }, 2500);
+  }
+}
+
+function onDeckFocusChange(focused: boolean) {
+  isDeckFocused.value = focused;
+  if (focused) {
+    isControlsVisible.value = true;
+    if (controlsHideTimer) {
+      clearTimeout(controlsHideTimer);
+      controlsHideTimer = null;
+    }
+  } else {
+    resetControlsHideTimer();
   }
 }
 
@@ -1035,7 +903,7 @@ function onPlayerMouseMove() {
 }
 
 function onPlayerMouseLeave() {
-  if (isRenderedPlaying.value) {
+  if (isRenderedPlaying.value && !isDeckFocused.value) {
     isControlsVisible.value = false;
   }
 }
@@ -1109,66 +977,16 @@ function toggleRenderedMute() {
   resetControlsHideTimer();
 }
 
-function calculateVolumeFromY(clientY: number): number {
-  if (!volumeTrackRef.value) return 1;
-  const rect = volumeTrackRef.value.getBoundingClientRect();
-  if (!rect.height) return 1;
-  const pct = (rect.bottom - clientY) / rect.height;
-  return Math.max(0, Math.min(1, pct));
-}
-
-function setVolumeFromEvent(clientY: number) {
-  const newVol = calculateVolumeFromY(clientY);
-  renderedVolume.value = newVol;
+function setRenderedVolume(newVol: number) {
+  const clamped = Math.max(0, Math.min(1, newVol));
+  renderedVolume.value = clamped;
   if (renderedVideo.value) {
-    renderedVideo.value.volume = newVol;
-    if (newVol > 0 && isRenderedMuted.value) {
+    renderedVideo.value.volume = clamped;
+    if (clamped > 0 && isRenderedMuted.value) {
       renderedVideo.value.muted = false;
       isRenderedMuted.value = false;
     }
   }
-}
-
-function startVolumeScrub(e: MouseEvent) {
-  isScrubbingVolume.value = true;
-  isVolumePopoverOpen.value = true;
-  setVolumeFromEvent(e.clientY);
-  window.addEventListener('mousemove', onVolumeScrubMove);
-  window.addEventListener('mouseup', stopVolumeScrub);
-}
-
-function onVolumeScrubMove(e: MouseEvent) {
-  if (!isScrubbingVolume.value) return;
-  setVolumeFromEvent(e.clientY);
-}
-
-function stopVolumeScrub() {
-  isScrubbingVolume.value = false;
-  window.removeEventListener('mousemove', onVolumeScrubMove);
-  window.removeEventListener('mouseup', stopVolumeScrub);
-  resetControlsHideTimer();
-}
-
-function startVolumeScrubTouch(e: TouchEvent) {
-  if (!e.touches[0]) return;
-  isScrubbingVolume.value = true;
-  isVolumePopoverOpen.value = true;
-  setVolumeFromEvent(e.touches[0].clientY);
-  window.addEventListener('touchmove', onVolumeScrubTouchMove, {
-    passive: false
-  });
-  window.addEventListener('touchend', stopVolumeScrubTouch);
-}
-
-function onVolumeScrubTouchMove(e: TouchEvent) {
-  if (!isScrubbingVolume.value || !e.touches[0]) return;
-  setVolumeFromEvent(e.touches[0].clientY);
-}
-
-function stopVolumeScrubTouch() {
-  isScrubbingVolume.value = false;
-  window.removeEventListener('touchmove', onVolumeScrubTouchMove);
-  window.removeEventListener('touchend', stopVolumeScrubTouch);
   resetControlsHideTimer();
 }
 
@@ -1184,82 +1002,20 @@ function toggleRenderedFullscreen() {
   resetControlsHideTimer();
 }
 
-const renderedProgressPercent = computed(() => {
-  if (!renderedDuration.value || renderedDuration.value <= 0) return 0;
-  return Math.min(
-    100,
-    Math.max(0, (renderedCurrentTime.value / renderedDuration.value) * 100)
-  );
-});
-
-function formatTimeDisplay(seconds: number): string {
-  if (!seconds || isNaN(seconds) || seconds < 0) return '00:00';
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-}
-
-function calculateScrubTime(clientX: number): number {
-  if (!scrubberTrackRef.value || !renderedDuration.value) return 0;
-  const rect = scrubberTrackRef.value.getBoundingClientRect();
-  const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  return pct * renderedDuration.value;
-}
-
-function startRenderedScrub(e: MouseEvent) {
-  isScrubbingRendered.value = true;
-  const newTime = calculateScrubTime(e.clientX);
-  renderedCurrentTime.value = newTime;
+function seekRenderedVideo(seconds: number) {
+  renderedCurrentTime.value = seconds;
   if (renderedVideo.value) {
-    renderedVideo.value.currentTime = newTime;
+    renderedVideo.value.currentTime = seconds;
   }
-  window.addEventListener('mousemove', onRenderedScrubMove);
-  window.addEventListener('mouseup', stopRenderedScrub);
-}
-
-function onRenderedScrubMove(e: MouseEvent) {
-  if (!isScrubbingRendered.value) return;
-  const newTime = calculateScrubTime(e.clientX);
-  renderedCurrentTime.value = newTime;
-  if (renderedVideo.value) {
-    renderedVideo.value.currentTime = newTime;
-  }
-}
-
-function stopRenderedScrub() {
-  isScrubbingRendered.value = false;
-  window.removeEventListener('mousemove', onRenderedScrubMove);
-  window.removeEventListener('mouseup', stopRenderedScrub);
   resetControlsHideTimer();
 }
 
-function startRenderedScrubTouch(e: TouchEvent) {
-  if (!e.touches[0]) return;
+function onRenderedScrubStart() {
   isScrubbingRendered.value = true;
-  const newTime = calculateScrubTime(e.touches[0].clientX);
-  renderedCurrentTime.value = newTime;
-  if (renderedVideo.value) {
-    renderedVideo.value.currentTime = newTime;
-  }
-  window.addEventListener('touchmove', onRenderedScrubTouchMove, {
-    passive: false
-  });
-  window.addEventListener('touchend', stopRenderedScrubTouch);
 }
 
-function onRenderedScrubTouchMove(e: TouchEvent) {
-  if (!isScrubbingRendered.value || !e.touches[0]) return;
-  const newTime = calculateScrubTime(e.touches[0].clientX);
-  renderedCurrentTime.value = newTime;
-  if (renderedVideo.value) {
-    renderedVideo.value.currentTime = newTime;
-  }
-}
-
-function stopRenderedScrubTouch() {
+function onRenderedScrubEnd() {
   isScrubbingRendered.value = false;
-  window.removeEventListener('touchmove', onRenderedScrubTouchMove);
-  window.removeEventListener('touchend', stopRenderedScrubTouch);
   resetControlsHideTimer();
 }
 
@@ -1305,6 +1061,7 @@ function handleRenderedKeydown(e: KeyboardEvent) {
   }
 
   if (e.key === ' ' || e.code === 'Space') {
+    if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return;
     e.preventDefault();
     toggleRenderedPlayback();
   } else if (e.key === 'Escape') {
@@ -1591,7 +1348,7 @@ function clearClipSwitchTimers() {
 function shouldAbortClipSwitch() {
   const status = state.jobStatus?.value || 'idle';
   return (
-    ['cutting', 'transcribing', 'error'].includes(status) ||
+    ['fetching', 'cutting', 'transcribing', 'error'].includes(status) ||
     Boolean(isOverlayVisible.value) ||
     Boolean(state.isNavigatingToEditor?.value) ||
     Boolean(state.outputUrl?.value)
@@ -2133,22 +1890,7 @@ function cleanupTransientPreviewListeners() {
     clearTimeout(centerFlashTimer);
     centerFlashTimer = null;
   }
-  if (volumePopoverTimer) {
-    clearTimeout(volumePopoverTimer);
-    volumePopoverTimer = null;
-  }
   isScrubbingRendered.value = false;
-  isScrubbingVolume.value = false;
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('mousemove', onRenderedScrubMove);
-    window.removeEventListener('mouseup', stopRenderedScrub);
-    window.removeEventListener('touchmove', onRenderedScrubTouchMove);
-    window.removeEventListener('touchend', stopRenderedScrubTouch);
-    window.removeEventListener('mousemove', onVolumeScrubMove);
-    window.removeEventListener('mouseup', stopVolumeScrub);
-    window.removeEventListener('touchmove', onVolumeScrubTouchMove);
-    window.removeEventListener('touchend', stopVolumeScrubTouch);
-  }
 }
 
 onMounted(() => {
@@ -2201,6 +1943,7 @@ const statusLabel = computed(() => {
     downloading_ai_models: 'FETCHING AI MODELS...',
     transcribing: 'TRANSCRIBING (WHISPER)...',
     generating_hooks: 'AI ANALYZING...',
+    fetching: 'FETCHING 1080p CLIP...',
     cutting: 'CUTTING SEGMENT...'
   };
   return map[state.jobStatus.value] || 'PROCESSING...';
@@ -2215,6 +1958,7 @@ const progressWidth = computed(() => {
     downloading_ai_models: '50%',
     transcribing: '65%',
     generating_hooks: '80%',
+    fetching: '95%',
     cutting: '95%',
     ready: '100%'
   };

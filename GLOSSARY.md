@@ -5,7 +5,7 @@ Yonru Clip is an AI-powered short video clipping and re-framing platform that de
 ## Language
 
 **Hook**:
-A high-virality timestamp interval extracted from a source video, containing start and end seconds, a theme title, a virality score, and a sharp extracted static thumbnail (`thumb_{start}.jpg`).
+A high-virality timestamp interval extracted from a source video, containing start and end seconds, a theme title, a virality score, and an extracted static thumbnail (`thumb_{start}.jpg`) sourced from the video's storyboard frames or legacy local footage.
 _Avoid_: Segment, cut, highlight
 
 **Studio Hook Card**:
@@ -41,7 +41,7 @@ The clip session that was most recently explicitly opened into the Studio Editor
 _Avoid_: Recent project, draft, active session
 
 **Source Video / Cached Video**:
-A downloaded or imported full-length source video stored locally with associated transcripts, heatmaps, and hook candidates.
+An analyzed source video entry persisted in the workspace with its metadata, cover thumbnail, transcript, and hook candidates, optionally paired with a legacy full local video file when already present on disk.
 _Avoid_: Raw file, base video, input asset
 
 **Command Palette**:
@@ -81,7 +81,7 @@ The focused contextual floating panel in Studio Editor displaying and editing se
 _Avoid_: Item modal, style popup, properties dialog, track inspector
 
 **Playhead**:
-The visual marker and time-tracking line indicating the exact frame/second currently displayed in the video preview workspace.
+The visual marker and time-tracking line indicating the exact frame/second currently displayed in the video preview workspace or **Cinematic Hook Preview Modal**.
 _Avoid_: Time bar, scrub line, cursor indicator
 
 **Timeline Video Segment**:
@@ -113,7 +113,7 @@ The dynamic, tolerance-based alignment mechanism within the Timeline Viewport th
 _Avoid_: Grid lock, hard snap, timeline lock, magnetic grip
 
 **Pipeline Progress Stepper**:
-The framed analysis progress panel in the Home workspace tracking source video analysis across ingestion, parallel preview download and AI hook discovery, and hook thumbnail extraction, with overall and per-stage progress and ETA telemetry.
+The framed analysis progress panel in the Home workspace tracking source video analysis across Ingestion, AI Analysis, and Visual Previews (or Cache Lookup as Stage 1 during cached video reanalysis or missing-hooks fallback), with overall and per-stage progress and ETA telemetry.
 _Avoid_: Loading spinner, progress modal, analysis bar, bento stepper
 
 **Pipeline Status Card**:
@@ -237,7 +237,7 @@ The presentation viewport layer in Video Preview displaying the final rendered M
 _Avoid_: Export modal, output video popup, finish screen preview
 
 **Studio Playback Control Deck**:
-The matte glassmorphic floating control capsule positioned at the lower tier of the Rendered Clip Preview Canvas, providing clean scrub timeline manipulation, duration readout, audio mute states, keyboard transport shortcuts (Space playback toggle, Escape canvas exit), and cinematic auto-hiding without glow effects or monospace typography.
+The matte glassmorphic floating control capsule shared across the **Rendered Clip Preview Canvas** and the **Cinematic Hook Preview Modal**, providing clean scrub timeline manipulation (scoped to the active **Hook** window in modal preview), duration readout, audio mute states, keyboard transport shortcuts, and cinematic auto-hiding without glow effects or monospace typography.
 _Avoid_: Video bar, player buttons, footer controls, preview scrub strip
 
 **Render Output Explorer Reveal**:
@@ -280,20 +280,28 @@ _Avoid_: Hook list, results screen, card grid, clip browser
 The focused inspection dialog providing synchronized video playback, start/end timestamp adjustments, transcript excerpts, and the AI Virality Rationale breakdown before opening a clip in the Studio Editor.
 _Avoid_: Video preview popup, hook detail modal, player dialog
 
+**Streamed Hook Preview**:
+The ad-free up-to-1080p HD preview stream played inside the **Cinematic Hook Preview Modal** under the **Studio Playback Control Deck**, backed by the **Preview Stream Cache** without writing full source video files to disk, and transparently falling back to local footage when a legacy full **Source Video** exists.
+_Avoid_: YouTube iframe, embedded player, 360p preview, 720p preview, preview.mp4
+
+**Preview Stream Cache**:
+The temporary, size-bounded local store of streamed video and audio ranges captured during a **Streamed Hook Preview** for the active **Hook** window and reused when creating a **Ready Clip** to avoid re-downloading already fetched footage. Distinct from a full local **Source Video**.
+_Avoid_: Full video cache, full.mp4, preview.mp4, raw download cache
+
 **Two-Tier Hook Timing Slider**:
-The dual-scale timeline control within the Cinematic Hook Preview Modal comprising a macro source video overview bar and an expanded micro context window for precise hook boundary adjustment without handle collision.
+The dual-scale timeline control within the **Cinematic Hook Preview Modal** comprising a macro source video overview bar that pans the zoomed viewport without interrupting **Streamed Hook Preview** playback, and an expanded micro context window (with whole-second `1s` boundary snapping, commit-on-release boundary adjustment that preserves the **Playhead** on end changes, and off-screen boundary indicators with re-centering) for precise **Hook** adjustment without handle collision.
 _Avoid_: Dual slider, time scrub, range picker, clip trimmer
 
 **Cached Video Library**:
-The local storage repository and grid interface showcasing previously ingested and processed source videos for instant re-analysis, hook replay, or offline management without re-downloading.
-_Avoid_: Download history, video cache list, saved files
+The local storage repository and grid interface showcasing previously ingested and processed source videos for reanalysis, instant **Load Hooks** access, or local management without re-downloading.
+_Avoid_: Download history, video cache list, saved files, Load Cache Hooks, Open Hooks
 
 **Editor Transition Overlay**:
 The transient full-screen loading state displayed while preparing media assets, timeline tracks, and studio components when transitioning from the Home workspace to the Studio Editor.
 _Avoid_: Loading screen, wait modal, editor spinner, cinematic loading overlay
 
 **Clip Preparation Overlay**:
-The workspace overlay in the Studio Editor displayed while a selected **Hook** is cut from its source video, transcribed into word-level timestamps, and prepared as an editable **Ready Clip**, tracking progress through Cut, Transcribe, and Ready stages.
+The workspace overlay in the Studio Editor displayed while a selected **Hook** is prepared as an editable **Ready Clip**, tracking progress through **Fetch**, **Transcribe**, and **Ready** stages with live fetch progress and ETA (or **Cut**, **Transcribe**, and **Ready** when slicing a legacy local source video).
 _Avoid_: Pipeline loading overlay, cut modal, extraction spinner
 
 **Clip Switch Transition**:

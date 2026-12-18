@@ -95,42 +95,14 @@
           </svg>
         </div>
 
-        <template
-          v-if="!state.hdReady.value && state.downloadPercent.value < 100"
+        <h2
+          class="text-sm font-semibold text-white tracking-tight mb-1.5 relative z-10"
         >
-          <h2
-            class="text-sm font-semibold text-white tracking-tight mb-1.5 relative z-10"
-          >
-            Preparing Video Assets
-          </h2>
-          <p class="text-slate-400 font-mono text-xs relative z-10 mb-4">
-            Caching high-resolution 1080p source...
-          </p>
-          <div
-            class="w-56 bg-white/[0.08] rounded-full h-1.5 overflow-hidden relative z-10 p-0 mb-2"
-          >
-            <div
-              class="h-full bg-accent-500 rounded-full transition-all duration-300"
-              :style="{ width: `${state.downloadPercent.value}%` }"
-            ></div>
-          </div>
-          <span class="text-slate-500 font-mono text-[11px] relative z-10">
-            <span class="text-accent-500 font-semibold"
-              >{{ state.downloadPercent.value }}%</span
-            >
-            completed
-          </span>
-        </template>
-        <template v-else>
-          <h2
-            class="text-sm font-semibold text-white tracking-tight mb-1.5 relative z-10"
-          >
-            Initializing Editor
-          </h2>
-          <p class="text-slate-400 text-xs relative z-10">
-            Loading timeline & media assets...
-          </p>
-        </template>
+          Initializing Editor
+        </h2>
+        <p class="text-slate-400 text-xs relative z-10">
+          Loading timeline & media assets...
+        </p>
       </div>
     </Transition>
 

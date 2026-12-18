@@ -1,4 +1,6 @@
 import os
+import io
+import threading
 from unittest.mock import MagicMock, patch
 import pytest
 from core.media_transcoder import (
@@ -7,7 +9,7 @@ from core.media_transcoder import (
     MediaSpecs,
     FakeMediaAdapter,
     SubprocessMediaAdapter,
-    MediaProcessAdapter
+    MediaProcessAdapter,
 )
 
 
@@ -659,6 +661,226 @@ def test_extract_frames_reports_monotonic_progress_and_isolates_callback_errors(
         on_frame_complete=lambda d, t: seq_recorded.append((d, t)),
     )
     assert seq_recorded == [(1, 4), (2, 4), (3, 4), (4, 4)]
+
+
+def test_extract_clip_bundle_from_streams_sanitizes_crlf_headers(tmp_path):
+    adapter = FakeMediaAdapter()
+    transcoder = MediaTranscoder(adapter=adapter)
+    out_video = tmp_path / "video.mp4"
+
+    transcoder.extract_clip_bundle_from_streams(
+        "https://example.com/video-track",
+        0.0,
+        5.0,
+        str(out_video),
+        video_headers={
+            "User-Agent": "Mozilla/5.0\r\nX-Injected: evil",
+            "Referer": "https://www.youtube.com/\n",
+            "": "ignored",
+            "   ": "also-ignored",
+        },
+    )
+
+    ffmpeg_calls = [args for name, args in adapter.calls if "ffmpeg" in name]
+    assert len(ffmpeg_calls) == 1
+    cmd = ffmpeg_calls[0]
+    header_idx = cmd.index("-headers")
+    assert cmd[header_idx + 1] == "User-Agent: Mozilla/5.0X-Injected: evil\r\nReferer: https://www.youtube.com/\r\n"
+
+
+def test_extract_clip_bundle_from_streams_dash_and_muxed_and_validation(tmp_path):
+    adapter = FakeMediaAdapter()
+    transcoder = MediaTranscoder(adapter=adapter)
+    out_video = tmp_path / "video.mp4"
+    out_thumb = tmp_path / "thumbnail.jpg"
+    out_audio = tmp_path / "audio.wav"
+    progress_updates = []
+
+    res = transcoder.extract_clip_bundle_from_streams(
+        "https://example.com/video-track",
+        12.5,
+        27.5,
+        str(out_video),
+        audio_url="https://example.com/audio-track",
+        video_headers={"User-Agent": "TestUA\r\nBad: 1"},
+        audio_headers={"Referer": "https://youtube.com"},
+        output_thumbnail_path=str(out_thumb),
+        output_audio_path=str(out_audio),
+        progress_callback=progress_updates.append,
+    )
+
+    assert res.video_path == str(out_video)
+    assert res.thumbnail_path == str(out_thumb)
+    assert res.audio_path == str(out_audio)
+    assert out_video.exists()
+    assert out_thumb.exists()
+    assert out_audio.exists()
+    assert len(progress_updates) >= 1
+    assert all(0.0 <= p <= 100.0 for p in progress_updates)
+
+    ffmpeg_calls = [args for name, args in adapter.calls if "ffmpeg" in name]
+    assert len(ffmpeg_calls) == 1
+    cmd = ffmpeg_calls[0]
+    assert cmd.count("-reconnect") == 2
+    assert cmd.count("-reconnect_streamed") == 2
+    assert cmd.count("-reconnect_delay_max") == 2
+    assert cmd.count("-rw_timeout") == 2
+    assert "User-Agent: TestUABad: 1\r\n" in cmd
+    assert "Referer: https://youtube.com\r\n" in cmd
+    assert "-accurate_seek" in cmd
+    assert "-ss" in cmd
+    assert "12.5" in cmd
+    assert "-t" in cmd
+    assert "15.0" in cmd
+    assert "0:v:0" in cmd
+    assert "1:a:0" in cmd
+
+    # Muxed fallback maps single input 0:a?
+    adapter.calls.clear()
+    out_video_muxed = tmp_path / "muxed.mp4"
+    transcoder.extract_clip_bundle_from_streams(
+        "https://example.com/muxed.mp4",
+        0.0,
+        10.0,
+        str(out_video_muxed),
+    )
+    muxed_cmd = [args for name, args in adapter.calls if "ffmpeg" in name][0]
+    assert muxed_cmd.count("-reconnect") == 1
+    assert "0:a?" in muxed_cmd
+    assert "1:a:0" not in muxed_cmd
+
+    # URL & bounds validation
+    with pytest.raises(ValueError):
+        transcoder.extract_clip_bundle_from_streams("file:///etc/passwd", 0.0, 5.0, str(out_video))
+    with pytest.raises(ValueError):
+        transcoder.extract_clip_bundle_from_streams("https://example.com/v", 10.0, 5.0, str(out_video))
+
+
+def test_extract_clip_bundle_from_streams_hw_and_silent_fallbacks(tmp_path, monkeypatch):
+    monkeypatch.setenv("FFMPEG_HARDWARE_ACCELERATION", "videotoolbox")
+    out_video = tmp_path / "video.mp4"
+    out_audio = tmp_path / "audio.wav"
+    deleted_check = []
+
+    def muxed_side_effect(args):
+        if "h264_videotoolbox" in args:
+            # Write partial file that must be cleaned up before retry
+            with open(out_video, "wb") as f:
+                f.write(b"partial")
+            deleted_check.append("hw_failed")
+            raise RuntimeError("FFmpeg Error: h264_videotoolbox unavailable")
+        if "0:a:0" in args:
+            raise RuntimeError("FFmpeg Error: Stream map '0:a:0' matches no streams")
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=muxed_side_effect)
+    transcoder = MediaTranscoder(adapter=adapter)
+    res = transcoder.extract_clip_bundle_from_streams(
+        "https://example.com/v",
+        5.0,
+        15.0,
+        str(out_video),
+        output_audio_path=str(out_audio),
+    )
+    assert deleted_check == ["hw_failed"]
+    assert res.encoder == "libx264"
+    assert res.audio_path is None
+    assert out_video.exists()
+
+    # Separate DASH audio track must NOT silently drop audio on missing-stream errors
+    dash_out = tmp_path / "dash_video.mp4"
+    dash_audio = tmp_path / "dash_audio.wav"
+
+    def dash_missing_audio(args):
+        if "1:a:0" in args:
+            raise RuntimeError("FFmpeg Error: Stream map '1:a:0' matches no streams")
+
+    dash_transcoder = MediaTranscoder(adapter=FakeMediaAdapter(ffmpeg_side_effect=dash_missing_audio))
+    with pytest.raises(RuntimeError, match="1:a:0"):
+        dash_transcoder.extract_clip_bundle_from_streams(
+            "https://example.com/v",
+            5.0,
+            15.0,
+            str(dash_out),
+            audio_url="https://example.com/a",
+            output_audio_path=str(dash_audio),
+        )
+    assert not dash_out.exists()
+
+
+@patch("subprocess.Popen")
+def test_subprocess_adapter_run_ffmpeg_with_progress_parses_out_time_us_and_cancellation(mock_popen):
+    fake_proc = MagicMock()
+    fake_proc.stdout = io.StringIO(
+        "frame=10\n"
+        "out_time_us=5000000\n"
+        "progress=continue\n"
+        "out_time_us=10000000\n"
+        "progress=end\n"
+    )
+    fake_proc.stderr = io.StringIO("")
+    fake_proc.returncode = 0
+    fake_proc.poll.return_value = 0
+    fake_proc.wait.return_value = 0
+    mock_popen.return_value = fake_proc
+
+    adapter = SubprocessMediaAdapter()
+    pcts = []
+    ok = adapter.run_ffmpeg_with_progress(
+        ["-y", "-i", "https://example.com/v", "-t", "10.0", "out.mp4"],
+        duration=10.0,
+        progress_callback=pcts.append,
+    )
+    assert ok is True
+    assert "-progress" in mock_popen.call_args[0][0]
+    assert "pipe:1" in mock_popen.call_args[0][0]
+    assert 50.0 in pcts
+    assert 99.0 in pcts
+
+    # Pre-cancelled event aborts immediately
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(RuntimeError, match="cancel"):
+        adapter.run_ffmpeg_with_progress(["-y", "out.mp4"], duration=10.0, cancel_event=cancel)
+
+
+@patch("subprocess.Popen")
+def test_subprocess_adapter_escalates_terminate_to_kill_on_cancel(mock_popen):
+    import subprocess
+
+    fake_proc = MagicMock()
+    exited = threading.Event()
+
+    class BlockingStdout:
+        def __iter__(self):
+            exited.wait(timeout=5.0)
+            return iter([])
+
+    fake_proc.stdout = BlockingStdout()
+    fake_proc.stderr = io.StringIO("")
+    fake_proc.returncode = -9
+    fake_proc.poll.side_effect = lambda: -9 if exited.is_set() else None
+
+    def fake_wait(timeout=None):
+        if exited.wait(timeout=timeout if timeout is not None else 5.0):
+            return -9
+        raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 0)
+
+    fake_proc.wait.side_effect = fake_wait
+    fake_proc.kill.side_effect = lambda: exited.set()
+    mock_popen.return_value = fake_proc
+
+    adapter = SubprocessMediaAdapter()
+    cancel = threading.Event()
+    timer = threading.Timer(0.05, cancel.set)
+    timer.start()
+    try:
+        with pytest.raises(RuntimeError, match="cancel"):
+            adapter.run_ffmpeg_with_progress(["-y", "out.mp4"], duration=10.0, cancel_event=cancel)
+    finally:
+        timer.cancel()
+
+    fake_proc.terminate.assert_called_once()
+    fake_proc.kill.assert_called_once()
 
 
 

@@ -18,12 +18,14 @@ ACTIVE_JOB_STATUSES: frozenset[str] = frozenset({
     "extracting_audio",
     "generating_hooks",
     "extracting_previews",
+    "fetching",
     "cutting",
     "transcribing",
     "tracking_face",
 })
 
 ACTIVE_CLIP_JOB_STATUSES: frozenset[str] = frozenset({
+    "fetching",
     "cutting",
     "transcribing",
     "queued",
@@ -31,6 +33,7 @@ ACTIVE_CLIP_JOB_STATUSES: frozenset[str] = frozenset({
 
 DEFAULT_MAX_AGE_SECONDS: float = 7 * 24 * 60 * 60
 DEFAULT_MAX_COMPLETED_JOBS: int = 100
+_UNSET: Any = object()
 
 
 def _normalized_status(job: dict) -> str:
@@ -211,14 +214,28 @@ class JobStore(ABC):
             self._maybe_prune_cap_locked(now)
             return copy.deepcopy(data)
 
-    def set_download_progress(self, job_id: str, percent: float) -> None:
-        """Update ephemeral download progress in memory only (zero disk writes)."""
+    def set_download_progress(
+        self,
+        job_id: str,
+        percent: float,
+        *,
+        eta_seconds: Any = _UNSET,
+        from_cache: Any = _UNSET,
+    ) -> None:
+        """Update ephemeral fetch/download telemetry in memory only (zero disk writes)."""
         self._validate_job_id(job_id)
         with self.lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return
             job["download_percent"] = round(float(percent), 1)
+            if eta_seconds is not _UNSET:
+                if eta_seconds is None or isinstance(eta_seconds, bool):
+                    job["fetch_eta_seconds"] = None
+                else:
+                    job["fetch_eta_seconds"] = round(max(0.0, float(eta_seconds)), 1)
+            if from_cache is not _UNSET:
+                job["fetch_from_cache"] = bool(from_cache) if isinstance(from_cache, bool) else None
             job["updated_at"] = float(self._clock())
 
     def init_stages(

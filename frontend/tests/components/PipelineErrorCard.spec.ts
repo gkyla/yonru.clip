@@ -363,4 +363,87 @@ describe('PipelineErrorCard Component', () => {
       fallbackWrapper.findAll('button').some(b => b.text().includes('Retry'))
     ).toBe(true);
   });
+
+  it('classifies raw 403 PERMISSION_DENIED with #project-unavailable URL as API KEY / CONFIG instead of high demand', async () => {
+    const billingWrapper = mount(PipelineErrorCard, {
+      props: {
+        error:
+          "403 PERMISSION_DENIED. {'error': {'code': 403, 'message': 'The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing. For more information, see https://aistudio.google.com/docs/troubleshooting#project-unavailable.', 'status': 'PERMISSION_DENIED'}}",
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+
+    expect(billingWrapper.text()).toContain('API KEY / CONFIG');
+    expect(billingWrapper.text()).not.toContain('GEMINI SERVICE');
+    expect(billingWrapper.text()).toContain(
+      'Gemini API billing required for this project'
+    );
+    expect(billingWrapper.text()).not.toContain(
+      'Gemini is experiencing high demand'
+    );
+    expect(billingWrapper.find('a[href="/settings?tab=api"]').exists()).toBe(
+      true
+    );
+    expect(
+      billingWrapper.findAll('button').some(b => b.text().includes('Retry'))
+    ).toBe(false);
+
+    const detailsBtn = billingWrapper
+      .findAll('button')
+      .find(b => b.text().includes('Technical details'));
+    expect(detailsBtn).toBeDefined();
+    await detailsBtn!.trigger('click');
+    expect(
+      billingWrapper.find('#pipeline-error-raw-details').text()
+    ).toContain('403 PERMISSION_DENIED');
+
+    const genericWrapper = mount(PipelineErrorCard, {
+      props: {
+        error:
+          '403 PERMISSION_DENIED. See https://aistudio.google.com/docs/troubleshooting#project-unavailable',
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+    expect(genericWrapper.text()).toContain('API KEY / CONFIG');
+    expect(genericWrapper.text()).toContain('Gemini API permission denied');
+    expect(genericWrapper.text()).not.toContain(
+      'Gemini is experiencing high demand'
+    );
+
+    const mixedForbiddenWrapper = mount(PipelineErrorCard, {
+      props: {
+        error: '403 Forbidden PERMISSION_DENIED',
+        errorDetail: null,
+        canRetry: true
+      },
+      global: globalConfig
+    });
+    expect(mixedForbiddenWrapper.text()).toContain('API KEY / CONFIG');
+    expect(mixedForbiddenWrapper.text()).not.toContain('YOUTUBE');
+  });
+
+  it('still classifies real 503 UNAVAILABLE and Service Unavailable fallback strings as high demand', () => {
+    for (const msg of [
+      '503 UNAVAILABLE. This model is currently experiencing high demand.',
+      'Service Unavailable'
+    ]) {
+      const wrapper = mount(PipelineErrorCard, {
+        props: {
+          error: msg,
+          errorDetail: null,
+          canRetry: true
+        },
+        global: globalConfig
+      });
+      expect(wrapper.text()).toContain('GEMINI SERVICE');
+      expect(wrapper.text()).toContain('Gemini is experiencing high demand');
+      expect(
+        wrapper.findAll('button').some(b => b.text().includes('Retry'))
+      ).toBe(true);
+    }
+  });
 });

@@ -679,10 +679,6 @@ function createCommandPaletteState() {
           handler: async () => {
             close();
             await router.push('/');
-            state.showToast(
-              `Loading cached hooks for "${vid.title || 'Source Video'}"...`,
-              'info'
-            );
             await state.analyzeCached(videoId, false);
           }
         });

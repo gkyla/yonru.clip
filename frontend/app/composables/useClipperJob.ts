@@ -1,6 +1,7 @@
 // useClipperJob.ts - Reactive bridge delegating to IngestionJobCoordinator
 import { markRaw } from 'vue';
 import { useTimelineState } from './useTimelineState';
+import { useAppNotifier } from './useAppNotifier';
 import { mapThumbnailOverlays } from '../utils/thumbnailHelpers';
 import { CoverCompositionCoordinator } from '../utils/coverEngine';
 import {
@@ -50,12 +51,14 @@ export type { HydratedClipSessionRef } from '../types/clipper';
 
 export interface ClipperJobDependencies {
   timeline?: ReturnType<typeof useTimelineState>;
+  notifier?: ReturnType<typeof useAppNotifier>;
   autoCleanupOnUnmount?: boolean;
 }
 
 export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   const API_BASE = resolveApiBase();
   const timeline = deps.timeline ?? useTimelineState();
+  const notifier = deps.notifier ?? useAppNotifier();
   const coordinator = new IngestionJobCoordinator(API_BASE, undefined, 2000);
 
   // Ingestion global states (shared via useState keys)
@@ -81,12 +84,16 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     () => 0
   );
   const isCachedAnalysis = useState<boolean>('isCachedAnalysis', () => false);
-  const downloadPercent = useState<number>('downloadPercent', () => 0);
-  const hdReady = useState<boolean>('hdReady', () => false);
-  const hdPrefetchError = useState<string | null>(
-    'hdPrefetchError',
+  const openingCachedVideoId = useState<string | null>(
+    'openingCachedVideoId',
     () => null
   );
+  const downloadPercent = useState<number>('downloadPercent', () => 0);
+  const fetchEtaSeconds = useState<number | null>(
+    'fetchEtaSeconds',
+    () => null
+  );
+  const fetchFromCache = useState<boolean | null>('fetchFromCache', () => null);
   const lastPollingStopReason = useState<PollingStopReason | null>(
     'lastPollingStopReason',
     () => null
@@ -99,6 +106,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   let readyClipLoadSeq = 0;
   let pendingSwitchClipId: string | null = null;
+  let cachedOpenInFlight = false;
 
   function canStartClipSwitch(): boolean {
     return (
@@ -140,8 +148,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     'pipelineStartedAt',
     () => null
   );
+  const videoId = useState<string | null>('videoId', () => null);
   const hasHeatmap = useState<boolean>('hasHeatmap', () => false);
-  const hasPreview = useState<boolean>('hasPreview', () => false);
+  const hasLocalVideo = useState<boolean>('hasLocalVideo', () => false);
   const videoUrl = useState<string | null>('videoUrl', () => null);
   const videoFps = useState<number>('videoFps', () => 30);
   const hooks = useState<Hook[]>('hooks', () => []);
@@ -567,21 +576,33 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   }
 
   const createJobCallbacks = (): JobUpdateCallbacks => ({
+    onJobIdAssigned: nextJobId => {
+      jobId.value = nextJobId;
+    },
     onStatusChange: status => {
       jobStatus.value = status;
     },
     onDownloadProgress: percent => {
       downloadPercent.value = percent;
     },
+    onFetchTelemetry: telemetry => {
+      if (telemetry.etaSeconds !== undefined) {
+        fetchEtaSeconds.value = telemetry.etaSeconds;
+      }
+      if (telemetry.fromCache !== undefined) {
+        fetchFromCache.value = telemetry.fromCache;
+      }
+    },
     onVideoMetadata: meta => {
+      if (meta.videoId !== undefined) videoId.value = meta.videoId;
       if (meta.title) videoTitle.value = meta.title;
       if (meta.channel) videoChannel.value = meta.channel;
       if (meta.duration) videoDuration.value = meta.duration;
       if (meta.thumbnailUrl) videoThumbnailUrl.value = meta.thumbnailUrl;
       if (meta.fps) videoFps.value = meta.fps;
       if (meta.hasHeatmap !== undefined) hasHeatmap.value = meta.hasHeatmap;
-      if (meta.hasPreview !== undefined) hasPreview.value = meta.hasPreview;
-      if (meta.hdReady !== undefined) hdReady.value = meta.hdReady;
+      if (meta.hasLocalVideo !== undefined)
+        hasLocalVideo.value = meta.hasLocalVideo;
       if (meta.videoUrl && (!clipId.value || !videoUrl.value))
         videoUrl.value = meta.videoUrl;
       if (
@@ -635,9 +656,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       setJobError(err, detail ?? null);
       isMediaLoading.value = false;
     },
-    onHdPrefetchError: err => {
-      hdPrefetchError.value = err;
-    },
     onPollingStopped: reason => {
       lastPollingStopReason.value = reason;
     }
@@ -672,41 +690,100 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     return Boolean(last.url && last.url.trim().length > 0);
   });
 
+  function createDeferredAnalysisCallbacks(
+    baseCallbacks: JobUpdateCallbacks,
+    onCommit: () => void,
+    onErrorOverride?: JobUpdateCallbacks['onError']
+  ): JobUpdateCallbacks {
+    return {
+      ...baseCallbacks,
+      onDownloadProgress: percent => {
+        onCommit();
+        baseCallbacks.onDownloadProgress?.(percent);
+      },
+      onVideoMetadata: meta => {
+        onCommit();
+        baseCallbacks.onVideoMetadata?.(meta);
+      },
+      onHooksDiscovered: (discovered, firstHook) => {
+        onCommit();
+        baseCallbacks.onHooksDiscovered?.(discovered, firstHook);
+      },
+      onSavedHooksDiscovered: saved => {
+        onCommit();
+        baseCallbacks.onSavedHooksDiscovered?.(saved);
+      },
+      onStageProgress: (nextStages, startedAt) => {
+        onCommit();
+        baseCallbacks.onStageProgress?.(nextStages, startedAt);
+      },
+      onJobIdAssigned: nextJobId => {
+        onCommit();
+        baseCallbacks.onJobIdAssigned?.(nextJobId);
+      },
+      onStatusChange: status => {
+        if (status !== 'error') {
+          onCommit();
+        }
+        baseCallbacks.onStatusChange?.(status);
+      },
+      ...(onErrorOverride ? { onError: onErrorOverride } : {})
+    };
+  }
+
   async function analyzeUrl(force = false) {
     if (!youtubeUrl.value) return;
 
-    clearHydratedSession();
-    lastAnalysisRequest.value = { type: 'url', url: youtubeUrl.value, force };
-    isCachedAnalysis.value = false;
-    downloadPercent.value = 0;
-    hdReady.value = false;
-    hdPrefetchError.value = null;
-    lastPollingStopReason.value = null;
-    jobStatus.value = 'queued';
-    setJobError(null);
-    resetPipelineTelemetryRefs({
-      videoTitle,
-      videoChannel,
-      videoDuration,
-      videoThumbnailUrl,
-      pipelineStages,
-      pipelineStartedAt
-    });
-    hooks.value = [];
-    savedHooks.value = [];
-    folderName.value = null;
-    videoUrl.value = null;
-    outputUrl.value = null;
-    activeHook.value = null;
-    clipId.value = null;
-    timeline.isSavingLocked.value = true;
-    fullTranscript.value = [];
-    cropMap.value = markRaw([]);
-    resetTimelineTracksState();
-    resetThumbnailState(true);
-    nextTick(() => {
-      timeline.isSavingLocked.value = false;
-    });
+    const targetUrl = youtubeUrl.value;
+    let committed = false;
+
+    function commitUrlAnalysisStart() {
+      if (committed) return;
+      committed = true;
+      clearHydratedSession();
+      lastAnalysisRequest.value = { type: 'url', url: targetUrl, force };
+      isCachedAnalysis.value = false;
+      downloadPercent.value = 0;
+      fetchEtaSeconds.value = null;
+      fetchFromCache.value = null;
+      videoId.value = null;
+      hasLocalVideo.value = false;
+      lastPollingStopReason.value = null;
+      setJobError(null);
+      resetPipelineTelemetryRefs({
+        videoTitle,
+        videoChannel,
+        videoDuration,
+        videoThumbnailUrl,
+        pipelineStages,
+        pipelineStartedAt
+      });
+      hooks.value = [];
+      savedHooks.value = [];
+      folderName.value = null;
+      videoUrl.value = null;
+      outputUrl.value = null;
+      activeHook.value = null;
+      clipId.value = null;
+      timeline.isSavingLocked.value = true;
+      fullTranscript.value = [];
+      cropMap.value = markRaw([]);
+      resetTimelineTracksState();
+      resetThumbnailState(true);
+      nextTick(() => {
+        timeline.isSavingLocked.value = false;
+      });
+    }
+
+    if (force) {
+      commitUrlAnalysisStart();
+      jobStatus.value = 'queued';
+    }
+
+    const baseCallbacks = createJobCallbacks();
+    const callbacks: JobUpdateCallbacks = force
+      ? baseCallbacks
+      : createDeferredAnalysisCallbacks(baseCallbacks, commitUrlAnalysisStart);
 
     try {
       const currentPrompt = promptsList.value.find(
@@ -714,7 +791,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       );
       const newJobId = await coordinator.analyzeUrl(
         {
-          url: youtubeUrl.value,
+          url: targetUrl,
           language: language.value,
           promptFile: selectedPrompt.value,
           numHooks: currentPrompt?.numHooks ?? 10,
@@ -726,7 +803,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           maxDuration: maxDuration.value || 180,
           force
         },
-        createJobCallbacks()
+        callbacks
       );
       jobId.value = newJobId;
       getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
@@ -737,60 +814,93 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   }
 
   async function analyzeCached(
-    videoId: string,
+    targetVideoId: string,
     force = false,
     options?: CachedAnalysisOptions
   ) {
-    if (!videoId) return;
+    if (!targetVideoId) return;
+    if (!force && cachedOpenInFlight) return;
 
-    clearHydratedSession();
-    lastAnalysisRequest.value = { type: 'cached', videoId, force, options };
-    isCachedAnalysis.value = true;
-    downloadPercent.value = 0;
-    hdReady.value = false;
-    hdPrefetchError.value = null;
-    lastPollingStopReason.value = null;
-    jobStatus.value = 'queued';
-    setJobError(null);
-    resetPipelineTelemetryRefs({
-      videoTitle,
-      videoChannel,
-      videoDuration,
-      videoThumbnailUrl,
-      pipelineStages,
-      pipelineStartedAt
-    });
-    hooks.value = [];
-    savedHooks.value = [];
-    folderName.value = null;
-    videoUrl.value = null;
-    outputUrl.value = null;
-    activeHook.value = null;
-    clipId.value = null;
-    timeline.isSavingLocked.value = true;
-    fullTranscript.value = [];
-    cropMap.value = markRaw([]);
-    resetTimelineTracksState();
-    resetThumbnailState(true);
+    let committed = false;
+    function commitCachedAnalysisStart() {
+      if (committed) return;
+      committed = true;
+      clearHydratedSession();
+      lastAnalysisRequest.value = {
+        type: 'cached',
+        videoId: targetVideoId,
+        force,
+        options
+      };
+      isCachedAnalysis.value = true;
+      downloadPercent.value = 0;
+      fetchEtaSeconds.value = null;
+      fetchFromCache.value = null;
+      videoId.value = targetVideoId;
+      hasLocalVideo.value = false;
+      lastPollingStopReason.value = null;
+      setJobError(null);
+      resetPipelineTelemetryRefs({
+        videoTitle,
+        videoChannel,
+        videoDuration,
+        videoThumbnailUrl,
+        pipelineStages,
+        pipelineStartedAt
+      });
+      hooks.value = [];
+      savedHooks.value = [];
+      folderName.value = null;
+      videoUrl.value = null;
+      outputUrl.value = null;
+      activeHook.value = null;
+      clipId.value = null;
+      timeline.isSavingLocked.value = true;
+      fullTranscript.value = [];
+      cropMap.value = markRaw([]);
+      resetTimelineTracksState();
+      resetThumbnailState(true);
 
-    const cachedVideos = useState<CachedVideo[]>('cachedVideos', () => []);
-    const cached = cachedVideos.value.find(v => v.video_id === videoId);
-    if (cached) {
-      if (cached.title) videoTitle.value = cached.title;
-      if (cached.channel) videoChannel.value = cached.channel;
-      if (cached.duration) videoDuration.value = cached.duration;
-      const resolvedThumb = resolveSourceThumbnailUrl(
-        cached.thumbnail_url || cached.thumbnail,
-        API_BASE
-      );
-      if (resolvedThumb) {
-        videoThumbnailUrl.value = resolvedThumb;
+      const cachedVideos = useState<CachedVideo[]>('cachedVideos', () => []);
+      const cached = cachedVideos.value.find(v => v.video_id === targetVideoId);
+      if (cached) {
+        if (cached.title) videoTitle.value = cached.title;
+        if (cached.channel) videoChannel.value = cached.channel;
+        if (cached.duration) videoDuration.value = cached.duration;
+        const resolvedThumb = resolveSourceThumbnailUrl(
+          cached.thumbnail_url || cached.thumbnail,
+          API_BASE
+        );
+        if (resolvedThumb) {
+          videoThumbnailUrl.value = resolvedThumb;
+        }
+        if (cached.fps) videoFps.value = cached.fps;
+        if (cached.folder_name) folderName.value = cached.folder_name;
+        if (cached.has_heatmap !== undefined)
+          hasHeatmap.value = cached.has_heatmap;
+        if (cached.has_local_video !== undefined)
+          hasLocalVideo.value = cached.has_local_video;
       }
-      if (cached.fps) videoFps.value = cached.fps;
-      if (cached.folder_name) folderName.value = cached.folder_name;
-      if (cached.has_heatmap !== undefined)
-        hasHeatmap.value = cached.has_heatmap;
     }
+
+    if (force) {
+      commitCachedAnalysisStart();
+      jobStatus.value = 'queued';
+    } else {
+      cachedOpenInFlight = true;
+      openingCachedVideoId.value = targetVideoId;
+    }
+
+    const baseCallbacks = createJobCallbacks();
+    const callbacks: JobUpdateCallbacks = force
+      ? baseCallbacks
+      : createDeferredAnalysisCallbacks(
+          baseCallbacks,
+          commitCachedAnalysisStart,
+          () => {
+            // Instant Load Hooks failures stay on the library view via toast.
+          }
+        );
 
     try {
       const currentPrompt = promptsList.value.find(
@@ -798,7 +908,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       );
       const newJobId = await coordinator.analyzeCached(
         {
-          videoId,
+          videoId: targetVideoId,
           force,
           extractionMode:
             options?.extractionMode ?? extractionMode.value ?? 'preset',
@@ -812,24 +922,34 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           maxDuration: options?.maxDuration ?? maxDuration.value ?? 180,
           autoHooks: options?.autoHooks ?? currentPrompt?.autoHooks ?? true
         },
-        createJobCallbacks()
+        callbacks,
+        baseCallbacks
       );
       jobId.value = newJobId;
     } catch (e: unknown) {
-      jobStatus.value = 'error';
-      setJobError(
-        e instanceof Error ? e.message : 'Failed to analyze cached video'
-      );
+      const msg =
+        e instanceof Error ? e.message : 'Failed to analyze cached video';
+      if (force) {
+        jobStatus.value = 'error';
+        setJobError(msg);
+      } else {
+        notifier.showToast(msg, 'error');
+      }
     } finally {
-      nextTick(() => {
-        timeline.isSavingLocked.value = false;
-      });
+      if (!force) {
+        cachedOpenInFlight = false;
+        openingCachedVideoId.value = null;
+      }
+      if (committed) {
+        nextTick(() => {
+          timeline.isSavingLocked.value = false;
+        });
+      }
     }
   }
 
   function startPolling(phase?: PollingPhase) {
     if (!jobId.value) return;
-    hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
     coordinator.startPolling(
       jobId.value,
@@ -893,7 +1013,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
     isMediaLoading.value = true;
     jobStatus.value = 'idle';
-    hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
 
     try {
@@ -906,7 +1025,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           ),
           endTime: Math.ceil(hook.end),
           theme: hook.theme,
-          whisperModel: whisperModel.value
+          whisperModel: whisperModel.value,
+          initialStatus: hasLocalVideo.value ? 'cutting' : 'fetching'
         },
         createJobCallbacks()
       );
@@ -982,8 +1102,6 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       jobStatus.value = 'idle';
     }
     setJobError(null);
-    hdReady.value = true;
-    hdPrefetchError.value = null;
     lastPollingStopReason.value = null;
 
     const fallbackHook = buildFallbackHookFromClipId(folder, id);
@@ -1099,10 +1217,13 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     getPollingPhase,
     startSafetyBuffer,
     isCachedAnalysis,
+    openingCachedVideoId,
     downloadPercent,
-    hdReady,
-    hdPrefetchError,
+    fetchEtaSeconds,
+    fetchFromCache,
     lastPollingStopReason,
+    videoId,
+    hasLocalVideo,
     videoChannel,
     videoThumbnailUrl,
     pipelineStages,

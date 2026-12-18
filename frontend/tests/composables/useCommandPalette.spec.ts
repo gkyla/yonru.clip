@@ -331,10 +331,7 @@ describe('useCommandPalette Composable', () => {
     await palette.executeItem(cachedVideoItem!);
     expect(pushSpy).toHaveBeenCalledWith('/');
     expect(mockAnalyzeCached).toHaveBeenCalledWith('vid-tech-101', false);
-    expect(mockShowToast).toHaveBeenCalledWith(
-      'Loading cached hooks for "Tech Talk Episode 1"...',
-      'info'
-    );
+    expect(mockShowToast).not.toHaveBeenCalled();
     expect(palette.isOpen.value).toBe(false);
   });
 

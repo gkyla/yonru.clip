@@ -402,7 +402,12 @@ const loadingLabel = computed(() => {
 let sidebarSwitchSeq = 0;
 
 async function selectSidebarHook(hook: Hook) {
-  if (state.jobStatus.value === 'cutting' || isActiveHook(hook)) return;
+  if (
+    ['fetching', 'cutting'].includes(state.jobStatus.value) ||
+    isActiveHook(hook)
+  ) {
+    return;
+  }
 
   const hooksList =
     panelTab.value === 'saved' ? state.savedHooks.value : state.hooks.value;
@@ -547,10 +552,7 @@ async function restoreStateFromQuery(): Promise<SessionActivationAction> {
           (state?.hooks?.value?.length || 0) > 0 ||
           (state?.savedHooks?.value?.length || 0) > 0;
 
-        if (
-          status === 'ready' ||
-          (status === 'hooks_ready' && hooksAvailable)
-        ) {
+        if (status === 'ready' || (hooksAvailable && status !== 'idle')) {
           const hooksList =
             tab === 'saved' ? state?.savedHooks?.value : state?.hooks?.value;
           const targetHook = hooksList?.[targetIndex];
@@ -562,7 +564,7 @@ async function restoreStateFromQuery(): Promise<SessionActivationAction> {
             ) {
               state.activeHook.value = targetHook;
             }
-            if (status !== 'ready') {
+            if (status !== 'ready' && !isProcessingStatus(status)) {
               state?.extractClip?.(targetHook);
             }
           }
@@ -589,18 +591,28 @@ const pipelineStep = computed(() => {
     !isHookRendered(state.activeHook.value) &&
     status !== 'ready'
   ) {
-    return status === 'transcribing' ? 'transcribing' : 'cutting';
+    if (status === 'transcribing') return 'transcribing';
+    if (status === 'cutting') return 'cutting';
+    if (status === 'fetching') return 'fetching';
+    return state?.hasLocalVideo?.value ? 'cutting' : 'fetching';
   }
   return status;
 });
 
 const pipelineStepIdx = computed(() => {
-  const map: Record<string, number> = { cutting: 0, transcribing: 1, ready: 2 };
+  const map: Record<string, number> = {
+    fetching: 0,
+    cutting: 0,
+    transcribing: 1,
+    ready: 2
+  };
   return map[pipelineStep.value] ?? 2;
 });
 
 const isPreparationStage = computed(() =>
-  ['cutting', 'transcribing', 'error'].includes(state?.jobStatus?.value || '')
+  ['fetching', 'cutting', 'transcribing', 'error'].includes(
+    state?.jobStatus?.value || ''
+  )
 );
 
 watch(

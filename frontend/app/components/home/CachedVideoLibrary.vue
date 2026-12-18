@@ -244,8 +244,8 @@
         >
           <div class="aspect-video bg-black overflow-hidden relative">
             <img
-              v-if="vid.thumbnail_url"
-              :src="`${API_BASE}${vid.thumbnail_url}`"
+              v-if="getThumbnailSrc(vid.thumbnail_url)"
+              :src="getThumbnailSrc(vid.thumbnail_url)!"
               class="w-full h-full object-cover opacity-80 group-hover:opacity-40 transition-opacity duration-500"
             />
             <Icon
@@ -293,18 +293,38 @@
           <!-- Full Card Action Overlay -->
           <div
             class="absolute inset-0 bg-surface-dark/80 backdrop-blur-md opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-all duration-300 z-20 pointer-events-none"
+            :class="{
+              'opacity-100': openingVideoId === vid.video_id
+            }"
           >
             <!-- Center Action Buttons -->
             <div class="grid items-center gap-3 mb-4">
               <button
-                class="bg-surface-card hover:bg-surface-panel border border-surface-border text-white px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer"
-                @click.stop="$emit('analyze-cached', vid.video_id, false)"
+                type="button"
+                class="bg-surface-card hover:bg-surface-panel border border-surface-border text-white px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+                :class="{ 'scale-100': openingVideoId === vid.video_id }"
+                :disabled="Boolean(openingVideoId)"
+                :aria-busy="pendingSpinnerVideoId === vid.video_id"
+                @click.stop="handleOpenHooks(vid.video_id)"
               >
-                <Icon name="ri:folder-open-line" class="text-base" />
-                Load Cache Hooks
+                <Icon
+                  :name="
+                    pendingSpinnerVideoId === vid.video_id
+                      ? 'ri:loader-4-line'
+                      : 'ri:folder-open-line'
+                  "
+                  aria-hidden="true"
+                  class="text-base"
+                  :class="{
+                    'animate-spin motion-reduce:animate-none':
+                      pendingSpinnerVideoId === vid.video_id
+                  }"
+                />
+                Load Hooks
               </button>
               <button
-                class="bg-accent-500 hover:bg-accent-400 text-black px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer"
+                class="bg-accent-500 hover:bg-accent-400 text-black px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+                :disabled="Boolean(openingVideoId)"
                 @click.stop="$emit('reanalyze', vid.video_id)"
               >
                 <Icon name="ri:magic-line" class="text-base" />
@@ -355,8 +375,8 @@
             class="w-40 aspect-video bg-black rounded-lg overflow-hidden relative shrink-0"
           >
             <img
-              v-if="vid.thumbnail_url"
-              :src="`${API_BASE}${vid.thumbnail_url}`"
+              v-if="getThumbnailSrc(vid.thumbnail_url)"
+              :src="getThumbnailSrc(vid.thumbnail_url)!"
               class="w-full h-full object-cover opacity-80 group-hover:opacity-40 transition-opacity duration-500"
             />
             <Icon
@@ -404,16 +424,36 @@
           <!-- Full Card Action Overlay -->
           <div
             class="absolute inset-0 bg-surface-dark/80 backdrop-blur-md opacity-0 group-hover:opacity-100 flex items-center justify-center gap-6 transition-all duration-300 z-20 pointer-events-none"
+            :class="{
+              'opacity-100': openingVideoId === vid.video_id
+            }"
           >
             <button
-              class="px-5 py-3.5 bg-surface-card hover:bg-surface-panel border border-surface-border text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all shadow-xl active:scale-95 flex items-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer"
-              @click.stop="$emit('analyze-cached', vid.video_id, false)"
+              type="button"
+              class="px-5 py-3.5 bg-surface-card hover:bg-surface-panel border border-surface-border text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+              :class="{ 'scale-100': openingVideoId === vid.video_id }"
+              :disabled="Boolean(openingVideoId)"
+              :aria-busy="pendingSpinnerVideoId === vid.video_id"
+              @click.stop="handleOpenHooks(vid.video_id)"
             >
-              <Icon name="ri:folder-open-line" class="text-base" /> Load Cache
-              Hooks
+              <Icon
+                :name="
+                  pendingSpinnerVideoId === vid.video_id
+                    ? 'ri:loader-4-line'
+                    : 'ri:folder-open-line'
+                "
+                aria-hidden="true"
+                class="text-base"
+                :class="{
+                  'animate-spin motion-reduce:animate-none':
+                    pendingSpinnerVideoId === vid.video_id
+                }"
+              />
+              Load Hooks
             </button>
             <button
-              class="px-5 py-3.5 bg-accent-500 text-black text-[10px] font-black uppercase tracking-widest rounded-xl hover:bg-accent-400 transition-all shadow-xl active:scale-95 flex items-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer"
+              class="px-5 py-3.5 bg-accent-500 text-black text-[10px] font-black uppercase tracking-widest rounded-xl hover:bg-accent-400 transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+              :disabled="Boolean(openingVideoId)"
               @click.stop="$emit('reanalyze', vid.video_id)"
             >
               <Icon name="ri:magic-line" class="text-base" /> Reanalyze Hooks
@@ -494,7 +534,7 @@
     >
       <div
         class="absolute inset-0 bg-black/85 backdrop-blur-md"
-        @click="duplicateModalOpen = false"
+        @click="closeDuplicateModal"
       ></div>
 
       <div
@@ -514,26 +554,37 @@
           Video Already In Library
         </h3>
         <p class="text-slate-400 text-xs mb-6 font-semibold leading-relaxed">
-          This video has already been downloaded and processed in your Cached
-          Library. You can load it instantly or choose to reanalyze the hooks
-          without downloading it again.
+          This video is already indexed in your Cached Library. You can load its
+          saved hooks right away or reanalyze the transcript without downloading
+          a new video file.
         </p>
 
         <div class="flex flex-col gap-3 w-full">
           <button
-            class="w-full py-3 bg-accent-500 text-black hover:bg-accent-400 rounded-xl text-xs font-black uppercase tracking-widest transition-all shadow-[0_0_30px_rgba(255,215,0,0.2)] active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer"
-            @click="
-              () => {
-                duplicateModalOpen = false;
-                $emit('analyze-cached', duplicateVideoId, false);
-              }
-            "
+            type="button"
+            class="w-full py-3 bg-accent-500 text-black hover:bg-accent-400 rounded-xl text-xs font-black uppercase tracking-widest transition-all shadow-[0_0_30px_rgba(255,215,0,0.2)] active:scale-[0.98] flex items-center justify-center text-center gap-2 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+            :disabled="Boolean(openingVideoId)"
+            :aria-busy="pendingSpinnerVideoId === duplicateVideoId"
+            @click="handleDuplicateOpenHooks"
           >
-            <Icon name="ri:folder-open-line" class="text-sm" />
-            Load Existing Hooks
+            <Icon
+              :name="
+                pendingSpinnerVideoId === duplicateVideoId
+                  ? 'ri:loader-4-line'
+                  : 'ri:folder-open-line'
+              "
+              aria-hidden="true"
+              class="text-sm"
+              :class="{
+                'animate-spin motion-reduce:animate-none':
+                  pendingSpinnerVideoId === duplicateVideoId
+              }"
+            />
+            Load Hooks
           </button>
           <button
-            class="w-full py-3 bg-white/5 border border-white/10 hover:bg-white/10 hover:border-white/20 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer"
+            class="w-full py-3 bg-white/5 border border-white/10 hover:bg-white/10 hover:border-white/20 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+            :disabled="Boolean(openingVideoId)"
             @click="
               () => {
                 duplicateModalOpen = false;
@@ -546,7 +597,7 @@
           </button>
           <button
             class="w-full py-3 bg-transparent hover:bg-white/5 text-slate-400 hover:text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center justify-center cursor-pointer"
-            @click="duplicateModalOpen = false"
+            @click="closeDuplicateModal"
           >
             Cancel
           </button>
@@ -607,10 +658,16 @@
               >
                 Permanently Deleted
               </h4>
-              <p class="text-slate-400 leading-relaxed font-semibold">
-                Raw high-resolution video file, audio tracks, transcripts, draft
-                timelines, and AI-suggested hooks. This frees up major local
-                disk space.
+              <p
+                v-if="videoToDelete.has_local_video"
+                class="text-slate-400 leading-relaxed font-semibold"
+              >
+                Local video file, audio tracks, transcripts, draft timelines,
+                and AI-suggested hooks. This frees up local disk space.
+              </p>
+              <p v-else class="text-slate-400 leading-relaxed font-semibold">
+                Cached metadata, storyboard hook previews, transcripts, draft
+                timelines, and AI-suggested hooks for this video.
               </p>
             </div>
           </div>
@@ -678,6 +735,7 @@
 
 <script setup lang="ts">
 import type { CachedVideo } from '../../types/clipper';
+import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
 
 const props = defineProps<{
   cachedVideos: CachedVideo[];
@@ -687,13 +745,16 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'analyze-cached', videoId: string, force?: boolean): void;
-  (e: 'reanalyze', videoId: string): void;
-  (e: 'delete-video', folderName: string): void;
+  (e: 'reanalyze' | 'delete-video', value: string): void;
   (e: 'refresh-cached'): void;
 }>();
 
 const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
+
+function getThumbnailSrc(url?: string | null): string | null {
+  return resolveSourceThumbnailUrl(url, API_BASE);
+}
 
 const viewMode = ref<'grid' | 'list'>('grid');
 const isSearchPending = ref(false);
@@ -708,6 +769,54 @@ const duplicateVideoId = ref('');
 const scrollSentinel = ref<HTMLElement | null>(null);
 let observer: IntersectionObserver | null = null;
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSpinnerTimer: ReturnType<typeof setTimeout> | null = null;
+
+const openingVideoId = computed(
+  () => state.openingCachedVideoId?.value ?? null
+);
+const pendingSpinnerVideoId = ref<string | null>(null);
+const closingOnOpenVideoId = ref<string | null>(null);
+
+watch(
+  openingVideoId,
+  nextId => {
+    if (pendingSpinnerTimer) {
+      clearTimeout(pendingSpinnerTimer);
+      pendingSpinnerTimer = null;
+    }
+    pendingSpinnerVideoId.value = null;
+    if (!nextId) {
+      if (closingOnOpenVideoId.value) {
+        closingOnOpenVideoId.value = null;
+        duplicateModalOpen.value = false;
+      }
+      return;
+    }
+    pendingSpinnerTimer = setTimeout(() => {
+      if (openingVideoId.value === nextId) {
+        pendingSpinnerVideoId.value = nextId;
+      }
+      pendingSpinnerTimer = null;
+    }, 150);
+  },
+  { immediate: true }
+);
+
+function closeDuplicateModal() {
+  closingOnOpenVideoId.value = null;
+  duplicateModalOpen.value = false;
+}
+
+function handleDuplicateOpenHooks() {
+  if (!duplicateVideoId.value || openingVideoId.value) return;
+  closingOnOpenVideoId.value = duplicateVideoId.value;
+  handleOpenHooks(duplicateVideoId.value);
+}
+
+function handleOpenHooks(videoId: string) {
+  if (!videoId || openingVideoId.value) return;
+  emit('analyze-cached', videoId, false);
+}
 
 interface SortOption {
   value: string;
@@ -879,6 +988,10 @@ onUnmounted(() => {
   if (searchDebounceTimer) {
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = null;
+  }
+  if (pendingSpinnerTimer) {
+    clearTimeout(pendingSpinnerTimer);
+    pendingSpinnerTimer = null;
   }
 });
 
