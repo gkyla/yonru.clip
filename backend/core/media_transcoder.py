@@ -857,6 +857,44 @@ class SubprocessMediaAdapter(MediaProcessAdapter):
 
         stderr_chunks: List[str] = []
         stop_watcher = threading.Event()
+        terminate_lock = threading.Lock()
+        terminate_done = threading.Event()
+        terminate_started = False
+
+        def _terminate_and_escalate() -> None:
+            nonlocal terminate_started
+            with terminate_lock:
+                if terminate_started:
+                    should_run = False
+                else:
+                    terminate_started = True
+                    should_run = True
+            if not should_run:
+                terminate_done.wait(timeout=5.0)
+                return
+            try:
+                if proc.poll() is not None:
+                    return
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+                except Exception:
+                    pass
+            finally:
+                terminate_done.set()
 
         def _drain_stderr() -> None:
             if proc.stderr is None:
@@ -874,11 +912,7 @@ class SubprocessMediaAdapter(MediaProcessAdapter):
                 return
             while not stop_watcher.is_set():
                 if cancel_event.wait(0.1):
-                    if proc.poll() is None:
-                        try:
-                            proc.terminate()
-                        except Exception:
-                            pass
+                    _terminate_and_escalate()
                     break
 
         stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
@@ -907,8 +941,7 @@ class SubprocessMediaAdapter(MediaProcessAdapter):
             if proc.stdout is not None:
                 for line in proc.stdout:
                     if cancel_event is not None and cancel_event.is_set():
-                        if proc.poll() is None:
-                            proc.terminate()
+                        _terminate_and_escalate()
                         break
                     stripped = line.strip()
                     elapsed = _parse_ffmpeg_out_time_line(stripped)
@@ -918,7 +951,10 @@ class SubprocessMediaAdapter(MediaProcessAdapter):
                             _emit(pct)
                     elif stripped == "progress=end":
                         _emit(99.0)
-            proc.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                _terminate_and_escalate()
+            else:
+                proc.wait()
         finally:
             stop_watcher.set()
             stderr_thread.join(timeout=2.0)
@@ -1605,6 +1641,7 @@ class MediaTranscoder:
 
         def _append_http_input(url: str, headers: Optional[Dict[str, str]]) -> None:
             cmd.extend([
+                "-rw_timeout", "15000000",
                 "-reconnect", "1",
                 "-reconnect_streamed", "1",
                 "-reconnect_delay_max", "5",
@@ -1678,8 +1715,10 @@ class MediaTranscoder:
                 ])
                 if cancel_event is not None and cancel_event.is_set():
                     raise
-                if _is_missing_audio_stream_error(str(err)) and (
-                    active_audio_path is not None or active_audio_url is not None
+                if (
+                    initial_audio_url is None
+                    and _is_missing_audio_stream_error(str(err))
+                    and active_audio_path is not None
                 ):
                     print(f"[media_transcoder] Source has no audio stream; retrying clip extraction without audio: {err}")
                     active_audio_path = None

@@ -637,3 +637,235 @@ def test_stream_proxy_cancel_during_first_chunk_unpins_without_generator_error(t
     finally:
         release_chunk.set()
         sync_client.close()
+
+
+def test_stream_proxy_rejects_oversized_200_response_without_buffering_full_body(tmp_path):
+    import pytest
+    from core.preview_stream_cache import CacheMismatchError, PreviewStreamCache, StreamIdentity
+
+    bytes_read = 0
+
+    class CountingStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal bytes_read
+            for _ in range(100):
+                bytes_read += 1024
+                yield b"x" * 1024
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        # Upstream ignores Range bytes=16-31 and returns 200 with a huge stream (no Content-Length)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "video/mp4"},
+            stream=CountingStream(),
+        )
+
+    cache = PreviewStreamCache(
+        cache_dir=str(tmp_path / "stream_cache"),
+        video_chunk_bytes=16,
+        audio_chunk_bytes=16,
+    )
+    sync_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = StreamProxyService(
+        youtube_client=MagicMock(),
+        cache=cache,
+        sync_http_client=sync_client,
+    )
+    try:
+        identity = StreamIdentity("dQw4w9WgXcQ", "video", "137", 64)
+        spec = {
+            "url": "https://rr1.googlevideo.com/video?fmt=137",
+            "format_id": "137",
+            "headers": {},
+            "mime_type": "video/mp4",
+            "filesize": 64,
+        }
+        fetcher = proxy._make_chunk_fetcher("dQw4w9WgXcQ", "video", identity, [spec])
+        with pytest.raises(CacheMismatchError):
+            fetcher(16, 31)
+        assert bytes_read == 0
+
+        # Also cap when c_start == 0 and upstream returns 200 without Content-Length
+        with pytest.raises(CacheMismatchError):
+            fetcher(0, 15)
+        assert bytes_read <= 1024
+    finally:
+        sync_client.close()
+
+
+def test_loopback_handler_returns_502_close_on_first_chunk_identity_change_and_closes_on_mid_stream_error(tmp_path):
+    import http.client
+    import pytest
+    from urllib.parse import urlsplit
+    from core.preview_stream_cache import PreviewStreamCache
+
+    payload = bytes([i % 251 for i in range(64)])
+    call_count = [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        call_count[0] += 1
+        if call_count[0] == 1:
+            return httpx.Response(403)
+        rng = request.headers.get("range", "bytes=0-15")
+        s_str, e_str = rng[6:].split("-", 1)
+        s, e = int(s_str), int(e_str)
+        if s >= 16:
+            return httpx.Response(500)
+        chunk = payload[s : e + 1]
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "video/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {s}-{e}/{len(payload)}",
+                "Accept-Ranges": "bytes",
+            },
+            content=chunk,
+        )
+
+    bundle_v1 = {
+        "video_id": "dQw4w9WgXcQ",
+        "muxed": True,
+        "duration": 10.0,
+        "video": {
+            "url": "https://rr1.googlevideo.com/video?fmt=137",
+            "format_id": "137",
+            "headers": {},
+            "mime_type": "video/mp4",
+            "width": 1920,
+            "height": 1080,
+            "filesize": len(payload),
+        },
+        "audio": None,
+    }
+    bundle_v2 = {
+        **bundle_v1,
+        "video": {
+            **bundle_v1["video"],
+            "url": "https://rr1.googlevideo.com/video?fmt=248",
+            "format_id": "248",
+            "filesize": len(payload) + 16,
+        },
+    }
+    mock_yt = MagicMock()
+    mock_yt.resolve_preview_streams.return_value = bundle_v2
+    cache = PreviewStreamCache(
+        cache_dir=str(tmp_path / "stream_cache"),
+        video_chunk_bytes=16,
+        audio_chunk_bytes=16,
+    )
+    sync_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = StreamProxyService(
+        youtube_client=mock_yt,
+        cache=cache,
+        sync_http_client=sync_client,
+    )
+    try:
+        with proxy.open_loopback_session("dQw4w9WgXcQ", bundle_v1, start_time=0.0, end_time=10.0) as session:
+            assert session is not None
+            parsed = urlsplit(session.video_url)
+            assert parsed.hostname is not None
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+            try:
+                conn.request("GET", parsed.path, headers={"Range": "bytes=0-31"})
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 502
+                assert (resp.getheader("Connection") or "").lower() == "close"
+            finally:
+                conn.close()
+
+        # Mid-stream failure on chunk 2 must close the keep-alive socket instead of leaving it reusable
+        call_count[0] = 1  # Next call returns chunk 0 ok, chunk 1 returns 500
+        with proxy.open_loopback_session("dQw4w9WgXcQ", bundle_v1, start_time=0.0, end_time=10.0) as session:
+            assert session is not None
+            parsed = urlsplit(session.video_url)
+            assert parsed.hostname is not None
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+            try:
+                conn.request("GET", parsed.path, headers={"Range": "bytes=0-31"})
+                resp = conn.getresponse()
+                assert resp.status == 206
+                with pytest.raises(http.client.IncompleteRead):
+                    resp.read()
+                # Server must have closed the connection rather than waiting for another HTTP/1.1 request
+                conn.request("GET", parsed.path, headers={"Range": "bytes=0-15"})
+                with pytest.raises((ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected, http.client.BadStatusLine)):
+                    conn.getresponse()
+            finally:
+                conn.close()
+    finally:
+        proxy._shutdown_loopback_server()
+        sync_client.close()
+
+
+def test_stream_proxy_strips_cookie_across_redirect_hosts_and_clamps_closed_range():
+    import asyncio
+    from core.stream_proxy import _parse_client_range
+
+    # Closed Range must be clamped to max_chunk_bytes when set
+    start, end, status = _parse_client_range("bytes=10-999999", filesize=5000, max_chunk_bytes=100)
+    assert (start, end, status) == (10, 109, 206)
+    # Loopback (max_chunk_bytes=None) stays unclamped
+    start2, end2, status2 = _parse_client_range("bytes=10-499", filesize=5000, max_chunk_bytes=None)
+    assert (start2, end2, status2) == (10, 499, 206)
+
+    seen_cookies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_cookies.append((request.url.host, request.headers.get("cookie")))
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "https://rr2.googlevideo.com/final"})
+        if request.url.path == "/same-host":
+            return httpx.Response(302, headers={"location": "https://rr1.googlevideo.com/final"})
+        return httpx.Response(206, content=b"x" * 16, headers={"Content-Range": "bytes 0-15/16", "Content-Length": "16"})
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    sync_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = StreamProxyService(
+        youtube_client=MagicMock(),
+        http_client=async_client,
+        sync_http_client=sync_client,
+    )
+    spec_cross = {
+        "url": "https://rr1.googlevideo.com/start",
+        "headers": {"Cookie": "SID=secret", "User-Agent": "TestUA"},
+    }
+    spec_same = {
+        "url": "https://rr1.googlevideo.com/same-host",
+        "headers": {"Cookie": "SID=secret", "User-Agent": "TestUA"},
+    }
+    try:
+        # Sync cross-host strips cookie; same-host keeps it
+        r1 = proxy._open_upstream_track_sync(stream_spec=spec_cross, start=0, end=15)
+        r1.close()
+        assert seen_cookies == [
+            ("rr1.googlevideo.com", "SID=secret"),
+            ("rr2.googlevideo.com", None),
+        ]
+        seen_cookies.clear()
+        r2 = proxy._open_upstream_track_sync(stream_spec=spec_same, start=0, end=15)
+        r2.close()
+        assert seen_cookies == [
+            ("rr1.googlevideo.com", "SID=secret"),
+            ("rr1.googlevideo.com", "SID=secret"),
+        ]
+
+        # Async cross-host strips cookie
+        seen_cookies.clear()
+        r3 = asyncio.run(
+            proxy._open_upstream_track(
+                method="GET",
+                stream_spec=spec_cross,
+                range_header="bytes=0-15",
+                max_chunk_bytes=1024,
+            )
+        )
+        asyncio.run(r3.aclose())
+        assert seen_cookies == [
+            ("rr1.googlevideo.com", "SID=secret"),
+            ("rr2.googlevideo.com", None),
+        ]
+    finally:
+        sync_client.close()
+        asyncio.run(async_client.aclose())

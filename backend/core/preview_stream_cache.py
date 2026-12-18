@@ -218,13 +218,22 @@ class PreviewStreamCache:
             return None
 
     @staticmethod
-    def _atomic_write_bytes(target_path: str, data: bytes) -> None:
-        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    def _atomic_write_bytes(target_path: str, data: bytes, *, create_dir: bool = True) -> bool:
+        parent_dir = os.path.dirname(target_path)
+        if create_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        elif not os.path.isdir(parent_dir):
+            return False
         tmp_path = f"{target_path}.{uuid.uuid4().hex}.tmp"
         try:
             with open(tmp_path, "wb") as f:
                 f.write(data)
             os.replace(tmp_path, target_path)
+            return True
+        except FileNotFoundError:
+            if not create_dir:
+                return False
+            raise
         finally:
             if os.path.exists(tmp_path):
                 try:
@@ -240,7 +249,14 @@ class PreviewStreamCache:
             and meta.get("chunk_bytes") == self.chunk_size_for(identity.track)
         )
 
-    def _write_meta(self, entry_dir: str, identity: StreamIdentity, *, last_accessed: float) -> None:
+    def _write_meta(
+        self,
+        entry_dir: str,
+        identity: StreamIdentity,
+        *,
+        last_accessed: float,
+        create_dir: bool = True,
+    ) -> None:
         payload = {
             "video_id": identity.video_id,
             "track": identity.track,
@@ -252,12 +268,29 @@ class PreviewStreamCache:
         self._atomic_write_bytes(
             self._meta_path(entry_dir),
             json.dumps(payload).encode("utf-8"),
+            create_dir=create_dir,
         )
 
-    def _touch_meta(self, identity: StreamIdentity) -> None:
-        entry_dir = self._entry_dir(identity)
-        if os.path.isdir(entry_dir):
-            self._write_meta(entry_dir, identity, last_accessed=self._clock())
+    def _touch_meta(
+        self,
+        identity: StreamIdentity,
+        *,
+        expected_delete_gen: Optional[int] = None,
+    ) -> None:
+        with self._lock:
+            if (
+                expected_delete_gen is not None
+                and self._delete_gen.get(identity.video_id, 0) != expected_delete_gen
+            ):
+                return
+            entry_dir = self._entry_dir(identity)
+            if os.path.isdir(entry_dir):
+                self._write_meta(
+                    entry_dir,
+                    identity,
+                    last_accessed=self._clock(),
+                    create_dir=False,
+                )
 
     def _pin(self, entry_key: Tuple[str, str, str]) -> None:
         with self._lock:
@@ -386,18 +419,20 @@ class PreviewStreamCache:
         inflight_key = (identity.entry_key, chunk_idx)
 
         while True:
+            with self._lock:
+                hit_delete_gen = self._delete_gen.get(identity.video_id, 0)
             cached = self._read_chunk_bytes(identity, chunk_idx)
             if cached is not None:
-                self._touch_meta(identity)
+                self._touch_meta(identity, expected_delete_gen=hit_delete_gen)
                 return cached
 
             with self._lock:
+                delete_gen = self._delete_gen.get(identity.video_id, 0)
                 cached = self._read_chunk_bytes(identity, chunk_idx)
                 if cached is not None:
-                    self._touch_meta(identity)
+                    self._touch_meta(identity, expected_delete_gen=delete_gen)
                     return cached
 
-                delete_gen = self._delete_gen.get(identity.video_id, 0)
                 existing = self._inflight.get(inflight_key)
                 if existing is None:
                     slot = _InflightChunk()
@@ -565,8 +600,13 @@ class PreviewStreamCache:
         deleted_bytes = 0
 
         with self._lock:
-            # 1. Remove any stray .tmp files anywhere inside cache_dir
+            pinned_video_ids = {key[0] for key, count in self._pins.items() if count > 0}
+            # 1. Remove any stray .tmp files anywhere inside unpinned cache_dir folders
             for root, _dirs, files in os.walk(self.cache_dir):
+                rel_root = os.path.relpath(root, self.cache_dir)
+                top_name = rel_root.split(os.sep, 1)[0] if rel_root != "." else ""
+                if top_name and top_name in pinned_video_ids:
+                    continue
                 for fname in files:
                     if fname.endswith(".tmp"):
                         fpath = os.path.join(root, fname)
@@ -577,7 +617,7 @@ class PreviewStreamCache:
                             except OSError:
                                 pass
 
-            # 2. Remove invalid/orphaned video folders
+            # 2. Remove invalid/orphaned video folders (unless actively pinned)
             for vid_entry in list(os.scandir(self.cache_dir)):
                 if not vid_entry.is_dir():
                     if self._is_within_root(vid_entry.path):
@@ -586,6 +626,8 @@ class PreviewStreamCache:
                             os.remove(vid_entry.path)
                         except OSError:
                             pass
+                    continue
+                if vid_entry.name in pinned_video_ids:
                     continue
                 is_valid_id = bool(VIDEO_ID_RE.match(vid_entry.name))
                 is_orphan = valid_video_ids is not None and vid_entry.name not in valid_video_ids

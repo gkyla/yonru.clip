@@ -1803,4 +1803,94 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       'error'
     );
   });
+
+  it('updates jobId before jobStatus flips to ready while saved_hooks fetch is still pending', async () => {
+    const jobId = useState<string | null>('jobId', () => 'old-job');
+    jobId.value = 'old-job';
+    let observedJobIdOnReady: string | null = null;
+    let resolveSavedHooks: ((val: { saved_hooks: Hook[] }) => void) | null =
+      null;
+
+    const fetchSpy = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/analyze-cached/new-vid')) {
+        return Promise.resolve({
+          job_id: 'new-job-99',
+          status: 'ready',
+          video: {
+            video_id: 'new-vid',
+            title: 'New Video',
+            duration: 120,
+            folder_name: 'new_folder',
+            has_local_video: false
+          },
+          hooks: [{ start: 5, end: 25, theme: 'Hook 1' }]
+        });
+      }
+      if (url.includes('/api/cached/new_folder/saved_hooks')) {
+        return new Promise(resolve => {
+          resolveSavedHooks = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    vi.stubGlobal('$fetch', fetchSpy);
+
+    const job = useClipperJob();
+    const stopWatch = watch(job.jobStatus, status => {
+      if (status === 'ready') {
+        observedJobIdOnReady = job.jobId.value;
+      }
+    });
+
+    const pending = job.analyzeCached('new-vid', false);
+    await vi.waitFor(() => {
+      expect(job.jobStatus.value).toBe('ready');
+    });
+    expect(job.jobId.value).toBe('new-job-99');
+    expect(observedJobIdOnReady).toBe('new-job-99');
+
+    resolveSavedHooks!({ saved_hooks: [] });
+    await pending;
+    stopWatch();
+  });
+
+  it('uses baseCallbacks (sets jobError) when thumbnail_backfill polling fails after instant analyzeCached succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi.fn((url: string) => {
+        if (url.includes('/api/analyze-cached/backfill-vid')) {
+          return Promise.resolve({
+            job_id: 'backfill-job-1',
+            status: 'ready',
+            folder_name: 'Backfill_Folder',
+            hooks: [
+              { start: 0, end: 15, theme: 'Hook A', thumbnail_url: null }
+            ],
+            saved_hooks: []
+          });
+        }
+        if (url.includes('/api/job/backfill-job-1')) {
+          return Promise.resolve({
+            job_id: 'backfill-job-1',
+            status: 'error',
+            error: 'Thumbnail backfill failed'
+          });
+        }
+        return Promise.resolve({});
+      });
+      vi.stubGlobal('$fetch', fetchSpy);
+
+      const job = useClipperJob();
+      await job.analyzeCached('backfill-vid', false);
+      expect(job.jobStatus.value).toBe('ready');
+
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.waitFor(() => {
+        expect(job.jobStatus.value).toBe('error');
+      });
+      expect(job.jobError.value).toBe('Thumbnail backfill failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

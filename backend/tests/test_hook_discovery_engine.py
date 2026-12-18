@@ -1733,6 +1733,45 @@ def test_storyboard_and_cover_fallback_for_metadata_only_source(tmp_path, monkey
     assert prepared[0]["thumbnail_url"] == "/assets/sources/Stream_vid/thumb.jpg"
 
 
+def test_cover_fallback_is_not_persisted_so_hook_thumb_can_replace_it(tmp_path):
+    source_dir = tmp_path / "sources" / "Fallback_vid"
+    source_dir.mkdir(parents=True)
+    (source_dir / "thumb.jpg").write_bytes(b"\xff\xd8\xff\xe0cover")
+    hooks_path = source_dir / "hooks.json"
+    hooks_path.write_text(
+        json.dumps([{"start": 10.0, "end": 30.0, "theme": "Delayed Thumb", "thumbnail_url": None}]),
+        encoding="utf-8",
+    )
+
+    from core.genai_client import MockGenAIClient
+
+    engine = HookDiscoveryEngine(genai_client=MockGenAIClient("[]"))
+    video_info = {
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "Fallback_vid",
+        "duration": 60.0,
+        "thumbnail_url": "/assets/sources/Fallback_vid/thumb.jpg",
+        "storyboards": [],
+    }
+    prepared = engine.ensure_hook_thumbnails(
+        [{"start": 10.0, "end": 30.0, "theme": "Delayed Thumb", "thumbnail_url": None}],
+        video_info,
+        persist=True,
+    )
+    # In-memory response still uses cover fallback, but hooks.json must NOT persist it
+    assert prepared[0]["thumbnail_url"] == "/assets/sources/Fallback_vid/thumb.jpg"
+    persisted = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert persisted[0]["thumbnail_url"] is None
+
+    # Once thumb_10.jpg exists, persisting replaces the missing thumbnail cleanly
+    (source_dir / "thumb_10.jpg").write_bytes(b"\xff\xd8\xff\xe0real")
+    prepared_after = engine.ensure_hook_thumbnails(prepared, video_info, persist=True)
+    assert prepared_after[0]["thumbnail_url"] == "/assets/sources/Fallback_vid/thumb_10.jpg"
+    persisted_after = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert persisted_after[0]["thumbnail_url"] == "/assets/sources/Fallback_vid/thumb_10.jpg"
+
+
 
 
 

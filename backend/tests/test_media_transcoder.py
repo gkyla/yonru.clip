@@ -724,6 +724,7 @@ def test_extract_clip_bundle_from_streams_dash_and_muxed_and_validation(tmp_path
     assert cmd.count("-reconnect") == 2
     assert cmd.count("-reconnect_streamed") == 2
     assert cmd.count("-reconnect_delay_max") == 2
+    assert cmd.count("-rw_timeout") == 2
     assert "User-Agent: TestUABad: 1\r\n" in cmd
     assert "Referer: https://youtube.com\r\n" in cmd
     assert "-accurate_seek" in cmd
@@ -761,30 +762,49 @@ def test_extract_clip_bundle_from_streams_hw_and_silent_fallbacks(tmp_path, monk
     out_audio = tmp_path / "audio.wav"
     deleted_check = []
 
-    def side_effect(args):
+    def muxed_side_effect(args):
         if "h264_videotoolbox" in args:
             # Write partial file that must be cleaned up before retry
             with open(out_video, "wb") as f:
                 f.write(b"partial")
             deleted_check.append("hw_failed")
             raise RuntimeError("FFmpeg Error: h264_videotoolbox unavailable")
-        if "1:a:0" in args:
-            raise RuntimeError("FFmpeg Error: Stream map '1:a:0' matches no streams")
+        if "0:a:0" in args:
+            raise RuntimeError("FFmpeg Error: Stream map '0:a:0' matches no streams")
 
-    adapter = FakeMediaAdapter(ffmpeg_side_effect=side_effect)
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=muxed_side_effect)
     transcoder = MediaTranscoder(adapter=adapter)
     res = transcoder.extract_clip_bundle_from_streams(
         "https://example.com/v",
         5.0,
         15.0,
         str(out_video),
-        audio_url="https://example.com/bad-audio",
         output_audio_path=str(out_audio),
     )
     assert deleted_check == ["hw_failed"]
     assert res.encoder == "libx264"
     assert res.audio_path is None
     assert out_video.exists()
+
+    # Separate DASH audio track must NOT silently drop audio on missing-stream errors
+    dash_out = tmp_path / "dash_video.mp4"
+    dash_audio = tmp_path / "dash_audio.wav"
+
+    def dash_missing_audio(args):
+        if "1:a:0" in args:
+            raise RuntimeError("FFmpeg Error: Stream map '1:a:0' matches no streams")
+
+    dash_transcoder = MediaTranscoder(adapter=FakeMediaAdapter(ffmpeg_side_effect=dash_missing_audio))
+    with pytest.raises(RuntimeError, match="1:a:0"):
+        dash_transcoder.extract_clip_bundle_from_streams(
+            "https://example.com/v",
+            5.0,
+            15.0,
+            str(dash_out),
+            audio_url="https://example.com/a",
+            output_audio_path=str(dash_audio),
+        )
+    assert not dash_out.exists()
 
 
 @patch("subprocess.Popen")
@@ -821,6 +841,46 @@ def test_subprocess_adapter_run_ffmpeg_with_progress_parses_out_time_us_and_canc
     cancel.set()
     with pytest.raises(RuntimeError, match="cancel"):
         adapter.run_ffmpeg_with_progress(["-y", "out.mp4"], duration=10.0, cancel_event=cancel)
+
+
+@patch("subprocess.Popen")
+def test_subprocess_adapter_escalates_terminate_to_kill_on_cancel(mock_popen):
+    import subprocess
+
+    fake_proc = MagicMock()
+    exited = threading.Event()
+
+    class BlockingStdout:
+        def __iter__(self):
+            exited.wait(timeout=5.0)
+            return iter([])
+
+    fake_proc.stdout = BlockingStdout()
+    fake_proc.stderr = io.StringIO("")
+    fake_proc.returncode = -9
+    fake_proc.poll.side_effect = lambda: -9 if exited.is_set() else None
+
+    def fake_wait(timeout=None):
+        if exited.wait(timeout=timeout if timeout is not None else 5.0):
+            return -9
+        raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 0)
+
+    fake_proc.wait.side_effect = fake_wait
+    fake_proc.kill.side_effect = lambda: exited.set()
+    mock_popen.return_value = fake_proc
+
+    adapter = SubprocessMediaAdapter()
+    cancel = threading.Event()
+    timer = threading.Timer(0.05, cancel.set)
+    timer.start()
+    try:
+        with pytest.raises(RuntimeError, match="cancel"):
+            adapter.run_ffmpeg_with_progress(["-y", "out.mp4"], duration=10.0, cancel_event=cancel)
+    finally:
+        timer.cancel()
+
+    fake_proc.terminate.assert_called_once()
+    fake_proc.kill.assert_called_once()
 
 
 

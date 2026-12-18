@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+import ipaddress
 import math
 import os
 import threading
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from urllib.parse import urljoin, urlsplit
 import uuid
 
 import httpx
@@ -38,10 +40,55 @@ def parse_positive_float(value: Any) -> Optional[float]:
     return parsed if math.isfinite(parsed) and parsed > 0.0 else None
 
 
+_ALLOWED_STORYBOARD_EXACT_HOSTS = frozenset({
+    "ytimg.com",
+    "googleusercontent.com",
+    "ggpht.com",
+    "youtube.com",
+    "googlevideo.com",
+})
+_ALLOWED_STORYBOARD_HOST_SUFFIXES = (
+    ".ytimg.com",
+    ".googleusercontent.com",
+    ".ggpht.com",
+    ".youtube.com",
+    ".googlevideo.com",
+)
+_MAX_STORYBOARD_REDIRECTS = 3
+
+
+def _validate_storyboard_url(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("Blocked non-HTTPS or malformed storyboard URL")
+    host = parsed.hostname.rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+        raise ValueError("Blocked IP literal storyboard host")
+    except ValueError as exc:
+        if "Blocked IP literal" in str(exc):
+            raise
+    if not (
+        host in _ALLOWED_STORYBOARD_EXACT_HOSTS
+        or any(host.endswith(suffix) for suffix in _ALLOWED_STORYBOARD_HOST_SUFFIXES)
+    ):
+        raise ValueError("Blocked disallowed storyboard host")
+    return url
+
+
 def _default_fetch_bytes(url: str) -> bytes:
-    response = httpx.get(url, timeout=10.0, follow_redirects=True)
-    response.raise_for_status()
-    return response.content
+    current_url = _validate_storyboard_url(url)
+    with httpx.Client(timeout=10.0, follow_redirects=False) as client:
+        for _ in range(_MAX_STORYBOARD_REDIRECTS + 1):
+            response = client.get(current_url)
+            if response.status_code not in (301, 302, 303, 307, 308):
+                response.raise_for_status()
+                return response.content
+            location = response.headers.get("location")
+            if not location:
+                raise ValueError("Storyboard redirect missing Location header")
+            current_url = _validate_storyboard_url(urljoin(current_url, location))
+    raise ValueError("Too many storyboard redirects")
 
 
 class StoryboardExtractor:
@@ -203,16 +250,30 @@ class StoryboardExtractor:
         return self._download_sheets(urls, cancel_event=cancel_event)
 
     @staticmethod
-    def _write_jpeg_atomically(crop: "np.ndarray", output_path: str) -> bool:
+    def _write_jpeg_atomically(
+        crop: "np.ndarray",
+        output_path: str,
+        *,
+        base_dir: Optional[str] = None,
+    ) -> bool:
         import cv2
 
         abs_out = os.path.abspath(output_path)
         out_dir = os.path.dirname(abs_out)
+        if os.path.commonpath([out_dir, abs_out]) != out_dir:
+            return False
+        if base_dir is not None:
+            real_base = os.path.realpath(base_dir)
+            real_out = os.path.realpath(abs_out)
+            if os.path.commonpath([real_base, real_out]) != real_base or real_out == real_base:
+                return False
         os.makedirs(out_dir, exist_ok=True)
         ok, encoded = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
         if not ok:
             return False
-        tmp_path = os.path.join(out_dir, f".thumb_{uuid.uuid4().hex}.tmp")
+        tmp_path = os.path.abspath(os.path.join(out_dir, f".thumb_{uuid.uuid4().hex}.tmp"))
+        if os.path.commonpath([out_dir, tmp_path]) != out_dir:
+            return False
         try:
             with open(tmp_path, "wb") as f:
                 f.write(encoded.tobytes())
@@ -233,6 +294,7 @@ class StoryboardExtractor:
         *,
         prefetched_sheets: Optional[Dict[str, bytes]] = None,
         on_frame_complete: Optional[Callable[[int, int], None]] = None,
+        base_dir: Optional[str] = None,
     ) -> Dict[str, bool]:
         """Slice multiple timestamps from the best storyboard sprite sheet into output JPEGs."""
         if not requests:
@@ -275,7 +337,7 @@ class StoryboardExtractor:
                         y0 = row * tile_h
                         crop = img[y0 : y0 + tile_h, x0 : x0 + tile_w]
                         if crop.size > 0:
-                            success = self._write_jpeg_atomically(crop, out_path)
+                            success = self._write_jpeg_atomically(crop, out_path, base_dir=base_dir)
 
             results[out_path] = success
             if on_frame_complete is not None:

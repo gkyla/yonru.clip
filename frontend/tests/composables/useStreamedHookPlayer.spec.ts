@@ -1558,4 +1558,209 @@ describe('useStreamedHookPlayer', () => {
     scope.stop();
     vi.useRealTimers();
   });
+
+  it('pauses and clears prior media during resolveSource() and reloads identical URL on retryStream()', async () => {
+    const scope = effectScope();
+    const fakeVideo = createFakeMediaElement('video');
+    const fakeAudio = createFakeMediaElement('audio');
+    const videoEl = ref<HTMLVideoElement | null>(fakeVideo.el);
+    const audioEl = ref<HTMLAudioElement | null>(fakeAudio.el);
+    const videoId = ref<string | null>('vid-a');
+
+    let resolveNext: ((val: StreamPreviewInfo) => void) | null = null;
+    const fetcher: StreamInfoFetcher = vi
+      .fn()
+      .mockResolvedValueOnce({
+        video_id: 'vid-a',
+        mode: 'dash',
+        video_url: '/api/stream/vid-a/video',
+        audio_url: '/api/stream/vid-a/audio'
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<StreamPreviewInfo>(resolve => {
+            resolveNext = resolve;
+          })
+      );
+
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        videoId,
+        localVideoUrl: null,
+        effectiveStart: 0,
+        hookEnd: 20,
+        apiBase: 'http://localhost:8000',
+        fetcher,
+        videoEl,
+        audioEl
+      })
+    )!;
+
+    await vi.waitFor(() => {
+      expect(player.videoSrc.value).toBe(
+        'http://localhost:8000/api/stream/vid-a/video'
+      );
+    });
+    // Simulate media playing then failing with identical URL retry
+    fakeVideo.el.src = 'http://localhost:8000/api/stream/vid-a/video';
+    fakeAudio.el.src = 'http://localhost:8000/api/stream/vid-a/audio';
+    Object.defineProperty(fakeVideo.el, 'paused', {
+      value: false,
+      configurable: true
+    });
+    vi.mocked(fakeVideo.el.load).mockClear();
+    vi.mocked(fakeVideo.el.pause).mockClear();
+    vi.mocked(fakeAudio.el.load).mockClear();
+    vi.mocked(fakeAudio.el.pause).mockClear();
+
+    player.retryStream();
+
+    // Old media must be paused and cleared immediately while resolveSource() is in flight
+    expect(fakeVideo.el.pause).toHaveBeenCalled();
+    expect(fakeAudio.el.pause).toHaveBeenCalled();
+    expect(player.videoSrc.value).toBeNull();
+    expect(player.audioSrc.value).toBeNull();
+
+    // Resolving identical URL must reload the media elements
+    resolveNext!({
+      video_id: 'vid-a',
+      mode: 'dash',
+      video_url: '/api/stream/vid-a/video',
+      audio_url: '/api/stream/vid-a/audio'
+    });
+    await vi.waitFor(() => {
+      expect(player.videoSrc.value).toBe(
+        'http://localhost:8000/api/stream/vid-a/video'
+      );
+    });
+    expect(fakeVideo.el.src).toBe(
+      'http://localhost:8000/api/stream/vid-a/video'
+    );
+    expect(fakeVideo.el.load).toHaveBeenCalledTimes(2); // clear + reload
+    expect(fakeAudio.el.src).toBe(
+      'http://localhost:8000/api/stream/vid-a/audio'
+    );
+    expect(fakeAudio.el.load).toHaveBeenCalledTimes(2);
+
+    scope.stop();
+  });
+
+  it('clears catch-up, resets audio playbackRate, and pauses both tracks on media error', async () => {
+    const scope = effectScope();
+    const fakeVideo = createFakeMediaElement('video');
+    const fakeAudio = createFakeMediaElement('audio');
+    const videoEl = ref<HTMLVideoElement | null>(
+      fakeVideo.el as HTMLVideoElement
+    );
+    const audioEl = ref<HTMLAudioElement | null>(
+      fakeAudio.el as HTMLAudioElement
+    );
+    const fetcher: StreamInfoFetcher = vi.fn().mockResolvedValue({
+      video_id: 'err-vid',
+      mode: 'dash',
+      video_url: '/api/stream/err-vid/video',
+      audio_url: '/api/stream/err-vid/audio'
+    });
+
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        videoId: 'err-vid',
+        localVideoUrl: null,
+        effectiveStart: 0,
+        hookEnd: 20,
+        apiBase: 'http://localhost:8000',
+        fetcher,
+        videoEl,
+        audioEl
+      })
+    )!;
+
+    await vi.waitFor(() => {
+      expect(player.videoSrc.value).toContain('/api/stream/err-vid/video');
+    });
+
+    fakeAudio.el.playbackRate = 1.5;
+    Object.defineProperty(fakeVideo.el, 'paused', {
+      value: false,
+      configurable: true
+    });
+    Object.defineProperty(fakeAudio.el, 'paused', {
+      value: false,
+      configurable: true
+    });
+    vi.mocked(fakeVideo.el.pause).mockClear();
+    vi.mocked(fakeAudio.el.pause).mockClear();
+
+    fakeVideo.emit('error');
+
+    expect(player.error.value).toBe(
+      'Stream playback failed. Retry loading the stream.'
+    );
+    expect(fakeAudio.el.playbackRate).toBe(1);
+    expect(fakeVideo.el.pause).toHaveBeenCalled();
+    expect(fakeAudio.el.pause).toHaveBeenCalled();
+    scope.stop();
+  });
+
+  it('aborts in-flight prefetch POST before sending DELETE', async () => {
+    const scope = effectScope();
+    const videoEl = ref<HTMLVideoElement | null>(
+      createFakeMediaElement('video').el as HTMLVideoElement
+    );
+    const audioEl = ref<HTMLAudioElement | null>(
+      createFakeMediaElement('audio').el as HTMLAudioElement
+    );
+    let postSignal: AbortSignal | undefined;
+    let abortedBeforeDelete = false;
+    let deleteCalled = false;
+
+    const fetcher = vi.fn((url: string, opts?: Record<string, unknown>) => {
+      if (url.endsWith('/info')) {
+        return Promise.resolve({
+          video_id: 'abort-vid',
+          mode: 'dash',
+          video_url: '/api/stream/abort-vid/video',
+          audio_url: '/api/stream/abort-vid/audio'
+        });
+      }
+      if (opts?.method === 'POST') {
+        postSignal = opts.signal as AbortSignal | undefined;
+        return new Promise(() => {});
+      }
+      if (opts?.method === 'DELETE') {
+        abortedBeforeDelete = Boolean(postSignal?.aborted);
+        deleteCalled = true;
+        return Promise.resolve({});
+      }
+      return Promise.resolve({});
+    }) as unknown as StreamInfoFetcher;
+
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        videoId: 'abort-vid',
+        localVideoUrl: null,
+        effectiveStart: 0,
+        hookEnd: 20,
+        apiBase: 'http://localhost:8000',
+        enablePrefetch: true,
+        fetcher,
+        videoEl,
+        audioEl
+      })
+    )!;
+
+    await vi.waitFor(() => {
+      expect(player.isStreamed.value).toBe(true);
+    });
+
+    player.requestPrefetch(0, 30);
+    expect(postSignal).toBeDefined();
+    expect(postSignal?.aborted).toBe(false);
+
+    player.cancelPrefetch();
+    expect(deleteCalled).toBe(true);
+    expect(postSignal?.aborted).toBe(true);
+    expect(abortedBeforeDelete).toBe(true);
+    scope.stop();
+  });
 });

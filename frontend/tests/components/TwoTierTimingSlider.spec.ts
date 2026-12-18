@@ -674,4 +674,44 @@ describe('TwoTierTimingSlider Component', () => {
       vi.useRealTimers();
     }
   });
+
+  it('flushes pending handle key-step drag-end on unmount before the debounce expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(TwoTierTimingSlider, {
+        attachTo: document.body,
+        props: {
+          start: 10,
+          end: 40,
+          videoDuration: 100
+        },
+        global: {
+          stubs: {
+            Icon: { template: '<span class="icon-stub"></span>' }
+          }
+        }
+      });
+
+      const endHandle = wrapper.find('[data-test="end-handle"]');
+      await endHandle.trigger('keydown', { key: 'ArrowRight' });
+      await endHandle.trigger('keydown', { key: 'ArrowRight' });
+
+      // Unmount before the 300ms debounce timer fires
+      wrapper.unmount();
+
+      expect(wrapper.emitted('drag-end')).toEqual([
+        [
+          {
+            mode: 'end',
+            initialStart: 10,
+            initialEnd: 40,
+            start: 10,
+            end: 42
+          }
+        ]
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -898,8 +898,7 @@ function stopMacroPan() {
 }
 
 onUnmounted(() => {
-  clearHandleKeyStepTimer();
-  pendingKeyStep = null;
+  flushHandleKeyStep();
   stopEdgeAutoScroll();
   stopMacroPan();
   if (typeof window !== 'undefined') {

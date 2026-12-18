@@ -164,3 +164,35 @@ def test_compute_prefetch_ranges_includes_header_padding_and_caps_window():
     )
     total_capped = sum(e - s + 1 for s, e in capped)
     assert total_capped <= 10_000_000
+
+
+def test_cache_orphan_prune_skips_pinned_video_and_touch_meta_skips_deleted_dir(tmp_path):
+    cache_dir = tmp_path / "stream_cache"
+    cache = PreviewStreamCache(
+        cache_dir=str(cache_dir),
+        video_chunk_bytes=16,
+    )
+    vid = StreamIdentity(video_id="ddddddddddd", track="video", format_id="137", filesize=32)
+    cache.read_range(vid, 0, 15, fetch_chunk=lambda s, e: b"D" * 16)
+
+    # Active pin blocks orphan directory pruning
+    it = cache.iter_range(vid, 0, 15, fetch_chunk=lambda s, e: pytest.fail("should hit"))
+    first_chunk = next(it)
+    assert first_chunk == b"D" * 16
+    cache.prune_stale_and_orphans(valid_video_ids=set())
+    assert cache.are_ranges_cached(vid, [(0, 15)]) is True
+    list(it)
+
+    # Simulate delete_video racing right after _read_chunk_bytes succeeds before _touch_meta runs
+    orig_read = cache._read_chunk_bytes
+
+    def racing_read(identity, chunk_idx):
+        data = orig_read(identity, chunk_idx)
+        if data is not None:
+            cache.delete_video(identity.video_id)
+        return data
+
+    cache._read_chunk_bytes = racing_read  # type: ignore[method-assign]
+    out = cache.read_range(vid, 0, 15, fetch_chunk=lambda s, e: pytest.fail("should hit"))
+    assert out == b"D" * 16
+    assert not (cache_dir / "ddddddddddd").exists()

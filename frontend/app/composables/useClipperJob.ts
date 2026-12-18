@@ -576,6 +576,9 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   }
 
   const createJobCallbacks = (): JobUpdateCallbacks => ({
+    onJobIdAssigned: nextJobId => {
+      jobId.value = nextJobId;
+    },
     onStatusChange: status => {
       jobStatus.value = status;
     },
@@ -713,6 +716,10 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       onStageProgress: (nextStages, startedAt) => {
         onCommit();
         baseCallbacks.onStageProgress?.(nextStages, startedAt);
+      },
+      onJobIdAssigned: nextJobId => {
+        onCommit();
+        baseCallbacks.onJobIdAssigned?.(nextJobId);
       },
       onStatusChange: status => {
         if (status !== 'error') {
@@ -915,7 +922,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           maxDuration: options?.maxDuration ?? maxDuration.value ?? 180,
           autoHooks: options?.autoHooks ?? currentPrompt?.autoHooks ?? true
         },
-        callbacks
+        callbacks,
+        baseCallbacks
       );
       jobId.value = newJobId;
     } catch (e: unknown) {

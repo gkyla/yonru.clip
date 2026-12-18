@@ -633,6 +633,41 @@ class TestAssetRepository(unittest.TestCase):
         self.assertFalse(migrated["has_local_video"])
         self.assertEqual(migrated["duration"], 75.0)
 
+    def test_prune_preview_file_blocks_symlink_and_traversal(self):
+        outside_dir = os.path.join(self.output_dir, "outside")
+        os.makedirs(outside_dir, exist_ok=True)
+        outside_file = os.path.join(outside_dir, "secret.mp4")
+        with open(outside_file, "wb") as f:
+            f.write(b"keep-me")
+
+        # 1. Folder path outside sources/ must be ignored (even if preview.mp4 exists)
+        outside_preview_direct = os.path.join(outside_dir, "preview.mp4")
+        with open(outside_preview_direct, "wb") as f:
+            f.write(b"keep-direct")
+        removed = self.repo._prune_preview_file_in_folder(outside_dir, "outside", "outside1234")
+        self.assertEqual(removed, 0)
+        self.assertTrue(os.path.exists(outside_preview_direct))
+
+        # 2. Symlink preview.mp4 inside a valid source folder must NOT be removed or delete target
+        source_folder = os.path.join(self.output_dir, "sources", "[Test] Sym_sym12345678")
+        os.makedirs(source_folder, exist_ok=True)
+        symlink_preview = os.path.join(source_folder, "preview.mp4")
+        os.symlink(outside_file, symlink_preview)
+        removed_sym = self.repo._prune_preview_file_in_folder(source_folder, "[Test] Sym_sym12345678", "sym12345678")
+        self.assertEqual(removed_sym, 0)
+        self.assertTrue(os.path.islink(symlink_preview))
+        self.assertTrue(os.path.exists(outside_file))
+
+        # 3. Symlinked folder inside sources/ pointing outside must be skipped by prune_legacy_previews
+        outside_source = os.path.join(outside_dir, "linked_src")
+        os.makedirs(outside_source, exist_ok=True)
+        outside_preview = os.path.join(outside_source, "preview.mp4")
+        with open(outside_preview, "wb") as f:
+            f.write(b"keep-folder-preview")
+        os.symlink(outside_source, os.path.join(self.output_dir, "sources", "[Test] Link_lnk12345678"))
+        self.repo.prune_legacy_previews()
+        self.assertTrue(os.path.exists(outside_preview))
+
 
 
 

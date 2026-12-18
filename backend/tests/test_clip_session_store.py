@@ -2119,3 +2119,48 @@ def test_finalize_clip_creation_serializes_concurrent_writers_and_writes_atomica
         assert not [n for n in os.listdir(fail_dir) if ".tmp." in n]
 
 
+def test_create_clip_from_streams_raises_on_missing_video_and_cleans_temp_audio():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        os.makedirs(clips_dir, exist_ok=True)
+        seen_audio = []
+
+        # Adapter returns without writing output video -> must raise RuntimeError and remove temp WAV
+        def noop_side_effect(args):
+            for tok in args:
+                if isinstance(tok, str) and tok.endswith(".wav"):
+                    seen_audio.append(tok)
+                    with open(tok, "wb") as f:
+                        f.write(b"RIFFtemp")
+
+        class NoopAdapter(FakeMediaAdapter):
+            def run_ffmpeg_with_progress(
+                self,
+                args,
+                *,
+                duration=0.0,
+                progress_callback=None,
+                cancel_event=None,
+            ):
+                noop_side_effect(args)
+                return True
+
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=NoopAdapter()),
+        )
+        with pytest.raises(RuntimeError, match="output video"):
+            store.create_clip_from_streams(
+                "VidMissing",
+                "https://example.com/v",
+                0.0,
+                10.0,
+                "Missing Hook",
+                extract_audio=True,
+            )
+        assert len(seen_audio) == 1
+        assert not os.path.exists(seen_audio[0])
+        assert not os.path.exists(os.path.join(clips_dir, "VidMissing", "0_10_Missing_Hook", "video.mp4"))
+
+

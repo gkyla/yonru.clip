@@ -1363,4 +1363,84 @@ describe('CinematicHookPreviewModal Component', () => {
 
     wrapper.unmount();
   });
+
+  it('prefetches when manual time input extends bounds and ignores modified key shortcuts', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'manualPrefetchVid';
+
+    const fetchCalls: Array<{ url: string; method: string; body?: unknown }> =
+      [];
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn((url: string, opts?: { method?: string; body?: unknown }) => {
+        const method = opts?.method ?? 'GET';
+        fetchCalls.push({ url, method, body: opts?.body });
+        if (url.endsWith('/info')) {
+          return Promise.resolve({
+            video_id: 'manualPrefetchVid',
+            mode: 'dash',
+            video_url: '/api/stream/manualPrefetchVid/video',
+            audio_url: '/api/stream/manualPrefetchVid/audio',
+            width: 1920,
+            height: 1080
+          });
+        }
+        return Promise.resolve({ status: 'ok' });
+      })
+    );
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: { ...sampleHook, start: 12, end: 40 },
+        videoId: 'manualPrefetchVid',
+        hasLocalVideo: false,
+        showAdjustDuration: true
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        wrapper.find('[data-testid="modal-stream-mode-badge"]').text()
+      ).toBe('1080p Stream');
+    });
+
+    const endInput = wrapper.find('#hook-end-input');
+    await endInput.setValue('00:55');
+    await endInput.trigger('change');
+    await vi.waitFor(() => {
+      const posts = fetchCalls.filter(
+        c => c.url.includes('/prefetch') && c.method === 'POST'
+      );
+      expect(posts).toHaveLength(1);
+      expect(posts[0]!.body).toEqual({ start: 10, end: 55 });
+    });
+
+    const stage = wrapper.find('[data-testid="modal-video-stage"]');
+    const reqFs = vi.fn().mockResolvedValue(undefined);
+    if (stage.exists()) {
+      Object.defineProperty(stage.element, 'requestFullscreen', {
+        value: reqFs,
+        configurable: true
+      });
+    }
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'f', metaKey: true })
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'm', ctrlKey: true })
+    );
+    await wrapper.vm.$nextTick();
+    expect(reqFs).not.toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
 });

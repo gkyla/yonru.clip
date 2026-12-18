@@ -1048,6 +1048,7 @@ class HookDiscoveryEngine:
                 sb_requests,
                 prefetched_sheets=prefetched_storyboard_sheets,
                 on_frame_complete=_wrapped_progress if on_frame_progress is not None else None,
+                base_dir=target_dir,
             )
             if isinstance(res, dict):
                 extract_results = res
@@ -1069,11 +1070,11 @@ class HookDiscoveryEngine:
             prev_url = h.get("thumbnail_url")
             resolved_url = thumb_url if exists else cover_fallback_url
             h["thumbnail_url"] = resolved_url
-            if resolved_url and not prev_url:
+            if exists and (not prev_url or prev_url != thumb_url):
                 s_val = self._safe_float(h.get("start"))
                 e_val = self._safe_float(h.get("end"))
                 if s_val is not None and e_val is not None:
-                    newly_populated[(round(s_val, 2), round(e_val, 2))] = resolved_url
+                    newly_populated[(round(s_val, 2), round(e_val, 2))] = thumb_url
 
         if persist and newly_populated:
             self._merge_persisted_hook_thumbnails(video_info, newly_populated)

@@ -346,4 +346,51 @@ describe('CachedVideoLibrary Component', () => {
       vi.useRealTimers();
     }
   });
+
+  it('disables Reanalyze Hooks buttons across grid, list, and duplicate modal while opening', async () => {
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: sampleVideos,
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+
+    mockState.openingCachedVideoId.value = 'vid-12345678';
+    await wrapper.vm.$nextTick();
+
+    const gridReanalyze = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks');
+    expect(gridReanalyze?.attributes('disabled')).toBeDefined();
+
+    // Switch to list view
+    const listToggle = wrapper
+      .findAll('button')
+      .find(b => b.attributes('title') === 'List View');
+    if (listToggle) {
+      await listToggle.trigger('click');
+      await wrapper.vm.$nextTick();
+      const listReanalyze = wrapper
+        .findAll('button')
+        .find(b => b.text().trim() === 'Reanalyze Hooks');
+      expect(listReanalyze?.attributes('disabled')).toBeDefined();
+    }
+
+    // Open duplicate modal and check Reanalyze Hooks Only
+    (
+      wrapper.vm as { openDuplicateModal?: (id: string) => void }
+    ).openDuplicateModal?.('vid-12345678');
+    await wrapper.vm.$nextTick();
+    const dupReanalyze = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks Only');
+    if (dupReanalyze) {
+      expect(dupReanalyze.attributes('disabled')).toBeDefined();
+    }
+    mockState.openingCachedVideoId.value = null;
+  });
 });

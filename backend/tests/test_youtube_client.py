@@ -1527,6 +1527,23 @@ def test_download_clip_segment_passes_download_ranges_and_retries_cookieless(tmp
         assert ranges == [{"start_time": 12.5, "end_time": 42.5}]
 
 
+def test_download_clip_segment_verifies_output_exists_and_cleans_fragments_on_error(tmp_path):
+    url = "https://www.youtube.com/watch?v=segm1234567"
+    out_file = tmp_path / "clip_segment.mp4"
+    frag_file = tmp_path / "clip_segment.f137.mp4.part"
+
+    def missing_download_fn(_opts, _urls):
+        frag_file.write_bytes(b"partial-frag")
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=lambda *a: {}, download_fn=missing_download_fn)
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        with pytest.raises(YouTubeDownloadError):
+            client.download_clip_segment(url, str(out_file), 0.0, 10.0, quality="1080p")
+
+    assert not frag_file.exists()
+
+
 
 
 

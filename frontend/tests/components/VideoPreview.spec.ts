@@ -706,6 +706,17 @@ describe('VideoPreview Component', () => {
     await wrapper.vm.$nextTick();
     expect(playSpy).toHaveBeenCalled();
 
+    // Space dispatched from a focused button or link must NOT hijack play/pause
+    playSpy.mockClear();
+    const btn = document.createElement('button');
+    document.body.appendChild(btn);
+    btn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true })
+    );
+    await wrapper.vm.$nextTick();
+    expect(playSpy).not.toHaveBeenCalled();
+    btn.remove();
+
     // Escape keydown calls exitRenderPreview and clears outputUrl
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' })

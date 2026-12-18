@@ -146,3 +146,49 @@ def test_storyboard_extractor_prefetch_uses_cache_and_handles_missing_boards(tmp
     out_fail = str(tmp_path / "missing.jpg")
     assert bad_extractor.extract_frames([], [(1.0, out_fail)]) == {out_fail: False}
     assert bad_extractor.extract_frames(storyboards, [(1.0, out_fail)]) == {out_fail: False}
+
+
+def test_default_fetch_bytes_blocks_non_https_ip_and_disallowed_hosts(monkeypatch):
+    import httpx
+    from core import storyboard_extractor as sb_mod
+
+    seen = []
+
+    def fake_send(self, request, **kwargs):
+        seen.append(str(request.url))
+        if "redirect-bad" in str(request.url):
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"}, request=request)
+        if "redirect-good" in str(request.url):
+            return httpx.Response(302, headers={"location": "https://i9.ytimg.com/sb/ok.jpg"}, request=request)
+        return httpx.Response(200, content=b"jpeg-ok", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", fake_send)
+
+    for bad_url in (
+        "http://i.ytimg.com/sb/s0.jpg",
+        "https://127.0.0.1/sb/s0.jpg",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://evil.example.com/sb/s0.jpg",
+        "https://i.ytimg.com/redirect-bad",
+    ):
+        with pytest.raises(ValueError):
+            sb_mod._default_fetch_bytes(bad_url)
+
+    assert seen == ["https://i.ytimg.com/redirect-bad"]
+    assert sb_mod._default_fetch_bytes("https://i.ytimg.com/redirect-good") == b"jpeg-ok"
+    assert seen[-2:] == ["https://i.ytimg.com/redirect-good", "https://i9.ytimg.com/sb/ok.jpg"]
+
+
+def test_write_jpeg_atomically_blocks_path_escape_outside_base_dir(tmp_path):
+    base_dir = tmp_path / "source"
+    base_dir.mkdir()
+    outside = tmp_path / "escape.jpg"
+    crop = np.full((16, 16, 3), 100, dtype=np.uint8)
+
+    ok = StoryboardExtractor._write_jpeg_atomically(crop, str(outside), base_dir=str(base_dir))
+    assert ok is False
+    assert not outside.exists()
+
+    inside = base_dir / "thumb_1.jpg"
+    assert StoryboardExtractor._write_jpeg_atomically(crop, str(inside), base_dir=str(base_dir)) is True
+    assert inside.exists()

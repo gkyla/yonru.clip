@@ -1061,6 +1061,7 @@ function handleRenderedKeydown(e: KeyboardEvent) {
   }
 
   if (e.key === ' ' || e.code === 'Space') {
+    if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return;
     e.preventDefault();
     toggleRenderedPlayback();
   } else if (e.key === 'Escape') {

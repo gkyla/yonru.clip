@@ -883,12 +883,27 @@ class ClipSessionStore:
                 if extract_audio
                 else None
             )
+            kept_audio = False
             try:
                 extraction = run_extraction(tmp_video_path, tmp_thumb_path, requested_audio_path)
-                if os.path.exists(tmp_video_path):
-                    os.replace(tmp_video_path, out_path)
+                if not os.path.exists(tmp_video_path):
+                    raise RuntimeError(f"Clip extraction did not produce output video: {out_path}")
+                os.replace(tmp_video_path, out_path)
                 if os.path.exists(tmp_thumb_path):
                     os.replace(tmp_thumb_path, thumb_path)
+
+                self.ensure_clip_defaults(folder_name, clip_id)
+                self._invalidate_clip_specs_cache(folder_name, clip_id)
+                self.invalidate_ready_clips_cache(folder_name, clip_id)
+
+                if extract_audio:
+                    if extraction.audio_path and os.path.exists(extraction.audio_path):
+                        result["audio_path"] = extraction.audio_path
+                        kept_audio = extraction.audio_path == requested_audio_path
+                    else:
+                        result["audio_missing"] = True
+
+                return result
             finally:
                 for leftover in (tmp_video_path, tmp_thumb_path):
                     if os.path.exists(leftover):
@@ -896,18 +911,15 @@ class ClipSessionStore:
                             os.remove(leftover)
                         except OSError:
                             pass
-
-            self.ensure_clip_defaults(folder_name, clip_id)
-            self._invalidate_clip_specs_cache(folder_name, clip_id)
-            self.invalidate_ready_clips_cache(folder_name, clip_id)
-
-            if extract_audio:
-                if extraction.audio_path:
-                    result["audio_path"] = extraction.audio_path
-                else:
-                    result["audio_missing"] = True
-
-            return result
+                if (
+                    requested_audio_path
+                    and not kept_audio
+                    and os.path.exists(requested_audio_path)
+                ):
+                    try:
+                        os.remove(requested_audio_path)
+                    except OSError:
+                        pass
 
     def create_clip(
         self,

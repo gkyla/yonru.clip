@@ -138,6 +138,7 @@ export interface JobUpdateCallbacks {
     stages: PipelineStageTelemetry[],
     pipelineStartedAt?: number | null
   ) => void;
+  onJobIdAssigned?: (jobId: string) => void;
   onHooksDiscovered?: (hooks: Hook[], activeHook?: Hook | null) => void;
   onSavedHooksDiscovered?: (savedHooks: Hook[]) => void;
   onClipReady?: (bundle: HydratedClipBundle) => void;
@@ -342,7 +343,8 @@ export class IngestionJobCoordinator {
     res: AnalyzeResponse,
     fallbackVideoId: string | null,
     sessionToken: number,
-    callbacks: JobUpdateCallbacks
+    callbacks: JobUpdateCallbacks,
+    pollingCallbacks?: JobUpdateCallbacks
   ): Promise<void> {
     callbacks.onDownloadProgress?.(0);
     callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
@@ -405,7 +407,8 @@ export class IngestionJobCoordinator {
       callbacks.onSavedHooksDiscovered?.(res.saved_hooks);
     }
 
-    // Emit ready after metadata/hooks are populated so the gallery mounts without an empty frame.
+    // Assign jobId and emit ready after metadata/hooks are populated so clicks during saved_hooks fetch use the active jobId.
+    callbacks.onJobIdAssigned?.(res.job_id);
     callbacks.onStatusChange?.(res.status);
 
     if (!hasInlineSavedHooks && respFolder) {
@@ -429,7 +432,7 @@ export class IngestionJobCoordinator {
           initialStatus: res.status,
           initialHooks: discoveredHooks
         },
-        callbacks
+        pollingCallbacks ?? callbacks
       );
     }
   }
@@ -517,7 +520,8 @@ export class IngestionJobCoordinator {
 
   public async analyzeCached(
     spec: CachedAnalysisSpec,
-    callbacks: JobUpdateCallbacks = {}
+    callbacks: JobUpdateCallbacks = {},
+    pollingCallbacks?: JobUpdateCallbacks
   ): Promise<string> {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
@@ -554,7 +558,8 @@ export class IngestionJobCoordinator {
           res,
           spec.videoId ?? null,
           sessionToken,
-          callbacks
+          callbacks,
+          pollingCallbacks
         );
         return res.job_id;
       }

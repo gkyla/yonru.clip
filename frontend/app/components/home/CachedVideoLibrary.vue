@@ -323,7 +323,8 @@
                 Load Hooks
               </button>
               <button
-                class="bg-accent-500 hover:bg-accent-400 text-black px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer"
+                class="bg-accent-500 hover:bg-accent-400 text-black px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+                :disabled="Boolean(openingVideoId)"
                 @click.stop="$emit('reanalyze', vid.video_id)"
               >
                 <Icon name="ri:magic-line" class="text-base" />
@@ -451,7 +452,8 @@
               Load Hooks
             </button>
             <button
-              class="px-5 py-3.5 bg-accent-500 text-black text-[10px] font-black uppercase tracking-widest rounded-xl hover:bg-accent-400 transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer"
+              class="px-5 py-3.5 bg-accent-500 text-black text-[10px] font-black uppercase tracking-widest rounded-xl hover:bg-accent-400 transition-all shadow-xl active:scale-95 flex items-center justify-center text-center gap-2 pointer-events-auto scale-95 group-hover:scale-100 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+              :disabled="Boolean(openingVideoId)"
               @click.stop="$emit('reanalyze', vid.video_id)"
             >
               <Icon name="ri:magic-line" class="text-base" /> Reanalyze Hooks
@@ -581,7 +583,8 @@
             Load Hooks
           </button>
           <button
-            class="w-full py-3 bg-white/5 border border-white/10 hover:bg-white/10 hover:border-white/20 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer"
+            class="w-full py-3 bg-white/5 border border-white/10 hover:bg-white/10 hover:border-white/20 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+            :disabled="Boolean(openingVideoId)"
             @click="
               () => {
                 duplicateModalOpen = false;

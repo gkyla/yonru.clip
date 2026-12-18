@@ -1557,6 +1557,73 @@ def test_on_demand_fetch_falls_back_to_download_clip_segment_and_preserves_error
     assert coordinator.jobs[job_id]["error_detail"]["code"] == "youtube_forbidden"
 
 
+def test_on_demand_fetch_cancels_without_retrying_or_falling_back_when_job_cancelled(mock_dependencies, tmp_path):
+    """When a job is cancelled mid-stream extraction, cancel_event is set and retries/fallbacks are skipped."""
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "Cancel_cc123456789"
+    clips_dir.mkdir()
+    source_dir.mkdir(parents=True)
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["asset_repository"].transcoder = MediaTranscoder(adapter=FakeMediaAdapter())
+
+    mock_dependencies["youtube_client"].resolve_clip_streams.return_value = {
+        "video_id": "cc123456789",
+        "video": {"url": "https://rr1.googlevideo.com/v", "headers": {}},
+        "audio": None,
+        "muxed": True,
+    }
+    mock_dependencies["youtube_client"].download_clip_segment.reset_mock()
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=MagicMock(),
+    )
+
+    job_id = "job_cancel_fetch"
+    coordinator.jobs[job_id] = {
+        "status": "fetching",
+        "url": "https://youtube.com/watch?v=cc123456789",
+        "full_video_path": None,
+        "video_info": {
+            "video_id": "cc123456789",
+            "folder_name": "Cancel_cc123456789",
+            "folder_path": str(source_dir),
+            "file_path": None,
+            "has_local_video": False,
+            "fps": 30.0,
+        },
+    }
+
+    seen_cancel_events = []
+
+    def fake_stream_create(*_args, cancel_event=None, **_kwargs):
+        seen_cancel_events.append(cancel_event)
+        # Simulate delete_source_video cancelling the job while stream extraction is active
+        coordinator.jobs.update_job(job_id, status="cancelled")
+        if cancel_event is not None:
+            cancel_event.wait(timeout=1.5)
+        raise RuntimeError("Stream interrupted")
+
+    with patch.object(coordinator.clip_session_store, "create_clip_from_streams", side_effect=fake_stream_create):
+        coordinator.run_local_cut(job_id, 10.0, 20.0, theme="Cancelled Clip")
+
+    assert len(seen_cancel_events) == 1
+    assert seen_cancel_events[0] is not None
+    assert seen_cancel_events[0].is_set() is True
+    assert mock_dependencies["youtube_client"].resolve_clip_streams.call_count == 1
+    mock_dependencies["youtube_client"].download_clip_segment.assert_not_called()
+    assert coordinator.jobs[job_id]["status"] == "cancelled"
+
+
 def test_load_ready_clip_reads_transcript_once_via_session_store(mock_dependencies, tmp_path):
     """load_ready_clip reads transcript.json only once through get_clip_session and derives quote in memory."""
     import builtins
@@ -3461,6 +3528,78 @@ def test_provision_clip_deduplicates_inflight_same_job_and_clip(mock_dependencie
     r3 = coordinator.provision_clip(job_id, 10.0, 25.0, theme="Dup Hook", background_tasks=bg3)
     assert r3["status"] == "fetching"
     assert bg3.add_task.call_count == 1
+
+
+def test_storyboard_prefetch_timeout_sets_cancel_event(mock_dependencies, tmp_path):
+    """If storyboard prefetch exceeds the grace timeout after Gemini finishes, analysis_cancel_event must be set."""
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.storyboard_extractor import StoryboardExtractor
+
+    started = threading.Event()
+    seen_cancel_events = []
+
+    def slow_prefetch(spec, *, max_sheets=12, cancel_event=None):
+        seen_cancel_events.append(cancel_event)
+        started.set()
+        if cancel_event is not None:
+            cancel_event.wait(timeout=1.0)
+        return {}
+
+    sb_extractor = StoryboardExtractor(fetch_bytes=lambda _u: b"")
+    sb_extractor.prefetch_sheets = slow_prefetch
+    hook_engine = HookDiscoveryEngine(
+        genai_client=MagicMock(),
+        storyboard_extractor=sb_extractor,
+    )
+    hook_engine.discover_from_transcript = lambda *args, **kwargs: [
+        {"start": 0.0, "end": 15.0, "theme": "Fast", "transcript_quote": "hi"}
+    ]
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=hook_engine,
+    )
+    job_id = "job_sb_timeout"
+    coordinator.jobs[job_id] = {"status": "analyzing"}
+    video_info = {
+        "video_id": "vid12345678",
+        "title": "SB",
+        "duration": 60.0,
+        "storyboards": [
+            {"width": 160, "height": 90, "rows": 2, "columns": 2, "fragments": [{"url": "https://i.ytimg.com/sb/s0.jpg"}]}
+        ],
+    }
+
+    # Short-circuit Future.result(timeout=...) to raise TimeoutError without waiting 5s
+    orig_result = __import__("concurrent.futures").futures.Future.result
+
+    def fast_timeout(self, timeout=None):
+        if timeout is not None:
+            started.wait(timeout=1.0)
+            raise TimeoutError("prefetch timed out")
+        return orig_result(self, timeout=timeout)
+
+    with patch("concurrent.futures.Future.result", fast_timeout):
+        hooks, sheets = coordinator._run_discovery_stage(
+            job_id,
+            video_info,
+            [{"start": 0.0, "end": 15.0, "text": "hello"}],
+            [],
+            MagicMock(),
+            "gemini-2.5-flash",
+            None,
+            None,
+        )
+
+    assert len(hooks) == 1
+    assert sheets == {}
+    assert len(seen_cancel_events) == 1
+    assert seen_cancel_events[0] is not None and seen_cancel_events[0].is_set()
 
 
 def test_analyze_url_endpoint_returns_ready_synchronously_on_cache_hit(tmp_path, monkeypatch):

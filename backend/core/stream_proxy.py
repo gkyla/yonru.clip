@@ -150,7 +150,10 @@ def _parse_client_range(
                 detail="Requested range is outside stream bounds",
                 headers={"Content-Range": f"bytes */{filesize}"},
             )
-        return (start, min(end, filesize - 1), 206)
+        clamped_end = min(end, filesize - 1)
+        if max_chunk_bytes is not None:
+            clamped_end = min(clamped_end, start + max_chunk_bytes - 1)
+        return (start, clamped_end, 206)
 
     suffix_match = SUFFIX_RANGE_RE.match(stripped)
     if suffix_match:
@@ -188,6 +191,7 @@ class StreamProxyService:
         )
         self._owns_sync_client = sync_http_client is None
         self._sync_client = sync_http_client
+        self._sync_client_lock = threading.Lock()
 
         self._prefetch_lock = threading.Lock()
         self._prefetch_events: Dict[str, threading.Event] = {}
@@ -199,21 +203,26 @@ class StreamProxyService:
         self._loopback_sessions: Dict[str, Dict[str, Any]] = {}
 
     def _get_sync_client(self) -> httpx.Client:
-        if self._sync_client is None:
-            self._sync_client = httpx.Client(
-                timeout=httpx.Timeout(15.0, read=30.0),
-                follow_redirects=False,
-                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
-            )
-        return self._sync_client
+        with self._sync_client_lock:
+            if self._sync_client is None:
+                self._sync_client = httpx.Client(
+                    timeout=httpx.Timeout(15.0, read=30.0),
+                    follow_redirects=False,
+                    limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                )
+            return self._sync_client
 
     async def aclose(self) -> None:
         self.cancel_all_prefetches()
         self._shutdown_loopback_server()
         if self._owns_client and not self._client.is_closed:
             await self._client.aclose()
-        if self._owns_sync_client and self._sync_client is not None and not self._sync_client.is_closed:
-            self._sync_client.close()
+        with self._sync_client_lock:
+            sync_client = self._sync_client
+            if self._owns_sync_client:
+                self._sync_client = None
+        if self._owns_sync_client and sync_client is not None and not sync_client.is_closed:
+            sync_client.close()
 
     @staticmethod
     def validate_video_id(video_id: str) -> str:
@@ -300,6 +309,18 @@ class StreamProxyService:
         return headers
 
     @staticmethod
+    def _strip_cookie_on_cross_host_redirect(
+        headers: Dict[str, str],
+        current_url: str,
+        next_url: str,
+    ) -> Dict[str, str]:
+        cur_host = (urlsplit(current_url).hostname or "").rstrip(".").lower()
+        nxt_host = (urlsplit(next_url).hostname or "").rstrip(".").lower()
+        if cur_host == nxt_host:
+            return headers
+        return {k: v for k, v in headers.items() if k.lower() != "cookie"}
+
+    @staticmethod
     def _prepare_range_header(
         range_header: Optional[str],
         *,
@@ -312,17 +333,29 @@ class StreamProxyService:
         if not isinstance(filesize, int) or isinstance(filesize, bool) or filesize <= 0:
             return stripped
         match = OPEN_RANGE_RE.match(stripped)
-        if not match:
-            return stripped
-        start = int(match.group(1))
-        if start >= filesize:
-            raise HTTPException(
-                status_code=416,
-                detail="Requested range is outside stream bounds",
-                headers={"Content-Range": f"bytes */{filesize}"},
-            )
-        end = min(start + max_chunk_bytes - 1, filesize - 1)
-        return f"bytes={start}-{end}"
+        if match:
+            start = int(match.group(1))
+            if start >= filesize:
+                raise HTTPException(
+                    status_code=416,
+                    detail="Requested range is outside stream bounds",
+                    headers={"Content-Range": f"bytes */{filesize}"},
+                )
+            end = min(start + max_chunk_bytes - 1, filesize - 1)
+            return f"bytes={start}-{end}"
+        closed_match = CLOSED_RANGE_RE.match(stripped)
+        if closed_match:
+            start = int(closed_match.group(1))
+            end = int(closed_match.group(2))
+            if start >= filesize or end < start:
+                raise HTTPException(
+                    status_code=416,
+                    detail="Requested range is outside stream bounds",
+                    headers={"Content-Range": f"bytes */{filesize}"},
+                )
+            clamped_end = min(end, filesize - 1, start + max_chunk_bytes - 1)
+            return f"bytes={start}-{clamped_end}"
+        return stripped
 
     @staticmethod
     def _build_stream_info_payload(vid: str, streams: Dict[str, Any]) -> Dict[str, Any]:
@@ -404,7 +437,9 @@ class StreamProxyService:
             resp.close()
             if not location:
                 raise HTTPException(status_code=502, detail="Upstream stream redirect missing Location")
-            current_url = self._validate_upstream_url(urljoin(current_url, location))
+            next_url = self._validate_upstream_url(urljoin(current_url, location))
+            headers = self._strip_cookie_on_cross_host_redirect(headers, current_url, next_url)
+            current_url = next_url
 
         raise HTTPException(status_code=502, detail="Too many upstream stream redirects")
 
@@ -432,28 +467,73 @@ class StreamProxyService:
                 active_spec[0] = refreshed
                 resp = self._open_upstream_track_sync(stream_spec=refreshed, start=c_start, end=c_end)
 
+            expected_len = c_end - c_start + 1
             try:
                 if resp.status_code >= 400:
                     raise HTTPException(
                         status_code=resp.status_code,
                         detail=f"Upstream stream returned HTTP {resp.status_code}",
                     )
-                content_range = resp.headers.get("content-range") or ""
-                total_match = CONTENT_RANGE_TOTAL_RE.match(content_range.strip())
-                if total_match and int(total_match.group(1)) != identity.filesize:
-                    cache.invalidate_track(video_id, track)
-                    raise CacheMismatchError(
-                        f"Upstream Content-Range total {total_match.group(1)} != expected {identity.filesize}"
+                if resp.status_code not in (200, 206):
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Unexpected upstream stream HTTP {resp.status_code}",
                     )
-                data = resp.read()
+                content_range = (resp.headers.get("content-range") or "").strip()
+                range_match = re.match(
+                    r"^bytes\s+(\d+)-(\d+)/(\d+)$",
+                    content_range,
+                    re.IGNORECASE,
+                )
+                if range_match:
+                    r_start = int(range_match.group(1))
+                    r_end = int(range_match.group(2))
+                    r_total = int(range_match.group(3))
+                    if r_total != identity.filesize:
+                        cache.invalidate_track(video_id, track)
+                        raise CacheMismatchError(
+                            f"Upstream Content-Range total {r_total} != expected {identity.filesize}"
+                        )
+                    if r_start != c_start or r_end != c_end:
+                        raise CacheMismatchError(
+                            f"Upstream Content-Range {r_start}-{r_end} != expected {c_start}-{c_end}"
+                        )
+                elif resp.status_code == 206:
+                    raise CacheMismatchError(
+                        f"Upstream 206 response missing valid Content-Range for bytes={c_start}-{c_end}"
+                    )
+                if resp.status_code == 200 and c_start != 0:
+                    raise CacheMismatchError(
+                        f"Upstream ignored Range header for bytes={c_start}-{c_end}"
+                    )
+                raw_content_length = resp.headers.get("content-length")
+                if raw_content_length is not None:
+                    try:
+                        parsed_length = int(raw_content_length.strip())
+                    except ValueError as exc:
+                        raise CacheMismatchError(
+                            f"Invalid upstream Content-Length {raw_content_length!r} for bytes={c_start}-{c_end}"
+                        ) from exc
+                    if parsed_length != expected_len:
+                        raise CacheMismatchError(
+                            f"Upstream Content-Length {parsed_length} != expected {expected_len} for bytes={c_start}-{c_end}"
+                        )
+                buf = bytearray()
+                for part in resp.iter_bytes(chunk_size=min(expected_len + 1, 65536)):
+                    if not part:
+                        continue
+                    buf.extend(part)
+                    if len(buf) > expected_len:
+                        reason = (
+                            f"Upstream ignored Range header for bytes={c_start}-{c_end}"
+                            if resp.status_code == 200
+                            else f"Upstream returned more than {expected_len} bytes for bytes={c_start}-{c_end}"
+                        )
+                        raise CacheMismatchError(reason)
+                data = bytes(buf)
             finally:
                 resp.close()
 
-            expected_len = c_end - c_start + 1
-            if resp.status_code == 200 and (c_start != 0 or len(data) != expected_len):
-                raise CacheMismatchError(
-                    f"Upstream ignored Range header for bytes={c_start}-{c_end}"
-                )
             if len(data) != expected_len:
                 raise CacheMismatchError(
                     f"Upstream returned {len(data)} bytes for bytes={c_start}-{c_end}"
@@ -496,7 +576,9 @@ class StreamProxyService:
             await resp.aclose()
             if not location:
                 raise HTTPException(status_code=502, detail="Upstream stream redirect missing Location")
-            current_url = self._validate_upstream_url(urljoin(current_url, location))
+            next_url = self._validate_upstream_url(urljoin(current_url, location))
+            headers = self._strip_cookie_on_cross_host_redirect(headers, current_url, next_url)
+            current_url = next_url
 
         raise HTTPException(status_code=502, detail="Too many upstream stream redirects")
 
@@ -850,7 +932,8 @@ class StreamProxyService:
 
                     vid = session_data["video_id"]
                     active_spec = session_data["active_specs"][track]
-                    identity = service._build_identity(vid, track, active_spec[0])
+                    spec_snapshot = active_spec[0]
+                    identity = service._build_identity(vid, track, spec_snapshot)
                     if not identity.is_cacheable or identity.filesize is None:
                         self.send_error(502)
                         return
@@ -871,41 +954,75 @@ class StreamProxyService:
                         return
 
                     content_type = str(
-                        active_spec[0].get("mime_type")
+                        spec_snapshot.get("mime_type")
                         or ("video/mp4" if track == "video" else "audio/mp4")
                     )
                     length = end - start + 1
-                    self.send_response(status_code)
-                    self.send_header("Content-Type", content_type)
-                    self.send_header("Accept-Ranges", "bytes")
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", str(length))
-                    if status_code == 206:
-                        self.send_header("Content-Range", f"bytes {start}-{end}/{identity.filesize}")
-                    self.end_headers()
+
+                    def _send_ok_headers() -> None:
+                        self.send_response(status_code)
+                        self.send_header("Content-Type", content_type)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(length))
+                        if status_code == 206:
+                            self.send_header("Content-Range", f"bytes {start}-{end}/{identity.filesize}")
+                        self.end_headers()
+
+                    def _send_close_error(code: int) -> None:
+                        self.close_connection = True
+                        self.send_response(code)
+                        self.send_header("Connection", "close")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
 
                     if not send_body:
+                        _send_ok_headers()
                         return
 
                     on_miss = session_data.get("on_miss")
-                    fetcher = service._make_chunk_fetcher(vid, track, identity, active_spec)
+                    local_spec = [spec_snapshot]
+                    fetcher = service._make_chunk_fetcher(vid, track, identity, local_spec)
+                    range_iter = service.cache.iter_range(
+                        identity,
+                        start,
+                        end,
+                        fetch_chunk=fetcher,
+                        on_miss=(lambda s, e: on_miss(track, s, e)) if on_miss else None,
+                    )
                     try:
-                        for chunk in service.cache.iter_range(
-                            identity,
-                            start,
-                            end,
-                            fetch_chunk=fetcher,
-                            on_miss=(lambda s, e: on_miss(track, s, e)) if on_miss else None,
-                        ):
-                            self.wfile.write(chunk)
-                        self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError):
-                        return
-                    except _StreamIdentityChangedError as changed:
-                        active_spec[0] = changed.new_spec
-                        return
-                    except Exception:
-                        return
+                        try:
+                            first_chunk = next(range_iter)
+                        except _StreamIdentityChangedError as changed:
+                            active_spec[0] = changed.new_spec
+                            _send_close_error(502)
+                            return
+                        except HTTPException as exc:
+                            _send_close_error(exc.status_code)
+                            return
+                        except Exception:
+                            _send_close_error(502)
+                            return
+
+                        _send_ok_headers()
+
+                        try:
+                            self.wfile.write(first_chunk)
+                            for chunk in range_iter:
+                                self.wfile.write(chunk)
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError):
+                            self.close_connection = True
+                            return
+                        except _StreamIdentityChangedError as changed:
+                            active_spec[0] = changed.new_spec
+                            self.close_connection = True
+                            return
+                        except Exception:
+                            self.close_connection = True
+                            return
+                    finally:
+                        range_iter.close()
 
                 def do_GET(self) -> None:
                     self._handle_request(send_body=True)

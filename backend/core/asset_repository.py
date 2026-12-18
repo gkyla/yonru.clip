@@ -311,15 +311,29 @@ class AssetRepository(AssetStore):
         fallback_video_id: str,
     ) -> int:
         """Migrate preview-only folder metadata if needed and remove obsolete preview.mp4."""
-        preview_path = os.path.join(folder_path, "preview.mp4")
-        if not os.path.isfile(preview_path):
+        base_src = os.path.abspath(self.source_dir)
+        abs_folder = os.path.abspath(folder_path)
+        if os.path.commonpath([base_src, abs_folder]) != base_src or abs_folder == base_src:
+            return 0
+        real_base = os.path.realpath(base_src)
+        real_folder = os.path.realpath(abs_folder)
+        if os.path.commonpath([real_base, real_folder]) != real_base or real_folder == real_base:
             return 0
 
-        full_exists = os.path.isfile(os.path.join(folder_path, "full.mp4"))
-        meta_exists = os.path.isfile(os.path.join(folder_path, "metadata.json"))
+        raw_preview_path = os.path.join(folder_path, "preview.mp4")
+        preview_path = os.path.abspath(raw_preview_path)
+        if (
+            os.path.commonpath([abs_folder, preview_path]) != abs_folder
+            or os.path.islink(raw_preview_path)
+            or not os.path.isfile(raw_preview_path)
+        ):
+            return 0
+
+        full_exists = os.path.isfile(os.path.join(abs_folder, "full.mp4"))
+        meta_exists = os.path.isfile(os.path.join(abs_folder, "metadata.json"))
         if not full_exists and not meta_exists:
-            specs = self.transcoder.probe_video(preview_path)
-            st_sig = self._stat_sig(preview_path)
+            specs = self.transcoder.probe_video(raw_preview_path)
+            st_sig = self._stat_sig(raw_preview_path)
             added_at = (float(st_sig[0]) / 1_000_000_000.0) if st_sig is not None else time.time()
             fields = self._extract_metadata_fields(
                 None, folder_name, fallback_video_id, default_added_at=added_at
@@ -336,11 +350,11 @@ class AssetRepository(AssetStore):
                 "fps": round(float(specs.fps), 2),
                 "youtube_url": f"https://youtube.com/watch?v={fallback_video_id}",
             }
-            self._write_source_metadata(folder_path, migrated_meta)
+            self._write_source_metadata(abs_folder, migrated_meta)
 
         try:
-            size = os.path.getsize(preview_path)
-            os.remove(preview_path)
+            size = os.path.getsize(raw_preview_path)
+            os.remove(raw_preview_path)
             return size
         except OSError as exc:
             print(f"[asset_repository] Failed to prune legacy preview.mp4 in {folder_name}: {exc}")
@@ -354,7 +368,7 @@ class AssetRepository(AssetStore):
         reclaimed = 0
         with os.scandir(self.source_dir) as entries:
             for entry in entries:
-                if not entry.is_dir():
+                if not entry.is_dir(follow_symlinks=False):
                     continue
                 vid = entry.name[-11:] if len(entry.name) >= 12 and entry.name[-12] == "_" else entry.name
                 removed_bytes = self._prune_preview_file_in_folder(entry.path, entry.name, vid)

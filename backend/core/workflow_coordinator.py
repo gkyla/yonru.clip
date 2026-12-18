@@ -1453,6 +1453,7 @@ class ClipWorkflowCoordinator:
                     else:
                         prefetched_sheets = prefetch_future.result(timeout=5.0) or {}
                 except Exception:
+                    analysis_cancel_event.set()
                     prefetched_sheets = {}
                 executor.shutdown(wait=False)
         else:
@@ -1748,6 +1749,10 @@ class ClipWorkflowCoordinator:
             self._mark_active_stages_error(job_id, str(e))
             self.jobs.update_job(job_id, status="error", error=str(e), error_detail=None)
 
+    def _is_job_cancelled(self, job_id: str) -> bool:
+        job = self.jobs.get_job(job_id) or {}
+        return str(job.get("status") or "").strip().lower() == "cancelled"
+
     def _fetch_stream_backed_clip(
         self,
         job_id: str,
@@ -1756,13 +1761,45 @@ class ClipWorkflowCoordinator:
         start_time: float,
         end_time: float,
         theme: Optional[str],
+        *,
+        source_dir: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         """Extract a [start_time, end_time] clip reusing PreviewStreamCache when available."""
+        active_cancel = cancel_event if cancel_event is not None else threading.Event()
+        source_dir_existed = bool(source_dir and os.path.isdir(source_dir))
+
+        def _should_cancel() -> bool:
+            if active_cancel.is_set() or self._is_job_cancelled(job_id):
+                return True
+            if source_dir_existed and source_dir and not os.path.isdir(source_dir):
+                return True
+            return False
+
+        def _raise_if_cancelled() -> None:
+            if _should_cancel():
+                active_cancel.set()
+                raise YouTubeDownloadCancelledError("Clip fetch cancelled.")
+
+        stop_watcher = threading.Event()
+
+        def _watch_cancel() -> None:
+            while not stop_watcher.wait(0.15):
+                if _should_cancel():
+                    active_cancel.set()
+                    return
+
+        watcher_thread = threading.Thread(target=_watch_cancel, daemon=True)
+        watcher_thread.start()
+
         eta_estimator: Optional[_FetchEtaEstimator] = None
         from_cache_state: List[bool] = [False]
         last_pct_state: List[float] = [0.0]
 
         def on_fetch_progress(pct: float, _detail: Optional[Dict[str, Any]] = None) -> None:
+            if _should_cancel():
+                active_cancel.set()
+                return
             try:
                 safe_pct = float(pct)
                 last_pct_state[0] = safe_pct
@@ -1781,6 +1818,9 @@ class ClipWorkflowCoordinator:
                 pass
 
         def _on_cache_miss(_track: str, _start: int, _end: int) -> None:
+            if _should_cancel():
+                active_cancel.set()
+                return
             if from_cache_state[0]:
                 from_cache_state[0] = False
                 try:
@@ -1793,122 +1833,178 @@ class ClipWorkflowCoordinator:
                 except Exception:
                     pass
 
-        resolve_fn = getattr(self.youtube_client, "resolve_clip_streams", None)
-        primary_err: Optional[Exception] = None
-        if callable(resolve_fn) and hasattr(self.clip_session_store, "create_clip_from_streams"):
-            for attempt_idx in range(2):
-                try:
-                    bundle = resolve_fn(url, quality="1080p", force_refresh=(attempt_idx > 0))
-                    if (
-                        isinstance(bundle, dict)
-                        and isinstance(bundle.get("video"), dict)
-                        and isinstance(bundle["video"].get("url"), str)
-                        and bundle["video"]["url"].startswith(("http://", "https://"))
-                    ):
-                        video_track = bundle["video"]
-                        audio_track = bundle.get("audio") if isinstance(bundle.get("audio"), dict) else None
-                        vid = bundle.get("video_id") or (
-                            self.youtube_client.extract_video_id(url)
-                            if callable(getattr(self.youtube_client, "extract_video_id", None))
-                            else None
-                        )
-                        open_loopback: Any = getattr(self.stream_proxy, "open_loopback_session", None)
-                        if callable(open_loopback) and isinstance(vid, str) and vid:
-                            loopback_cm: Any = open_loopback(
-                                vid,
-                                bundle,
-                                start_time=start_time,
-                                end_time=end_time,
-                                on_miss=_on_cache_miss,
-                            )
-                            with loopback_cm as session:
-                                if session is not None:
-                                    from_cache_state[0] = bool(session.all_cached)
-                                    eta_estimator = _FetchEtaEstimator()
-                                    self.jobs.set_download_progress(
-                                        job_id,
-                                        0.0,
-                                        eta_seconds=None,
-                                        from_cache=from_cache_state[0],
-                                    )
-                                    return self.clip_session_store.create_clip_from_streams(
-                                        folder_name,
-                                        session.video_url,
-                                        start_time,
-                                        end_time,
-                                        theme=theme,
-                                        audio_url=session.audio_url,
-                                        video_headers=None,
-                                        audio_headers=None,
-                                        extract_audio=True,
-                                        progress_callback=on_fetch_progress,
-                                    )
-
-                        from_cache_state[0] = False
-                        eta_estimator = _FetchEtaEstimator()
-                        return self.clip_session_store.create_clip_from_streams(
-                            folder_name,
-                            video_track["url"],
-                            start_time,
-                            end_time,
-                            theme=theme,
-                            audio_url=audio_track.get("url") if audio_track else None,
-                            video_headers=video_track.get("headers"),
-                            audio_headers=audio_track.get("headers") if audio_track else None,
-                            extract_audio=True,
-                            progress_callback=on_fetch_progress,
-                        )
-                    break
-                except YouTubeDownloadCancelledError:
-                    raise
-                except Exception as exc:
-                    primary_err = exc
-                    print(
-                        f"[fetch] Primary 1080p stream extraction attempt {attempt_idx + 1} failed for {url}: {exc}"
-                    )
-
-        from_cache_state[0] = False
-        eta_estimator = _FetchEtaEstimator()
-        download_seg_fn = getattr(self.youtube_client, "download_clip_segment", None)
-        if not callable(download_seg_fn):
-            if primary_err is not None:
-                raise primary_err
-            raise RuntimeError("No stream or segment download strategy available")
-
-        temp_slice_path = os.path.join(
-            tempfile.gettempdir(),
-            f"yonru_slice_{uuid.uuid4().hex}.mp4",
-        )
         try:
-            downloaded_path = download_seg_fn(
-                url,
-                temp_slice_path,
-                start_time,
-                end_time,
-                quality="1080p",
-                progress_callback=on_fetch_progress,
-            )
-            effective_path = (
-                downloaded_path
-                if isinstance(downloaded_path, str) and downloaded_path
-                else temp_slice_path
-            )
-            return self.clip_session_store.create_clip(
-                effective_path,
-                start_time,
-                end_time,
-                theme=theme,
-                extract_audio=True,
-                folder_name=folder_name,
-                source_start_offset=0.0,
-            )
-        finally:
-            for candidate in (temp_slice_path, f"{temp_slice_path}.part"):
-                if candidate and os.path.exists(candidate):
+            _raise_if_cancelled()
+            resolve_fn = getattr(self.youtube_client, "resolve_clip_streams", None)
+            primary_err: Optional[Exception] = None
+            if callable(resolve_fn) and hasattr(self.clip_session_store, "create_clip_from_streams"):
+                accepts_stream_cancel = self._accepts_kwarg(
+                    self.clip_session_store.create_clip_from_streams,
+                    "cancel_event",
+                )
+                for attempt_idx in range(2):
+                    _raise_if_cancelled()
                     try:
-                        os.remove(candidate)
+                        bundle = resolve_fn(url, quality="1080p", force_refresh=(attempt_idx > 0))
+                        _raise_if_cancelled()
+                        if (
+                            isinstance(bundle, dict)
+                            and isinstance(bundle.get("video"), dict)
+                            and isinstance(bundle["video"].get("url"), str)
+                            and bundle["video"]["url"].startswith(("http://", "https://"))
+                        ):
+                            video_track = bundle["video"]
+                            audio_track = bundle.get("audio") if isinstance(bundle.get("audio"), dict) else None
+                            vid = bundle.get("video_id") or (
+                                self.youtube_client.extract_video_id(url)
+                                if callable(getattr(self.youtube_client, "extract_video_id", None))
+                                else None
+                            )
+                            open_loopback: Any = getattr(self.stream_proxy, "open_loopback_session", None)
+                            if callable(open_loopback) and isinstance(vid, str) and vid:
+                                loopback_cm: Any = open_loopback(
+                                    vid,
+                                    bundle,
+                                    start_time=start_time,
+                                    end_time=end_time,
+                                    on_miss=_on_cache_miss,
+                                )
+                                with loopback_cm as session:
+                                    if session is not None:
+                                        _raise_if_cancelled()
+                                        from_cache_state[0] = bool(session.all_cached)
+                                        eta_estimator = _FetchEtaEstimator()
+                                        self.jobs.set_download_progress(
+                                            job_id,
+                                            0.0,
+                                            eta_seconds=None,
+                                            from_cache=from_cache_state[0],
+                                        )
+                                        stream_kwargs: Dict[str, Any] = {
+                                            "theme": theme,
+                                            "audio_url": session.audio_url,
+                                            "video_headers": None,
+                                            "audio_headers": None,
+                                            "extract_audio": True,
+                                            "progress_callback": on_fetch_progress,
+                                        }
+                                        if accepts_stream_cancel:
+                                            stream_kwargs["cancel_event"] = active_cancel
+                                        return self.clip_session_store.create_clip_from_streams(
+                                            folder_name,
+                                            session.video_url,
+                                            start_time,
+                                            end_time,
+                                            **stream_kwargs,
+                                        )
+
+                            _raise_if_cancelled()
+                            from_cache_state[0] = False
+                            eta_estimator = _FetchEtaEstimator()
+                            direct_kwargs: Dict[str, Any] = {
+                                "theme": theme,
+                                "audio_url": audio_track.get("url") if audio_track else None,
+                                "video_headers": video_track.get("headers"),
+                                "audio_headers": audio_track.get("headers") if audio_track else None,
+                                "extract_audio": True,
+                                "progress_callback": on_fetch_progress,
+                            }
+                            if accepts_stream_cancel:
+                                direct_kwargs["cancel_event"] = active_cancel
+                            return self.clip_session_store.create_clip_from_streams(
+                                folder_name,
+                                video_track["url"],
+                                start_time,
+                                end_time,
+                                **direct_kwargs,
+                            )
+                        break
+                    except YouTubeDownloadCancelledError:
+                        raise
+                    except Exception as exc:
+                        if _should_cancel():
+                            active_cancel.set()
+                            raise YouTubeDownloadCancelledError("Clip fetch cancelled.") from exc
+                        primary_err = exc
+                        print(
+                            f"[fetch] Primary 1080p stream extraction attempt {attempt_idx + 1} failed for {url}: {exc}"
+                        )
+
+            _raise_if_cancelled()
+            from_cache_state[0] = False
+            eta_estimator = _FetchEtaEstimator()
+            download_seg_fn = getattr(self.youtube_client, "download_clip_segment", None)
+            if not callable(download_seg_fn):
+                if primary_err is not None:
+                    raise primary_err
+                raise RuntimeError("No stream or segment download strategy available")
+
+            temp_dir = os.path.abspath(tempfile.gettempdir())
+            temp_slice_path = os.path.join(
+                temp_dir,
+                f"yonru_slice_{uuid.uuid4().hex}.mp4",
+            )
+            temp_stem = os.path.splitext(os.path.basename(temp_slice_path))[0]
+            effective_path: Optional[str] = None
+            try:
+                seg_kwargs: Dict[str, Any] = {
+                    "quality": "1080p",
+                    "progress_callback": on_fetch_progress,
+                }
+                if self._accepts_kwarg(download_seg_fn, "cancel_event"):
+                    seg_kwargs["cancel_event"] = active_cancel
+                downloaded_path = download_seg_fn(
+                    url,
+                    temp_slice_path,
+                    start_time,
+                    end_time,
+                    **seg_kwargs,
+                )
+                _raise_if_cancelled()
+                effective_path = (
+                    downloaded_path
+                    if isinstance(downloaded_path, str) and downloaded_path
+                    else temp_slice_path
+                )
+                return self.clip_session_store.create_clip(
+                    effective_path,
+                    start_time,
+                    end_time,
+                    theme=theme,
+                    extract_audio=True,
+                    folder_name=folder_name,
+                    source_start_offset=0.0,
+                )
+            finally:
+                cleanup_candidates = [temp_slice_path, f"{temp_slice_path}.part"]
+                if effective_path:
+                    cleanup_candidates.append(effective_path)
+                    cleanup_candidates.append(f"{effective_path}.part")
+                for candidate in cleanup_candidates:
+                    if candidate and os.path.exists(candidate):
+                        try:
+                            os.remove(candidate)
+                        except OSError:
+                            pass
+                if os.path.isdir(temp_dir):
+                    try:
+                        for entry in os.scandir(temp_dir):
+                            if not entry.name.startswith(temp_stem) or entry.is_symlink():
+                                continue
+                            cand_path = os.path.abspath(entry.path)
+                            if (
+                                os.path.commonpath([temp_dir, cand_path]) == temp_dir
+                                and entry.is_file(follow_symlinks=False)
+                            ):
+                                try:
+                                    os.remove(cand_path)
+                                except OSError:
+                                    pass
                     except OSError:
                         pass
+        finally:
+            stop_watcher.set()
+            watcher_thread.join(timeout=1.0)
 
     def run_local_cut(self, job_id: str, start_time: float, end_time: float, theme: Optional[str] = None, whisper_model: str = "base"):
         """Background: extract segment (from legacy local full.mp4 or on-demand 1080p stream) and transcribe."""
@@ -2006,6 +2102,7 @@ class ClipWorkflowCoordinator:
                         start_time,
                         end_time,
                         theme,
+                        source_dir=source_dir,
                     )
                     self.jobs.set_download_progress(job_id, 100.0, eta_seconds=None)
 
@@ -2144,7 +2241,9 @@ class ClipWorkflowCoordinator:
                 if crop_error is not None:
                     raise crop_error
 
-                # Store full clip metadata
+                # Store full clip metadata (never overwrite cancelled jobs)
+                if self._is_job_cancelled(job_id):
+                    return
                 job = self.jobs.get_job(job_id)
                 video_info_dict = self._job_video_info(job)
                 self.jobs.update_job(
@@ -2163,7 +2262,13 @@ class ClipWorkflowCoordinator:
                     except OSError:
                         pass
             
+        except YouTubeDownloadCancelledError as e:
+            print(f"[fetch] On-demand clip download cancelled for job {job_id}: {e}")
+            if not self._is_job_cancelled(job_id):
+                self.jobs.update_job(job_id, status="cancelled", error=str(e), error_detail=None)
         except YouTubeDownloadError as e:
+            if self._is_job_cancelled(job_id):
+                return
             print(f"[fetch] On-demand clip download failed ({e.detail.origin}/{e.detail.code}) for job {job_id}: {e}")
             self.jobs.update_job(
                 job_id,
@@ -2172,6 +2277,8 @@ class ClipWorkflowCoordinator:
                 error_detail=e.detail.to_dict(),
             )
         except Exception as e:
+            if self._is_job_cancelled(job_id):
+                return
             self.jobs.update_job(job_id, status="error", error=str(e), error_detail=None)
         finally:
             if tracked_clip_ids:

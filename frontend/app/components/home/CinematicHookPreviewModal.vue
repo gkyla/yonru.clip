@@ -1215,6 +1215,8 @@ function onTimeInputChange(mode: 'start' | 'end') {
     return;
   }
 
+  const initialStart = effectiveStartSec.value;
+  const initialEnd = effectiveEndSec.value;
   if (mode === 'start') {
     applyHookStart(parsed);
   } else {
@@ -1224,6 +1226,12 @@ function onTimeInputChange(mode: 'start' | 'end') {
   if (modalVideoPlayer.value) {
     commitTimingSeek(mode, shouldResume);
   }
+  prefetchIfWindowExtended(
+    initialStart,
+    initialEnd,
+    effectiveStartSec.value,
+    effectiveEndSec.value
+  );
 }
 
 function onTimeInputStep(mode: 'start' | 'end', delta: number) {
@@ -1327,6 +1335,10 @@ function handleModalKeydown(e: KeyboardEvent) {
     return;
   }
 
+  if (e.ctrlKey || e.metaKey || e.altKey) {
+    return;
+  }
+
   if (e.key === ' ' || e.code === 'Space') {
     if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return;
     e.preventDefault();
@@ -1404,11 +1416,18 @@ watch(
   { immediate: true }
 );
 
-watch(showAdjustDuration, val => {
-  if (val && currentHook.value) {
-    updateMicroWindow(effectiveStartSec.value, effectiveEndSec.value);
-  }
-});
+watch(
+  showAdjustDuration,
+  val => {
+    if (val && currentHook.value) {
+      updateMicroWindow(effectiveStartSec.value, effectiveEndSec.value);
+    } else if (!val) {
+      isSliderInteracting.value = false;
+      wasPlayingBeforeTimingDrag = false;
+    }
+  },
+  { flush: 'post' }
+);
 
 onMounted(() => {
   if (typeof window !== 'undefined') {

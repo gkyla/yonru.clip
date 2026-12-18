@@ -955,14 +955,7 @@ class YouTubeClient(AbstractYouTubeClient):
         force_refresh: bool = False,
     ) -> dict:
         """Resolve direct stream URLs for bounded clip segment fetching (shares 1080p preview profile)."""
-        if quality == "720p":
-            return self._resolve_streams_for_profile(
-                url,
-                profile="720_clip",
-                format_spec=_format_spec_for_quality("720p"),
-                max_height=720,
-                force_refresh=force_refresh,
-            )
+        del quality  # Shared 1080p profile per ADR-0046
         return self._resolve_streams_for_profile(
             url,
             profile="1080p_stream",
@@ -1416,13 +1409,35 @@ class YouTubeClient(AbstractYouTubeClient):
         ydl_opts["download_ranges"] = range_fn
         ydl_opts["force_keyframes_at_cuts"] = True
 
+        def _cleanup_segment_artifacts() -> None:
+            abs_dir = os.path.abspath(target_dir)
+            if not stem or not os.path.isdir(abs_dir):
+                return
+            try:
+                for entry in os.scandir(abs_dir):
+                    if not entry.name.startswith(stem) or entry.is_symlink():
+                        continue
+                    candidate = os.path.abspath(entry.path)
+                    if os.path.commonpath([abs_dir, candidate]) != abs_dir:
+                        continue
+                    if entry.is_file(follow_symlinks=False):
+                        try:
+                            os.remove(candidate)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+
         last_err: Optional[Exception] = None
         try:
             with _open_youtube_dl(ydl_opts) as ydl:
                 ydl_any: Any = ydl
                 ydl_any.download([url])
+            if not os.path.isfile(abs_out):
+                raise RuntimeError(f"Segment download did not produce expected file: {abs_out}")
             return output_path
         except Exception as primary_err:
+            _cleanup_segment_artifacts()
             if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(primary_err):
                 raise YouTubeDownloadCancelledError("YouTube download cancelled.") from primary_err
             last_err = primary_err
@@ -1442,9 +1457,12 @@ class YouTubeClient(AbstractYouTubeClient):
                 with _open_youtube_dl(cookieless_opts) as ydl_retry:
                     ydl_retry_any: Any = ydl_retry
                     ydl_retry_any.download([url])
+                if not os.path.isfile(abs_out):
+                    raise RuntimeError(f"Segment download did not produce expected file: {abs_out}")
                 self._set_cookieless_override(url, configured_cookiefile)
                 return output_path
             except Exception as fallback_err:
+                _cleanup_segment_artifacts()
                 if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(fallback_err):
                     raise YouTubeDownloadCancelledError("YouTube download cancelled.") from fallback_err
                 last_err = fallback_err
