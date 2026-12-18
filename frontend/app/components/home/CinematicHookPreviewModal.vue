@@ -161,14 +161,20 @@
                     {{ player.error.value }}
                   </p>
                 </div>
-                <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <div
+                  class="flex flex-wrap items-center justify-center gap-2.5 pt-1"
+                >
                   <button
                     type="button"
                     data-testid="modal-retry-stream-btn"
                     class="px-3.5 py-2 rounded-lg bg-accent-500 hover:bg-accent-400 text-black text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
                     @click.stop="player.retryStream()"
                   >
-                    <Icon name="ri:refresh-line" class="text-sm" aria-hidden="true" />
+                    <Icon
+                      name="ri:refresh-line"
+                      class="text-sm"
+                      aria-hidden="true"
+                    />
                     <span>Retry Stream</span>
                   </button>
                   <a
@@ -197,7 +203,9 @@
                 <StudioPlaybackControlDeck
                   density="standard"
                   :is-playing="player.isPlaying.value"
-                  :current-time="player.relativeTime.value"
+                  :current-time="
+                    deckScrubPreviewTime ?? player.relativeTime.value
+                  "
                   :duration="player.hookDuration.value"
                   :volume="player.volume.value"
                   :is-muted="player.isMuted.value"
@@ -282,44 +290,37 @@
                 <div
                   class="flex items-center gap-2 bg-surface-dark border border-surface-border/50 px-3 py-2 rounded-lg w-max"
                 >
-                  <Icon name="ri:time-line" class="text-slate-400" />
+                  <Icon
+                    name="ri:time-line"
+                    class="text-slate-400"
+                    aria-hidden="true"
+                  />
                   <span class="text-slate-300 font-mono text-xs"
-                    >{{
-                      state.formatDuration(
-                        Math.max(
-                          0,
-                          currentHook.start - state.startSafetyBuffer.value
-                        )
-                      )
-                    }}
-                    - {{ state.formatDuration(currentHook.end) }}</span
+                    >{{ state.formatDuration(effectiveStartSec) }} -
+                    {{ state.formatDuration(effectiveEndSec) }}</span
                   >
                   <span class="text-accent-500 font-bold ml-1 text-xs">{{
-                    formatHookDuration(
-                      Math.max(
-                        0,
-                        currentHook.start - state.startSafetyBuffer.value
-                      ),
-                      currentHook.end
-                    )
+                    formatHookDuration(effectiveStartSec, effectiveEndSec)
                   }}</span>
                 </div>
 
                 <button
                   ref="timingTriggerBtnRef"
-                  class="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-dark hover:bg-surface-panel border border-surface-border hover:border-accent-500/50 text-slate-300 hover:text-accent-500 text-xs font-bold transition-all cursor-pointer select-none"
+                  type="button"
+                  class="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-dark hover:bg-surface-panel border border-surface-border hover:border-accent-500/50 text-slate-300 hover:text-accent-500 text-xs font-bold transition-all cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
                   :class="{
                     'border-accent-500/50 text-accent-500 bg-surface-panel':
                       showAdjustDuration
                   }"
                   @click="showAdjustDuration = !showAdjustDuration"
                 >
-                  <Icon name="ri:settings-4-line" />
+                  <Icon name="ri:settings-4-line" aria-hidden="true" />
                   Adjust Start - End
                   <Icon
                     name="ri:arrow-down-s-line"
                     class="text-xs transition-transform duration-200"
                     :class="{ 'rotate-180': showAdjustDuration }"
+                    aria-hidden="true"
                   />
                 </button>
               </div>
@@ -349,74 +350,74 @@
                         (currentHook.start !== currentHook.originalStart ||
                           currentHook.end !== currentHook.originalEnd)
                       "
-                      class="text-[9px] text-accent-500 hover:text-accent-400 font-bold uppercase tracking-widest flex items-center gap-1 transition-all cursor-pointer"
+                      type="button"
+                      class="text-[9px] text-accent-400 hover:text-accent-300 font-bold uppercase tracking-widest flex items-center gap-1 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80 rounded px-1 [@media(pointer:coarse)]:min-h-[44px]"
                       @click="resetToDefaultDuration"
                     >
-                      <Icon name="ri:restart-line" />
+                      <Icon name="ri:restart-line" aria-hidden="true" />
                       Reset to Default
                     </button>
-                    <span v-else class="text-[9px] text-slate-500 font-mono"
+                    <span
+                      v-else
+                      class="text-[9px] text-slate-400 font-mono tabular-nums"
                       >Total Video:
-                      {{
-                        state.formatDuration(state.videoDuration.value || 0)
-                      }}</span
+                      {{ formatTimecode(effectiveVideoDuration) }}</span
                     >
                   </div>
 
                   <div class="grid grid-cols-2 gap-4">
                     <div>
                       <label
-                        class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1"
+                        for="hook-start-input"
+                        class="text-[10px] font-bold text-slate-300 uppercase tracking-wider block mb-1"
                         >Start Time</label
                       >
                       <div class="relative flex items-center">
                         <input
+                          id="hook-start-input"
                           v-model="startInputStr"
                           type="text"
-                          placeholder="mm:ss"
-                          class="w-full bg-surface-card border border-surface-border rounded-lg px-3 py-1.5 text-xs font-mono font-bold text-accent-500 focus:outline-none focus:border-accent-500"
+                          :placeholder="timecodeMask"
+                          class="w-full bg-surface-card border border-surface-border rounded-lg pl-3 pr-14 py-1.5 text-xs font-mono font-bold text-accent-500 focus:outline-none focus:border-accent-500 focus-visible:ring-2 focus-visible:ring-accent-500/80 tabular-nums"
                           @change="onTimeInputChange('start')"
                           @keydown.up.prevent="onTimeInputStep('start', 1)"
                           @keydown.down.prevent="onTimeInputStep('start', -1)"
                         />
                         <span
-                          class="absolute right-3 text-[10px] text-slate-500 font-bold"
-                          >mm:ss</span
+                          class="absolute right-2.5 text-[10px] text-slate-400 font-bold pointer-events-none"
+                          >{{ timecodeMask }}</span
                         >
                       </div>
                       <span
-                        class="text-[10px] text-slate-500 block mt-1 font-mono"
-                        >{{
-                          Math.max(
-                            0,
-                            currentHook.start - state.startSafetyBuffer.value
-                          ).toFixed(1)
-                        }}s</span
+                        class="text-[10px] text-slate-400 block mt-1 font-mono tabular-nums"
+                        >{{ effectiveStartSec }}s</span
                       >
                     </div>
                     <div>
                       <label
-                        class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1"
+                        for="hook-end-input"
+                        class="text-[10px] font-bold text-slate-300 uppercase tracking-wider block mb-1"
                         >End Time</label
                       >
                       <div class="relative flex items-center">
                         <input
+                          id="hook-end-input"
                           v-model="endInputStr"
                           type="text"
-                          placeholder="mm:ss"
-                          class="w-full bg-surface-card border border-surface-border rounded-lg px-3 py-1.5 text-xs font-mono font-bold text-accent-500 focus:outline-none focus:border-accent-500"
+                          :placeholder="timecodeMask"
+                          class="w-full bg-surface-card border border-surface-border rounded-lg pl-3 pr-14 py-1.5 text-xs font-mono font-bold text-accent-500 focus:outline-none focus:border-accent-500 focus-visible:ring-2 focus-visible:ring-accent-500/80 tabular-nums"
                           @change="onTimeInputChange('end')"
                           @keydown.up.prevent="onTimeInputStep('end', 1)"
                           @keydown.down.prevent="onTimeInputStep('end', -1)"
                         />
                         <span
-                          class="absolute right-3 text-[10px] text-slate-500 font-bold"
-                          >mm:ss</span
+                          class="absolute right-2.5 text-[10px] text-slate-400 font-bold pointer-events-none"
+                          >{{ timecodeMask }}</span
                         >
                       </div>
                       <span
-                        class="text-[10px] text-slate-500 block mt-1 font-mono"
-                        >{{ currentHook.end.toFixed(1) }}s</span
+                        class="text-[10px] text-slate-400 block mt-1 font-mono tabular-nums"
+                        >{{ effectiveEndSec }}s</span
                       >
                     </div>
                   </div>
@@ -424,24 +425,20 @@
                   <!-- Two-Tier Hook Timing Slider -->
                   <TwoTierTimingSlider
                     ref="timingSliderRef"
-                    :start="
-                      Math.max(
-                        0,
-                        currentHook.start - state.startSafetyBuffer.value
-                      )
-                    "
-                    :end="currentHook.end"
-                    :video-duration="state.videoDuration.value || 0"
+                    :start="effectiveStartSec"
+                    :end="effectiveEndSec"
+                    :video-duration="effectiveVideoDuration"
                     :current-time="modalCurrentTime"
+                    @drag-start="onSliderDragStart"
                     @update:start="onSliderUpdateStart"
                     @update:end="onSliderUpdateEnd"
-                    @seek="onSliderSeek"
                     @drag-end="onSliderDragEnd"
                   />
 
                   <div class="flex justify-end pt-1">
                     <button
-                      class="px-3 py-1.5 bg-accent-500 text-black text-[10px] font-black uppercase tracking-wider rounded-lg hover:bg-accent-400 transition-colors cursor-pointer"
+                      type="button"
+                      class="px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] bg-accent-500 text-black text-[10px] font-black uppercase tracking-wider rounded-lg hover:bg-accent-400 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
                       @click="showAdjustDuration = false"
                     >
                       Done
@@ -634,12 +631,18 @@ const modalVideoPlayer = ref<HTMLVideoElement | null>(null);
 const modalAudioPlayer = ref<HTMLAudioElement | null>(null);
 const hasVideoFrame = ref(false);
 const isDeckScrubbing = ref(false);
+const deckScrubPreviewTime = ref<number | null>(null);
 const isDeckFocused = ref(false);
 const isDeckPointerVisible = ref(true);
 const showCenterFlash = ref(false);
 
 let deckHideTimer: ReturnType<typeof setTimeout> | null = null;
 let centerFlashTimer: ReturnType<typeof setTimeout> | null = null;
+let wasPlayingBeforeDeckScrub = false;
+let wasPlayingBeforeTimingDrag = false;
+let timingStepTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingStepMode: 'start' | 'end' | null = null;
+let wasPlayingBeforeStep = false;
 
 const timingSliderRef = ref<InstanceType<typeof TwoTierTimingSlider> | null>(
   null
@@ -647,10 +650,13 @@ const timingSliderRef = ref<InstanceType<typeof TwoTierTimingSlider> | null>(
 const showAdjustDuration = ref(props.showAdjustDuration ?? false);
 const timingPanelRef = ref<HTMLElement | null>(null);
 const timingTriggerBtnRef = ref<HTMLElement | null>(null);
-const isPreviewingDelta = ref(false);
+const isTimingStepDebouncing = ref(false);
+const isSliderInteracting = ref(false);
 const startInputStr = ref('00:00');
 const endInputStr = ref('00:00');
 const activeModalTab = ref<'breakdown' | 'transcript'>('breakdown');
+
+const TIMING_STEP_DEBOUNCE_MS = 300;
 
 watch(
   () => props.showAdjustDuration,
@@ -665,14 +671,23 @@ watch(showAdjustDuration, val => {
   emit('update:showAdjustDuration', val);
 });
 
+function snapToWholeSecond(val: number): number {
+  return Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0;
+}
+
 const effectiveStartSec = computed(() => {
   if (!currentHook.value) return 0;
-  return Math.max(0, currentHook.value.start - state.startSafetyBuffer.value);
+  return snapToWholeSecond(
+    currentHook.value.start - state.startSafetyBuffer.value
+  );
 });
 
 const effectiveEndSec = computed(() => {
   if (!currentHook.value) return 0;
-  return Math.max(effectiveStartSec.value, currentHook.value.end);
+  return Math.max(
+    effectiveStartSec.value,
+    snapToWholeSecond(currentHook.value.end)
+  );
 });
 
 const resolvedVideoId = computed(() =>
@@ -711,13 +726,36 @@ const player = useStreamedHookPlayer({
   videoEl: modalVideoPlayer,
   audioEl: modalAudioPlayer,
   fullscreenEl: stageContainerRef,
-  isScrubbing: () =>
-    Boolean(isDeckScrubbing.value || timingSliderRef.value?.dragMode),
-  autoplay: () => Boolean(props.modelValue && currentHook.value),
-  onLoop: () => {
-    isPreviewingDelta.value = false;
-  }
+  isScrubbing: () => isDeckScrubbing.value,
+  isAdjustingBounds: () =>
+    Boolean(
+      isSliderInteracting.value ||
+      timingSliderRef.value?.dragMode ||
+      isTimingStepDebouncing.value
+    ),
+  autoplay: () => Boolean(props.modelValue && currentHook.value)
 });
+
+const isStreamedMode = computed(() => player.isStreamed.value);
+const effectiveVideoDuration = computed(() => {
+  const storeDur = Number(state.videoDuration.value);
+  if (Number.isFinite(storeDur) && storeDur > 0) return storeDur;
+  const playerDur = player.mediaDuration.value;
+  if (Number.isFinite(playerDur) && playerDur > 0) return playerDur;
+  const elDur = Number(modalVideoPlayer.value?.duration);
+  if (Number.isFinite(elDur) && elDur > 0) return elDur;
+  return 0;
+});
+const maxBoundaryDuration = computed(() => {
+  if (effectiveVideoDuration.value > 0) {
+    return Math.floor(effectiveVideoDuration.value);
+  }
+  const curEnd = currentHook.value ? Math.ceil(currentHook.value.end) : 0;
+  return Math.max(curEnd + 300, 3600);
+});
+const timecodeMask = computed(() =>
+  effectiveVideoDuration.value >= 3600 ? 'h:mm:ss' : 'mm:ss'
+);
 
 const modalVideoUrl = computed(() => player.videoSrc.value);
 const hasVideoError = computed(() => Boolean(player.error.value));
@@ -815,17 +853,39 @@ function handleStageTogglePlay() {
 }
 
 function onDeckSeek(relSec: number) {
-  player.seekRelative(relSec);
+  if (isStreamedMode.value && isDeckScrubbing.value) {
+    deckScrubPreviewTime.value = relSec;
+  } else {
+    player.seekRelative(
+      relSec,
+      isStreamedMode.value ? { resume: player.isPlaying.value } : undefined
+    );
+  }
   resetDeckHideTimer();
 }
 
 function onDeckScrubStart() {
   isDeckScrubbing.value = true;
   isDeckPointerVisible.value = true;
+  wasPlayingBeforeDeckScrub = consumeResumeIntent();
+  if (isStreamedMode.value) {
+    deckScrubPreviewTime.value = player.relativeTime.value;
+    if (wasPlayingBeforeDeckScrub) {
+      player.pause();
+    }
+  }
+  resetDeckHideTimer();
 }
 
 function onDeckScrubEnd() {
+  const pendingRel = deckScrubPreviewTime.value;
+  const shouldResume = wasPlayingBeforeDeckScrub;
+  wasPlayingBeforeDeckScrub = false;
+  deckScrubPreviewTime.value = null;
   isDeckScrubbing.value = false;
+  if (isStreamedMode.value && pendingRel !== null) {
+    player.seekRelative(pendingRel, { resume: shouldResume });
+  }
   resetDeckHideTimer();
 }
 
@@ -841,14 +901,6 @@ function onDeckSetVolume(newVol: number) {
 
 function onNativeVolumeChange() {
   player.syncFromNativeVolume();
-}
-
-function safePlayVideo() {
-  void player.play();
-}
-
-function safeSetCurrentTime(time: number) {
-  player.seekAbsolute(time);
 }
 
 const isSaved = computed(() => {
@@ -907,22 +959,105 @@ function stepEdgeAutoScroll(timestamp: number) {
   timingSliderRef.value?.stepEdgeAutoScroll?.(timestamp);
 }
 
-function onSliderUpdateStart(newStart: number) {
+function cancelPendingTimingStep() {
+  if (timingStepTimer) {
+    clearTimeout(timingStepTimer);
+    timingStepTimer = null;
+  }
+  pendingStepMode = null;
+  isTimingStepDebouncing.value = false;
+  wasPlayingBeforeStep = false;
+}
+
+function consumeResumeIntent(): boolean {
+  const shouldResume = isTimingStepDebouncing.value
+    ? wasPlayingBeforeStep
+    : player.isPlaying.value;
+  cancelPendingTimingStep();
+  return shouldResume;
+}
+
+function getCurrentPlaybackTime(): number {
+  const vid = modalVideoPlayer.value;
+  if (
+    !isStreamedMode.value &&
+    player.isPlaying.value &&
+    vid &&
+    !vid.seeking &&
+    (vid.readyState > 0 || vid.currentTime > 0)
+  ) {
+    return vid.currentTime;
+  }
+  return player.currentAbsoluteTime.value;
+}
+
+function resetTransientInteractionState() {
+  cancelPendingTimingStep();
+  deckScrubPreviewTime.value = null;
+  isDeckScrubbing.value = false;
+  isSliderInteracting.value = false;
+  wasPlayingBeforeDeckScrub = false;
+  wasPlayingBeforeTimingDrag = false;
+}
+
+function commitTimingSeek(mode: 'start' | 'end', shouldResume: boolean) {
   if (!currentHook.value) return;
-  currentHook.value.start = parseFloat(
-    (newStart + state.startSafetyBuffer.value).toFixed(1)
+  const start = effectiveStartSec.value;
+  if (mode === 'start') {
+    player.seekAbsolute(start, { resume: shouldResume });
+    return;
+  }
+
+  const end = effectiveEndSec.value;
+  const cur = getCurrentPlaybackTime();
+  if (cur >= start && cur < end) {
+    player.currentAbsoluteTime.value = cur;
+    if (shouldResume && !player.isPlaying.value) {
+      void player.play();
+    }
+    return;
+  }
+
+  player.seekAbsolute(start, { resume: shouldResume });
+}
+
+function applyHookStart(nextStartSec: number): number {
+  if (!currentHook.value) return 0;
+  const snapped = snapToWholeSecond(nextStartSec);
+  const maxStart = Math.max(0, effectiveEndSec.value - 1);
+  const clamped = Math.min(snapped, maxStart);
+  currentHook.value.start = clamped + state.startSafetyBuffer.value;
+  startInputStr.value = formatTimecode(clamped);
+  return clamped;
+}
+
+function applyHookEnd(nextEndSec: number): number {
+  if (!currentHook.value) return 0;
+  const minEnd = effectiveStartSec.value + 1;
+  const maxTotal = Math.max(minEnd, maxBoundaryDuration.value);
+  const clamped = Math.min(
+    maxTotal,
+    Math.max(minEnd, snapToWholeSecond(nextEndSec))
   );
-  startInputStr.value = formatMMSS(newStart);
+  currentHook.value.end = clamped;
+  endInputStr.value = formatTimecode(clamped);
+  return clamped;
+}
+
+function onSliderDragStart() {
+  isSliderInteracting.value = true;
+  wasPlayingBeforeTimingDrag = consumeResumeIntent();
+  if (isStreamedMode.value && wasPlayingBeforeTimingDrag) {
+    player.pause();
+  }
+}
+
+function onSliderUpdateStart(newStart: number) {
+  applyHookStart(newStart);
 }
 
 function onSliderUpdateEnd(newEnd: number) {
-  if (!currentHook.value) return;
-  currentHook.value.end = parseFloat(newEnd.toFixed(1));
-  endInputStr.value = formatMMSS(newEnd);
-}
-
-function onSliderSeek(time: number) {
-  safeSetCurrentTime(time);
+  applyHookEnd(newEnd);
 }
 
 function onSliderDragEnd(payload: {
@@ -932,32 +1067,11 @@ function onSliderDragEnd(payload: {
   start: number;
   end: number;
 }) {
-  const currentEnd = currentHook.value?.end ?? payload.end;
-  const effectiveStart = currentHook.value
-    ? Math.max(0, currentHook.value.start - state.startSafetyBuffer.value)
-    : payload.start;
-  const initialEnd = payload.initialEnd;
-
-  if (payload.mode === 'end') {
-    if (modalVideoPlayer.value) {
-      if (currentEnd > initialEnd) {
-        isPreviewingDelta.value = true;
-        safeSetCurrentTime(initialEnd);
-        safePlayVideo();
-      } else if (currentEnd < initialEnd) {
-        isPreviewingDelta.value = true;
-        safeSetCurrentTime(Math.max(effectiveStart, currentEnd - 3));
-        safePlayVideo();
-      } else {
-        safeSetCurrentTime(effectiveStart);
-        safePlayVideo();
-      }
-    }
-  } else if (payload.mode === 'start') {
-    if (modalVideoPlayer.value) {
-      safeSetCurrentTime(effectiveStart);
-      safePlayVideo();
-    }
+  isSliderInteracting.value = false;
+  const shouldResume = wasPlayingBeforeTimingDrag;
+  wasPlayingBeforeTimingDrag = false;
+  if (modalVideoPlayer.value) {
+    commitTimingSeek(payload.mode, shouldResume);
   }
 }
 
@@ -970,24 +1084,49 @@ function formatHookDuration(start: number, end: number) {
   return `(${m}m ${s}s)`;
 }
 
-function formatMMSS(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
+function formatTimecode(sec: number): string {
+  const safeSec = snapToWholeSecond(sec);
+  const h = Math.floor(safeSec / 3600);
+  const m = Math.floor((safeSec % 3600) / 60);
+  const s = safeSec % 60;
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
   return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
 }
 
-function parseMMSS(str: string): number | null {
-  const parts = str.split(':');
-  if (parts.length === 2) {
-    const m = parseInt(parts[0] || '0', 10);
-    const s = parseInt(parts[1] || '0', 10);
-    if (!isNaN(m) && !isNaN(s)) {
-      return m * 60 + s;
-    }
+function parseTimeInput(rawStr: string): number | null {
+  const trimmed = rawStr.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(':');
+  if (parts.length === 1) {
+    const val = Number(trimmed);
+    return Number.isFinite(val) && val >= 0 ? snapToWholeSecond(val) : null;
   }
-  const val = parseFloat(str);
-  if (!isNaN(val)) return val;
-  return null;
+  if (parts.length !== 2 && parts.length !== 3) return null;
+  if (parts.some(p => !p)) return null;
+
+  const nums = parts.map(Number);
+  const lastIdx = nums.length - 1;
+  const seconds = nums[lastIdx];
+  const leading = nums.slice(0, lastIdx);
+  if (
+    seconds === undefined ||
+    !Number.isFinite(seconds) ||
+    seconds < 0 ||
+    seconds >= 60 ||
+    leading.some(n => !Number.isInteger(n) || n < 0)
+  ) {
+    return null;
+  }
+  if (nums.length === 3 && nums[1]! >= 60) {
+    return null;
+  }
+  const totalSec =
+    nums.length === 3
+      ? nums[0]! * 3600 + nums[1]! * 60 + seconds
+      : nums[0]! * 60 + seconds;
+  return snapToWholeSecond(totalSec);
 }
 
 function toggleSaveHook() {
@@ -1013,161 +1152,80 @@ function resetToDefaultDuration() {
     currentHook.value.originalStart !== undefined &&
     currentHook.value.originalEnd !== undefined
   ) {
+    const shouldResume = consumeResumeIntent();
     currentHook.value.start = currentHook.value.originalStart;
     currentHook.value.end = currentHook.value.originalEnd;
-    const effectiveStart = Math.max(
-      0,
-      currentHook.value.start - state.startSafetyBuffer.value
-    );
-    startInputStr.value = formatMMSS(effectiveStart);
-    endInputStr.value = formatMMSS(currentHook.value.end);
-    updateMicroWindow(effectiveStart, currentHook.value.end);
+    const nextStart = effectiveStartSec.value;
+    const nextEnd = effectiveEndSec.value;
+    startInputStr.value = formatTimecode(nextStart);
+    endInputStr.value = formatTimecode(nextEnd);
+    updateMicroWindow(nextStart, nextEnd);
     if (modalVideoPlayer.value) {
-      safeSetCurrentTime(effectiveStart);
-      safePlayVideo();
+      player.seekAbsolute(nextStart, { resume: shouldResume });
     }
   }
 }
 
 function onTimeInputChange(mode: 'start' | 'end') {
   if (!currentHook.value) return;
+  const shouldResume = consumeResumeIntent();
 
   const str = mode === 'start' ? startInputStr.value : endInputStr.value;
-  const parsed = parseMMSS(str);
+  const parsed = parseTimeInput(str);
 
   if (parsed === null) {
     if (mode === 'start') {
-      startInputStr.value = formatMMSS(
-        Math.max(0, currentHook.value.start - state.startSafetyBuffer.value)
-      );
+      startInputStr.value = formatTimecode(effectiveStartSec.value);
     } else {
-      endInputStr.value = formatMMSS(currentHook.value.end);
+      endInputStr.value = formatTimecode(effectiveEndSec.value);
     }
     return;
   }
 
-  const total = state.videoDuration.value || 3600;
   if (mode === 'start') {
-    let newStart = Math.max(0, parsed);
-    if (newStart > currentHook.value.end - 1.0) {
-      newStart = currentHook.value.end - 1.0;
-    }
-    currentHook.value.start = parseFloat(
-      (newStart + state.startSafetyBuffer.value).toFixed(1)
-    );
-    startInputStr.value = formatMMSS(
-      Math.max(0, currentHook.value.start - state.startSafetyBuffer.value)
-    );
-    updateMicroWindow(
-      currentHook.value.start - state.startSafetyBuffer.value,
-      currentHook.value.end
-    );
-    if (modalVideoPlayer.value) {
-      safeSetCurrentTime(
-        Math.max(0, currentHook.value.start - state.startSafetyBuffer.value)
-      );
-      safePlayVideo();
-    }
+    applyHookStart(parsed);
   } else {
-    const oldEnd = currentHook.value.end;
-    let newEnd = Math.min(total, parsed);
-    const effectiveStart = Math.max(
-      0,
-      currentHook.value.start - state.startSafetyBuffer.value
-    );
-    if (newEnd < effectiveStart + 1.0) {
-      newEnd = effectiveStart + 1.0;
-    }
-    currentHook.value.end = parseFloat(newEnd.toFixed(1));
-    endInputStr.value = formatMMSS(currentHook.value.end);
-    updateMicroWindow(effectiveStart, currentHook.value.end);
-    if (modalVideoPlayer.value) {
-      if (currentHook.value.end > oldEnd) {
-        isPreviewingDelta.value = true;
-        safeSetCurrentTime(oldEnd);
-        safePlayVideo();
-      } else if (currentHook.value.end < oldEnd) {
-        isPreviewingDelta.value = true;
-        safeSetCurrentTime(Math.max(effectiveStart, currentHook.value.end - 3));
-        safePlayVideo();
-      } else {
-        safeSetCurrentTime(effectiveStart);
-        safePlayVideo();
-      }
-    }
+    applyHookEnd(parsed);
+  }
+  updateMicroWindow(effectiveStartSec.value, effectiveEndSec.value);
+  if (modalVideoPlayer.value) {
+    commitTimingSeek(mode, shouldResume);
   }
 }
 
 function onTimeInputStep(mode: 'start' | 'end', delta: number) {
   if (!currentHook.value) return;
 
-  const currentVal =
-    mode === 'start'
-      ? Math.max(0, currentHook.value.start - state.startSafetyBuffer.value)
-      : currentHook.value.end;
+  if (!isTimingStepDebouncing.value) {
+    wasPlayingBeforeStep = player.isPlaying.value;
+    isTimingStepDebouncing.value = true;
+    if (isStreamedMode.value && wasPlayingBeforeStep) {
+      player.pause();
+    }
+  }
 
-  const newVal = currentVal + delta;
-  const total = state.videoDuration.value || 3600;
   if (mode === 'start') {
-    let newStart = Math.max(0, newVal);
-    if (newStart > currentHook.value.end - 1.0) {
-      newStart = currentHook.value.end - 1.0;
-    }
-    currentHook.value.start = parseFloat(
-      (newStart + state.startSafetyBuffer.value).toFixed(1)
-    );
-    startInputStr.value = formatMMSS(
-      Math.max(0, currentHook.value.start - state.startSafetyBuffer.value)
-    );
-    updateMicroWindow(
-      currentHook.value.start - state.startSafetyBuffer.value,
-      currentHook.value.end
-    );
-    if (modalVideoPlayer.value) {
-      safeSetCurrentTime(
-        Math.max(0, currentHook.value.start - state.startSafetyBuffer.value)
-      );
-      safePlayVideo();
-    }
+    applyHookStart(effectiveStartSec.value + delta);
   } else {
-    const oldEnd = currentHook.value.end;
-    let newEnd = Math.min(total, newVal);
-    const effectiveStart = Math.max(
-      0,
-      currentHook.value.start - state.startSafetyBuffer.value
-    );
-    if (newEnd < effectiveStart + 1.0) {
-      newEnd = effectiveStart + 1.0;
-    }
-    currentHook.value.end = parseFloat(newEnd.toFixed(1));
-    endInputStr.value = formatMMSS(currentHook.value.end);
-    updateMicroWindow(effectiveStart, currentHook.value.end);
-    if (modalVideoPlayer.value) {
-      if (currentHook.value.end > oldEnd) {
-        isPreviewingDelta.value = true;
-        safeSetCurrentTime(oldEnd);
-        safePlayVideo();
-      } else if (currentHook.value.end < oldEnd) {
-        isPreviewingDelta.value = true;
-        safeSetCurrentTime(Math.max(effectiveStart, currentHook.value.end - 3));
-        safePlayVideo();
-      } else {
-        safeSetCurrentTime(effectiveStart);
-        safePlayVideo();
-      }
-    }
+    applyHookEnd(effectiveEndSec.value + delta);
   }
-}
+  updateMicroWindow(effectiveStartSec.value, effectiveEndSec.value);
 
-function onModalTimeUpdate(e: Event) {
-  if (!currentHook.value) return;
-  const el = e.target as HTMLVideoElement;
-  if (el.currentTime >= currentHook.value.end) {
-    if (isPreviewingDelta.value) {
-      isPreviewingDelta.value = false;
-    }
-    player.seekAbsolute(effectiveStartSec.value);
+  pendingStepMode = mode;
+  if (timingStepTimer) {
+    clearTimeout(timingStepTimer);
   }
+  timingStepTimer = setTimeout(() => {
+    timingStepTimer = null;
+    const commitMode = pendingStepMode ?? mode;
+    const shouldResume = wasPlayingBeforeStep;
+    pendingStepMode = null;
+    isTimingStepDebouncing.value = false;
+    wasPlayingBeforeStep = false;
+    if (modalVideoPlayer.value) {
+      commitTimingSeek(commitMode, shouldResume);
+    }
+  }, TIMING_STEP_DEBOUNCE_MS);
 }
 
 function closeModal() {
@@ -1228,11 +1286,17 @@ function handleModalKeydown(e: KeyboardEvent) {
     handleStageTogglePlay();
   } else if (e.key === 'ArrowLeft') {
     e.preventDefault();
-    player.seekAbsolute(player.currentAbsoluteTime.value - 5);
+    player.seekAbsolute(
+      player.currentAbsoluteTime.value - 5,
+      isStreamedMode.value ? { resume: player.isPlaying.value } : undefined
+    );
     resetDeckHideTimer();
   } else if (e.key === 'ArrowRight') {
     e.preventDefault();
-    player.seekAbsolute(player.currentAbsoluteTime.value + 5);
+    player.seekAbsolute(
+      player.currentAbsoluteTime.value + 5,
+      isStreamedMode.value ? { resume: player.isPlaying.value } : undefined
+    );
     resetDeckHideTimer();
   } else if (e.key === 'm' || e.key === 'M') {
     e.preventDefault();
@@ -1248,6 +1312,7 @@ watch(
   isOpen => {
     if (!isOpen) {
       hasVideoFrame.value = false;
+      resetTransientInteractionState();
       player.teardown();
       if (deckHideTimer) {
         clearTimeout(deckHideTimer);
@@ -1266,6 +1331,7 @@ watch(
 watch(
   () => props.hook,
   newHook => {
+    resetTransientInteractionState();
     currentHook.value = newHook;
     hasVideoFrame.value = false;
     if (newHook) {
@@ -1275,20 +1341,16 @@ watch(
       if (newHook.originalEnd === undefined) {
         newHook.originalEnd = newHook.end;
       }
-      const effectiveStart = Math.max(
-        0,
-        newHook.start - state.startSafetyBuffer.value
-      );
-      startInputStr.value = formatMMSS(effectiveStart);
-      endInputStr.value = formatMMSS(newHook.end);
-      updateMicroWindow(effectiveStart, newHook.end);
+      const nextStart = effectiveStartSec.value;
+      const nextEnd = effectiveEndSec.value;
+      startInputStr.value = formatTimecode(nextStart);
+      endInputStr.value = formatTimecode(nextEnd);
+      updateMicroWindow(nextStart, nextEnd);
       activeModalTab.value = 'breakdown';
-      isPreviewingDelta.value = false;
-      player.seekAbsolute(effectiveStart);
+      player.seekAbsolute(nextStart);
     } else {
       showAdjustDuration.value = false;
       activeModalTab.value = 'breakdown';
-      isPreviewingDelta.value = false;
     }
   },
   { immediate: true }
@@ -1296,10 +1358,7 @@ watch(
 
 watch(showAdjustDuration, val => {
   if (val && currentHook.value) {
-    updateMicroWindow(
-      currentHook.value.start - state.startSafetyBuffer.value,
-      currentHook.value.end
-    );
+    updateMicroWindow(effectiveStartSec.value, effectiveEndSec.value);
   }
 });
 
@@ -1311,6 +1370,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  cancelPendingTimingStep();
   player.teardown();
   if (deckHideTimer) {
     clearTimeout(deckHideTimer);
@@ -1344,8 +1404,6 @@ defineExpose({
   modalAudioPlayer,
   startInputStr,
   endInputStr,
-  isPreviewingDelta,
-  onModalTimeUpdate,
   activeModalTab,
   modalVideoUrl,
   hasVideoError,

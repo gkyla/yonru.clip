@@ -19,6 +19,10 @@ export type StreamInfoFetcher = <T>(
   opts?: Record<string, unknown>
 ) => Promise<T>;
 
+export interface SeekOptions {
+  resume?: boolean;
+}
+
 export interface UseStreamedHookPlayerOptions {
   videoId: MaybeRefOrGetter<string | null | undefined>;
   localVideoUrl: MaybeRefOrGetter<string | null | undefined>;
@@ -30,6 +34,7 @@ export interface UseStreamedHookPlayerOptions {
   audioEl: Ref<HTMLAudioElement | null>;
   fullscreenEl?: Ref<HTMLElement | null>;
   isScrubbing?: MaybeRefOrGetter<boolean>;
+  isAdjustingBounds?: MaybeRefOrGetter<boolean>;
   autoplay?: MaybeRefOrGetter<boolean>;
   onLoop?: () => void;
 }
@@ -45,6 +50,7 @@ const DASH_VISIBILITY_CATCHUP_MAX_HOPS = 2;
 const INITIAL_SEEK_TOLERANCE_SEC = 0.05;
 const DASH_CATCHUP_RATE_FAST = 1.04;
 const DASH_CATCHUP_RATE_SLOW = 0.96;
+const PENDING_SEEK_TIMEOUT_MS = 2500;
 
 function readStoredVolume(): number {
   if (typeof localStorage === 'undefined') return 1;
@@ -134,6 +140,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
 
   const streamMode = ref<StreamPlayerMode>('idle');
   const streamInfo = ref<StreamPreviewInfo | null>(null);
+  const elementDuration = ref(0);
   const videoSrc = ref<string | null>(null);
   const audioSrc = ref<string | null>(null);
   const isLoadingStream = ref(false);
@@ -166,6 +173,17 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     return Math.max(0, Math.min(hookDuration.value, offset));
   });
 
+  const isStreamed: ComputedRef<boolean> = computed(
+    () => streamMode.value === 'dash' || streamMode.value === 'muxed'
+  );
+  const mediaDuration: ComputedRef<number> = computed(() => {
+    const infoDur = Number(streamInfo.value?.duration);
+    if (Number.isFinite(infoDur) && infoDur > 0) return infoDur;
+    const elDur = elementDuration.value;
+    if (Number.isFinite(elDur) && elDur > 0) return elDur;
+    return 0;
+  });
+
   let resolveSeq = 0;
   let activeAbortController: AbortController | null = null;
   let wantsPlay = false;
@@ -173,6 +191,8 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   let videoCatchupActive = false;
   let videoCatchupHops = 0;
   let videoCatchupTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingSeekResume = false;
+  let pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
   let hasAppliedInitialSeek = false;
   let videoWaiting = false;
   let audioWaiting = false;
@@ -230,22 +250,81 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     return Math.max(start, absSec);
   }
 
-  function seekAbsolute(absSec: number): void {
+  function seekAbsolute(absSec: number, seekOpts?: SeekOptions): void {
     clearVideoCatchup();
+    clearPendingSeekResume();
     if (!isDocumentHidden()) {
       backgroundVideoSuspended = false;
     }
     const clamped = clampAbsoluteTime(absSec);
     currentAbsoluteTime.value = clamped;
-    safeSetCurrentTime(options.videoEl.value, clamped);
-    if (isDash()) {
-      resetMediaPlaybackRate(options.audioEl.value);
-      safeSetCurrentTime(options.audioEl.value, clamped);
+
+    const vid = options.videoEl.value;
+    const aud = isDash() ? options.audioEl.value : null;
+
+    if (seekOpts?.resume === false) {
+      wantsPlay = false;
+      isPlaying.value = false;
+      videoWaiting = false;
+      audioWaiting = false;
+      isBuffering.value = false;
+      vid?.pause?.();
+      if (aud) {
+        resetMediaPlaybackRate(aud);
+        aud.pause?.();
+      }
+    } else if (seekOpts?.resume === true) {
+      wantsPlay = true;
+      videoWaiting = false;
+      audioWaiting = false;
+      if (isStreamed.value) {
+        // Set flag before pausing active elements so onVideoPause does not flicker isPlaying
+        pendingSeekResume = true;
+        if (vid && !vid.paused) {
+          vid.pause?.();
+        }
+        if (aud) {
+          resetMediaPlaybackRate(aud);
+          if (!aud.paused) {
+            aud.pause?.();
+          }
+        }
+      }
+    }
+
+    safeSetCurrentTime(vid, clamped);
+    if (aud) {
+      resetMediaPlaybackRate(aud);
+      safeSetCurrentTime(aud, clamped);
+    }
+
+    if (seekOpts?.resume === true) {
+      const needsSeekSettle =
+        isStreamed.value && Boolean(vid?.seeking || aud?.seeking);
+      if (needsSeekSettle) {
+        pendingSeekResume = true;
+        isBuffering.value = true;
+        pendingSeekTimer = setTimeout(() => {
+          pendingSeekTimer = null;
+          if (!pendingSeekResume || isDisposed) return;
+          pendingSeekResume = false;
+          videoWaiting = false;
+          audioWaiting = false;
+          isBuffering.value = false;
+          if (wantsPlay && !error.value) {
+            void play();
+          }
+        }, PENDING_SEEK_TIMEOUT_MS);
+      } else {
+        clearPendingSeekResume();
+        isBuffering.value = false;
+        void play();
+      }
     }
   }
 
-  function seekRelative(relSec: number): void {
-    seekAbsolute(safeStart.value + relSec);
+  function seekRelative(relSec: number, seekOpts?: SeekOptions): void {
+    seekAbsolute(safeStart.value + relSec, seekOpts);
   }
 
   async function callMediaPlay(el: HTMLMediaElement | null): Promise<void> {
@@ -343,8 +422,12 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
 
   function pause(): void {
     clearVideoCatchup();
+    clearPendingSeekResume();
     wantsPlay = false;
     backgroundVideoSuspended = false;
+    videoWaiting = false;
+    audioWaiting = false;
+    isBuffering.value = false;
     isPlaying.value = false;
     options.videoEl.value?.pause?.();
     if (isDash()) {
@@ -419,12 +502,58 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     }
   }
 
+  function resetPlaybackState(): void {
+    wantsPlay = false;
+    backgroundVideoSuspended = false;
+    clearVideoCatchup();
+    clearPendingSeekResume();
+    elementDuration.value = 0;
+    isPlaying.value = false;
+    isBuffering.value = false;
+    videoWaiting = false;
+    audioWaiting = false;
+  }
+
   function clearVideoCatchup(): void {
     videoCatchupActive = false;
     videoCatchupHops = 0;
     if (videoCatchupTimer) {
       clearTimeout(videoCatchupTimer);
       videoCatchupTimer = null;
+    }
+  }
+
+  function clearPendingSeekResume(): void {
+    pendingSeekResume = false;
+    if (pendingSeekTimer) {
+      clearTimeout(pendingSeekTimer);
+      pendingSeekTimer = null;
+    }
+  }
+
+  function maybeFinishCoordinatedSeek(): void {
+    if (!pendingSeekResume) return;
+    const vid = options.videoEl.value;
+    const aud = isDash() ? options.audioEl.value : null;
+    if (
+      vid?.seeking ||
+      videoWaiting ||
+      (aud && (aud.seeking || audioWaiting))
+    ) {
+      return;
+    }
+    clearPendingSeekResume();
+    isBuffering.value = false;
+    if (wantsPlay && !error.value && !isDisposed) {
+      void play();
+    }
+  }
+
+  function syncElementDuration(el: HTMLMediaElement | null): void {
+    if (!el) return;
+    const dur = Number(el.duration);
+    if (Number.isFinite(dur) && dur > 0) {
+      elementDuration.value = dur;
     }
   }
 
@@ -613,6 +742,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   function onVideoLoadedMetadata(): void {
     const vid = options.videoEl.value;
     if (!vid) return;
+    syncElementDuration(vid);
     applyMediaVolume();
     if (!hasAppliedInitialSeek) {
       hasAppliedInitialSeek = true;
@@ -634,6 +764,10 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     if (toValue(options.autoplay) || wantsPlay) {
       void play();
     }
+  }
+
+  function onVideoDurationChange(): void {
+    syncElementDuration(options.videoEl.value);
   }
 
   function onAudioLoadedMetadata(): void {
@@ -685,7 +819,15 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   }
 
   function tryResumeAfterBuffering(): void {
-    if (videoWaiting || (isDash() && audioWaiting)) return;
+    const vid = options.videoEl.value;
+    const aud = isDash() ? options.audioEl.value : null;
+    if (
+      videoWaiting ||
+      vid?.seeking ||
+      (aud && (audioWaiting || aud.seeking))
+    ) {
+      return;
+    }
     isBuffering.value = false;
     if (wantsPlay && !error.value) {
       void play();
@@ -698,18 +840,55 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       resolveVideoCatchup();
       return;
     }
+    if (pendingSeekResume) {
+      maybeFinishCoordinatedSeek();
+      return;
+    }
+    tryResumeAfterBuffering();
+  }
+
+  function finishSeekEvent(track: 'video' | 'audio'): void {
+    if (track === 'video') {
+      videoWaiting = false;
+    } else {
+      audioWaiting = false;
+    }
+    const peer =
+      track === 'video'
+        ? isDash()
+          ? options.audioEl.value
+          : null
+        : options.videoEl.value;
+    const peerWaiting = track === 'video' ? audioWaiting : videoWaiting;
+    if (!peer || (!peerWaiting && !peer.seeking)) {
+      isBuffering.value = false;
+    }
+    if (pendingSeekResume) {
+      maybeFinishCoordinatedSeek();
+      return;
+    }
     tryResumeAfterBuffering();
   }
 
   function onVideoSeeked(): void {
     if (videoCatchupActive) {
       resolveVideoCatchup();
+      return;
     }
+    finishSeekEvent('video');
   }
 
   function onAudioCanPlay(): void {
     audioWaiting = false;
+    if (pendingSeekResume) {
+      maybeFinishCoordinatedSeek();
+      return;
+    }
     tryResumeAfterBuffering();
+  }
+
+  function onAudioSeeked(): void {
+    finishSeekEvent('audio');
   }
 
   function onVideoPlaying(): void {
@@ -745,8 +924,8 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       resetMediaPlaybackRate(options.audioEl.value);
       return;
     }
-    // Do not clear isPlaying during peer-buffer synchronization
-    if (!isBuffering.value) {
+    // Do not clear isPlaying during peer-buffer synchronization or coordinated seek
+    if (!isBuffering.value && !pendingSeekResume) {
       isPlaying.value = false;
     }
   }
@@ -797,6 +976,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       resolveVideoCatchup();
       return;
     }
+    if (vid.seeking) return;
     const cur = vid.currentTime;
 
     if (isDash() && options.audioEl.value) {
@@ -806,6 +986,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     if (toValue(options.isScrubbing)) return;
 
     currentAbsoluteTime.value = cur;
+    if (toValue(options.isAdjustingBounds)) return;
     const start = safeStart.value;
     const end = safeEnd.value;
     if (cur < start - 0.25) {
@@ -843,11 +1024,15 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       return;
     }
     if (toValue(options.isScrubbing)) return;
+    const isAdjustingBounds = Boolean(toValue(options.isAdjustingBounds));
 
     const cur = aud.currentTime;
     const start = safeStart.value;
     const end = safeEnd.value;
-    currentAbsoluteTime.value = clampAbsoluteTime(cur);
+    currentAbsoluteTime.value = isAdjustingBounds
+      ? cur
+      : clampAbsoluteTime(cur);
+    if (isAdjustingBounds) return;
     if (cur < start - 0.25) {
       resetMediaPlaybackRate(aud);
       safeSetCurrentTime(aud, start);
@@ -917,6 +1102,9 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   }
 
   function onMediaError(): void {
+    clearPendingSeekResume();
+    videoWaiting = false;
+    audioWaiting = false;
     wantsPlay = false;
     isPlaying.value = false;
     isBuffering.value = false;
@@ -927,6 +1115,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     if (!el || !isVideoListenerAttached) return;
     if (typeof el.removeEventListener === 'function') {
       el.removeEventListener('loadedmetadata', onVideoLoadedMetadata);
+      el.removeEventListener('durationchange', onVideoDurationChange);
       el.removeEventListener('waiting', onVideoWaiting);
       el.removeEventListener('canplay', onVideoCanPlay);
       el.removeEventListener('seeked', onVideoSeeked);
@@ -952,6 +1141,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       return;
     }
     el.addEventListener('loadedmetadata', onVideoLoadedMetadata);
+    el.addEventListener('durationchange', onVideoDurationChange);
     el.addEventListener('waiting', onVideoWaiting);
     el.addEventListener('canplay', onVideoCanPlay);
     el.addEventListener('seeked', onVideoSeeked);
@@ -971,6 +1161,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       el.removeEventListener('loadedmetadata', onAudioLoadedMetadata);
       el.removeEventListener('waiting', onAudioWaiting);
       el.removeEventListener('canplay', onAudioCanPlay);
+      el.removeEventListener('seeked', onAudioSeeked);
       el.removeEventListener('pause', onAudioPause);
       el.removeEventListener('timeupdate', onAudioTimeUpdate);
       el.removeEventListener('ended', onAudioEnded);
@@ -994,6 +1185,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     el.addEventListener('loadedmetadata', onAudioLoadedMetadata);
     el.addEventListener('waiting', onAudioWaiting);
     el.addEventListener('canplay', onAudioCanPlay);
+    el.addEventListener('seeked', onAudioSeeked);
     el.addEventListener('pause', onAudioPause);
     el.addEventListener('timeupdate', onAudioTimeUpdate);
     el.addEventListener('ended', onAudioEnded);
@@ -1030,13 +1222,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     activeAbortController?.abort();
     activeAbortController = null;
 
-    wantsPlay = false;
-    backgroundVideoSuspended = false;
-    clearVideoCatchup();
-    isPlaying.value = false;
-    isBuffering.value = false;
-    videoWaiting = false;
-    audioWaiting = false;
+    resetPlaybackState();
     hasAppliedInitialSeek = false;
     error.value = null;
 
@@ -1126,7 +1312,9 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   watch(
     [safeStart, safeEnd],
     () => {
-      if (toValue(options.isScrubbing)) return;
+      if (toValue(options.isScrubbing) || toValue(options.isAdjustingBounds)) {
+        return;
+      }
       const clamped = clampAbsoluteTime(currentAbsoluteTime.value);
       if (Math.abs(clamped - currentAbsoluteTime.value) > 0.05) {
         seekAbsolute(clamped);
@@ -1143,14 +1331,8 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     resolveSeq += 1;
     activeAbortController?.abort();
     activeAbortController = null;
-    wantsPlay = false;
-    backgroundVideoSuspended = false;
-    clearVideoCatchup();
-    isPlaying.value = false;
-    isBuffering.value = false;
+    resetPlaybackState();
     isLoadingStream.value = false;
-    videoWaiting = false;
-    audioWaiting = false;
 
     resetMediaPlaybackRate(options.audioEl.value);
     clearMediaElement(options.videoEl.value);
@@ -1175,6 +1357,8 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   return {
     streamMode,
     streamInfo,
+    isStreamed,
+    mediaDuration,
     videoSrc,
     audioSrc,
     isLoadingStream,

@@ -8,6 +8,7 @@ function createFakeMediaElement<T extends 'video' | 'audio'>(tag: T) {
   const el = {
     tagName: tag.toUpperCase(),
     currentTime: 0,
+    duration: 0,
     seeking: false,
     playbackRate: 1,
     volume: 1,
@@ -1205,5 +1206,278 @@ describe('useStreamedHookPlayer', () => {
 
       scope.stop();
     }
+  });
+
+  it('ignores stale timeupdate events while video element is seeking', async () => {
+    const { scope, fakeVideo, fakeAudio, player } =
+      await createStartedDashPlayer({ effectiveStart: 10, hookEnd: 40 });
+
+    fakeVideo.el.currentTime = 20;
+    fakeAudio.el.currentTime = 20;
+    fakeVideo.emit('timeupdate');
+    expect(player.currentAbsoluteTime.value).toBe(20);
+
+    // While video is mid-seek, stale timeupdate values outside [10, 40] must not snap back
+    (fakeVideo.el as unknown as { seeking: boolean }).seeking = true;
+    fakeVideo.el.currentTime = 5;
+    fakeVideo.emit('timeupdate');
+    expect(player.currentAbsoluteTime.value).toBe(20);
+    expect(fakeVideo.el.currentTime).toBe(5);
+    expect(fakeAudio.el.currentTime).toBe(20);
+
+    fakeVideo.el.currentTime = 45;
+    fakeVideo.emit('timeupdate');
+    expect(player.currentAbsoluteTime.value).toBe(20);
+    expect(fakeVideo.el.currentTime).toBe(45);
+    expect(fakeAudio.el.currentTime).toBe(20);
+
+    scope.stop();
+  });
+
+  it('clears isBuffering when seeked completes while paused without auto-playing', async () => {
+    const { scope, fakeVideo, fakeAudio, player } =
+      await createStartedDashPlayer({ effectiveStart: 10, hookEnd: 40 });
+
+    player.pause();
+    (fakeVideo.el.play as ReturnType<typeof vi.fn>).mockClear();
+    (fakeAudio.el.play as ReturnType<typeof vi.fn>).mockClear();
+
+    (fakeVideo.el as unknown as { seeking: boolean }).seeking = true;
+    (fakeAudio.el as unknown as { seeking: boolean }).seeking = true;
+    player.seekAbsolute(20);
+
+    fakeVideo.emit('waiting');
+    fakeAudio.emit('waiting');
+    expect(player.isBuffering.value).toBe(true);
+
+    // Video finishes seeking while audio is still seeking -> remain buffering
+    (fakeVideo.el as unknown as { seeking: boolean }).seeking = false;
+    fakeVideo.emit('seeked');
+    expect(player.isBuffering.value).toBe(true);
+    expect(fakeVideo.el.play).not.toHaveBeenCalled();
+
+    // Audio finishes seeking -> buffering clears cleanly without resuming play
+    (fakeAudio.el as unknown as { seeking: boolean }).seeking = false;
+    fakeAudio.emit('seeked');
+    expect(player.isBuffering.value).toBe(false);
+    expect(fakeVideo.el.play).not.toHaveBeenCalled();
+    expect(fakeAudio.el.play).not.toHaveBeenCalled();
+
+    scope.stop();
+  });
+
+  it('clears buffering state cleanly when pause() is called during stall', async () => {
+    const { scope, fakeVideo, player } = await createStartedDashPlayer({
+      effectiveStart: 10,
+      hookEnd: 40
+    });
+
+    fakeVideo.emit('waiting');
+    expect(player.isBuffering.value).toBe(true);
+
+    player.pause();
+    expect(player.isBuffering.value).toBe(false);
+    expect(player.isPlaying.value).toBe(false);
+
+    scope.stop();
+  });
+
+  it('coordinates seekAbsolute resume and paused modes across both DASH tracks', async () => {
+    const { scope, fakeVideo, fakeAudio, player } =
+      await createStartedDashPlayer({ effectiveStart: 10, hookEnd: 40 });
+
+    let internalVidTime = 12;
+    let internalAudTime = 12;
+    Object.defineProperty(fakeVideo.el, 'currentTime', {
+      configurable: true,
+      get: () => internalVidTime,
+      set: (val: number) => {
+        internalVidTime = val;
+        (fakeVideo.el as unknown as { seeking: boolean }).seeking = true;
+      }
+    });
+    Object.defineProperty(fakeAudio.el, 'currentTime', {
+      configurable: true,
+      get: () => internalAudTime,
+      set: (val: number) => {
+        internalAudTime = val;
+        (fakeAudio.el as unknown as { seeking: boolean }).seeking = true;
+      }
+    });
+
+    (fakeVideo.el.play as ReturnType<typeof vi.fn>).mockClear();
+    (fakeAudio.el.play as ReturnType<typeof vi.fn>).mockClear();
+    (fakeVideo.el.pause as ReturnType<typeof vi.fn>).mockClear();
+    (fakeAudio.el.pause as ReturnType<typeof vi.fn>).mockClear();
+
+    // Coordinated resume seek: pauses active DASH tracks first and waits for both seeked events before play()
+    player.seekAbsolute(25, { resume: true });
+    expect(fakeVideo.el.pause).toHaveBeenCalled();
+    expect(fakeAudio.el.pause).toHaveBeenCalled();
+    expect(fakeVideo.el.currentTime).toBe(25);
+    expect(fakeAudio.el.currentTime).toBe(25);
+    expect(player.isBuffering.value).toBe(true);
+    expect(fakeVideo.el.play).not.toHaveBeenCalled();
+    expect(fakeAudio.el.play).not.toHaveBeenCalled();
+
+    // Video finishes seeking first -> still wait for audio
+    (fakeVideo.el as unknown as { seeking: boolean }).seeking = false;
+    fakeVideo.emit('seeked');
+    expect(player.isBuffering.value).toBe(true);
+    expect(fakeVideo.el.play).not.toHaveBeenCalled();
+
+    // Audio finishes seeking -> buffering clears and both tracks play once
+    (fakeAudio.el as unknown as { seeking: boolean }).seeking = false;
+    fakeAudio.emit('seeked');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(player.isBuffering.value).toBe(false);
+    expect(fakeVideo.el.play).toHaveBeenCalledTimes(1);
+    expect(fakeAudio.el.play).toHaveBeenCalledTimes(1);
+
+    // Paused seek mode ({ resume: false }): seeks both tracks without calling play() and clears buffering on seeked
+    (fakeVideo.el.play as ReturnType<typeof vi.fn>).mockClear();
+    (fakeAudio.el.play as ReturnType<typeof vi.fn>).mockClear();
+    player.seekAbsolute(30, { resume: false });
+    expect(fakeVideo.el.currentTime).toBe(30);
+    expect(fakeAudio.el.currentTime).toBe(30);
+    expect(fakeVideo.el.play).not.toHaveBeenCalled();
+
+    (fakeVideo.el as unknown as { seeking: boolean }).seeking = false;
+    fakeVideo.emit('seeked');
+    (fakeAudio.el as unknown as { seeking: boolean }).seeking = false;
+    fakeAudio.emit('seeked');
+    expect(player.isBuffering.value).toBe(false);
+    expect(fakeVideo.el.play).not.toHaveBeenCalled();
+    expect(fakeAudio.el.play).not.toHaveBeenCalled();
+
+    scope.stop();
+  });
+
+  it('exposes mediaDuration from streamInfo or video element duration and resets on teardown', async () => {
+    // 1. Uses streamInfo.duration when provided
+    {
+      const scope = effectScope();
+      const fakeVideo = createFakeMediaElement('video');
+      const videoEl = ref<HTMLVideoElement | null>(fakeVideo.el);
+      const audioEl = ref<HTMLAudioElement | null>(null);
+      const fetcher = vi.fn().mockResolvedValueOnce({
+        video_id: 'dur123',
+        mode: 'muxed',
+        video_url: '/api/stream/dur123/muxed',
+        audio_url: null,
+        duration: 420
+      } satisfies StreamPreviewInfo);
+
+      const player = scope.run(() =>
+        useStreamedHookPlayer({
+          videoId: 'dur123',
+          localVideoUrl: null,
+          effectiveStart: 10,
+          hookEnd: 40,
+          apiBase: 'http://localhost:8000',
+          fetcher,
+          videoEl,
+          audioEl
+        })
+      )!;
+
+      await vi.waitFor(() => {
+        expect(player.streamMode.value).toBe('muxed');
+      });
+      expect(player.mediaDuration.value).toBe(420);
+
+      player.teardown();
+      expect(player.mediaDuration.value).toBe(0);
+      scope.stop();
+    }
+
+    // 2. Falls back to videoEl.duration via loadedmetadata / durationchange in local or missing-duration stream mode
+    {
+      const scope = effectScope();
+      const fakeVideo = createFakeMediaElement('video');
+      (fakeVideo.el as unknown as { duration: number }).duration = 512;
+      const videoEl = ref<HTMLVideoElement | null>(fakeVideo.el);
+      const audioEl = ref<HTMLAudioElement | null>(null);
+      const fetcher = vi.fn();
+
+      const player = scope.run(() =>
+        useStreamedHookPlayer({
+          videoId: 'vid-local-dur',
+          localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4',
+          effectiveStart: 0,
+          hookEnd: 20,
+          apiBase: 'http://localhost:8000',
+          fetcher,
+          videoEl,
+          audioEl
+        })
+      )!;
+
+      await nextTick();
+      expect(player.mediaDuration.value).toBe(0);
+
+      fakeVideo.emit('loadedmetadata');
+      expect(player.mediaDuration.value).toBe(512);
+
+      (fakeVideo.el as unknown as { duration: number }).duration = 600;
+      fakeVideo.emit('durationchange');
+      expect(player.mediaDuration.value).toBe(600);
+
+      player.teardown();
+      expect(player.mediaDuration.value).toBe(0);
+      scope.stop();
+    }
+  });
+
+  it('keeps currentAbsoluteTime live while suppressing boundary seeks when isAdjustingBounds is true, and freezes it when isScrubbing is true', async () => {
+    const scope = effectScope();
+    const fakeVideo = createFakeMediaElement('video');
+    (fakeVideo.el as unknown as { duration: number }).duration = 120;
+    const videoEl = ref<HTMLVideoElement | null>(fakeVideo.el);
+    const audioEl = ref<HTMLAudioElement | null>(null);
+    const hookEnd = ref(40);
+    const isScrubbing = ref(false);
+    const isAdjustingBounds = ref(true);
+
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        videoId: 'vid-bounds-live',
+        localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4',
+        effectiveStart: 10,
+        hookEnd,
+        apiBase: 'http://localhost:8000',
+        fetcher: vi.fn(),
+        videoEl,
+        audioEl,
+        isScrubbing,
+        isAdjustingBounds
+      })
+    )!;
+
+    await nextTick();
+    fakeVideo.emit('loadedmetadata');
+    fakeVideo.el.currentTime = 22;
+    fakeVideo.emit('timeupdate');
+    expect(player.currentAbsoluteTime.value).toBe(22);
+
+    // Adjusting bounds: playhead keeps advancing past shortened hookEnd with zero seeks
+    hookEnd.value = 28;
+    fakeVideo.el.currentTime = 32;
+    fakeVideo.emit('timeupdate');
+    await nextTick();
+    expect(player.currentAbsoluteTime.value).toBe(32);
+    expect(fakeVideo.el.currentTime).toBe(32);
+
+    // Deck scrubbing: playhead stays frozen and ignores timeupdate
+    isAdjustingBounds.value = false;
+    isScrubbing.value = true;
+    fakeVideo.el.currentTime = 35;
+    fakeVideo.emit('timeupdate');
+    expect(player.currentAbsoluteTime.value).toBe(32);
+
+    player.teardown();
+    scope.stop();
   });
 });

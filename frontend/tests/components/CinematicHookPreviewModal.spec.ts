@@ -1,5 +1,5 @@
 // @vitest-environment nuxt
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import CinematicHookPreviewModal from '../../app/components/home/CinematicHookPreviewModal.vue';
 import { ref } from 'vue';
@@ -47,6 +47,12 @@ describe('CinematicHookPreviewModal Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    mockState.videoId.value = null;
+    mockState.hasLocalVideo.value = true;
+    mockState.videoUrl.value =
+      'http://localhost:8000/assets/sources/test_folder/full.mp4';
+    mockState.videoDuration.value = 300;
+    mockState.startSafetyBuffer.value = 2;
     mockState.savedHooks.value = [
       {
         start: 10,
@@ -58,6 +64,11 @@ describe('CinematicHookPreviewModal Component', () => {
         _id: 'saved_1'
       }
     ];
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   const sampleHook: Hook = {
@@ -431,9 +442,9 @@ describe('CinematicHookPreviewModal Component', () => {
         true
       );
     });
-    expect(
-      wrapper.find('[data-testid="studio-control-deck"]').exists()
-    ).toBe(true);
+    expect(wrapper.find('[data-testid="studio-control-deck"]').exists()).toBe(
+      true
+    );
     expect(
       wrapper.find('[data-testid="modal-video-element"]').attributes('controls')
     ).toBeUndefined();
@@ -489,5 +500,677 @@ describe('CinematicHookPreviewModal Component', () => {
     expect(poster.classes()).toContain('block');
     expect(poster.classes()).toContain('object-contain');
     expect(poster.classes()).not.toContain('object-cover');
+  });
+
+  interface ModalVm {
+    microWindowStart: number;
+    microWindowEnd: number;
+    currentHook: Hook | null;
+    startInputStr: string;
+    endInputStr: string;
+    modalCurrentTime: number;
+  }
+
+  function installMockMediaElement(
+    el: HTMLMediaElement,
+    initialTime = 10
+  ): {
+    writes: number[];
+    getTime: () => number;
+    setTimeDirect: (val: number) => void;
+    setSeeking: (val: boolean) => void;
+    playSpy: ReturnType<typeof vi.spyOn>;
+    pauseSpy: ReturnType<typeof vi.spyOn>;
+  } {
+    let time = initialTime;
+    let seeking = false;
+    const writes: number[] = [];
+
+    Object.defineProperty(el, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (val: number) => {
+        time = val;
+        writes.push(val);
+        seeking = true;
+      }
+    });
+    Object.defineProperty(el, 'seeking', {
+      configurable: true,
+      get: () => seeking,
+      set: (val: boolean) => {
+        seeking = val;
+      }
+    });
+
+    const playSpy = vi.spyOn(el, 'play').mockImplementation(async () => {
+      Object.defineProperty(el, 'paused', {
+        configurable: true,
+        writable: true,
+        value: false
+      });
+      el.dispatchEvent(new Event('playing'));
+    });
+    const pauseSpy = vi.spyOn(el, 'pause').mockImplementation(() => {
+      Object.defineProperty(el, 'paused', {
+        configurable: true,
+        writable: true,
+        value: true
+      });
+      el.dispatchEvent(new Event('pause'));
+    });
+
+    return {
+      writes,
+      getTime: () => time,
+      setTimeDirect: (val: number) => {
+        time = val;
+      },
+      setSeeking: (val: boolean) => {
+        seeking = val;
+      },
+      playSpy,
+      pauseSpy
+    };
+  }
+
+  it('uses commit-on-release with zero seeks during drag, falls back to stream duration, and preserves play/pause state in DASH mode', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'streamDur123';
+    mockState.videoDuration.value = 0;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockResolvedValue({
+        video_id: 'streamDur123',
+        mode: 'dash',
+        video_url: '/api/stream/streamDur123/video',
+        audio_url: '/api/stream/streamDur123/audio',
+        duration: 420
+      })
+    );
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        hook: {
+          start: 12,
+          end: 40,
+          theme: 'Streamed Timing Hook',
+          virality_score: 92
+        },
+        videoId: 'streamDur123',
+        hasLocalVideo: false
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-audio-element"]').exists()).toBe(
+        true
+      );
+    });
+
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    const audioEl = wrapper.find('[data-testid="modal-audio-element"]')
+      .element as HTMLAudioElement;
+
+    const vidCtl = installMockMediaElement(videoEl, 10);
+    const audCtl = installMockMediaElement(audioEl, 10);
+
+    // Finish initial metadata settle & start playback
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await wrapper.vm.$nextTick();
+    vidCtl.setSeeking(false);
+    audCtl.setSeeking(false);
+    videoEl.dispatchEvent(new Event('seeked'));
+    audioEl.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Open Adjust Start - End and verify stream duration fallback (420s -> 07:00)
+    const adjustBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Adjust Start - End'));
+    await adjustBtn!.trigger('click');
+    expect(wrapper.text()).toContain('Total Video: 07:00');
+
+    const vm = wrapper.vm as unknown as ModalVm;
+    const sliderEl = wrapper.find('#modal-hook-slider').element as HTMLElement;
+    vi.spyOn(sliderEl, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      width: 100,
+      top: 0,
+      bottom: 20,
+      right: 100,
+      height: 20,
+      x: 0,
+      y: 0,
+      toJSON: () => {}
+    });
+    vm.microWindowStart = 0;
+    vm.microWindowEnd = 100;
+
+    // Advance Playhead to 22s inside [10, 40)
+    vidCtl.setTimeDirect(22);
+    audCtl.setTimeDirect(22);
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    await wrapper.vm.$nextTick();
+    expect(vm.modalCurrentTime).toBe(22);
+
+    vidCtl.writes.length = 0;
+    audCtl.writes.length = 0;
+    vidCtl.playSpy.mockClear();
+    audCtl.playSpy.mockClear();
+
+    // Drag End handle from 40 to 50 -> pauses cleanly with ZERO seeks during drag
+    await wrapper.find('[data-test="end-handle"]').trigger('mousedown');
+    expect(
+      wrapper.find('[data-testid="player-play-btn"]').attributes('aria-pressed')
+    ).toBe('false');
+
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 45 }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('50s');
+    expect(vidCtl.writes).toEqual([]);
+    expect(audCtl.writes).toEqual([]);
+
+    // Release while Playhead (22) is inside [10, 50) -> ZERO seeks and resumes from 22s
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    await Promise.resolve();
+    expect(vidCtl.writes).toEqual([]);
+    expect(audCtl.writes).toEqual([]);
+    expect(vm.modalCurrentTime).toBe(22);
+    expect(vidCtl.playSpy).toHaveBeenCalledTimes(1);
+    expect(audCtl.playSpy).toHaveBeenCalledTimes(1);
+
+    // Repeat drag while PAUSED -> still ZERO seeks and stays paused (play NOT called)
+    await wrapper.find('[data-testid="player-play-btn"]').trigger('click');
+    vidCtl.writes.length = 0;
+    audCtl.writes.length = 0;
+    vidCtl.playSpy.mockClear();
+    audCtl.playSpy.mockClear();
+    vm.microWindowStart = 0;
+    vm.microWindowEnd = 100;
+
+    await wrapper.find('[data-test="end-handle"]').trigger('mousedown');
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60 }));
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    await Promise.resolve();
+
+    expect(vidCtl.writes).toEqual([]);
+    expect(audCtl.writes).toEqual([]);
+    expect(vm.modalCurrentTime).toBe(22);
+    expect(vidCtl.playSpy).not.toHaveBeenCalled();
+
+    // Resume playback, then shorten End past Playhead (60 -> 18, cur = 22 >= 18) -> loops cleanly to start (10)
+    await wrapper.find('[data-testid="player-play-btn"]').trigger('click');
+    await Promise.resolve();
+    vidCtl.writes.length = 0;
+    audCtl.writes.length = 0;
+    vidCtl.playSpy.mockClear();
+    audCtl.playSpy.mockClear();
+    vm.microWindowStart = 0;
+    vm.microWindowEnd = 100;
+
+    await wrapper.find('[data-test="end-handle"]').trigger('mousedown');
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 18 }));
+    window.dispatchEvent(new MouseEvent('mouseup'));
+
+    expect(vidCtl.writes).toEqual([10]);
+    expect(audCtl.writes).toEqual([10]);
+    expect(vidCtl.playSpy).not.toHaveBeenCalled();
+
+    vidCtl.setSeeking(false);
+    videoEl.dispatchEvent(new Event('seeked'));
+    audCtl.setSeeking(false);
+    audioEl.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(vidCtl.playSpy).toHaveBeenCalledTimes(1);
+    expect(audCtl.playSpy).toHaveBeenCalledTimes(1);
+
+    mockState.videoDuration.value = 300;
+    wrapper.unmount();
+  });
+
+  it('defers StudioPlaybackControlDeck scrub seeks until release in DASH mode while preserving live scrub in local mode', async () => {
+    // 1. Streamed DASH mode: zero media seeks during scrub drag, single commit seek on scrub-end
+    {
+      mockState.videoUrl.value = null;
+      mockState.hasLocalVideo.value = false;
+      mockState.videoId.value = 'deckDash123';
+
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockResolvedValue({
+          video_id: 'deckDash123',
+          mode: 'dash',
+          video_url: '/api/stream/deckDash123/video',
+          audio_url: '/api/stream/deckDash123/audio',
+          duration: 300
+        })
+      );
+
+      const wrapper = mount(CinematicHookPreviewModal, {
+        attachTo: document.body,
+        props: {
+          modelValue: true,
+          hook: { start: 12, end: 40, theme: 'Deck Scrub Test' },
+          videoId: 'deckDash123',
+          hasLocalVideo: false
+        },
+        global: {
+          stubs: {
+            Icon: true,
+            Transition: { template: '<div><slot /></div>' },
+            TwoTierTimingSlider: true
+          }
+        }
+      });
+
+      await vi.waitFor(() => {
+        expect(
+          wrapper.find('[data-testid="modal-audio-element"]').exists()
+        ).toBe(true);
+      });
+
+      const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+        .element as HTMLVideoElement;
+      const vidCtl = installMockMediaElement(videoEl, 10);
+      videoEl.dispatchEvent(new Event('loadedmetadata'));
+      vidCtl.writes.length = 0;
+
+      const scrubber = wrapper.find('[data-testid="player-scrubber"]');
+      vi.spyOn(scrubber.element, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        width: 100,
+        top: 0,
+        bottom: 10,
+        right: 100,
+        height: 10,
+        x: 0,
+        y: 0,
+        toJSON: () => ({})
+      });
+
+      // Drag 25% -> 50% of 30s hook duration (7.5s -> 15s relative; abs 17.5 -> 25)
+      await scrubber.trigger('mousedown', { clientX: 25 });
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }));
+      await wrapper.vm.$nextTick();
+      expect(vidCtl.writes).toEqual([]);
+      expect(
+        wrapper.find('[data-testid="player-time-display"]').text()
+      ).toContain('00:15');
+
+      window.dispatchEvent(new MouseEvent('mouseup'));
+      expect(vidCtl.writes).toEqual([25]);
+
+      wrapper.unmount();
+    }
+
+    // 2. Local mode: seeks live during scrubber moves
+    {
+      mockState.hasLocalVideo.value = true;
+      mockState.videoId.value = null;
+      mockState.videoUrl.value =
+        'http://localhost:8000/assets/sources/test_folder/full.mp4';
+
+      const wrapper = mount(CinematicHookPreviewModal, {
+        attachTo: document.body,
+        props: {
+          modelValue: true,
+          hook: { start: 12, end: 40, theme: 'Local Deck Scrub' },
+          videoUrl: 'http://localhost:8000/assets/sources/test_folder/full.mp4',
+          hasLocalVideo: true
+        },
+        global: {
+          stubs: {
+            Icon: true,
+            Transition: { template: '<div><slot /></div>' },
+            TwoTierTimingSlider: true
+          }
+        }
+      });
+
+      const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+        .element as HTMLVideoElement;
+      const vidCtl = installMockMediaElement(videoEl, 10);
+
+      const scrubber = wrapper.find('[data-testid="player-scrubber"]');
+      vi.spyOn(scrubber.element, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        width: 100,
+        top: 0,
+        bottom: 10,
+        right: 100,
+        height: 10,
+        x: 0,
+        y: 0,
+        toJSON: () => ({})
+      });
+
+      await scrubber.trigger('mousedown', { clientX: 50 });
+      expect(vidCtl.writes).toEqual([25]);
+      window.dispatchEvent(new MouseEvent('mouseup'));
+      wrapper.unmount();
+    }
+  });
+
+  it('debounces rapid arrow-key stepping, preserves playback on overlapping actions, and supports hh:mm:ss', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'inputStepVid';
+    mockState.videoDuration.value = 5000;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockResolvedValue({
+        video_id: 'inputStepVid',
+        mode: 'muxed',
+        video_url: '/api/stream/inputStepVid/muxed',
+        audio_url: null,
+        duration: 5000
+      })
+    );
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        hook: { start: 12, end: 40, theme: 'Input & Capture Hook' },
+        videoId: 'inputStepVid',
+        hasLocalVideo: false,
+        showAdjustDuration: true
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-video-element"]').exists()).toBe(
+        true
+      );
+    });
+
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    const vidCtl = installMockMediaElement(videoEl, 10);
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await Promise.resolve();
+    vidCtl.setSeeking(false);
+    videoEl.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+
+    const vm = wrapper.vm as unknown as ModalVm;
+    // Advance Playhead to 22s inside [10, 40)
+    vidCtl.setTimeDirect(22);
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    await wrapper.vm.$nextTick();
+    expect(vm.modalCurrentTime).toBe(22);
+
+    vidCtl.writes.length = 0;
+    vidCtl.playSpy.mockClear();
+
+    vi.useFakeTimers();
+
+    const startInput = wrapper.find('#hook-start-input');
+    const endInput = wrapper.find('#hook-end-input');
+
+    // Shows h:mm:ss mask for >= 1h video and whole-second readouts without decimals
+    expect(endInput.attributes('placeholder')).toBe('h:mm:ss');
+    expect(wrapper.text()).toContain('10s');
+    expect(wrapper.text()).not.toContain('10.0s');
+    expect(wrapper.text()).toContain('40s');
+    expect(wrapper.text()).not.toContain('40.0s');
+
+    // Rapid 3x ArrowUp while playing: updates input immediately, holds settle for 300ms, resumes without seeking when Playhead (22) stays inside [10, 43)
+    await endInput.trigger('keydown.up');
+    await endInput.trigger('keydown.up');
+    await endInput.trigger('keydown.up');
+    expect((endInput.element as HTMLInputElement).value).toBe('00:43');
+    expect(vidCtl.writes).toEqual([]);
+
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    expect(vidCtl.writes).toEqual([]);
+    expect(vm.modalCurrentTime).toBe(22);
+    expect(vidCtl.playSpy).toHaveBeenCalledTimes(1);
+
+    // Overlapping action: press ArrowUp while playing, then commit via input change within <300ms -> zero seeks and resumes play
+    vidCtl.writes.length = 0;
+    vidCtl.playSpy.mockClear();
+    await endInput.trigger('keydown.up');
+    await endInput.setValue('1:02:05');
+    await Promise.resolve();
+    expect((endInput.element as HTMLInputElement).value).toBe('1:02:05');
+    expect(vidCtl.writes).toEqual([]);
+    expect(vm.modalCurrentTime).toBe(22);
+    expect(vidCtl.playSpy).toHaveBeenCalledTimes(1);
+
+    // Tightening End past Playhead (22 >= 18) via direct input loops cleanly to start (10)
+    vidCtl.writes.length = 0;
+    vidCtl.playSpy.mockClear();
+    await endInput.setValue('00:18');
+    expect(vidCtl.writes).toEqual([10]);
+    expect(vm.modalCurrentTime).toBe(10);
+    vidCtl.setSeeking(false);
+    videoEl.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+    expect(vidCtl.playSpy).toHaveBeenCalledTimes(1);
+
+    // Start input change snaps decimals and still seeks to newStart (12)
+    vidCtl.writes.length = 0;
+    await startInput.setValue('12.4');
+    expect((startInput.element as HTMLInputElement).value).toBe('00:12');
+    expect(vidCtl.writes).toEqual([12]);
+
+    mockState.videoDuration.value = 300;
+    wrapper.unmount();
+  });
+
+  it('uses non-live timing drag in local mode, preserves Playhead on End changes, and seeks Start on start changes and Reset', async () => {
+    const wrapper = mount(CinematicHookPreviewModal, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        hook: { start: 12, end: 40, theme: 'Local Timing Hook' },
+        videoUrl: 'http://localhost:8000/assets/sources/test_folder/full.mp4',
+        hasLocalVideo: true
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    await wrapper.vm.$nextTick();
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    const vidCtl = installMockMediaElement(videoEl, 10);
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      wrapper.find('[data-testid="player-play-btn"]').attributes('aria-pressed')
+    ).toBe('true');
+
+    // Advance Playhead to 22s inside [10, 40) while playing
+    vidCtl.setTimeDirect(22);
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    await wrapper.vm.$nextTick();
+
+    const adjustBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Adjust Start - End'));
+    await adjustBtn!.trigger('click');
+
+    const vm = wrapper.vm as unknown as ModalVm;
+    const sliderEl = wrapper.find('#modal-hook-slider').element as HTMLElement;
+    vi.spyOn(sliderEl, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      width: 100,
+      top: 0,
+      bottom: 20,
+      right: 100,
+      height: 20,
+      x: 0,
+      y: 0,
+      toJSON: () => {}
+    });
+    vm.microWindowStart = 0;
+    vm.microWindowEnd = 100;
+
+    vidCtl.writes.length = 0;
+    vidCtl.pauseSpy.mockClear();
+
+    // Drag End handle 40 -> 50 in local mode: only commits on release, Playhead stays at 22s without pausing or seeking
+    await wrapper.find('[data-test="end-handle"]').trigger('mousedown');
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }));
+    await wrapper.vm.$nextTick();
+    expect(vidCtl.writes).toEqual([]);
+
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    await Promise.resolve();
+    expect(vidCtl.writes).toEqual([]);
+    expect(vidCtl.pauseSpy).not.toHaveBeenCalled();
+    expect(vm.modalCurrentTime).toBe(22);
+
+    // Drag End handle 50 -> 28 while unpaused local video keeps advancing past 28 (32s) -> playhead stays live mid-drag and loops cleanly to start (10) on release
+    vm.microWindowStart = 0;
+    vm.microWindowEnd = 100;
+    await wrapper.find('[data-test="end-handle"]').trigger('mousedown');
+    vidCtl.setTimeDirect(32);
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 28 }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('28s');
+    expect(vm.modalCurrentTime).toBe(32);
+    expect(
+      wrapper.find('[data-testid="player-play-btn"]').attributes('aria-pressed')
+    ).toBe('true');
+    expect(vidCtl.writes).toEqual([]);
+
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    await Promise.resolve();
+    expect(vidCtl.writes).toEqual([10]);
+    expect(vm.modalCurrentTime).toBe(10);
+
+    // Drag Start handle 10 -> 15: zero seeks while dragging, single seek to 15 on release
+    vidCtl.writes.length = 0;
+    vm.microWindowStart = 0;
+    vm.microWindowEnd = 100;
+    await wrapper.find('[data-test="start-handle"]').trigger('mousedown');
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 15 }));
+    await wrapper.vm.$nextTick();
+    expect(vidCtl.writes).toEqual([]);
+
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    expect(vidCtl.writes).toEqual([15]);
+
+    // Click Reset to Default -> seeks back to originalStart (10)
+    vidCtl.writes.length = 0;
+    const resetBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Reset to Default'));
+    expect(resetBtn).toBeDefined();
+    await resetBtn!.trigger('click');
+    expect(vidCtl.writes).toEqual([10]);
+
+    wrapper.unmount();
+  });
+
+  it('debounces rapid ArrowRight stepping on slider end handle in streamed mode without pause/play thrashing', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'handleStepVid';
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockResolvedValue({
+        video_id: 'handleStepVid',
+        mode: 'muxed',
+        video_url: '/api/stream/handleStepVid/muxed',
+        audio_url: null,
+        duration: 300
+      })
+    );
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        hook: { start: 12, end: 40, theme: 'Handle Key Step Hook' },
+        videoId: 'handleStepVid',
+        hasLocalVideo: false,
+        showAdjustDuration: true
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-video-element"]').exists()).toBe(
+        true
+      );
+    });
+
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    const vidCtl = installMockMediaElement(videoEl, 10);
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await Promise.resolve();
+    vidCtl.setSeeking(false);
+    videoEl.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+
+    const vm = wrapper.vm as unknown as ModalVm;
+    vidCtl.setTimeDirect(22);
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    await wrapper.vm.$nextTick();
+    expect(vm.modalCurrentTime).toBe(22);
+
+    vidCtl.writes.length = 0;
+    vidCtl.playSpy.mockClear();
+    vidCtl.pauseSpy.mockClear();
+    vi.useFakeTimers();
+
+    const endHandle = wrapper.find('[data-test="end-handle"]');
+    await endHandle.trigger('keydown', { key: 'ArrowRight' });
+    await endHandle.trigger('keydown', { key: 'ArrowRight' });
+    await endHandle.trigger('keydown', { key: 'ArrowRight' });
+
+    expect(wrapper.text()).toContain('43s');
+    expect(vidCtl.pauseSpy).toHaveBeenCalledTimes(1);
+    expect(vidCtl.playSpy).not.toHaveBeenCalled();
+    expect(vidCtl.writes).toEqual([]);
+
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    expect(vidCtl.writes).toEqual([]);
+    expect(vm.modalCurrentTime).toBe(22);
+    expect(vidCtl.playSpy).toHaveBeenCalledTimes(1);
+
+    wrapper.unmount();
   });
 });

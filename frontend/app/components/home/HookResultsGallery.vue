@@ -344,13 +344,6 @@ const activeModalTab = computed({
   }
 });
 
-const isPreviewingDelta = computed({
-  get: () => previewModalRef.value?.isPreviewingDelta ?? false,
-  set: (val: boolean) => {
-    if (previewModalRef.value) previewModalRef.value.isPreviewingDelta = val;
-  }
-});
-
 const modalHookSliderRef = computed(
   () => previewModalRef.value?.modalHookSliderRef ?? null
 );
@@ -397,10 +390,6 @@ function stepEdgeAutoScroll(timestamp: number) {
   previewModalRef.value?.stepEdgeAutoScroll?.(timestamp);
 }
 
-function onModalTimeUpdate(e: Event) {
-  previewModalRef.value?.onModalTimeUpdate(e);
-}
-
 function restoreModalVolume(el: HTMLVideoElement | null) {
   if (previewModalRef.value?.restoreModalVolume) {
     previewModalRef.value.restoreModalVolume(el);
@@ -432,11 +421,9 @@ defineExpose({
   modalVideoPlayer,
   startInputStr,
   endInputStr,
-  isPreviewingDelta,
   activeModalTab,
   modalVideoUrl,
   restoreModalVolume,
-  onModalTimeUpdate,
   findMatchingClip
 });
 </script>

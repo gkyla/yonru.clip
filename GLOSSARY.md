@@ -81,7 +81,7 @@ The focused contextual floating panel in Studio Editor displaying and editing se
 _Avoid_: Item modal, style popup, properties dialog, track inspector
 
 **Playhead**:
-The visual marker and time-tracking line indicating the exact frame/second currently displayed in the video preview workspace.
+The visual marker and time-tracking line indicating the exact frame/second currently displayed in the video preview workspace or **Cinematic Hook Preview Modal**.
 _Avoid_: Time bar, scrub line, cursor indicator
 
 **Timeline Video Segment**:
@@ -285,7 +285,7 @@ The ad-free 720p HD preview stream played inside the **Cinematic Hook Preview Mo
 _Avoid_: YouTube iframe, embedded player, 360p preview, preview.mp4
 
 **Two-Tier Hook Timing Slider**:
-The dual-scale timeline control within the Cinematic Hook Preview Modal comprising a macro source video overview bar and an expanded micro context window for precise hook boundary adjustment without handle collision.
+The dual-scale timeline control within the **Cinematic Hook Preview Modal** comprising a macro source video overview bar that pans the zoomed viewport without interrupting **Streamed Hook Preview** playback, and an expanded micro context window (with whole-second `1s` boundary snapping, commit-on-release boundary adjustment that preserves the **Playhead** on end changes, and off-screen boundary indicators with re-centering) for precise **Hook** adjustment without handle collision.
 _Avoid_: Dual slider, time scrub, range picker, clip trimmer
 
 **Cached Video Library**:
