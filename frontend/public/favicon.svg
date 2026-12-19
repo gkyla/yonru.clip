@@ -1,8 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <title>Yonru</title>
+  <style>
+    :root {
+      --arc-top: #FFFFFF;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --arc-top: #0B0E14;
+      }
+    }
+  </style>
   <g id="symbol" transform="rotate(-45 128 128)">
-    <path d="M 167.73 42.81 A 94 94 0 0 1 152.33 218.80" fill="none" stroke="#FFFFFF" stroke-width="32" stroke-linecap="round"/>
-    <path d="M 88.27 213.19 A 94 94 0 0 1 103.67 37.20" fill="none" stroke="#ffd700" stroke-width="32" stroke-linecap="round"/>
-    <circle cx="128" cy="128" r="22" fill="#ffd700"/>
+    <path d="M 160.12 59.12 A 76 76 0 0 1 147.67 201.41" fill="none" stroke="var(--arc-top, #0B0E14)" stroke-width="28" stroke-linecap="round"/>
+    <path d="M 95.88 196.88 A 76 76 0 0 1 108.33 54.59" fill="none" stroke="#ffd700" stroke-width="28" stroke-linecap="round"/>
+    <circle cx="128" cy="128" r="18" fill="#ffd700"/>
   </g>
 </svg>
