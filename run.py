@@ -1247,6 +1247,8 @@ class UpdateStatusHttpServer:
 
 
 class ServiceCoordinator:
+    READY_FALLBACK_SECONDS: float = 5.0
+
     def __init__(
         self, 
         target: str, 
@@ -1535,34 +1537,40 @@ class ServiceCoordinator:
     def run_loop(self):
         """Monitor running processes and handle unexpected exit status or supervised self-update IPC."""
         self._log_info("All requested services launched! Waiting for initialization...")
-        
-        def fallback_timer():
-            time.sleep(5.0)
-            self._on_services_ready()
-                    
-        threading.Thread(target=fallback_timer, daemon=True).start()
+        stop_fallback = threading.Event()
 
-        while True:
-            time.sleep(0.25)
-            update_req = self._read_update_request()
-            if update_req is not None:
-                self._log_info(f"Self-update signal received for {update_req.get('targetTag', 'release')}.")
-                return update_req
-            with self._lock:
-                procs = list(self._procs.items())
-            for name, proc in procs:
-                ret = proc.poll()
-                if ret is not None:
-                    with self._lock:
-                        reader = self._reader_threads.get(name)
-                    if reader is not None and reader is not threading.current_thread():
-                        reader.join(timeout=0.5)
-                    self._log_info(f"\033[31mProcess {name} exited unexpectedly with code {ret}.\033[0m")
-                    raise UnexpectedServiceExitError(
-                        service_name=name,
-                        returncode=ret,
-                        recent_lines=list(self._recent_logs.get(name, ())),
-                    )
+        def fallback_timer():
+            if not stop_fallback.wait(self.READY_FALLBACK_SECONDS) and not stop_fallback.is_set():
+                self._on_services_ready()
+
+        timer_thread = threading.Thread(target=fallback_timer, daemon=True)
+        timer_thread.start()
+
+        try:
+            while True:
+                time.sleep(0.25)
+                update_req = self._read_update_request()
+                if update_req is not None:
+                    self._log_info(f"Self-update signal received for {update_req.get('targetTag', 'release')}.")
+                    return update_req
+                with self._lock:
+                    procs = list(self._procs.items())
+                for name, proc in procs:
+                    ret = proc.poll()
+                    if ret is not None:
+                        with self._lock:
+                            reader = self._reader_threads.get(name)
+                        if reader is not None and reader is not threading.current_thread():
+                            reader.join(timeout=0.5)
+                        self._log_info(f"\033[31mProcess {name} exited unexpectedly with code {ret}.\033[0m")
+                        raise UnexpectedServiceExitError(
+                            service_name=name,
+                            returncode=ret,
+                            recent_lines=list(self._recent_logs.get(name, ())),
+                        )
+        finally:
+            stop_fallback.set()
+            timer_thread.join(timeout=1.0)
 
 
 # --- Deep Orchestration Engine ---

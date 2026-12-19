@@ -7,6 +7,36 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 import run
 
+
+@pytest.fixture(autouse=True)
+def _isolate_launcher_runtime(monkeypatch):
+    """Block live localhost probes, real instance file reads, and real browser tab launches in test_run.py."""
+    import webbrowser
+
+    unexpected_opens = []
+    real_instance_file = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "temp_assets", "launcher_instance.json")
+    )
+    orig_store_read = run.LauncherInstanceStore.read
+
+    def _isolated_store_read(self):
+        if self.path == real_instance_file:
+            return None
+        return orig_store_read(self)
+
+    def _forbid_browser(url, *args, **kwargs):
+        unexpected_opens.append(url)
+        raise AssertionError(f"Unexpected real browser open in test_run.py: {url}")
+
+    monkeypatch.setattr(run, "probe_yonru_api", lambda port, timeout=0.5: None)
+    monkeypatch.setattr(run.LauncherInstanceStore, "read", _isolated_store_read)
+    monkeypatch.setattr(webbrowser, "open", _forbid_browser)
+    monkeypatch.setattr(webbrowser, "open_new", _forbid_browser)
+    monkeypatch.setattr(webbrowser, "open_new_tab", _forbid_browser)
+    yield
+    assert unexpected_opens == [], f"Unexpected real browser opens: {unexpected_opens}"
+
+
 def test_handle_signal_immunizes_and_shuts_down(mocker):
     """
     TDD Test: Verify that handle_signal immediately ignores subsequent
@@ -926,8 +956,9 @@ def test_os_browser_opener_graceful_handling(mocker):
     mock_webbrowser = mocker.patch("webbrowser.open_new_tab")
     
     opener = run.OSBrowserOpener()
-    success = opener.open_url("http://localhost:8765")
+    success = opener.open_url("http://localhost:8765", wait=True)
     assert success is True
+    mock_webbrowser.assert_called_once_with("http://localhost:8765")
 
 
 def test_bootstrapped_launcher_passes_browser_opener_to_coordinator(mocker):
@@ -1011,6 +1042,32 @@ def test_reexec_self_posix_replaces_current_process(mocker):
     mock_execv.assert_called_once_with("/usr/bin/python3", ["/usr/bin/python3", "run.py", "--no-browser"])
 
 
+def _run_ipc_update_loop(mocker, req_file, payload, *, browser_opener):
+    """Run ServiceCoordinator.run_loop with a dummy live process and a delayed IPC request file."""
+    import json
+
+    coordinator = run.ServiceCoordinator(
+        "all",
+        browser_opener=browser_opener,
+        dev=True,
+        update_request_file=str(req_file),
+    )
+
+    mock_proc = mocker.MagicMock()
+    mock_proc.poll.return_value = None
+    coordinator._procs["Backend"] = mock_proc
+
+    def write_request_soon():
+        req_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    timer = run.threading.Timer(0.05, write_request_soon)
+    timer.start()
+    try:
+        return coordinator.run_loop()
+    finally:
+        timer.cancel()
+
+
 def test_service_coordinator_detects_ipc_update_request_and_status_server_serves_cors(mocker, tmp_path):
     """ServiceCoordinator.run_loop returns IPC request when written; UpdateStatusHttpServer serves status with CORS."""
     import json
@@ -1021,29 +1078,12 @@ def test_service_coordinator_detects_ipc_update_request_and_status_server_serves
     ipc_dir.mkdir()
     req_file = ipc_dir / "request.json"
 
-    coordinator = run.ServiceCoordinator(
-        "all",
-        dev=True,
-        update_request_file=str(req_file),
+    req = _run_ipc_update_loop(
+        mocker,
+        req_file,
+        {"updateId": "u1", "targetTag": "v0.4.0", "targetVersion": "0.4.0", "initialCommit": "abc"},
+        browser_opener=run.MockBrowserOpener(),
     )
-
-    # Simulate an active dummy process that stays alive while IPC file arrives
-    mock_proc = mocker.MagicMock()
-    mock_proc.poll.return_value = None
-    coordinator._procs["Backend"] = mock_proc
-
-    def write_request_soon():
-        req_file.write_text(
-            json.dumps({"updateId": "u1", "targetTag": "v0.4.0", "targetVersion": "0.4.0", "initialCommit": "abc"}),
-            encoding="utf-8",
-        )
-
-    timer = run.threading.Timer(0.1, write_request_soon)
-    timer.start()
-    try:
-        req = coordinator.run_loop()
-    finally:
-        timer.cancel()
 
     assert req is not None
     assert req["targetTag"] == "v0.4.0"
@@ -1071,6 +1111,35 @@ def test_service_coordinator_detects_ipc_update_request_and_status_server_serves
             assert payload["step"] == "merging_tag"
     finally:
         server.stop()
+
+
+@pytest.mark.parametrize("exit_mode", ["ipc_return", "unexpected_exit"])
+def test_service_coordinator_run_loop_cancels_fallback_timer_on_exit(mocker, monkeypatch, tmp_path, exit_mode):
+    """ServiceCoordinator.run_loop cancels its fallback readiness timer on both IPC return and error exit."""
+    mocker.patch("run.log_system")
+    mocker.patch("run.print_dashboard")
+    monkeypatch.setattr(run.ServiceCoordinator, "READY_FALLBACK_SECONDS", 0.6)
+    mock_opener = run.MockBrowserOpener()
+
+    if exit_mode == "ipc_return":
+        req = _run_ipc_update_loop(
+            mocker,
+            tmp_path / "request.json",
+            {"updateId": "u2", "targetTag": "v0.6.1"},
+            browser_opener=mock_opener,
+        )
+        assert req is not None
+    else:
+        coordinator = run.ServiceCoordinator("all", browser_opener=mock_opener, dev=True)
+        mock_proc = mocker.MagicMock()
+        mock_proc.poll.return_value = 2
+        coordinator._procs["Backend"] = mock_proc
+        with pytest.raises(run.UnexpectedServiceExitError):
+            coordinator.run_loop()
+
+    # Wait past READY_FALLBACK_SECONDS to confirm the fallback timer was cancelled on exit.
+    run.time.sleep(0.7)
+    assert mock_opener.opened_urls == []
 
 
 def _create_git_remote_and_clone(tmp_path):
