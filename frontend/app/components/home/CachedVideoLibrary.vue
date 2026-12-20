@@ -66,7 +66,7 @@
         <!-- Sort Dropdown -->
         <div ref="sortDropdownRef" class="relative shrink-0 select-none">
           <button
-            class="h-9 bg-surface-dark border border-surface-border text-slate-300 px-3 py-2 rounded-none text-xs font-bold uppercase tracking-wider focus:outline-none focus:border-accent-500/50 flex items-center justify-between gap-2.5 cursor-pointer min-w-[150px]"
+            class="h-9 bg-surface-dark border border-surface-border text-slate-300 px-3 py-2 rounded-none text-xs font-bold uppercase tracking-wider focus:outline-none focus-visible:border-accent-500/70 flex items-center justify-between gap-2.5 cursor-pointer min-w-[180px] whitespace-nowrap"
             @click="isSortDropdownOpen = !isSortDropdownOpen"
           >
             <div class="flex items-center gap-2">
@@ -88,7 +88,9 @@
                   />
                 </Transition>
               </div>
-              <span class="truncate">{{ currentSortOption.label }}</span>
+              <span class="whitespace-nowrap">{{
+                currentSortOption.label
+              }}</span>
             </div>
             <Icon
               name="ri:arrow-down-s-line"
@@ -107,13 +109,13 @@
           >
             <div
               v-if="isSortDropdownOpen"
-              class="absolute top-full mt-1.5 right-0 w-44 bg-[#171a21]/95 backdrop-blur-md border border-surface-border rounded-none shadow-2xl py-1 z-50 animate-in fade-in slide-in-from-top-2 duration-200"
+              class="absolute top-full mt-1.5 right-0 min-w-full w-52 bg-[#171a21]/95 backdrop-blur-md border border-surface-border rounded-none shadow-2xl py-1 z-50 animate-in fade-in slide-in-from-top-2 duration-200"
             >
               <div class="overflow-y-auto max-h-60 custom-scrollbar">
                 <button
                   v-for="opt in sortOptions"
                   :key="opt.value"
-                  class="w-full px-3 py-2 flex items-center justify-between text-left text-xs text-slate-300 hover:bg-accent-500/10 hover:text-accent-500 transition-colors font-semibold uppercase tracking-wider select-none cursor-pointer"
+                  class="w-full px-3 py-2 flex items-center justify-between text-left text-xs text-slate-300 hover:bg-accent-500/10 hover:text-accent-500 focus-visible:bg-accent-500/10 focus-visible:text-accent-500 focus-visible:outline-none transition-colors font-semibold uppercase tracking-wider whitespace-nowrap select-none cursor-pointer"
                   @click="selectSortOption(opt.value)"
                 >
                   <div class="flex items-center gap-2">
@@ -127,7 +129,7 @@
                       "
                     />
                     <span
-                      class="truncate"
+                      class="whitespace-nowrap"
                       :class="{
                         'text-accent-500 font-black':
                           currentSortOption.value === opt.value
@@ -282,9 +284,9 @@
             >
               <span
                 class="flex items-center gap-1 cursor-default"
-                :title="formatFullDateTime(vid.added_at ?? vid.mtime)"
+                :title="getVideoTimestampDisplay(vid).tooltip"
               >
-                {{ formatRelativeTime(vid.added_at ?? vid.mtime) }}
+                {{ getVideoTimestampDisplay(vid).relative }}
               </span>
               <span>ID: {{ vid.video_id }}</span>
             </div>
@@ -410,9 +412,9 @@
               <span class="text-slate-600 select-none">•</span>
               <span
                 class="text-[10px] text-slate-500 font-mono shrink-0 cursor-default"
-                :title="formatFullDateTime(vid.added_at ?? vid.mtime)"
+                :title="getVideoTimestampDisplay(vid).tooltip"
               >
-                {{ formatRelativeTime(vid.added_at ?? vid.mtime) }}
+                {{ getVideoTimestampDisplay(vid).relative }}
               </span>
               <span class="text-slate-600 select-none">•</span>
               <span class="text-[10px] text-slate-500 font-mono shrink-0"
@@ -827,6 +829,7 @@ interface SortOption {
 const sortOptions: SortOption[] = [
   { value: 'date:desc', label: 'NEWEST FIRST', icon: 'ri:calendar-line' },
   { value: 'date:asc', label: 'OLDEST FIRST', icon: 'ri:calendar-line' },
+  { value: 'analyzed:desc', label: 'RECENT ANALYSIS', icon: 'ri:magic-line' },
   { value: 'title:asc', label: 'TITLE A-Z', icon: 'ri:sort-asc' },
   { value: 'title:desc', label: 'TITLE Z-A', icon: 'ri:sort-desc' },
   { value: 'duration:desc', label: 'LONGEST FIRST', icon: 'ri:time-line' },
@@ -841,12 +844,7 @@ const currentSortOption = computed<SortOption>(() => {
 });
 
 function selectSortOption(val: string) {
-  const parts = val.split(':');
-  const by = parts[0];
-  const order = parts[1];
-  if (by && order) {
-    state.cachedVideosSortBy.value = by;
-    state.cachedVideosSortOrder.value = order;
+  if (state.setCachedVideosSort(val)) {
     state.fetchCached(true);
   }
   isSortDropdownOpen.value = false;
@@ -881,11 +879,14 @@ function formatRelativeTime(timestamp?: number): string {
   });
 }
 
-function formatFullDateTime(timestamp?: number): string {
-  if (!timestamp) return 'Added timestamp unavailable';
+function formatFullDateTime(
+  timestamp?: number,
+  label: 'Added' | 'Analyzed' = 'Added'
+): string {
+  if (!timestamp) return `${label} timestamp unavailable`;
   const ms = timestamp < 1e11 ? timestamp * 1000 : timestamp;
   const date = new Date(ms);
-  return `Added on ${date.toLocaleString('en-US', {
+  return `${label} on ${date.toLocaleString('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -893,6 +894,30 @@ function formatFullDateTime(timestamp?: number): string {
     minute: '2-digit',
     second: '2-digit'
   })}`;
+}
+
+function getVideoTimestampDisplay(vid: CachedVideo): {
+  relative: string;
+  tooltip: string;
+} {
+  const analyzedAt = vid.last_analyzed_at;
+  if (
+    state.cachedVideosSortBy.value === 'analyzed' &&
+    vid.has_hooks !== false &&
+    typeof analyzedAt === 'number' &&
+    Number.isFinite(analyzedAt) &&
+    analyzedAt > 0
+  ) {
+    return {
+      relative: formatRelativeTime(analyzedAt),
+      tooltip: formatFullDateTime(analyzedAt, 'Analyzed')
+    };
+  }
+  const fallback = vid.added_at ?? vid.mtime;
+  return {
+    relative: formatRelativeTime(fallback),
+    tooltip: formatFullDateTime(fallback, 'Added')
+  };
 }
 
 function confirmDelete(vid: CachedVideo) {

@@ -834,6 +834,161 @@ class TestAssetRepository(unittest.TestCase):
         self.assertEqual(reloaded["height"], 360)
         self.assertEqual(reloaded["fps"], 25.0)
 
+    def test_mark_video_analyzed_persists_timestamp_and_rejects_unsafe_paths(self):
+        folder_name = "[Test Channel] Analyzed_Video_ana12345678"
+        folder_path = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(folder_path, exist_ok=True)
+        meta_path = os.path.join(folder_path, "metadata.json")
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "ana12345678",
+                    "title": "Analyzed Video",
+                    "channel": "Test Channel",
+                    "added_at": 1700000100.0,
+                    "duration": 90.0,
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30.0,
+                },
+                mf,
+            )
+
+        # Warm catalog cache before marking analyzed
+        initial = self.repo.list_cached_videos(page=1, limit=10)
+        self.assertEqual(initial["total"], 1)
+        self.assertIsNone(initial["videos"][0]["last_analyzed_at"])
+        self.assertFalse(initial["videos"][0]["has_hooks"])
+
+        # Missing folder returns None without throwing
+        self.assertIsNone(self.repo.mark_video_analyzed("missing_folder_zzz99999999", 1700000500.0))
+
+        # Unsafe folder names are rejected
+        with self.assertRaises(ValueError):
+            self.repo.mark_video_analyzed("../escape", 1700000500.0)
+        with self.assertRaises(ValueError):
+            self.repo.mark_video_analyzed("bad/folder", 1700000500.0)
+
+        # Reject bool and non-finite timestamps
+        self.assertIsNone(self.repo.mark_video_analyzed(folder_name, True))
+        self.assertIsNone(self.repo.mark_video_analyzed(folder_name, float("nan")))
+
+        saved_ts = self.repo.mark_video_analyzed(folder_name, 1700000500.5)
+        self.assertEqual(saved_ts, 1700000500.5)
+
+        listed = self.repo.list_cached_videos(page=1, limit=10)
+        self.assertEqual(listed["videos"][0]["last_analyzed_at"], 1700000500.5)
+        self.assertEqual(listed["videos"][0]["added_at"], 1700000100.0)
+
+        info = self.repo.get_cached_video_by_folder(folder_name)
+        assert info is not None
+        self.assertEqual(info["last_analyzed_at"], 1700000500.5)
+
+    def test_list_cached_videos_sort_by_analyzed_ranks_hooks_first_with_tie_breakers(self):
+        sources_root = os.path.join(self.output_dir, "sources")
+        specs = [
+            # Unanalyzed newer folder (no hooks.json) -> MUST rank behind all hooks.json folders
+            ("Unanalyzed_New_uuuu1111111", {"title": "Unanalyzed New", "added_at": 9000.0, "last_analyzed_at": 9999.0}, False),
+            # Unanalyzed older folders tie on added_at -> folder name asc
+            ("Unanalyzed_B_ubbb1111111", {"title": "Unanalyzed B", "added_at": 8000.0}, False),
+            ("Unanalyzed_A_uaaa1111111", {"title": "Unanalyzed A", "added_at": 8000.0}, False),
+            # Analyzed with explicit newest last_analyzed_at -> #1
+            ("Analyzed_Top_tttt1111111", {"title": "Analyzed Top", "added_at": 1000.0, "last_analyzed_at": 7000.0}, True),
+            # Legacy analyzed without last_analyzed_at uses added_at=6000.0 -> #2
+            ("Legacy_Hooks_llll1111111", {"title": "Legacy Hooks", "added_at": 6000.0}, True),
+            # Tie on effective timestamp 5000.0 -> higher added_at wins
+            ("Tie_Added_High_thhh1111111", {"title": "Tie Added High", "added_at": 5000.0}, True),
+            ("Tie_Added_Low_tlll1111111", {"title": "Tie Added Low", "added_at": 4000.0, "last_analyzed_at": 5000.0}, True),
+            # Tie on both effective timestamp 3000.0 and added_at 3000.0 -> folder name asc
+            ("Tie_Name_B_tnbb1111111", {"title": "Tie Name B", "added_at": 3000.0, "last_analyzed_at": 3000.0}, True),
+            ("Tie_Name_A_tnaa1111111", {"title": "Tie Name A", "added_at": 3000.0, "last_analyzed_at": 3000.0}, True),
+        ]
+
+        for folder_name, meta, has_hooks in specs:
+            folder_path = os.path.join(sources_root, folder_name)
+            os.makedirs(folder_path, exist_ok=True)
+            payload = {
+                "video_id": folder_name[-11:],
+                "channel": "Test Channel",
+                "duration": 60.0,
+                "width": 1280,
+                "height": 720,
+                "fps": 30.0,
+                **meta,
+            }
+            with open(os.path.join(folder_path, "metadata.json"), "w", encoding="utf-8") as mf:
+                json.dump(payload, mf)
+            if has_hooks:
+                with open(os.path.join(folder_path, "hooks.json"), "w", encoding="utf-8") as hf:
+                    json.dump([{"start": 0.0, "end": 30.0, "title": "H1"}], hf)
+
+        res = self.repo.list_cached_videos(page=1, limit=20, sort_by="analyzed", order="desc")
+        ordered_folders = [v["folder_name"] for v in res["videos"]]
+        self.assertEqual(
+            ordered_folders,
+            [
+                "Analyzed_Top_tttt1111111",
+                "Legacy_Hooks_llll1111111",
+                "Tie_Added_High_thhh1111111",
+                "Tie_Added_Low_tlll1111111",
+                "Tie_Name_A_tnaa1111111",
+                "Tie_Name_B_tnbb1111111",
+                "Unanalyzed_New_uuuu1111111",
+                "Unanalyzed_A_uaaa1111111",
+                "Unanalyzed_B_ubbb1111111",
+            ],
+        )
+        # has_hooks flag is reflected accurately
+        self.assertTrue(res["videos"][0]["has_hooks"])
+        self.assertTrue(res["videos"][1]["has_hooks"])
+        self.assertIsNone(res["videos"][1]["last_analyzed_at"])
+        self.assertFalse(res["videos"][6]["has_hooks"])
+
+        # Adding hooks.json later refreshes the catalog fingerprint automatically
+        new_hooks_path = os.path.join(sources_root, "Unanalyzed_New_uuuu1111111", "hooks.json")
+        with open(new_hooks_path, "w", encoding="utf-8") as hf:
+            json.dump([{"start": 0.0, "end": 20.0, "title": "H1"}], hf)
+
+        refreshed = self.repo.list_cached_videos(page=1, limit=20, sort_by="analyzed", order="desc")
+        self.assertEqual(refreshed["videos"][0]["folder_name"], "Unanalyzed_New_uuuu1111111")
+        self.assertTrue(refreshed["videos"][0]["has_hooks"])
+
+    def test_update_source_hooks_and_ensure_source_entry_preserve_last_analyzed_at(self):
+        folder_name = "[Test Channel] Test_Video_Title_abc12345678"
+        folder_path = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(folder_path, exist_ok=True)
+        with open(os.path.join(folder_path, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "abc12345678",
+                    "title": "Test Video Title",
+                    "channel": "Test Channel",
+                    "added_at": 1700000000.0,
+                    "last_analyzed_at": 1700001234.0,
+                    "duration": 120.0,
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30.0,
+                },
+                mf,
+            )
+        with open(os.path.join(folder_path, "hooks.json"), "w", encoding="utf-8") as hf:
+            json.dump([{"start": 10.0, "end": 40.0, "title": "Original Hook"}], hf)
+
+        self.assertTrue(
+            self.repo.update_source_hooks(folder_name, [{"start": 10.0, "end": 45.0, "title": "Edited Hook"}])
+        )
+        entry = self.repo.ensure_source_entry(
+            "https://youtube.com/watch?v=abc12345678",
+            prefetched_info={"id": "abc12345678", "title": "Test Video Title", "duration": 120.0},
+            download_thumbnail=False,
+        )
+        self.assertEqual(entry["last_analyzed_at"], 1700001234.0)
+        self.assertTrue(entry["has_hooks"])
+
+        listed = self.repo.list_cached_videos(page=1, limit=10)
+        self.assertEqual(listed["videos"][0]["last_analyzed_at"], 1700001234.0)
+
 
 
 

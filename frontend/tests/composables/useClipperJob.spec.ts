@@ -1490,6 +1490,118 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
     }
   });
 
+  it('invalidates cachedVideos prefix when analysis transitions to ready, but not on instant Load Hooks or cutting', async () => {
+    const cache = getWorkspaceCatalogCache();
+    const cachedKey = buildCachedVideosCacheKey({
+      page: 1,
+      limit: 6,
+      sortBy: 'analyzed',
+      order: 'desc'
+    });
+    const events: CatalogChangeEvent[] = [];
+    const unsubscribe = cache.subscribe(
+      CATALOG_KEYS.cachedVideosPrefix,
+      event => {
+        events.push(event);
+      }
+    );
+
+    vi.useFakeTimers();
+    try {
+      const job = useClipperJob();
+
+      // 1. Reanalysis transition (queued -> ready) invalidates cachedVideos
+      cache.prime(cachedKey, { videos: [], total: 0, has_more: false });
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/analyze-cached/reana-vid')) {
+            return Promise.resolve({
+              job_id: 'job-reana-1',
+              status: 'generating_hooks'
+            });
+          }
+          if (urlStr.includes('/api/job/job-reana-1')) {
+            return Promise.resolve({
+              status: 'ready',
+              folder_name: 'reana_folder',
+              video: {
+                video_id: 'reana-vid',
+                title: 'Reanalyzed Video',
+                folder_name: 'reana_folder',
+                has_local_video: false
+              },
+              hooks: [{ start: 0, end: 30, title: 'H1' }]
+            });
+          }
+          return Promise.resolve({ saved_hooks: [] });
+        })
+      );
+
+      await job.analyzeCached('reana-vid', true);
+      expect(events.filter(e => e.type === 'invalidate')).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1500);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(job.jobStatus.value).toBe('ready');
+      expect(cache.hasFresh(cachedKey)).toBe(false);
+      expect(events.filter(e => e.type === 'invalidate')).toHaveLength(1);
+
+      // 2. Instant Load Hooks cache hit (idle -> ready) does NOT invalidate cachedVideos
+      job.jobStatus.value = 'idle';
+      cache.prime(cachedKey, { videos: [], total: 0, has_more: false });
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/analyze-cached/load-vid')) {
+            return Promise.resolve({
+              job_id: 'job-load-1',
+              status: 'ready',
+              video: {
+                video_id: 'load-vid',
+                title: 'Loaded Video',
+                folder_name: 'load_folder',
+                has_local_video: false
+              },
+              hooks: [{ start: 0, end: 30, title: 'H1' }],
+              saved_hooks: []
+            });
+          }
+          return Promise.resolve({ saved_hooks: [] });
+        })
+      );
+
+      await job.analyzeCached('load-vid', false);
+      expect(cache.hasFresh(cachedKey)).toBe(true);
+      expect(events.filter(e => e.type === 'invalidate')).toHaveLength(1);
+
+      // 3. Clip cutting completion (cutting -> ready) does NOT invalidate cachedVideos
+      job.jobStatus.value = 'cutting';
+      cache.prime(cachedKey, { videos: [], total: 0, has_more: false });
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          const urlStr = String(url);
+          if (urlStr.includes('/api/extract-clip')) {
+            return Promise.resolve({ status: 'cutting' });
+          }
+          return Promise.resolve({ status: 'ready', download_percent: 100 });
+        })
+      );
+      await job.extractClip({ start: 5, end: 25, duration: 20, theme: 'T1' });
+      await vi.advanceTimersByTimeAsync(1500);
+      await Promise.resolve();
+      expect(cache.hasFresh(cachedKey)).toBe(true);
+      expect(events.filter(e => e.type === 'invalidate')).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      vi.useRealTimers();
+    }
+  });
+
   it('invalidates readyClips when onClipReady fires and stores onSavedHooksDiscovered as markRaw', async () => {
     vi.useFakeTimers();
     const cache = getWorkspaceCatalogCache();

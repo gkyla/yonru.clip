@@ -12,6 +12,7 @@ import {
 import { reconcileTracksWithImageLibrary } from '../utils/imageLayerHelpers';
 import { resolveCanonicalActiveHook } from '../utils/hookClipMatcher';
 import {
+  isAnalysisStatus,
   resetPipelineTelemetryRefs,
   resolveSourceThumbnailUrl
 } from '../utils/pipelineStatus';
@@ -580,7 +581,11 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       jobId.value = nextJobId;
     },
     onStatusChange: status => {
+      const previousStatus = jobStatus.value;
       jobStatus.value = status;
+      if (status === 'ready' && isAnalysisStatus(previousStatus)) {
+        getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
+      }
     },
     onDownloadProgress: percent => {
       downloadPercent.value = percent;

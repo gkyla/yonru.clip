@@ -938,6 +938,7 @@ class HookDiscoveryEngine:
         grouped_segments: Optional[list] = None,
         on_frame_progress: Optional[Callable[[int, int], None]] = None,
         prefetched_storyboard_sheets: Optional[Dict[str, bytes]] = None,
+        on_hooks_persisted: Optional[Callable[[], None]] = None,
     ) -> List[Dict[str, Any]]:
         """Clamp discovered hooks to video duration, extract thumbnails, and persist hooks.json atomically."""
         if not raw_hooks:
@@ -955,6 +956,7 @@ class HookDiscoveryEngine:
         if not sanitized:
             return []
 
+        persisted = False
         cache_path = self._get_cache_path(video_info)
         if cache_path:
             tmp_cache = f"{cache_path}.{uuid.uuid4().hex}.tmp"
@@ -964,6 +966,7 @@ class HookDiscoveryEngine:
                     with open(tmp_cache, "w", encoding="utf-8") as f:
                         json.dump(sanitized, f, ensure_ascii=False, indent=2)
                     os.replace(tmp_cache, cache_path)
+                persisted = True
                 print(f"[hook-discovery-engine] Saved {len(sanitized)} hooks to cache: {cache_path}")
             except Exception as e:
                 if os.path.exists(tmp_cache):
@@ -972,6 +975,9 @@ class HookDiscoveryEngine:
                     except OSError:
                         pass
                 print(f"[hook-discovery-engine] Failed to save hooks to cache: {e}")
+
+        if persisted and on_hooks_persisted is not None:
+            on_hooks_persisted()
 
         return sanitized
 

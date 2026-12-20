@@ -803,6 +803,7 @@ async function initDashboard() {
   }
 
   state.activeHook.value = null;
+  state.restoreCachedSortPreference();
 
   await Promise.allSettled([
     state.fetchPrompts(),

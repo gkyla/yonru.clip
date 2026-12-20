@@ -321,6 +321,54 @@ def test_finalize_discovered_hooks_clamps_extracts_thumbs_and_persists_atomicall
     assert persisted[0]["end"] == 40.0
 
 
+def test_finalize_discovered_hooks_invokes_on_hooks_persisted_only_after_write(tmp_path, fake_transcoder):
+    """on_hooks_persisted fires only when hooks.json is actually written atomically."""
+    video_dir = tmp_path / "video_persist_cb"
+    video_dir.mkdir()
+    video_file = video_dir / "preview.mp4"
+    video_file.touch()
+    video_info = {"file_path": str(video_file), "duration": 90.0, "folder_name": "video_persist_cb"}
+    raw_hooks = [{"start": 5.0, "end": 25.0, "theme": "Saved Hook", "virality_score": 88}]
+
+    engine = HookDiscoveryEngine(media_transcoder=fake_transcoder)
+    calls = []
+
+    engine.finalize_discovered_hooks(
+        raw_hooks,
+        video_info,
+        on_hooks_persisted=lambda: calls.append("persisted"),
+    )
+    assert calls == ["persisted"]
+    assert (video_dir / "hooks.json").exists()
+
+    calls.clear()
+    engine.finalize_discovered_hooks(
+        [],
+        video_info,
+        on_hooks_persisted=lambda: calls.append("persisted"),
+    )
+    assert calls == []
+
+    calls.clear()
+    engine.finalize_discovered_hooks(
+        raw_hooks,
+        {},
+        on_hooks_persisted=lambda: calls.append("persisted"),
+    )
+    assert calls == []
+
+    calls.clear()
+    with patch("core.hook_discovery_engine.os.replace", side_effect=OSError("disk full")):
+        returned = engine.finalize_discovered_hooks(
+            raw_hooks,
+            video_info,
+            on_hooks_persisted=lambda: calls.append("persisted"),
+        )
+    assert len(returned) == 1
+    assert calls == []
+    assert list(video_dir.glob("hooks.json.*.tmp")) == []
+
+
 def test_finalize_discovered_hooks_empty_returns_empty_and_preserves_existing_cache(tmp_path, fake_transcoder):
     """Empty raw or fully-filtered hooks return [] without writing or overwriting hooks.json."""
     video_dir = tmp_path / "video_empty_finalize"
