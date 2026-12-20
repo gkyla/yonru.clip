@@ -2271,6 +2271,80 @@ def test_ensure_hook_thumbnails_preserves_existing_versioned_urls(tmp_path):
     assert prepared[0]["thumbnail_url"] == "/assets/sources/Versioned_vid/thumb_10.jpg?v=999111"
 
 
+@pytest.mark.parametrize("invalid_duration", [0.0, None, -1.0, float("nan")])
+def test_sanitize_hooks_treats_invalid_duration_as_unbounded_without_segments(
+    tmp_path, fake_transcoder, invalid_duration
+):
+    video_dir = tmp_path / "video_invalid_dur"
+    video_dir.mkdir()
+    engine = HookDiscoveryEngine(media_transcoder=fake_transcoder)
+    video_info = {
+        "folder_path": str(video_dir),
+        "folder_name": "video_invalid_dur",
+        "duration": invalid_duration,
+    }
+    raw_hooks = [{"start": 10.0, "end": 50.0, "theme": "Valid Hook"}]
+
+    sanitized = engine.sanitize_hooks(raw_hooks, video_info)
+    assert len(sanitized) == 1
+    assert sanitized[0]["start"] == 10.0
+    assert sanitized[0]["end"] == 50.0
+
+
+@pytest.mark.parametrize("invalid_duration", [0.0, None, -1.0, float("nan")])
+def test_sanitize_hooks_uses_grouped_segments_span_when_duration_invalid(
+    tmp_path, fake_transcoder, invalid_duration
+):
+    video_dir = tmp_path / "video_invalid_dur_span"
+    video_dir.mkdir()
+    engine = HookDiscoveryEngine(media_transcoder=fake_transcoder)
+    video_info = {
+        "folder_path": str(video_dir),
+        "folder_name": "video_invalid_dur_span",
+        "duration": invalid_duration,
+    }
+    raw_hooks = [
+        {"start": 10.0, "end": 50.0, "theme": "Valid Hook"},
+        {"start": 130.0, "end": 160.0, "theme": "Beyond Transcript Span"},
+    ]
+    grouped_segments = [
+        {"start": 0.0, "duration": 60.0, "text": "Opening segment."},
+        {"start": 60.0, "duration": 60.0, "text": "Closing segment."},
+    ]
+
+    sanitized = engine.sanitize_hooks(
+        raw_hooks,
+        video_info,
+        grouped_segments=grouped_segments,
+    )
+    assert len(sanitized) == 1
+    assert sanitized[0]["start"] == 10.0
+    assert sanitized[0]["end"] == 50.0
+
+
+def test_load_cached_hooks_preserves_hooks_when_duration_is_zero_or_none(tmp_path, fake_transcoder):
+    video_dir = tmp_path / "video_zero_dur"
+    video_dir.mkdir()
+    cached_hooks = [
+        {"start": 10.0, "end": 30.0, "duration": 20.0, "theme": "Hook One"},
+        {"start": 40.0, "end": 75.0, "duration": 35.0, "theme": "Hook Two"},
+    ]
+    (video_dir / "hooks.json").write_text(json.dumps(cached_hooks), encoding="utf-8")
+
+    engine = HookDiscoveryEngine(media_transcoder=fake_transcoder)
+    for bad_duration in (0.0, None):
+        result = engine.load_cached_hooks(
+            {
+                "folder_path": str(video_dir),
+                "folder_name": "video_zero_dur",
+                "duration": bad_duration,
+            }
+        )
+        assert result is not None
+        assert len(result) == 2
+        assert [h["theme"] for h in result] == ["Hook One", "Hook Two"]
+
+
 
 
 

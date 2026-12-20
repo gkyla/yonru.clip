@@ -1,4 +1,5 @@
 import inspect
+import math
 import os
 import json
 import tempfile
@@ -171,6 +172,15 @@ class ClipWorkflowCoordinator:
         if isinstance(folder_path, str) and folder_path:
             return os.path.basename(folder_path)
         return None
+
+    @staticmethod
+    def _is_positive_number(value: Any) -> bool:
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(float(value))
+            and float(value) > 0
+        )
 
     @staticmethod
     def _has_local_source_file(file_path: Any) -> TypeGuard[str]:
@@ -1538,16 +1548,37 @@ class ClipWorkflowCoordinator:
         else:
             assert cached_video is not None
             video_info = dict(cached_video)
-            if (
-                not video_info.get("storyboards")
-                and not self._has_local_source_file(video_info.get("file_path"))
-            ):
+            has_local = self._has_local_source_file(video_info.get("file_path"))
+            needs_storyboards = not video_info.get("storyboards") and not has_local
+            needs_duration = not self._is_positive_number(video_info.get("duration"))
+            needs_width = not self._is_positive_number(video_info.get("width"))
+            needs_height = not self._is_positive_number(video_info.get("height"))
+            needs_fps = not self._is_positive_number(video_info.get("fps"))
+            needs_remote_specs = not has_local and (
+                needs_duration or needs_width or needs_height or needs_fps
+            )
+            fps_is_synthetic_default = (
+                needs_duration and needs_width and needs_height and video_info.get("fps") == 30.0
+            )
+            if needs_storyboards or needs_remote_specs or needs_duration:
                 meta_fn = getattr(self.youtube_client, "get_video_metadata", None)
                 if callable(meta_fn):
                     try:
                         raw_meta = meta_fn(url)
-                        if isinstance(raw_meta, dict) and isinstance(raw_meta.get("storyboards"), list):
-                            video_info["storyboards"] = raw_meta["storyboards"]
+                        if isinstance(raw_meta, dict):
+                            if needs_storyboards and isinstance(raw_meta.get("storyboards"), list):
+                                video_info["storyboards"] = raw_meta["storyboards"]
+                            if needs_duration and self._is_positive_number(raw_meta.get("duration")):
+                                video_info["duration"] = float(raw_meta["duration"])
+                            if needs_width and self._is_positive_number(raw_meta.get("width")):
+                                video_info["width"] = int(raw_meta["width"])
+                            if needs_height and self._is_positive_number(raw_meta.get("height")):
+                                video_info["height"] = int(raw_meta["height"])
+                            if (
+                                (needs_fps or fps_is_synthetic_default)
+                                and self._is_positive_number(raw_meta.get("fps"))
+                            ):
+                                video_info["fps"] = float(raw_meta["fps"])
                     except Exception:
                         pass
 

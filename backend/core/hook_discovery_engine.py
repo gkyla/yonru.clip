@@ -437,6 +437,26 @@ class HookDiscoveryEngine:
         return parsed if math.isfinite(parsed) else None
 
     @classmethod
+    def _resolve_effective_duration(
+        cls,
+        video_info: Optional[dict],
+        grouped_segments: Optional[list] = None,
+    ) -> Optional[float]:
+        """Return positive finite video duration from metadata, falling back to transcript span."""
+        meta_duration = cls._safe_float(video_info.get("duration")) if isinstance(video_info, dict) else None
+        if meta_duration is not None and meta_duration > 0.0:
+            return meta_duration
+        if grouped_segments:
+            span_end = max(
+                (cls._safe_float(s.get("start")) or 0.0)
+                + max(0.0, cls._safe_float(s.get("duration")) or 0.0)
+                for s in grouped_segments
+            )
+            if span_end > 0.0:
+                return span_end
+        return None
+
+    @classmethod
     def _extract_transcript_quote(
         cls, grouped_segments: list, start: Any, end: Any
     ) -> str:
@@ -648,7 +668,6 @@ class HookDiscoveryEngine:
             raise HookDiscoveryCancelledError("Hook discovery cancelled.")
 
         opts = options or HookDiscoveryOptions()
-        meta_duration = self._safe_float(video_info.get("duration")) if video_info else None
 
         active_model = self.get_active_model_name()
         client = self.client
@@ -661,15 +680,7 @@ class HookDiscoveryEngine:
             if grouped_segments is not None
             else self._group_words_into_sentences(transcript_segments)
         )
-        effective_video_duration = meta_duration if (meta_duration is not None and meta_duration > 0.0) else None
-        if effective_video_duration is None and grouped_segments:
-            span_end = max(
-                (self._safe_float(s.get("start")) or 0.0)
-                + max(0.0, self._safe_float(s.get("duration")) or 0.0)
-                for s in grouped_segments
-            )
-            if span_end > 0.0:
-                effective_video_duration = span_end
+        effective_video_duration = self._resolve_effective_duration(video_info, grouped_segments)
         print(
             f"[hook-discovery-engine] Requesting transcript-based analysis for {len(transcript_segments)} "
             f"segments grouped into {len(grouped_segments)} sentences "
@@ -1010,7 +1021,8 @@ class HookDiscoveryEngine:
         grouped_segments: Optional[list] = None,
     ) -> List[Dict[str, Any]]:
         """Pure in-memory boundary clamping, quote re-slicing, and disk thumbnail lookup."""
-        video_duration = video_info.get("duration", float("inf"))
+        resolved_duration = self._resolve_effective_duration(video_info, grouped_segments)
+        video_duration = resolved_duration if resolved_duration is not None else float("inf")
         target_dir = self._resolve_source_dir(video_info)
         if not target_dir:
             return []
