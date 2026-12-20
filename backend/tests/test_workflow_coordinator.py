@@ -4088,6 +4088,122 @@ def test_replay_cached_analysis_session_loop_guard_prevents_retry_after_failure(
     assert mock_dependencies["youtube_client"].resolve_thumbnail_stream.call_count == 1
 
 
+def test_run_full_analysis_cached_reanalysis_backfills_zero_duration_from_youtube_metadata(mock_dependencies, tmp_path):
+    source_dir = tmp_path / "sources" / "cached_zero"
+    source_dir.mkdir(parents=True)
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "job_cached_zero_backfill"
+    url = "https://youtube.com/watch?v=zero1234567"
+    coordinator.jobs[job_id] = {
+        "status": "queued",
+        "url": url,
+        "video_info": None,
+        "full_video_path": None,
+        "hooks": None,
+        "error": None,
+    }
+
+    mock_dependencies["asset_repository"].get_cached_video.return_value = {
+        "video_id": "zero1234567",
+        "has_local_video": False,
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "cached_zero",
+        "duration": 0.0,
+        "width": 0,
+        "height": 0,
+        "fps": 30.0,
+        "storyboards": [],
+    }
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Hello world from cached video.", "start": 0.0, "duration": 60.0}
+    ]
+    mock_dependencies["youtube_client"].get_video_metadata.return_value = {
+        "duration": 3832.917,
+        "width": 1920,
+        "height": 1080,
+        "fps": 24.0,
+        "storyboards": [],
+    }
+
+    with patch.object(
+        coordinator.hook_discovery_engine,
+        "discover_from_transcript",
+        return_value=[{"start": 10.0, "end": 50.0, "theme": "Test Hook", "virality_score": 90}],
+    ):
+        coordinator.run_full_analysis(job_id, url, "id", force_reanalyze=True)
+
+    job = coordinator.jobs[job_id]
+    assert job["status"] == "ready"
+    assert job["video_info"]["duration"] == 3832.917
+    assert job["video_info"]["width"] == 1920
+    assert job["video_info"]["height"] == 1080
+    assert job["video_info"]["fps"] == 24.0
+    assert len(job["hooks"]) == 1
+    mock_dependencies["asset_repository"].ensure_source_entry.assert_not_called()
+
+
+def test_run_full_analysis_cached_reanalysis_succeeds_even_when_youtube_metadata_fails(mock_dependencies, tmp_path):
+    source_dir = tmp_path / "sources" / "cached_zero_fail"
+    source_dir.mkdir(parents=True)
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    job_id = "job_cached_zero_meta_fail"
+    url = "https://youtube.com/watch?v=zero7654321"
+    coordinator.jobs[job_id] = {
+        "status": "queued",
+        "url": url,
+        "video_info": None,
+        "full_video_path": None,
+        "hooks": None,
+        "error": None,
+    }
+
+    mock_dependencies["asset_repository"].get_cached_video.return_value = {
+        "video_id": "zero7654321",
+        "has_local_video": False,
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "cached_zero_fail",
+        "duration": 0.0,
+        "width": 0,
+        "height": 0,
+        "fps": 30.0,
+        "storyboards": [],
+    }
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Hello world from cached video.", "start": 0.0, "duration": 60.0}
+    ]
+    mock_dependencies["youtube_client"].get_video_metadata.side_effect = RuntimeError("network error")
+
+    with patch.object(
+        coordinator.hook_discovery_engine,
+        "discover_from_transcript",
+        return_value=[{"start": 10.0, "end": 50.0, "theme": "Test Hook", "virality_score": 90}],
+    ):
+        coordinator.run_full_analysis(job_id, url, "id", force_reanalyze=True)
+
+    job = coordinator.jobs[job_id]
+    assert job["status"] == "ready"
+    assert len(job["hooks"]) == 1
+    mock_dependencies["asset_repository"].ensure_source_entry.assert_not_called()
+
+
 
 
 

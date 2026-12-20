@@ -668,6 +668,172 @@ class TestAssetRepository(unittest.TestCase):
         self.repo.prune_legacy_previews()
         self.assertTrue(os.path.exists(outside_preview))
 
+    def test_get_cached_video_falls_back_to_media_specs_when_top_level_duration_missing(self):
+        folder_name = "[Legacy] MediaSpecs_Only_mspec123456"
+        folder_path = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(folder_path, exist_ok=True)
+        with open(os.path.join(folder_path, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "mspec123456",
+                    "title": "MediaSpecs Only Video",
+                    "channel": "Legacy",
+                    "added_at": 1700000000.0,
+                    "media_specs": {
+                        "filename": "preview.mp4",
+                        "duration": 3832.917,
+                        "width": 640,
+                        "height": 322,
+                        "fps": 24.0,
+                        "has_audio": True,
+                    },
+                },
+                mf,
+            )
+
+        cached = self.repo.get_cached_video_by_folder(folder_name)
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        self.assertFalse(cached["has_local_video"])
+        self.assertEqual(cached["duration"], 3832.917)
+        self.assertEqual(cached["width"], 640)
+        self.assertEqual(cached["height"], 322)
+        self.assertEqual(cached["fps"], 24.0)
+
+    def test_prune_legacy_previews_backfills_existing_metadata_from_media_specs(self):
+        folder_a = "[Legacy] Meta_With_Specs_metaA123456"
+        path_a = os.path.join(self.output_dir, "sources", folder_a)
+        os.makedirs(path_a, exist_ok=True)
+        preview_a = os.path.join(path_a, "preview.mp4")
+        with open(preview_a, "wb") as f:
+            f.write(b"preview-a-bytes")
+        with open(os.path.join(path_a, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "metaA123456",
+                    "title": "Custom Title A",
+                    "channel": "Custom Channel A",
+                    "added_at": 1700000001.0,
+                    "media_specs": {
+                        "filename": "preview.mp4",
+                        "duration": 120.5,
+                        "width": 640,
+                        "height": 360,
+                        "fps": 24.0,
+                        "has_audio": True,
+                    },
+                },
+                mf,
+            )
+
+        stats = self.repo.prune_legacy_previews()
+        self.assertEqual(stats["deleted_files"], 1)
+        self.assertFalse(os.path.exists(preview_a))
+        self.assertEqual(self.media_adapter.calls, [])
+
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=self.mock_client,
+            media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+        )
+        cached_a = cold_repo.get_cached_video_by_folder(folder_a)
+        assert cached_a is not None
+        self.assertEqual(cached_a["title"], "Custom Title A")
+        self.assertEqual(cached_a["channel"], "Custom Channel A")
+        self.assertEqual(cached_a["duration"], 120.5)
+        self.assertEqual(cached_a["width"], 640)
+        self.assertEqual(cached_a["height"], 360)
+        self.assertEqual(cached_a["fps"], 24.0)
+
+    def test_prune_legacy_previews_probes_when_existing_metadata_lacks_specs(self):
+        folder_b = "[Legacy] Meta_No_Specs_metaB123456"
+        path_b = os.path.join(self.output_dir, "sources", folder_b)
+        os.makedirs(path_b, exist_ok=True)
+        preview_b = os.path.join(path_b, "preview.mp4")
+        with open(preview_b, "wb") as f:
+            f.write(b"preview-b-bytes")
+        with open(os.path.join(path_b, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "metaB123456",
+                    "title": "Custom Title B",
+                    "channel": "Custom Channel B",
+                    "added_at": 1700000002.0,
+                },
+                mf,
+            )
+        self.media_adapter.probe_overrides[preview_b] = {
+            "streams": [{"codec_type": "video", "width": 640, "height": 360, "avg_frame_rate": "30/1"}],
+            "format": {"duration": "85.0"},
+        }
+
+        stats = self.repo.prune_legacy_previews()
+        self.assertEqual(stats["deleted_files"], 1)
+        self.assertFalse(os.path.exists(preview_b))
+
+        cold_adapter = FakeMediaAdapter()
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=self.mock_client,
+            media_transcoder=MediaTranscoder(adapter=cold_adapter),
+        )
+        cached_b = cold_repo.get_cached_video_by_folder(folder_b)
+        assert cached_b is not None
+        self.assertEqual(cached_b["title"], "Custom Title B")
+        self.assertEqual(cached_b["channel"], "Custom Channel B")
+        self.assertEqual(cached_b["duration"], 85.0)
+        self.assertEqual(cached_b["width"], 640)
+        self.assertEqual(cached_b["height"], 360)
+        self.assertEqual(cached_b["fps"], 30.0)
+        self.assertEqual(cold_adapter.calls, [])
+
+    def test_ensure_source_entry_falls_back_to_existing_media_specs_when_info_lacks_duration(self):
+        folder_name = "[Test Channel] Test_Video_Title_abc12345678"
+        folder_path = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(folder_path, exist_ok=True)
+        with open(os.path.join(folder_path, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "abc12345678",
+                    "title": "Existing Specs Video",
+                    "channel": "Test Channel",
+                    "added_at": 1700000003.0,
+                    "media_specs": {
+                        "filename": "preview.mp4",
+                        "duration": 410.25,
+                        "width": 640,
+                        "height": 360,
+                        "fps": 25.0,
+                        "has_audio": True,
+                    },
+                },
+                mf,
+            )
+
+        url = "https://youtube.com/watch?v=abc12345678"
+        entry = self.repo.ensure_source_entry(
+            url,
+            prefetched_info={"id": "abc12345678", "title": "Existing Specs Video", "duration": None},
+            download_thumbnail=False,
+        )
+
+        self.assertEqual(entry["duration"], 410.25)
+        self.assertEqual(entry["width"], 640)
+        self.assertEqual(entry["height"], 360)
+        self.assertEqual(entry["fps"], 25.0)
+
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=self.mock_client,
+            media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+        )
+        reloaded = cold_repo.get_cached_video_by_folder(folder_name)
+        assert reloaded is not None
+        self.assertEqual(reloaded["duration"], 410.25)
+        self.assertEqual(reloaded["width"], 640)
+        self.assertEqual(reloaded["height"], 360)
+        self.assertEqual(reloaded["fps"], 25.0)
+
 
 
 

@@ -1,4 +1,5 @@
 import inspect
+import math
 import os
 import re
 import json
@@ -282,26 +283,36 @@ class AssetRepository(AssetStore):
     # ── High Leverage Deep Interface Methods ────────────────────────
 
     @staticmethod
-    def _specs_from_metadata(raw_meta: Optional[Dict[str, Any]]) -> MediaSpecs:
+    def _positive_number(raw: Any) -> Optional[float]:
+        """Return a positive finite float if raw is a numeric non-bool value, else None."""
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            val = float(raw)
+            if math.isfinite(val) and val > 0:
+                return val
+        return None
+
+    @classmethod
+    def _positive_meta_number(cls, raw_meta: Optional[Dict[str, Any]], key: str) -> Optional[float]:
+        """Return a positive finite float from top-level metadata or nested media_specs."""
+        if not isinstance(raw_meta, dict):
+            return None
+        top_val = cls._positive_number(raw_meta.get(key))
+        if top_val is not None:
+            return top_val
+        nested_specs = raw_meta.get("media_specs")
+        if isinstance(nested_specs, dict):
+            return cls._positive_number(nested_specs.get(key))
+        return None
+
+    @classmethod
+    def _specs_from_metadata(cls, raw_meta: Optional[Dict[str, Any]]) -> MediaSpecs:
         """Build MediaSpecs from source metadata.json without spawning ffprobe."""
         if not isinstance(raw_meta, dict):
             return MediaSpecs()
-        dur = 0.0
-        w = 0
-        h = 0
-        fps = 30.0
-        raw_dur = raw_meta.get("duration")
-        if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0:
-            dur = float(raw_dur)
-        raw_w = raw_meta.get("width")
-        raw_h = raw_meta.get("height")
-        if isinstance(raw_w, (int, float)) and not isinstance(raw_w, bool) and raw_w > 0:
-            w = int(raw_w)
-        if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and raw_h > 0:
-            h = int(raw_h)
-        raw_fps = raw_meta.get("fps")
-        if isinstance(raw_fps, (int, float)) and not isinstance(raw_fps, bool) and raw_fps > 0:
-            fps = float(raw_fps)
+        dur = cls._positive_meta_number(raw_meta, "duration") or 0.0
+        w = int(cls._positive_meta_number(raw_meta, "width") or 0)
+        h = int(cls._positive_meta_number(raw_meta, "height") or 0)
+        fps = cls._positive_meta_number(raw_meta, "fps") or 30.0
         return MediaSpecs(duration=dur, width=w, height=h, fps=fps, has_audio=True)
 
     def _prune_preview_file_in_folder(
@@ -331,26 +342,84 @@ class AssetRepository(AssetStore):
 
         full_exists = os.path.isfile(os.path.join(abs_folder, "full.mp4"))
         meta_exists = os.path.isfile(os.path.join(abs_folder, "metadata.json"))
-        if not full_exists and not meta_exists:
-            specs = self.transcoder.probe_video(raw_preview_path)
-            st_sig = self._stat_sig(raw_preview_path)
-            added_at = (float(st_sig[0]) / 1_000_000_000.0) if st_sig is not None else time.time()
-            fields = self._extract_metadata_fields(
-                None, folder_name, fallback_video_id, default_added_at=added_at
-            )
-            migrated_meta: Dict[str, Any] = {
-                "video_id": fallback_video_id,
-                "title": fields["title"],
-                "raw_title": fields["title"],
-                "channel": fields["channel"],
-                "added_at": fields["added_at"] or added_at,
-                "duration": round(float(specs.duration), 3),
-                "width": int(specs.width),
-                "height": int(specs.height),
-                "fps": round(float(specs.fps), 2),
-                "youtube_url": f"https://youtube.com/watch?v={fallback_video_id}",
-            }
-            self._write_source_metadata(abs_folder, migrated_meta)
+        if not full_exists:
+            existing_meta = self._read_source_metadata(abs_folder) if meta_exists else None
+            if existing_meta is None:
+                specs = self.transcoder.probe_video(raw_preview_path)
+                st_sig = self._stat_sig(raw_preview_path)
+                added_at = (float(st_sig[0]) / 1_000_000_000.0) if st_sig is not None else time.time()
+                fields = self._extract_metadata_fields(
+                    None, folder_name, fallback_video_id, default_added_at=added_at
+                )
+                migrated_meta: Dict[str, Any] = {
+                    "video_id": fallback_video_id,
+                    "title": fields["title"],
+                    "raw_title": fields["title"],
+                    "channel": fields["channel"],
+                    "added_at": fields["added_at"] or added_at,
+                    "duration": round(float(specs.duration), 3),
+                    "width": int(specs.width),
+                    "height": int(specs.height),
+                    "fps": round(float(specs.fps), 2),
+                    "youtube_url": f"https://youtube.com/watch?v={fallback_video_id}",
+                }
+                self._write_source_metadata(abs_folder, migrated_meta)
+            elif any(
+                self._positive_number(existing_meta.get(k)) is None
+                for k in ("duration", "width", "height", "fps")
+            ):
+                specs = self._specs_from_metadata(existing_meta)
+                probed: Optional[MediaSpecs] = None
+                if specs.duration <= 0 or specs.width <= 0 or specs.height <= 0:
+                    probed = self.transcoder.probe_video(raw_preview_path)
+                top_dur = self._positive_number(existing_meta.get("duration"))
+                top_w = self._positive_number(existing_meta.get("width"))
+                top_h = self._positive_number(existing_meta.get("height"))
+                top_fps = self._positive_number(existing_meta.get("fps"))
+                resolved_dur = (
+                    top_dur
+                    if top_dur is not None
+                    else (
+                        specs.duration
+                        if specs.duration > 0
+                        else (probed.duration if probed is not None and probed.duration > 0 else 0.0)
+                    )
+                )
+                resolved_w = (
+                    int(top_w)
+                    if top_w is not None
+                    else (
+                        specs.width
+                        if specs.width > 0
+                        else (probed.width if probed is not None and probed.width > 0 else 0)
+                    )
+                )
+                resolved_h = (
+                    int(top_h)
+                    if top_h is not None
+                    else (
+                        specs.height
+                        if specs.height > 0
+                        else (probed.height if probed is not None and probed.height > 0 else 0)
+                    )
+                )
+                resolved_fps = (
+                    top_fps
+                    if top_fps is not None
+                    else (
+                        self._positive_meta_number(existing_meta, "fps")
+                        or (probed.fps if probed is not None and probed.fps > 0 else specs.fps)
+                    )
+                )
+                if resolved_dur > 0 or resolved_w > 0 or resolved_h > 0 or (resolved_fps > 0 and top_fps is None):
+                    updated_meta: Dict[str, Any] = {
+                        **existing_meta,
+                        "duration": round(float(resolved_dur), 3),
+                        "width": int(resolved_w),
+                        "height": int(resolved_h),
+                        "fps": round(float(resolved_fps), 2),
+                    }
+                    self._write_source_metadata(abs_folder, updated_meta)
 
         try:
             size = os.path.getsize(raw_preview_path)
@@ -673,10 +742,30 @@ class AssetRepository(AssetStore):
                 except (TypeError, ValueError):
                     pass
 
-            duration = (info or {}).get("duration") or existing_meta.get("duration") or (cached.get("duration") if cached else None) or 0.0
-            width = (info or {}).get("width") or existing_meta.get("width") or (cached.get("width") if cached else None) or 0
-            height = (info or {}).get("height") or existing_meta.get("height") or (cached.get("height") if cached else None) or 0
-            fps = (info or {}).get("fps") or existing_meta.get("fps") or (cached.get("fps") if cached else None) or 30.0
+            duration = (
+                self._positive_meta_number(info, "duration")
+                or self._positive_meta_number(existing_meta, "duration")
+                or self._positive_meta_number(cached, "duration")
+                or 0.0
+            )
+            width = (
+                self._positive_meta_number(info, "width")
+                or self._positive_meta_number(existing_meta, "width")
+                or self._positive_meta_number(cached, "width")
+                or 0
+            )
+            height = (
+                self._positive_meta_number(info, "height")
+                or self._positive_meta_number(existing_meta, "height")
+                or self._positive_meta_number(cached, "height")
+                or 0
+            )
+            fps = (
+                self._positive_meta_number(info, "fps")
+                or self._positive_meta_number(existing_meta, "fps")
+                or self._positive_meta_number(cached, "fps")
+                or 30.0
+            )
             remote_thumb = (info or {}).get("thumbnail") or existing_meta.get("thumbnail_remote_url")
 
             if download_thumbnail:
