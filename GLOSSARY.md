@@ -5,8 +5,12 @@ Yonru Clip is an AI-powered short video clipping and re-framing platform that de
 ## Language
 
 **Hook**:
-A high-virality timestamp interval extracted from a source video, containing start and end seconds, a theme title, a virality score, and an extracted static thumbnail (`thumb_{start}.jpg`) sourced from the video's storyboard frames or legacy local footage.
+A high-virality timestamp interval extracted from a source video, containing start and end seconds, a theme title, a virality score, and a **Hook Thumbnail** reference.
 _Avoid_: Segment, cut, highlight
+
+**Hook Thumbnail**:
+A per-Hook preview image (`thumb_{start}.jpg`) initially sourced from storyboard sprite frames or legacy local footage for instant display and upgraded asynchronously to a 720p keyframe via HTTP Range extraction when no local video or matching **Ready Clip** exists.
+_Avoid_: Storyboard tile, clip thumbnail, cover slide
 
 **Studio Hook Card**:
 The compact interactive card component within the Studio Editor Hooks Panel representing an extracted Hook candidate or Saved Hook, structured with a three-tier visual hierarchy (header status pills & duration chip, theme title & quote body, and dedicated timestamp footer).
@@ -275,6 +279,10 @@ _Avoid_: Suitable for, category tags, prompt tags, template note
 **Hook Results Gallery**:
 The responsive grid workspace displaying AI-curated Hook cards sorted by virality score, with category filters, thumbnail previews, and transcript quotes.
 _Avoid_: Hook list, results screen, card grid, clip browser
+
+**Hook Result Card**:
+An interactive media card in the **Hook Results Gallery** presenting a discovered or saved **Hook** with its virality score, time range, bookmark toggle, and preview image, preferring a matching **Ready Clip**'s 1080p **Clip Thumbnail** over the **Hook Thumbnail**.
+_Avoid_: Generated hook card, hook tile, result box
 
 **Cinematic Hook Preview Modal**:
 The focused inspection dialog providing synchronized video playback, start/end timestamp adjustments, transcript excerpts, and the AI Virality Rationale breakdown before opening a clip in the Studio Editor.

@@ -4,7 +4,7 @@ Date: 2026-12-19
 
 ## Status
 
-Accepted — partially supersedes [ADR-0045](0045-streamed-hook-preview-and-on-demand-segment-clipping.md) (keeps the no-`full.mp4` rule, HTTP Range proxy architecture, and storyboard thumbnails; replaces the 720p zero-disk preview clause). Implemented on branch `feat/issue-457-streamed-hook-preview`.
+Accepted — partially supersedes [ADR-0045](0045-streamed-hook-preview-and-on-demand-segment-clipping.md) (keeps the no-`full.mp4` rule, HTTP Range proxy architecture, and storyboard thumbnails; replaces the 720p zero-disk preview clause). Amended by [ADR-0047](0047-progressive-720p-hook-thumbnails.md) (adds background 720p HTTP Range keyframe upgrade over storyboard **Hook Thumbnails**). Implemented on branch `feat/issue-457-streamed-hook-preview`.
 
 ## Context
 

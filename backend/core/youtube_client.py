@@ -21,12 +21,22 @@ from core.youtube_errors import (
 
 
 def _format_spec_for_quality(quality: str) -> str:
-    """Return a yt-dlp format selector for 360p or up-to-1080p stream/clip sources."""
+    """Return a yt-dlp format selector for 360p, 720p thumbnail, or 1080p stream/clip sources."""
     if quality == "360p":
         return (
             "18/bestvideo[height<=360]+bestaudio/best[height<=360][vcodec!=?none]"
             "/worst[height<=720][vcodec!=?none][acodec!=?none]"
             "/worstvideo+bestaudio/worst[vcodec!=?none][acodec!=?none]/best[vcodec!=?none]"
+        )
+    if quality == "720p_thumbnail":
+        return (
+            "bestvideo[height<=720][vcodec^=avc1][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[height<=720][ext=mp4][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[width<=720][height<=1280][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[height<=720][protocol^=http][protocol!=http_dash_segments]"
+            "/best[height<=720][vcodec!=?none][protocol^=http][protocol!=http_dash_segments]"
+            "/bestvideo[protocol^=http][protocol!=http_dash_segments]"
+            "/best[vcodec!=?none]"
         )
     if quality == "1080p_stream":
         return (
@@ -217,6 +227,26 @@ class AbstractYouTubeClient(ABC):
                 "mime_type": "audio/mp4",
                 "filesize": None,
             },
+            "muxed": False,
+            "duration": None,
+            "expires_at": 0.0,
+        }
+
+    def resolve_thumbnail_stream(self, url: str, *, force_refresh: bool = False) -> dict:
+        """Resolve a 720p video-only HTTP stream URL for keyframe thumbnail extraction."""
+        vid = self.extract_video_id(url) or "mock_id"
+        return {
+            "video_id": vid,
+            "video": {
+                "url": f"https://mock.invalid/thumb_720p_{vid}.mp4",
+                "format_id": "136",
+                "headers": {},
+                "mime_type": "video/mp4",
+                "width": 1280,
+                "height": 720,
+                "filesize": None,
+            },
+            "audio": None,
             "muxed": False,
             "duration": None,
             "expires_at": 0.0,
@@ -714,6 +744,7 @@ class YouTubeClient(AbstractYouTubeClient):
         *,
         max_height: int,
         url: str,
+        video_only: bool = False,
     ) -> Dict[str, Any]:
         """Select optimal DASH video+audio pair (with portrait & muxed fallbacks)."""
         candidates = self._collect_direct_formats(resolved)
@@ -762,13 +793,17 @@ class YouTubeClient(AbstractYouTubeClient):
             bitrate = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
             return (1 if is_m4a_aac else 0, 1 if is_webm_opus else 0, bitrate)
 
-        dash_videos = [
+        dash_videos_capped = [
             f for f in candidates
             if _is_video_only(f) and ((_short_edge(f) or 0) <= max_height)
         ]
-        if not dash_videos:
-            # Allow nearest available DASH video if every stream exceeds target or lacks dimensions
-            dash_videos = [f for f in candidates if _is_video_only(f)]
+        all_dash_videos = [f for f in candidates if _is_video_only(f)]
+        dash_videos = dash_videos_capped or all_dash_videos
+        muxed_videos_capped = [
+            f for f in candidates
+            if _is_muxed(f) and ((_short_edge(f) or 0) <= max_height)
+        ]
+        muxed_videos = muxed_videos_capped or [f for f in candidates if _is_muxed(f)]
 
         dash_audios = [f for f in candidates if _is_audio_only(f)]
         video_id = str(resolved.get("id") or self.extract_video_id(url) or "")
@@ -781,22 +816,49 @@ class YouTubeClient(AbstractYouTubeClient):
             cleaned = str(raw).strip()
             return cleaned or None
 
+        def _video_track(fmt: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "url": str(fmt["url"]),
+                "format_id": _format_id(fmt),
+                "headers": {**default_headers, **self._clean_headers(fmt.get("http_headers"))},
+                "mime_type": self._video_mime(fmt),
+                "width": self._positive_int(fmt.get("width")),
+                "height": self._positive_int(fmt.get("height")),
+                "filesize": self._exact_filesize(fmt),
+            }
+
+        if video_only:
+            chosen: Optional[Dict[str, Any]] = None
+            is_muxed_choice = False
+            if dash_videos_capped:
+                chosen = max(dash_videos_capped, key=_video_rank)
+            elif muxed_videos_capped:
+                chosen = max(muxed_videos_capped, key=_video_rank)
+                is_muxed_choice = True
+            elif all_dash_videos:
+                chosen = max(all_dash_videos, key=_video_rank)
+            elif muxed_videos:
+                chosen = max(muxed_videos, key=_video_rank)
+                is_muxed_choice = True
+
+            if chosen is not None:
+                return {
+                    "video_id": video_id,
+                    "video": _video_track(chosen),
+                    "audio": None,
+                    "muxed": is_muxed_choice,
+                    "duration": duration,
+                    "expires_at": self._compute_stream_expiry(chosen["url"]),
+                }
+            raise RuntimeError("Requested format is not available")
+
         if dash_videos and dash_audios:
             best_v = max(dash_videos, key=_video_rank)
             best_a = max(dash_audios, key=_audio_rank)
-            v_headers = {**default_headers, **self._clean_headers(best_v.get("http_headers"))}
             a_headers = {**default_headers, **self._clean_headers(best_a.get("http_headers"))}
             return {
                 "video_id": video_id,
-                "video": {
-                    "url": str(best_v["url"]),
-                    "format_id": _format_id(best_v),
-                    "headers": v_headers,
-                    "mime_type": self._video_mime(best_v),
-                    "width": self._positive_int(best_v.get("width")),
-                    "height": self._positive_int(best_v.get("height")),
-                    "filesize": self._exact_filesize(best_v),
-                },
+                "video": _video_track(best_v),
                 "audio": {
                     "url": str(best_a["url"]),
                     "format_id": _format_id(best_a),
@@ -809,25 +871,11 @@ class YouTubeClient(AbstractYouTubeClient):
                 "expires_at": self._compute_stream_expiry(best_v["url"], best_a["url"]),
             }
 
-        muxed_videos = [
-            f for f in candidates
-            if _is_muxed(f) and ((_short_edge(f) or 0) <= max_height)
-        ] or [f for f in candidates if _is_muxed(f)]
-
         if muxed_videos:
             best_m = max(muxed_videos, key=_video_rank)
-            m_headers = {**default_headers, **self._clean_headers(best_m.get("http_headers"))}
             return {
                 "video_id": video_id,
-                "video": {
-                    "url": str(best_m["url"]),
-                    "format_id": _format_id(best_m),
-                    "headers": m_headers,
-                    "mime_type": self._video_mime(best_m),
-                    "width": self._positive_int(best_m.get("width")),
-                    "height": self._positive_int(best_m.get("height")),
-                    "filesize": self._exact_filesize(best_m),
-                },
+                "video": _video_track(best_m),
                 "audio": None,
                 "muxed": True,
                 "duration": duration,
@@ -843,6 +891,7 @@ class YouTubeClient(AbstractYouTubeClient):
         profile: str,
         format_spec: str,
         max_height: int,
+        video_only: bool = False,
         force_refresh: bool = False,
     ) -> dict:
         video_id = self.extract_video_id(url) or url
@@ -892,7 +941,12 @@ class YouTubeClient(AbstractYouTubeClient):
 
             if resolved is not None:
                 try:
-                    bundle = self._select_stream_bundle(resolved, max_height=max_height, url=url)
+                    bundle = self._select_stream_bundle(
+                        resolved,
+                        max_height=max_height,
+                        url=url,
+                        video_only=video_only,
+                    )
                     resolved_cookie_token = self._cookie_cache_token(active_cookiefile)
                     final_key = (bundle.get("video_id") or video_id, profile, resolved_cookie_token)
                     with self._info_cache_lock:
@@ -914,7 +968,12 @@ class YouTubeClient(AbstractYouTubeClient):
                         format_spec=format_spec,
                         cookiefile=None,
                     )
-                    bundle = self._select_stream_bundle(resolved_no_cookies, max_height=max_height, url=url)
+                    bundle = self._select_stream_bundle(
+                        resolved_no_cookies,
+                        max_height=max_height,
+                        url=url,
+                        video_only=video_only,
+                    )
                     resolved_id = resolved_no_cookies.get("id")
                     self._set_cookieless_override(
                         url,
@@ -961,6 +1020,17 @@ class YouTubeClient(AbstractYouTubeClient):
             profile="1080p_stream",
             format_spec=_format_spec_for_quality("1080p_stream"),
             max_height=1080,
+            force_refresh=force_refresh,
+        )
+
+    def resolve_thumbnail_stream(self, url: str, *, force_refresh: bool = False) -> dict:
+        """Resolve a 720p video-only stream URL for keyframe thumbnail extraction."""
+        return self._resolve_streams_for_profile(
+            url,
+            profile="720p_thumbnail",
+            format_spec=_format_spec_for_quality("720p_thumbnail"),
+            max_height=720,
+            video_only=True,
             force_refresh=force_refresh,
         )
 

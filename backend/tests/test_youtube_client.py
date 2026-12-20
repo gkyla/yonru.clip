@@ -1544,6 +1544,155 @@ def test_download_clip_segment_verifies_output_exists_and_cleans_fragments_on_er
     assert not frag_file.exists()
 
 
+def test_resolve_thumbnail_stream_prefers_720p_video_only_dash_without_audio():
+    url = "https://www.youtube.com/watch?v=thmb1234567"
+    seen_formats = []
+    expire_ts = 1_900_000_000
+
+    def extract_fn(opts, _target_url, _dl, _proc):
+        seen_formats.append(opts.get("format"))
+        return {
+            "id": "thmb1234567",
+            "duration": 180,
+            "http_headers": {"User-Agent": "TestUA/1.0"},
+            "formats": [
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "tbr": 4200,
+                    "url": f"https://rr1.googlevideo.com/v1080?expire={expire_ts}",
+                },
+                {
+                    "format_id": "136",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 1800,
+                    "url": f"https://rr1.googlevideo.com/v720_h264?expire={expire_ts}",
+                },
+            ],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn)
+    client = YouTubeClient(clock=lambda: 1_899_999_000.0)
+
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        bundle = client.resolve_thumbnail_stream(url)
+
+    assert len(seen_formats) == 1
+    assert "height<=720" in (seen_formats[0] or "")
+    assert bundle["muxed"] is False
+    assert bundle["audio"] is None
+    assert bundle["video"]["format_id"] == "136"
+    assert bundle["video"]["height"] == 720
+    assert bundle["video"]["width"] == 1280
+    assert "v720_h264" in bundle["video"]["url"]
+
+
+def test_resolve_thumbnail_stream_reuses_ie_cache_and_force_refreshes():
+    url = "https://www.youtube.com/watch?v=cach1234567"
+    extract_calls = []
+    expire_ts = 1_900_000_000
+
+    def extract_fn(opts, _target_url, _dl, process):
+        extract_calls.append((opts.get("format"), process))
+        call_num = len(extract_calls)
+        return {
+            "id": "cach1234567",
+            "duration": 150,
+            "formats": [
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "url": f"https://rr1.googlevideo.com/v1080?expire={expire_ts}&c={call_num}",
+                },
+                {
+                    "format_id": "136",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "url": f"https://rr1.googlevideo.com/v720?expire={expire_ts}&c={call_num}",
+                },
+            ],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn)
+    client = YouTubeClient(clock=lambda: 1_899_999_000.0)
+
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.validate_download_format(url, quality="1080p")
+        assert len(extract_calls) == 1
+        thumb = client.resolve_thumbnail_stream(url)
+        thumb_cached = client.resolve_thumbnail_stream(url)
+        assert len(extract_calls) == 1
+        thumb_refreshed = client.resolve_thumbnail_stream(url, force_refresh=True)
+
+    assert len(extract_calls) == 2
+    assert "c=1" in thumb["video"]["url"]
+    assert thumb_cached["video"]["url"] == thumb["video"]["url"]
+    assert "c=2" in thumb_refreshed["video"]["url"]
+
+
+def test_resolve_thumbnail_stream_falls_back_to_muxed_when_no_dash_video():
+    url = "https://www.youtube.com/watch?v=mux72012345"
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _target_url, _dl, _proc: {
+            "id": "mux72012345",
+            "duration": 90,
+            "formats": [
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "url": "https://rr1.googlevideo.com/v1080_only",
+                },
+                {
+                    "format_id": "22",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "width": 1280,
+                    "height": 720,
+                    "url": "https://rr1.googlevideo.com/muxed720",
+                },
+            ],
+        }
+    )
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        bundle = client.resolve_thumbnail_stream(url)
+
+    assert bundle["muxed"] is True
+    assert bundle["audio"] is None
+    assert bundle["video"]["format_id"] == "22"
+    assert bundle["video"]["height"] == 720
+    assert "muxed720" in bundle["video"]["url"]
+
+
+
+
+
 
 
 

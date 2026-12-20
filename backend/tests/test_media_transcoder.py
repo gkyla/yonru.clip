@@ -10,6 +10,7 @@ from core.media_transcoder import (
     FakeMediaAdapter,
     SubprocessMediaAdapter,
     MediaProcessAdapter,
+    StreamAuthError,
 )
 
 
@@ -881,6 +882,109 @@ def test_subprocess_adapter_escalates_terminate_to_kill_on_cancel(mock_popen):
 
     fake_proc.terminate.assert_called_once()
     fake_proc.kill.assert_called_once()
+
+
+def test_extract_frames_from_stream_atomic_overwrite_and_http_range_flags(tmp_path):
+    target_10 = tmp_path / "thumb_10.jpg"
+    target_10.write_bytes(b"lowres-storyboard-tile")
+    target_25 = tmp_path / "thumb_25.jpg"
+
+    def fake_ffmpeg(args):
+        out_path = args[-1]
+        assert ".tmp." in out_path and out_path.endswith(".jpg")
+        with open(out_path, "wb") as f:
+            f.write(b"hd-720p-keyframe")
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=fake_ffmpeg)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+    completed = []
+
+    results = transcoder.extract_frames_from_stream(
+        "https://rr1.googlevideo.com/videoplayback?id=123",
+        [(10.0, str(target_10)), FrameExtractionRequest(25.0, str(target_25))],
+        video_headers={"User-Agent": "TestUA\r\nBad: 1"},
+        video_duration=60.0,
+        max_workers=2,
+        on_frame_complete=lambda path, ok: completed.append((path, ok)),
+    )
+
+    assert results == {str(target_10): True, str(target_25): True}
+    assert target_10.read_bytes() == b"hd-720p-keyframe"
+    assert target_25.read_bytes() == b"hd-720p-keyframe"
+    assert list(tmp_path.glob("*.tmp.jpg")) == []
+    assert sorted(completed) == sorted([(str(target_10), True), (str(target_25), True)])
+
+    ffmpeg_calls = [args for name, args in adapter.calls if "ffmpeg" in name]
+    assert len(ffmpeg_calls) == 2
+    cmd = ffmpeg_calls[0]
+    assert cmd.index("-ss") < cmd.index("-i")
+    assert "-rw_timeout" in cmd
+    assert "-reconnect" in cmd
+    assert "-frames:v" in cmd and cmd[cmd.index("-frames:v") + 1] == "1"
+    assert cmd[cmd.index("-headers") + 1] == "User-Agent: TestUABad: 1\r\n"
+
+
+def test_extract_frames_from_stream_preserves_existing_file_and_cleans_temp_on_failure(tmp_path):
+    target = tmp_path / "thumb_10.jpg"
+    target.write_bytes(b"original-storyboard")
+
+    def failing_ffmpeg(args):
+        out_path = args[-1]
+        with open(out_path, "wb") as f:
+            f.write(b"partial-corrupt")
+        raise RuntimeError("FFmpeg read error")
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=failing_ffmpeg)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+
+    results = transcoder.extract_frames_from_stream(
+        "https://rr1.googlevideo.com/videoplayback",
+        [(10.0, str(target))],
+    )
+
+    assert results == {str(target): False}
+    assert target.read_bytes() == b"original-storyboard"
+    assert list(tmp_path.glob("*.tmp.jpg")) == []
+
+
+def test_extract_frames_from_stream_raises_stream_auth_error_on_403_or_410(tmp_path):
+    target = tmp_path / "thumb_403.jpg"
+    target.write_bytes(b"original-storyboard")
+
+    def auth_fail_ffmpeg(_args):
+        raise RuntimeError("HTTP error 403 Forbidden")
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=auth_fail_ffmpeg)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+
+    with pytest.raises(StreamAuthError, match="403"):
+        transcoder.extract_frames_from_stream(
+            "https://rr1.googlevideo.com/videoplayback",
+            [(403.0, str(target))],
+            abort_on_auth_error=True,
+        )
+
+    assert target.read_bytes() == b"original-storyboard"
+    assert list(tmp_path.glob("*.tmp.jpg")) == []
+
+
+def test_extract_frames_from_stream_rejects_invalid_urls_without_running_ffmpeg(tmp_path):
+    adapter = FakeMediaAdapter()
+    transcoder = MediaTranscoder(adapter=adapter)
+    target = tmp_path / "thumb_5.jpg"
+
+    results = transcoder.extract_frames_from_stream(
+        "file:///etc/passwd",
+        [(5.0, str(target))],
+    )
+
+    assert results == {str(target): False}
+    assert adapter.calls == []
+
+
 
 
 

@@ -6,6 +6,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List, Callable, Set, Tuple, TypeGuard
 from core.clip_session_store import ClipSessionStore, CANONICAL_DEFAULT_STYLE_SETTINGS, CANONICAL_DEFAULT_COVER_CONFIG
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
@@ -13,6 +14,16 @@ from core.gemini_models import DEFAULT_GEMINI_MODEL, normalize_gemini_model
 from core.hook_discovery_engine import HookDiscoveryOptions
 from core.youtube_client import AbstractYouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError, YouTubeDownloadError
+
+
+@dataclass(frozen=True)
+class _ThumbUpgradePlan:
+    needs_missing_backfill: bool = False
+    needs_hd_upgrade: bool = False
+    video_key: str = ""
+    resolved_url: Optional[str] = None
+    ready_spans: Set[Tuple[float, float]] = field(default_factory=set)
+
 
 class _FetchEtaEstimator:
     """EMA-smoothed fetch ETA estimator that suppresses noisy early samples."""
@@ -80,6 +91,9 @@ class ClipWorkflowCoordinator:
         self.stream_proxy = stream_proxy
         self._active_extractions_lock = threading.Lock()
         self._active_extractions: Set[Tuple[str, str]] = set()
+        self._thumb_upgrade_lock = threading.Lock()
+        self._thumb_upgrade_attempted_videos: Set[str] = set()
+        self._thumb_upgrade_in_flight: Set[str] = set()
 
         if hook_discovery_engine is not None:
             self.hook_discovery_engine = hook_discovery_engine
@@ -465,6 +479,8 @@ class ClipWorkflowCoordinator:
         if job.get("hooks"):
             response["hooks"] = job["hooks"]
 
+        response["thumbnail_upgrade_pending"] = bool(job.get("thumbnail_upgrade_pending", False))
+
         return response
 
     def extract_clip_cover(self, job_id: str, timestamp: Optional[float] = None) -> Dict[str, Any]:
@@ -522,68 +538,230 @@ class ClipWorkflowCoordinator:
 
         return {"deleted": total_deleted, "folder": folder_name}
 
-    def _backfill_cached_hook_thumbnails(
+    @staticmethod
+    def _parse_span_bounds(raw_start: Any, raw_end: Any) -> Optional[Tuple[float, float]]:
+        if raw_start is None or raw_end is None or isinstance(raw_start, bool) or isinstance(raw_end, bool):
+            return None
+        try:
+            start = float(raw_start)
+            end = float(raw_end)
+            return (round(start, 2), round(end, 2))
+        except (TypeError, ValueError):
+            return None
+
+    def _find_ready_clip_hook_spans(
         self,
-        job_id: str,
+        folder_name: Optional[str],
+        hooks: List[Dict[str, Any]],
+    ) -> Set[Tuple[float, float]]:
+        """Return rounded (start, end) hook spans that already have a rendered 1080p Clip Thumbnail."""
+        if not folder_name or not hooks:
+            return set()
+        list_fn = getattr(self.clip_session_store, "list_all_clips", None)
+        if not callable(list_fn):
+            return set()
+        try:
+            clips = list_fn()
+        except Exception:
+            return set()
+        if not isinstance(clips, list):
+            return set()
+
+        folder_clips: List[Tuple[float, float]] = []
+        for clip in clips:
+            if not isinstance(clip, dict):
+                continue
+            thumb_url = clip.get("thumbnail_url")
+            if (
+                clip.get("folder_name") != folder_name
+                or not isinstance(thumb_url, str)
+                or not thumb_url.endswith("/thumbnail.jpg")
+            ):
+                continue
+            parsed = self._parse_span_bounds(clip.get("start_time"), clip.get("end_time"))
+            if parsed is not None and parsed[1] > parsed[0]:
+                folder_clips.append(parsed)
+
+        if not folder_clips:
+            return set()
+
+        matched: Set[Tuple[float, float]] = set()
+        for item in hooks:
+            if not isinstance(item, dict):
+                continue
+            span = self._parse_span_bounds(item.get("start"), item.get("end"))
+            if span is None:
+                continue
+            h_start, h_end = span
+            h_dur = h_end - h_start
+            for c_start, c_end in folder_clips:
+                matches_bounds = abs(c_end - h_end) <= 1.5 and (h_start - 3.5) <= c_start <= (h_start + 1.5)
+                overlap = max(0.0, min(c_end, h_end) - max(c_start, h_start))
+                matches_overlap = h_dur > 0.0 and (overlap / h_dur) >= 0.8
+                if matches_bounds or matches_overlap:
+                    matched.add(span)
+                    break
+        return matched
+
+    def _resolve_thumbnail_upgrade_plan(
+        self,
         video_info: Dict[str, Any],
         hooks: List[Dict[str, Any]],
-    ) -> None:
-        """Extract missing hook thumbnails in a background batch and update JobStore if active."""
-        try:
-            job = self.jobs.get_job(job_id)
-            if not job or job.get("status") in ("error", "cancelled"):
-                return
+        *,
+        fallback_url: Optional[str] = None,
+    ) -> _ThumbUpgradePlan:
+        """Determine whether missing storyboard backfill and/or 720p HD upgrade should run."""
+        file_path = video_info.get("file_path")
+        has_local_media = bool(file_path and os.path.exists(str(file_path)))
+        storyboards = video_info.get("storyboards")
+        has_storyboards = isinstance(storyboards, list) and len(storyboards) > 0
+        has_missing = bool(hooks and any(not h.get("thumbnail_url") for h in hooks))
+        needs_missing_backfill = has_missing and (has_local_media or has_storyboards)
 
-            backfilled = self.hook_discovery_engine.ensure_hook_thumbnails(
-                hooks, video_info, persist=True
-            )
-            thumb_by_span: Dict[tuple, str] = {}
-            for item in backfilled:
-                url = item.get("thumbnail_url")
-                if url:
+        raw_vid = video_info.get("video_id")
+        video_id = raw_vid if isinstance(raw_vid, str) and raw_vid else None
+        resolved_url: Optional[str] = None
+        if video_id:
+            resolved_url = f"https://youtube.com/watch?v={video_id}"
+        elif isinstance(fallback_url, str) and fallback_url.startswith(("http://", "https://")):
+            resolved_url = fallback_url
+
+        folder_name = self._resolve_folder_name(video_info)
+        video_key = str(video_id or folder_name or resolved_url or "")
+
+        needs_hd_upgrade = False
+        ready_spans: Set[Tuple[float, float]] = set()
+        resolve_fn = getattr(self.youtube_client, "resolve_thumbnail_stream", None)
+        if hooks and callable(resolve_fn) and resolved_url and video_key:
+            with self._thumb_upgrade_lock:
+                already_handled = (
+                    video_key in self._thumb_upgrade_attempted_videos
+                    or video_key in self._thumb_upgrade_in_flight
+                )
+            if not already_handled:
+                ready_spans = self._find_ready_clip_hook_spans(folder_name, hooks)
+                check_fn = getattr(self.hook_discovery_engine, "hooks_need_hd_upgrade", None)
+                if callable(check_fn):
                     try:
-                        key = (
-                            round(float(item.get("start", 0.0)), 2),
-                            round(float(item.get("end", 0.0)), 2),
-                        )
-                        thumb_by_span[key] = url
-                    except (TypeError, ValueError):
-                        pass
+                        candidates = check_fn(hooks, video_info, skip_spans=ready_spans)
+                        needs_hd_upgrade = bool(candidates)
+                    except Exception:
+                        needs_hd_upgrade = False
 
-            if not thumb_by_span:
-                return
+        return _ThumbUpgradePlan(
+            needs_missing_backfill=needs_missing_backfill,
+            needs_hd_upgrade=needs_hd_upgrade,
+            video_key=video_key,
+            resolved_url=resolved_url,
+            ready_spans=ready_spans,
+        )
 
+    def _apply_hook_thumbnail_updates(
+        self,
+        job_id: str,
+        thumb_by_span: Dict[Tuple[float, float], str],
+        fallback_hooks: List[Dict[str, Any]],
+        *,
+        overwrite_existing: bool,
+    ) -> None:
+        """Atomically merge hook thumbnail_url updates into JobStore when the job is still active."""
+        if not thumb_by_span:
+            return
+        with self._thumb_upgrade_lock:
             job = self.jobs.get_job(job_id)
             if not job or job.get("status") in ("error", "cancelled"):
                 return
-
             existing_hooks = job.get("hooks")
             source_hooks = (
                 existing_hooks
                 if isinstance(existing_hooks, list) and existing_hooks
-                else backfilled
+                else fallback_hooks
             )
             updated_hooks: List[Dict[str, Any]] = []
             changed = False
             for item in source_hooks:
                 copied = dict(item)
-                try:
-                    key = (
-                        round(float(copied.get("start", 0.0)), 2),
-                        round(float(copied.get("end", 0.0)), 2),
-                    )
-                except (TypeError, ValueError):
-                    key = None
+                key = self._parse_span_bounds(copied.get("start"), copied.get("end"))
                 new_url = thumb_by_span.get(key) if key is not None else None
-                if new_url and not copied.get("thumbnail_url"):
-                    copied["thumbnail_url"] = new_url
-                    changed = True
+                if new_url and (overwrite_existing or not copied.get("thumbnail_url")):
+                    if copied.get("thumbnail_url") != new_url:
+                        copied["thumbnail_url"] = new_url
+                        changed = True
                 updated_hooks.append(copied)
-
             if changed:
                 self.jobs.update_job(job_id, hooks=updated_hooks)
+
+    def _backfill_cached_hook_thumbnails(
+        self,
+        job_id: str,
+        video_info: Dict[str, Any],
+        hooks: List[Dict[str, Any]],
+        *,
+        run_missing_backfill: bool = True,
+        run_hd_upgrade: bool = False,
+        video_key: str = "",
+        resolved_url: Optional[str] = None,
+        ready_spans: Optional[Set[Tuple[float, float]]] = None,
+    ) -> None:
+        """Extract missing hook thumbnails and/or upgrade to 720p keyframes in the background."""
+        try:
+            job = self.jobs.get_job(job_id)
+            if not job or job.get("status") in ("error", "cancelled"):
+                return
+
+            active_hooks = [dict(h) for h in hooks]
+            if run_missing_backfill:
+                backfilled = self.hook_discovery_engine.ensure_hook_thumbnails(
+                    active_hooks, video_info, persist=True
+                )
+                active_hooks = backfilled
+                thumb_by_span: Dict[Tuple[float, float], str] = {}
+                for item in backfilled:
+                    url = item.get("thumbnail_url")
+                    span = self._parse_span_bounds(item.get("start"), item.get("end"))
+                    if url and span is not None:
+                        thumb_by_span[span] = str(url)
+                self._apply_hook_thumbnail_updates(
+                    job_id,
+                    thumb_by_span,
+                    backfilled,
+                    overwrite_existing=False,
+                )
+
+            if run_hd_upgrade and resolved_url:
+                resolve_fn = getattr(self.youtube_client, "resolve_thumbnail_stream", None)
+                upgrade_fn = getattr(self.hook_discovery_engine, "upgrade_hook_thumbnails", None)
+                if callable(resolve_fn) and callable(upgrade_fn):
+                    def _on_upgraded(span: Tuple[float, float], versioned_url: str) -> None:
+                        self._apply_hook_thumbnail_updates(
+                            job_id,
+                            {span: versioned_url},
+                            active_hooks,
+                            overwrite_existing=True,
+                        )
+
+                    upgrade_fn(
+                        active_hooks,
+                        video_info,
+                        resolve_stream=lambda force_refresh: resolve_fn(resolved_url, force_refresh=force_refresh),
+                        skip_spans=ready_spans,
+                        persist=True,
+                        on_hook_upgraded=_on_upgraded,
+                    )
         except Exception as e:
             print(f"[cache] Background hook thumbnail backfill failed for job {job_id}: {e}")
+        finally:
+            if run_hd_upgrade and video_key:
+                with self._thumb_upgrade_lock:
+                    self._thumb_upgrade_in_flight.discard(video_key)
+                    self._thumb_upgrade_attempted_videos.add(video_key)
+            if run_hd_upgrade:
+                try:
+                    current_job = self.jobs.get_job(job_id)
+                    if current_job and current_job.get("status") not in ("error", "cancelled"):
+                        self.jobs.update_job(job_id, thumbnail_upgrade_pending=False)
+                except Exception:
+                    pass
 
     def _schedule_hook_thumbnail_backfill(
         self,
@@ -591,33 +769,105 @@ class ClipWorkflowCoordinator:
         video_info: Dict[str, Any],
         hooks: List[Dict[str, Any]],
         background_tasks: Any = None,
-    ) -> None:
-        """Schedule non-blocking batch extraction when cached hooks lack thumbnails on disk."""
-        if not hooks or all(h.get("thumbnail_url") for h in hooks):
-            return
-        file_path = video_info.get("file_path")
-        has_local_media = bool(file_path and os.path.exists(str(file_path)))
-        storyboards = video_info.get("storyboards")
-        has_storyboards = isinstance(storyboards, list) and len(storyboards) > 0
-        if not has_local_media and not has_storyboards:
-            return
+        *,
+        fallback_url: Optional[str] = None,
+        plan: Optional[_ThumbUpgradePlan] = None,
+    ) -> bool:
+        """Schedule non-blocking missing thumbnail backfill and/or 720p upgrade. Returns True if HD upgrade started."""
+        if not hooks:
+            return False
+
+        resolved_plan = plan or self._resolve_thumbnail_upgrade_plan(
+            video_info,
+            hooks,
+            fallback_url=fallback_url,
+        )
+        run_missing = resolved_plan.needs_missing_backfill
+        run_hd = resolved_plan.needs_hd_upgrade
+        video_key = resolved_plan.video_key
+
+        if run_hd and video_key:
+            with self._thumb_upgrade_lock:
+                if (
+                    video_key in self._thumb_upgrade_in_flight
+                    or video_key in self._thumb_upgrade_attempted_videos
+                ):
+                    run_hd = False
+                else:
+                    self._thumb_upgrade_in_flight.add(video_key)
+
+        if not run_missing and not run_hd:
+            return False
 
         video_snapshot = dict(video_info)
         hooks_snapshot = [dict(h) for h in hooks]
-        if background_tasks is not None:
-            background_tasks.add_task(
-                self._backfill_cached_hook_thumbnails,
-                job_id,
-                video_snapshot,
-                hooks_snapshot,
-            )
+        kwargs = {
+            "run_missing_backfill": run_missing,
+            "run_hd_upgrade": run_hd,
+            "video_key": video_key,
+            "resolved_url": resolved_plan.resolved_url,
+            "ready_spans": set(resolved_plan.ready_spans),
+        }
+        try:
+            if background_tasks is not None:
+                background_tasks.add_task(
+                    self._backfill_cached_hook_thumbnails,
+                    job_id,
+                    video_snapshot,
+                    hooks_snapshot,
+                    **kwargs,
+                )
+            else:
+                t = threading.Thread(
+                    target=self._backfill_cached_hook_thumbnails,
+                    args=(job_id, video_snapshot, hooks_snapshot),
+                    kwargs=kwargs,
+                )
+                t.daemon = True
+                t.start()
+        except Exception:
+            if run_hd and video_key:
+                with self._thumb_upgrade_lock:
+                    self._thumb_upgrade_in_flight.discard(video_key)
+            raise
+        return run_hd
+
+    def _publish_ready_job_with_thumbnail_upgrade(
+        self,
+        job_id: str,
+        *,
+        video_info: Dict[str, Any],
+        hooks: List[Dict[str, Any]],
+        fallback_url: Optional[str],
+        job_payload: Dict[str, Any],
+        create: bool = False,
+        background_tasks: Any = None,
+    ) -> bool:
+        """Persist a ready job payload with accurate thumbnail_upgrade_pending and schedule background work."""
+        plan = self._resolve_thumbnail_upgrade_plan(
+            video_info,
+            hooks,
+            fallback_url=fallback_url,
+        )
+        payload = {**job_payload, "thumbnail_upgrade_pending": plan.needs_hd_upgrade}
+        if create:
+            self.jobs.create_job(job_id, payload)
         else:
-            t = threading.Thread(
-                target=self._backfill_cached_hook_thumbnails,
-                args=(job_id, video_snapshot, hooks_snapshot),
+            self.jobs.update_job(job_id, **payload)
+
+        hd_scheduled = False
+        if plan.needs_missing_backfill or plan.needs_hd_upgrade:
+            hd_scheduled = self._schedule_hook_thumbnail_backfill(
+                job_id,
+                video_info,
+                hooks,
+                background_tasks=background_tasks,
+                fallback_url=fallback_url,
+                plan=plan,
             )
-            t.daemon = True
-            t.start()
+            if plan.needs_hd_upgrade and not hd_scheduled:
+                self.jobs.update_job(job_id, thumbnail_upgrade_pending=False)
+        return hd_scheduled
 
     def _build_cached_ready_response(
         self,
@@ -655,29 +905,30 @@ class ClipWorkflowCoordinator:
             if resolved_video_id
             else url
         )
-        self.jobs.create_job(job_id, {
-            "status": "ready",
-            "url": resolved_url,
-            "video_info": cached,
-            "full_video_path": cached.get("file_path"),
-            "audio_path": None,
-            "clip_path": None,
-            "clip_duration": None,
-            "hooks": filtered,
-            "fps": cached.get("fps", 30.0),
-            "download_percent": 0.0,
-            "error": None,
-            "pipeline_started_at": now,
-            "stages": [cache_stage],
-        })
-        print(f"[cache] Video metadata and hooks loaded instantly from cache for {resolved_video_id or url}")
-
-        self._schedule_hook_thumbnail_backfill(
+        hd_scheduled = self._publish_ready_job_with_thumbnail_upgrade(
             job_id,
-            cached,
-            filtered,
+            video_info=cached,
+            hooks=filtered,
+            fallback_url=resolved_url,
+            create=True,
             background_tasks=background_tasks,
+            job_payload={
+                "status": "ready",
+                "url": resolved_url,
+                "video_info": cached,
+                "full_video_path": cached.get("file_path"),
+                "audio_path": None,
+                "clip_path": None,
+                "clip_duration": None,
+                "hooks": filtered,
+                "fps": cached.get("fps", 30.0),
+                "download_percent": 0.0,
+                "error": None,
+                "pipeline_started_at": now,
+                "stages": [cache_stage],
+            },
         )
+        print(f"[cache] Video metadata and hooks loaded instantly from cache for {resolved_video_id or url}")
 
         _heatmap = cached.get("heatmap") or []
         video_dict = {
@@ -703,6 +954,7 @@ class ClipWorkflowCoordinator:
             "stages": [cache_stage],
             "pipeline_started_at": now,
             "cached": True,
+            "thumbnail_upgrade_pending": bool(hd_scheduled),
         }
 
     def _enqueue_analysis_job(
@@ -1575,13 +1827,23 @@ class ClipWorkflowCoordinator:
             detail=f"Extracted {len(filtered)} thumbnails" if filtered else "Thumbnails ready",
         )
 
-        self.jobs.update_job(
+        ready_hooks = filtered or []
+        job_record = self.jobs.get_job(job_id)
+        raw_job_url = job_record.get("url") if isinstance(job_record, dict) else None
+        fallback_url = raw_job_url if isinstance(raw_job_url, str) else None
+        self._publish_ready_job_with_thumbnail_upgrade(
             job_id,
-            hooks=filtered or [],
-            status="ready",
-            download_percent=0.0,
-            error=None,
-            error_detail=None,
+            video_info=video_info,
+            hooks=ready_hooks,
+            fallback_url=fallback_url,
+            create=False,
+            job_payload={
+                "hooks": ready_hooks,
+                "status": "ready",
+                "download_percent": 0.0,
+                "error": None,
+                "error_detail": None,
+            },
         )
 
     def run_full_analysis(
@@ -1627,18 +1889,23 @@ class ClipWorkflowCoordinator:
                         started_at=now,
                     )
                     print(f"[cache] Video metadata and hooks found locally for {url}. Skipping YouTube network calls.")
-                    self.jobs.update_job(
+                    self._publish_ready_job_with_thumbnail_upgrade(
                         job_id,
                         video_info=cached_video,
-                        full_video_path=cached_video.get("file_path"),
-                        fps=cached_video.get("fps", 30.0),
                         hooks=filtered,
-                        status="ready",
-                        download_percent=0.0,
-                        error=None,
-                        error_detail=None,
+                        fallback_url=url,
+                        create=False,
+                        job_payload={
+                            "video_info": cached_video,
+                            "full_video_path": cached_video.get("file_path"),
+                            "fps": cached_video.get("fps", 30.0),
+                            "hooks": filtered,
+                            "status": "ready",
+                            "download_percent": 0.0,
+                            "error": None,
+                            "error_detail": None,
+                        },
                     )
-                    self._schedule_hook_thumbnail_backfill(job_id, cached_video, filtered)
                     print("[cache] successfully load from cache")
                     return
 

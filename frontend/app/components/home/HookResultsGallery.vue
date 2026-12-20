@@ -114,6 +114,7 @@
           :active-tab="activeTab"
           :api-base="API_BASE"
           :preview-video-url="cardPreviewVideoUrl"
+          :matched-clip-thumbnail-url="card.matchedClipThumbnailUrl"
           :effective-start="card.effectiveStart"
           :duration-label="card.durationLabel"
           :formatted-start="card.formattedStart"
@@ -251,17 +252,23 @@ const displayedHookCards = computed(() => {
     clipId: state.clipId.value
   };
   const buffer = state.startSafetyBuffer?.value ?? 2.0;
-  return displayedHooks.value.map((hook: Hook, index: number) => ({
-    hook,
-    key: hook._id || hook.id || `${index}-${hook.start}-${hook.end}`,
-    index,
-    isRendered: matcher.isHookRendered(hook, undefined, runtime),
-    isSaved: findSavedHookMatch(hook) !== undefined,
-    effectiveStart: Math.max(0, Number(hook.start) - buffer),
-    durationLabel: formatHookDuration(hook.start, hook.end),
-    formattedStart: state.formatDuration(hook.start),
-    formattedEnd: state.formatDuration(hook.end)
-  }));
+  return displayedHooks.value.map((hook: Hook, index: number) => {
+    const matchedClip = matcher.findMatchingClip(hook);
+    const clipThumb = matchedClip?.thumbnail_url;
+    return {
+      hook,
+      key: hook._id || hook.id || `${index}-${hook.start}-${hook.end}`,
+      index,
+      isRendered: matcher.isHookRendered(hook, undefined, runtime),
+      matchedClipThumbnailUrl:
+        clipThumb && !clipThumb.endsWith('/poster.jpg') ? clipThumb : null,
+      isSaved: findSavedHookMatch(hook) !== undefined,
+      effectiveStart: Math.max(0, Number(hook.start) - buffer),
+      durationLabel: formatHookDuration(hook.start, hook.end),
+      formattedStart: state.formatDuration(hook.start),
+      formattedEnd: state.formatDuration(hook.end)
+    };
+  });
 });
 
 function findMatchingClip(hook: Hook | null): ReadyClip | undefined {
