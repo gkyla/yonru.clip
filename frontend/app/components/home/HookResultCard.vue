@@ -39,13 +39,13 @@
           class="absolute inset-0 m-auto text-slate-700 text-3xl opacity-50 group-hover:opacity-20 transition-opacity"
         />
         <img
-          v-if="resolvedThumbnailSrc && !thumbnailError"
+          v-if="resolvedThumbnailSrc && (usingClipThumbnail || !thumbnailError)"
           :src="resolvedThumbnailSrc"
           loading="lazy"
           decoding="async"
           class="absolute inset-0 w-full h-full object-cover z-10 select-none pointer-events-none transition-transform duration-500 group-hover:scale-105"
           alt="Hook thumbnail"
-          @error="thumbnailError = true"
+          @error="onThumbnailError"
         />
         <video
           v-else-if="shouldMountFallbackVideo && segmentVideoSrc"
@@ -295,6 +295,7 @@ const props = defineProps<{
   activeTab: 'generated' | 'saved';
   apiBase: string;
   previewVideoUrl: string | null;
+  matchedClipThumbnailUrl?: string | null;
   effectiveStart: number;
   durationLabel: string;
   formattedStart: string;
@@ -311,11 +312,34 @@ const emit = defineEmits<{
 
 const cardRef = ref<HTMLElement | null>(null);
 const thumbnailError = ref(false);
+const clipThumbnailError = ref(false);
 const fallbackVideoError = ref(false);
 
-const resolvedThumbnailSrc = computed(() =>
+const resolvedClipThumbnailSrc = computed(() =>
+  resolveSourceThumbnailUrl(props.matchedClipThumbnailUrl, props.apiBase)
+);
+
+const resolvedHookThumbnailSrc = computed(() =>
   resolveSourceThumbnailUrl(props.hook.thumbnail_url, props.apiBase)
 );
+
+const usingClipThumbnail = computed(
+  () => Boolean(resolvedClipThumbnailSrc.value) && !clipThumbnailError.value
+);
+
+const resolvedThumbnailSrc = computed(() =>
+  usingClipThumbnail.value
+    ? resolvedClipThumbnailSrc.value
+    : resolvedHookThumbnailSrc.value
+);
+
+function onThumbnailError() {
+  if (usingClipThumbnail.value) {
+    clipThumbnailError.value = true;
+    return;
+  }
+  thumbnailError.value = true;
+}
 
 const segmentVideoSrc = computed(() =>
   props.previewVideoUrl
@@ -325,7 +349,8 @@ const segmentVideoSrc = computed(() =>
 
 const needsFallbackVideo = computed(
   () =>
-    (!resolvedThumbnailSrc.value || thumbnailError.value) &&
+    (!resolvedThumbnailSrc.value ||
+      (!usingClipThumbnail.value && thumbnailError.value)) &&
     Boolean(segmentVideoSrc.value) &&
     !fallbackVideoError.value
 );
@@ -355,6 +380,13 @@ const {
   segmentStart: () => props.effectiveStart,
   segmentEnd: () => Number(props.hook.end)
 });
+
+watch(
+  () => props.matchedClipThumbnailUrl,
+  () => {
+    clipThumbnailError.value = false;
+  }
+);
 
 watch(
   () => props.hook.thumbnail_url,

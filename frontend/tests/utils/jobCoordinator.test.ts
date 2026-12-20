@@ -770,6 +770,121 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       boundedCoordinator.stopPolling();
     });
 
+    it('keeps thumbnail_backfill polling active while thumbnail_upgrade_pending is true and stops when cleared', async () => {
+      let pollCount = 0;
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/analyze-cached/cached-hd-upgrade')) {
+          return Promise.resolve({
+            job_id: 'job-hd-up',
+            status: 'ready',
+            thumbnail_upgrade_pending: true,
+            video: {
+              title: 'HD Upgrade Video',
+              duration: 120,
+              folder_name: 'hd_folder'
+            },
+            hooks: [
+              {
+                theme: 'Storyboard First',
+                start: 10,
+                end: 40,
+                thumbnail_url: '/assets/sources/hd_folder/thumb_10.jpg'
+              }
+            ]
+          });
+        }
+        if (url.includes('/api/cached/hd_folder/saved_hooks')) {
+          return Promise.resolve({ saved_hooks: [] });
+        }
+        if (url.includes('/api/job/job-hd-up')) {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return Promise.resolve({
+              status: 'ready',
+              thumbnail_upgrade_pending: false,
+              folder_name: 'hd_folder',
+              video: { folder_name: 'hd_folder' },
+              hooks: [
+                {
+                  theme: 'Storyboard First',
+                  start: 10,
+                  end: 40,
+                  thumbnail_url:
+                    '/assets/sources/hd_folder/thumb_10.jpg?v=1700000123'
+                }
+              ]
+            });
+          }
+        }
+        return Promise.resolve({});
+      });
+
+      const hooksSpy = vi.fn();
+      await coordinator.analyzeCached(
+        { videoId: 'cached-hd-upgrade' },
+        { onHooksDiscovered: hooksSpy }
+      );
+
+      expect(coordinator.isPolling()).toBe(true);
+      expect(coordinator.getPollingPhase()).toBe('thumbnail_backfill');
+      expect(hooksSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pollCount).toBe(1);
+      expect(hooksSpy).toHaveBeenCalledTimes(2);
+      expect(hooksSpy.mock.calls[1]?.[0]?.[0]?.thumbnail_url).toBe(
+        '/assets/sources/hd_folder/thumb_10.jpg?v=1700000123'
+      );
+      expect(coordinator.isPolling()).toBe(false);
+      expect(coordinator.getPollingPhase()).toBe('idle');
+    });
+
+    it('halts at maxThumbnailBackfillPolls when thumbnail_upgrade_pending stays true during analyzeUrl polling', async () => {
+      const boundedCoordinator = new IngestionJobCoordinator(
+        'http://localhost:8000',
+        mockFetcher,
+        { pollIntervalMs: 50, maxThumbnailBackfillPolls: 2 }
+      );
+
+      mockFetcher.mockImplementation((url: string) => {
+        if (url.includes('/api/analyze-url')) {
+          return Promise.resolve({ job_id: 'job-url-cap', status: 'queued' });
+        }
+        if (url.includes('/saved_hooks')) {
+          return Promise.resolve({ saved_hooks: [] });
+        }
+        if (url.includes('/api/job/job-url-cap')) {
+          return Promise.resolve({
+            status: 'ready',
+            thumbnail_upgrade_pending: true,
+            folder_name: 'cap_hd_folder',
+            video: { folder_name: 'cap_hd_folder' },
+            hooks: [
+              {
+                theme: 'Always Pending',
+                start: 5,
+                end: 25,
+                thumbnail_url: '/assets/sources/cap_hd_folder/thumb_5.jpg'
+              }
+            ]
+          });
+        }
+        return Promise.resolve({});
+      });
+
+      const stopSpy = vi.fn();
+      await boundedCoordinator.analyzeUrl(
+        { url: 'https://youtube.com/watch?v=cap12345678' },
+        { onPollingStopped: stopSpy }
+      );
+
+      // Tick 1 transitions analyzing -> thumbnail_backfill, ticks 2 & 3 hit cap = 2
+      await vi.advanceTimersByTimeAsync(300);
+      expect(boundedCoordinator.isPolling()).toBe(false);
+      expect(boundedCoordinator.getPollingPhase()).toBe('idle');
+      expect(stopSpy).toHaveBeenCalledWith('thumbnail_backfill_cap');
+    });
+
     it('transitions analyzing -> halts cleanly when ready with hook thumbnails without clip', async () => {
       let pollCount = 0;
       mockFetcher.mockImplementation((url: string) => {

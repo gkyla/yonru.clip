@@ -6,7 +6,7 @@ import time
 import inspect
 import threading
 import uuid
-from typing import Optional, List, Dict, Any, Callable, Tuple
+from typing import Optional, List, Dict, Any, Callable, Set, Tuple
 from dataclasses import dataclass
 
 from core.genai_client import (
@@ -36,8 +36,68 @@ from core.gemini_models import (
 )
 from core.prompt_repository import FilePromptRepository, PromptRepository
 from core.modular_prompt_builder import ModularCompositePromptBuilder
-from core.media_transcoder import FrameExtractionRequest, MediaTranscoder
+from core.media_transcoder import FrameExtractionRequest, MediaTranscoder, StreamAuthError
 from core.storyboard_extractor import StoryboardExtractor
+
+
+HD_THUMBNAIL_MIN_LONG_EDGE = 640
+
+
+@dataclass(frozen=True)
+class HookThumbnailUpgradeCandidate:
+    """Candidate hook thumbnail entry requiring an asynchronous 720p upgrade."""
+    hook: Dict[str, Any]
+    start: float
+    local_path: str
+    base_url: str
+
+
+def _positive_dimension(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    parsed = int(value)
+    return parsed if parsed > 0 else None
+
+
+def is_thumbnail_hd(path: str, min_long_edge: int = HD_THUMBNAIL_MIN_LONG_EDGE) -> bool:
+    """Return True when an existing JPEG thumbnail's long edge meets min_long_edge."""
+    if not path or not os.path.exists(path):
+        return False
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            width, height = img.size
+        return max(int(width), int(height)) >= min_long_edge
+    except Exception:
+        return False
+
+
+def is_source_hd_capable(video_info: dict, min_long_edge: int = HD_THUMBNAIL_MIN_LONG_EDGE) -> bool:
+    """Return False only when known video dimensions are strictly below min_long_edge."""
+    if not isinstance(video_info, dict):
+        return True
+    width = _positive_dimension(video_info.get("width"))
+    height = _positive_dimension(video_info.get("height"))
+    if width is None and height is None:
+        return True
+    return max(width or 0, height or 0) >= min_long_edge
+
+
+def _versioned_thumbnail_url(base_url: str, local_path: str) -> str:
+    """Append millisecond mtime query parameter so browsers bust cache after atomic overwrite."""
+    try:
+        mtime_ms = os.stat(local_path).st_mtime_ns // 1_000_000
+        return f"{base_url}?v={mtime_ms}"
+    except OSError:
+        return base_url
+
+
+def _resolve_existing_thumb_url(base_url: str, prev_url: Any) -> Tuple[str, bool]:
+    """Return active thumbnail URL (preserving ?v= tokens) and whether it was already versioned."""
+    if isinstance(prev_url, str) and prev_url.startswith(f"{base_url}?v="):
+        return prev_url, True
+    return base_url, False
 
 
 @dataclass
@@ -921,11 +981,15 @@ class HookDiscoveryEngine:
 
                 thumb_name = f"thumb_{int(h['start'])}.jpg"
                 thumb_local_path = os.path.join(target_dir, thumb_name)
-                h["thumbnail_url"] = (
-                    f"/assets/sources/{folder_name}/{thumb_name}"
-                    if os.path.exists(thumb_local_path)
-                    else None
-                )
+                if os.path.exists(thumb_local_path):
+                    base_thumb_url = f"/assets/sources/{folder_name}/{thumb_name}"
+                    resolved_url, _ = _resolve_existing_thumb_url(
+                        base_thumb_url,
+                        h.get("thumbnail_url"),
+                    )
+                    h["thumbnail_url"] = resolved_url
+                else:
+                    h["thumbnail_url"] = None
                 filtered.append(h)
             except Exception as e:
                 print(f"[hook-discovery-engine] Failed to sanitize hook: {e}")
@@ -1068,13 +1132,189 @@ class HookDiscoveryEngine:
         for h, thumb_local_path, thumb_url in hook_thumbs:
             exists = os.path.exists(thumb_local_path) or bool(extract_results.get(thumb_local_path))
             prev_url = h.get("thumbnail_url")
-            resolved_url = thumb_url if exists else cover_fallback_url
-            h["thumbnail_url"] = resolved_url
-            if exists and (not prev_url or prev_url != thumb_url):
-                s_val = self._safe_float(h.get("start"))
-                e_val = self._safe_float(h.get("end"))
-                if s_val is not None and e_val is not None:
-                    newly_populated[(round(s_val, 2), round(e_val, 2))] = thumb_url
+            if exists:
+                active_url, versioned_prev = _resolve_existing_thumb_url(thumb_url, prev_url)
+                h["thumbnail_url"] = active_url
+                if not prev_url or (prev_url != active_url and not versioned_prev):
+                    s_val = self._safe_float(h.get("start"))
+                    e_val = self._safe_float(h.get("end"))
+                    if s_val is not None and e_val is not None:
+                        newly_populated[(round(s_val, 2), round(e_val, 2))] = active_url
+            else:
+                h["thumbnail_url"] = cover_fallback_url
+
+        if persist and newly_populated:
+            self._merge_persisted_hook_thumbnails(video_info, newly_populated)
+
+        return prepared
+
+    def hooks_need_hd_upgrade(
+        self,
+        hooks: list,
+        video_info: dict,
+        *,
+        skip_spans: Optional[Set[Tuple[float, float]]] = None,
+    ) -> List[HookThumbnailUpgradeCandidate]:
+        """Return hook entries whose disk thumbnail is missing or below the HD threshold."""
+        if not hooks:
+            return []
+
+        target_dir = self._resolve_source_dir(video_info)
+        if not target_dir or not os.path.isdir(target_dir):
+            return []
+
+        file_path = video_info.get("file_path")
+        if isinstance(file_path, str) and file_path and os.path.exists(file_path):
+            return []
+
+        if not is_source_hd_capable(video_info):
+            return []
+
+        folder_name = self._resolve_folder_name(video_info)
+        candidates: List[HookThumbnailUpgradeCandidate] = []
+        for h in hooks:
+            if not isinstance(h, dict):
+                continue
+            start_val = self._safe_float(h.get("start"))
+            if start_val is None:
+                continue
+            end_val = self._safe_float(h.get("end"))
+            if skip_spans and end_val is not None:
+                if (round(start_val, 2), round(end_val, 2)) in skip_spans:
+                    continue
+
+            thumb_name = f"thumb_{int(start_val)}.jpg"
+            thumb_local_path = os.path.join(target_dir, thumb_name)
+            if os.path.exists(thumb_local_path) and is_thumbnail_hd(thumb_local_path):
+                continue
+
+            base_thumb_url = f"/assets/sources/{folder_name}/{thumb_name}" if folder_name else thumb_name
+            candidates.append(
+                HookThumbnailUpgradeCandidate(
+                    hook=h,
+                    start=start_val,
+                    local_path=thumb_local_path,
+                    base_url=base_thumb_url,
+                )
+            )
+
+        return candidates
+
+    def upgrade_hook_thumbnails(
+        self,
+        hooks: list,
+        video_info: dict,
+        *,
+        resolve_stream: Callable[[bool], Optional[Dict[str, Any]]],
+        skip_spans: Optional[Set[Tuple[float, float]]] = None,
+        max_workers: int = 3,
+        persist: bool = True,
+        on_hook_upgraded: Optional[Callable[[Tuple[float, float], str], None]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Upgrade low-res storyboard hook thumbnails to 720p keyframes via HTTP Range seeks."""
+        if not hooks:
+            return []
+
+        prepared = [dict(h) for h in hooks]
+        candidates = self.hooks_need_hd_upgrade(prepared, video_info, skip_spans=skip_spans)
+        if not candidates:
+            return prepared
+
+        extract_fn = getattr(self.transcoder, "extract_frames_from_stream", None)
+        if not callable(extract_fn):
+            return prepared
+
+        raw_dur = self._safe_float(video_info.get("duration"))
+        finite_duration = raw_dur if (raw_dur is not None and raw_dur > 0.0) else None
+
+        newly_populated: Dict[Tuple[float, float], str] = {}
+        entries_by_abs_path: Dict[str, List[Tuple[Dict[str, Any], str, Optional[Tuple[float, float]]]]] = {}
+        for item in candidates:
+            end_val = self._safe_float(item.hook.get("end"))
+            span = (round(item.start, 2), round(end_val, 2)) if end_val is not None else None
+            entries_by_abs_path.setdefault(os.path.abspath(item.local_path), []).append(
+                (item.hook, item.base_url, span)
+            )
+
+        notified_paths: Set[str] = set()
+
+        def _mark_path_upgraded(raw_path: str) -> None:
+            abs_path = os.path.abspath(raw_path)
+            if abs_path in notified_paths or not os.path.exists(abs_path):
+                return
+            notified_paths.add(abs_path)
+            for h_ref, base_url, span in entries_by_abs_path.get(abs_path, ()):
+                versioned_url = _versioned_thumbnail_url(base_url, abs_path)
+                h_ref["thumbnail_url"] = versioned_url
+                if span is not None:
+                    newly_populated[span] = versioned_url
+                    if on_hook_upgraded is not None:
+                        try:
+                            on_hook_upgraded(span, versioned_url)
+                        except Exception as exc:
+                            print(f"[hook-discovery-engine] HD thumbnail callback error: {exc}")
+
+        def _on_stream_frame(path_key: str, ok: bool) -> None:
+            if ok:
+                _mark_path_upgraded(path_key)
+
+        def _run_pass(pass_candidates: List[HookThumbnailUpgradeCandidate], *, force_refresh: bool, abort_on_auth: bool) -> None:
+            bundle = resolve_stream(force_refresh)
+            if not isinstance(bundle, dict):
+                return
+            video_track = bundle.get("video")
+            if not isinstance(video_track, dict):
+                return
+            video_url = video_track.get("url")
+            if not isinstance(video_url, str) or not video_url.startswith(("http://", "https://")):
+                return
+            stream_w = _positive_dimension(video_track.get("width"))
+            stream_h = _positive_dimension(video_track.get("height"))
+            if (stream_w is not None or stream_h is not None) and max(stream_w or 0, stream_h or 0) < HD_THUMBNAIL_MIN_LONG_EDGE:
+                return
+
+            raw_headers = video_track.get("headers")
+            video_headers = raw_headers if isinstance(raw_headers, dict) else None
+            reqs: List[FrameExtractionRequest] = []
+            seen_req_paths: Set[str] = set()
+            for item in pass_candidates:
+                abs_path = os.path.abspath(item.local_path)
+                if abs_path in seen_req_paths:
+                    continue
+                seen_req_paths.add(abs_path)
+                reqs.append(FrameExtractionRequest(timestamp=item.start, output_path=item.local_path))
+
+            if not reqs:
+                return
+
+            results = extract_fn(
+                video_url,
+                reqs,
+                video_headers=video_headers,
+                video_duration=finite_duration,
+                max_workers=max_workers,
+                abort_on_auth_error=abort_on_auth,
+                on_frame_complete=_on_stream_frame,
+            )
+            if isinstance(results, dict):
+                for raw_path, ok in results.items():
+                    if ok:
+                        _mark_path_upgraded(raw_path)
+
+        try:
+            _run_pass(candidates, force_refresh=False, abort_on_auth=True)
+        except StreamAuthError:
+            remaining = [
+                item for item in candidates
+                if os.path.abspath(item.local_path) not in notified_paths and not is_thumbnail_hd(item.local_path)
+            ]
+            if remaining:
+                try:
+                    _run_pass(remaining, force_refresh=True, abort_on_auth=False)
+                except Exception as retry_exc:
+                    print(f"[hook-discovery-engine] HD thumbnail retry skipped: {retry_exc}")
+        except Exception as exc:
+            print(f"[hook-discovery-engine] HD thumbnail upgrade skipped: {exc}")
 
         if persist and newly_populated:
             self._merge_persisted_hook_thumbnails(video_info, newly_populated)

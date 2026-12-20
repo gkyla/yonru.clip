@@ -9,6 +9,7 @@ import sys
 import subprocess
 import tempfile
 import threading
+import uuid
 import json
 from urllib.parse import urlparse
 from typing import Optional, Dict, Any, List, Literal, Tuple, Callable, Set, Sequence, TypeGuard, Union
@@ -675,6 +676,30 @@ def _is_valid_http_url(url: Optional[str]) -> bool:
         return False
     parsed = urlparse(url.strip())
     return parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc)
+
+
+class StreamAuthError(RuntimeError):
+    """Raised when remote FFmpeg stream access fails with HTTP 403 or 410."""
+
+
+_STREAM_AUTH_ERROR_RE = re.compile(
+    r"(?:"
+    r"http\s+error\s+(?:403|410)"
+    r"|server\s+returned\s+(?:403|410)"
+    r"|\bhttp\s+(?:403|410)\b"
+    r"|\b403\s+forbidden\b"
+    r"|\b410\s+gone\b"
+    r"|\bstatus\s*(?:code)?\s*[:=]?\s*(?:403|410)\b"
+    r"|\bforbidden\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_stream_auth_error(exc_or_msg: Union[Exception, str]) -> bool:
+    """Return True when an error indicates expired or forbidden HTTP 403/410 stream access."""
+    msg = str(exc_or_msg) if exc_or_msg is not None else ""
+    return _STREAM_AUTH_ERROR_RE.search(msg) is not None
 
 
 def _parse_ffmpeg_out_time_line(line: str) -> Optional[float]:
@@ -1378,6 +1403,47 @@ class MediaTranscoder:
             output_path,
         ]
 
+    @staticmethod
+    def _normalize_frame_requests(
+        requests: Sequence[Union[FrameExtractionRequest, Tuple[float, str]]],
+    ) -> List[Tuple[float, str]]:
+        normalized: List[Tuple[float, str]] = []
+        for req in requests:
+            if isinstance(req, FrameExtractionRequest):
+                normalized.append((float(req.timestamp), str(req.output_path)))
+            else:
+                normalized.append((float(req[0]), str(req[1])))
+        return normalized
+
+    @staticmethod
+    def _build_stream_extract_frame_cmd(
+        video_url: str,
+        clamped_ts: float,
+        output_path: str,
+        *,
+        video_headers: Optional[Dict[str, str]] = None,
+        quality: int = 2,
+    ) -> List[str]:
+        """Build fast HTTP Range input-seek FFmpeg arguments for single-frame JPEG extraction."""
+        cmd: List[str] = [
+            "-y",
+            "-rw_timeout", "10000000",
+            "-reconnect", "1",
+            "-reconnect_streamed", "1",
+            "-reconnect_delay_max", "2",
+        ]
+        formatted_headers = _format_ffmpeg_headers(video_headers)
+        if formatted_headers:
+            cmd.extend(["-headers", formatted_headers])
+        cmd.extend([
+            "-ss", str(round(clamped_ts, 3)),
+            "-i", video_url,
+            "-frames:v", "1",
+            "-q:v", str(quality),
+            output_path,
+        ])
+        return cmd
+
     def extract_frame(
         self,
         video_path: str,
@@ -1406,6 +1472,65 @@ class MediaTranscoder:
             print(f"[media_transcoder] Failed to extract frame at {ts}s: {e}")
             return False
 
+    @staticmethod
+    def _parse_finite_positive_duration(video_duration: Optional[float]) -> float:
+        if video_duration is None or isinstance(video_duration, bool):
+            return 0.0
+        try:
+            parsed = float(video_duration)
+            return parsed if (math.isfinite(parsed) and parsed > 0.0) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _dedup_frame_requests(
+        normalized: Sequence[Tuple[float, str]],
+        *,
+        overwrite: bool,
+    ) -> Tuple[Dict[str, List[str]], Dict[str, bool], List[Tuple[float, str, str]]]:
+        abs_to_caller_keys: Dict[str, List[str]] = {}
+        seen_abs: Set[str] = set()
+        abs_results: Dict[str, bool] = {}
+        pending: List[Tuple[float, str, str]] = []
+        for req_ts, out_path in normalized:
+            abs_out = os.path.abspath(out_path)
+            abs_to_caller_keys.setdefault(abs_out, []).append(out_path)
+            if abs_out in seen_abs:
+                continue
+            seen_abs.add(abs_out)
+            if not overwrite and os.path.exists(abs_out):
+                abs_results[abs_out] = True
+            else:
+                pending.append((req_ts, abs_out, out_path))
+        return abs_to_caller_keys, abs_results, pending
+
+    def _clamp_and_ensure_dirs(
+        self,
+        pending: Sequence[Tuple[float, str, str]],
+        duration: float,
+    ) -> List[Tuple[float, str, str]]:
+        tasks: List[Tuple[float, str, str]] = []
+        parent_dirs: Set[str] = set()
+        for req_ts, abs_out, target_path in pending:
+            parent_dir = os.path.dirname(abs_out)
+            if parent_dir:
+                parent_dirs.add(parent_dir)
+            tasks.append((self._clamp_frame_timestamp(req_ts, duration), abs_out, target_path))
+        for parent_dir in parent_dirs:
+            os.makedirs(parent_dir, exist_ok=True)
+        return tasks
+
+    @staticmethod
+    def _map_caller_results(
+        abs_to_caller_keys: Dict[str, List[str]],
+        abs_results: Dict[str, bool],
+    ) -> Dict[str, bool]:
+        return {
+            caller_key: abs_results.get(abs_out, False)
+            for abs_out, keys in abs_to_caller_keys.items()
+            for caller_key in keys
+        }
+
     def extract_frames(
         self,
         video_path: str,
@@ -1421,12 +1546,7 @@ class MediaTranscoder:
         Batch-extract multiple frames with single duration clamping, target deduplication,
         skip-if-exists optimization, and bounded parallel FFmpeg execution.
         """
-        normalized: List[Tuple[float, str]] = []
-        for req in requests:
-            if isinstance(req, FrameExtractionRequest):
-                normalized.append((float(req.timestamp), str(req.output_path)))
-            else:
-                normalized.append((float(req[0]), str(req[1])))
+        normalized = self._normalize_frame_requests(requests)
 
         if not normalized:
             return {}
@@ -1434,21 +1554,10 @@ class MediaTranscoder:
         if not video_path or not os.path.exists(video_path):
             return {out_path: False for _, out_path in normalized}
 
-        abs_to_caller_keys: Dict[str, List[str]] = {}
-        seen_abs: Set[str] = set()
-        abs_results: Dict[str, bool] = {}
-        pending: List[Tuple[float, str, str]] = []
-
-        for req_ts, out_path in normalized:
-            abs_out = os.path.abspath(out_path)
-            abs_to_caller_keys.setdefault(abs_out, []).append(out_path)
-            if abs_out in seen_abs:
-                continue
-            seen_abs.add(abs_out)
-            if not overwrite and os.path.exists(abs_out):
-                abs_results[abs_out] = True
-            else:
-                pending.append((req_ts, abs_out, out_path))
+        abs_to_caller_keys, abs_results, pending = self._dedup_frame_requests(
+            normalized,
+            overwrite=overwrite,
+        )
 
         total_frames = len(abs_to_caller_keys)
         completed_count = len(abs_results)
@@ -1465,27 +1574,11 @@ class MediaTranscoder:
             _notify_progress(completed_count)
 
         if pending:
-            dur = 0.0
-            if video_duration is not None:
-                try:
-                    parsed_dur = float(video_duration)
-                    if math.isfinite(parsed_dur) and parsed_dur > 0.0:
-                        dur = parsed_dur
-                except (TypeError, ValueError):
-                    dur = 0.0
+            dur = self._parse_finite_positive_duration(video_duration)
             if dur <= 0.0 and any(ts > 0.0 for ts, _, _ in pending):
                 dur = self.get_video_duration(video_path)
 
-            tasks: List[Tuple[float, str, str]] = []
-            parent_dirs: Set[str] = set()
-            for req_ts, abs_out, target_path in pending:
-                clamped_ts = self._clamp_frame_timestamp(req_ts, dur)
-                parent_dirs.add(os.path.dirname(abs_out))
-                tasks.append((clamped_ts, abs_out, target_path))
-
-            for parent_dir in parent_dirs:
-                if parent_dir:
-                    os.makedirs(parent_dir, exist_ok=True)
+            tasks = self._clamp_and_ensure_dirs(pending, dur)
 
             def _extract_one(task: Tuple[float, str, str]) -> Tuple[str, bool]:
                 clamped_ts, abs_out_path, target_path = task
@@ -1520,11 +1613,102 @@ class MediaTranscoder:
                         completed_count += 1
                         _notify_progress(completed_count)
 
-        return {
-            caller_key: abs_results.get(abs_out, False)
-            for abs_out, keys in abs_to_caller_keys.items()
-            for caller_key in keys
-        }
+        return self._map_caller_results(abs_to_caller_keys, abs_results)
+
+    def extract_frames_from_stream(
+        self,
+        video_url: str,
+        requests: Sequence[Union[FrameExtractionRequest, Tuple[float, str]]],
+        *,
+        video_headers: Optional[Dict[str, str]] = None,
+        quality: int = 2,
+        video_duration: Optional[float] = None,
+        max_workers: int = 3,
+        abort_on_auth_error: bool = False,
+        on_frame_complete: Optional[Callable[[str, bool], None]] = None,
+    ) -> Dict[str, bool]:
+        """Extract single JPEG keyframes directly from an HTTP(S) stream with atomic writes."""
+        normalized = self._normalize_frame_requests(requests)
+        if not normalized:
+            return {}
+        if not _is_valid_http_url(video_url):
+            return {out_path: False for _, out_path in normalized}
+
+        dur = self._parse_finite_positive_duration(video_duration)
+        abs_to_caller_keys, abs_results, pending = self._dedup_frame_requests(
+            normalized,
+            overwrite=True,
+        )
+        tasks = self._clamp_and_ensure_dirs(pending, dur)
+
+        def _notify_caller_keys(abs_out_path: str, ok: bool) -> None:
+            if on_frame_complete is None:
+                return
+            for caller_key in abs_to_caller_keys.get(abs_out_path, ()):
+                try:
+                    on_frame_complete(caller_key, ok)
+                except Exception as exc:
+                    print(f"[media_transcoder] Stream frame progress callback error: {exc}")
+
+        def _extract_one(task: Tuple[float, str, str]) -> Tuple[str, bool]:
+            clamped_ts, abs_out_path, _ = task
+            # Sibling temp name must keep .jpg suffix so FFmpeg infers image2 JPEG output.
+            tmp_path = f"{abs_out_path}.{uuid.uuid4().hex[:8]}.tmp.jpg"
+            cmd = self._build_stream_extract_frame_cmd(
+                video_url,
+                clamped_ts,
+                tmp_path,
+                video_headers=video_headers,
+                quality=quality,
+            )
+            try:
+                self.run_ffmpeg(cmd)
+                if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) <= 0:
+                    return abs_out_path, False
+                os.replace(tmp_path, abs_out_path)
+                return abs_out_path, True
+            except Exception as exc:
+                if abort_on_auth_error and is_stream_auth_error(exc):
+                    raise StreamAuthError(str(exc)) from exc
+                print(f"[media_transcoder] Failed to extract stream frame at {clamped_ts}s: {exc}")
+                return abs_out_path, False
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+
+        auth_error: Optional[StreamAuthError] = None
+        worker_cap = max_workers if max_workers > 0 else 3
+        workers = max(1, min(len(tasks), worker_cap))
+
+        if workers == 1 or len(tasks) == 1:
+            for task in tasks:
+                try:
+                    abs_out_path, ok = _extract_one(task)
+                except StreamAuthError as exc:
+                    auth_error = exc
+                    break
+                abs_results[abs_out_path] = ok
+                _notify_caller_keys(abs_out_path, ok)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [executor.submit(_extract_one, task) for task in tasks]
+                for fut in as_completed(futures):
+                    try:
+                        abs_out_path, ok = fut.result()
+                    except StreamAuthError as exc:
+                        if auth_error is None:
+                            auth_error = exc
+                        continue
+                    abs_results[abs_out_path] = ok
+                    _notify_caller_keys(abs_out_path, ok)
+
+        if auth_error is not None:
+            raise auth_error
+
+        return self._map_caller_results(abs_to_caller_keys, abs_results)
 
     def capture_screenshot(
         self,

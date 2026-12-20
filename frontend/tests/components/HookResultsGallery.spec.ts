@@ -960,4 +960,127 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
 
     wrapper.unmount();
   });
+
+  it('prefers matched Ready Clip 1080p thumbnail_url and falls back to hook thumbnail on error', async () => {
+    installMockIO();
+
+    mockState.hooks.value = [
+      {
+        ...defaultHooks[0]!,
+        start: 10,
+        end: 40,
+        thumbnail_url: '/assets/sources/test_folder/thumb_10.jpg'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string },
+      {
+        ...defaultHooks[1]!,
+        start: 50,
+        end: 80,
+        thumbnail_url: '/assets/sources/test_folder/thumb_50.jpg?v=1700000999'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string }
+    ];
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: null,
+        readyClips: [
+          {
+            clip_id: '8_40_How_AI_Automation_Works',
+            folder_name: 'test_folder',
+            title: 'Test Video',
+            theme: 'How AI Automation Works',
+            duration: 32,
+            mtime: 1700000000,
+            asset_url:
+              '/assets/clips/test_folder/8_40_How_AI_Automation_Works/video.mp4',
+            thumbnail_url:
+              '/assets/clips/test_folder/8_40_How_AI_Automation_Works/thumbnail.jpg'
+          },
+          {
+            clip_id: '48_80_Legacy_Poster',
+            folder_name: 'test_folder',
+            title: 'Test Video',
+            theme: 'The Secret to Growth',
+            duration: 32,
+            mtime: 1700000001,
+            asset_url:
+              '/assets/clips/test_folder/48_80_Legacy_Poster/video.mp4',
+            thumbnail_url:
+              '/assets/clips/test_folder/48_80_Legacy_Poster/poster.jpg'
+          }
+        ]
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+    await nextTick();
+
+    const imgs = wrapper.findAll('img');
+    expect(imgs[0]?.attributes('src')).toBe(
+      'http://localhost:8765/assets/clips/test_folder/8_40_How_AI_Automation_Works/thumbnail.jpg'
+    );
+    // Legacy poster.jpg must not override the upgraded 720p Hook Thumbnail
+    expect(imgs[1]?.attributes('src')).toBe(
+      'http://localhost:8765/assets/sources/test_folder/thumb_50.jpg?v=1700000999'
+    );
+
+    // If Ready Clip thumbnail errors, falls back cleanly to hook storyboard/720p thumbnail
+    await imgs[0]!.trigger('error');
+    await nextTick();
+    expect(wrapper.findAll('img')[0]?.attributes('src')).toBe(
+      'http://localhost:8765/assets/sources/test_folder/thumb_10.jpg'
+    );
+
+    wrapper.unmount();
+  });
+
+  it('updates rendered thumbnail src in place when hook receives cache-busted ?v= query param', async () => {
+    installMockIO();
+
+    mockState.hooks.value = [
+      {
+        ...defaultHooks[0]!,
+        start: 10,
+        end: 40,
+        thumbnail_url: '/assets/sources/test_folder/thumb_10.jpg'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string }
+    ];
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: null,
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+    await nextTick();
+
+    expect(wrapper.find('img').attributes('src')).toBe(
+      'http://localhost:8765/assets/sources/test_folder/thumb_10.jpg'
+    );
+
+    mockState.hooks.value = [
+      {
+        ...defaultHooks[0]!,
+        start: 10,
+        end: 40,
+        thumbnail_url: '/assets/sources/test_folder/thumb_10.jpg?v=1700000456'
+      } as (typeof defaultHooks)[number] & { thumbnail_url?: string }
+    ];
+    await nextTick();
+
+    expect(wrapper.find('img').attributes('src')).toBe(
+      'http://localhost:8765/assets/sources/test_folder/thumb_10.jpg?v=1700000456'
+    );
+
+    wrapper.unmount();
+  });
 });

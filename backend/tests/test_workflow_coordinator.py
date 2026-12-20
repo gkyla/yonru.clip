@@ -27,6 +27,13 @@ def mock_dependencies():
         "config_store": MagicMock()
     }
 
+
+def _write_test_jpeg(path, width: int, height: int) -> None:
+    from PIL import Image
+
+    img = Image.new("RGB", (width, height), color=(24, 48, 96))
+    img.save(path, format="JPEG")
+
 def test_run_full_analysis_cache_hit(mock_dependencies, tmp_path):
     """Verify run_full_analysis skips network calls and reads cached video and hooks if available."""
     coordinator = ClipWorkflowCoordinator(
@@ -755,7 +762,7 @@ def test_replay_cached_analysis_metadata_only_source_instant_ready(mock_dependen
     
     source_dir = tmp_path / "sources" / "vid_456"
     source_dir.mkdir(parents=True)
-    (source_dir / "thumb_10.jpg").write_bytes(b"\xff\xd8\xff")
+    _write_test_jpeg(source_dir / "thumb_10.jpg", 1280, 720)
     hooks_path = source_dir / "hooks.json"
     hooks_path.write_text(json.dumps([{"start": 10.0, "end": 25.0, "title": "Stream Hook"}]))
     
@@ -3622,7 +3629,7 @@ def test_analyze_url_endpoint_returns_ready_synchronously_on_cache_hit(tmp_path,
         ]),
         encoding="utf-8",
     )
-    (source_dir / "thumb_10.jpg").write_bytes(b"\xff\xd8\xff")
+    _write_test_jpeg(source_dir / "thumb_10.jpg", 1280, 720)
 
     cached_entry = {
         "video_id": "abc12345678",
@@ -3674,6 +3681,280 @@ def test_analyze_url_endpoint_returns_ready_synchronously_on_cache_hit(tmp_path,
     assert missing_body["cached"] is True
     assert [s["id"] for s in missing_body["stages"]] == ["cache_lookup", "analysis", "previews"]
     assert len(queued_calls) == 2
+
+
+def test_run_full_analysis_marks_ready_with_storyboard_then_upgrades_to_720p(mock_dependencies, tmp_path):
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.storyboard_extractor import StoryboardExtractor
+
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "Preview_vid"
+    clips_dir.mkdir()
+    source_dir.mkdir(parents=True)
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+
+    upgrade_gate = threading.Event()
+
+    def write_720p(args):
+        assert upgrade_gate.wait(timeout=3.0)
+        _write_test_jpeg(args[-1], 1280, 720)
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=write_720p)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+
+    class FakeStoryboardExtractor(StoryboardExtractor):
+        def extract_frames(self, storyboards, requests, **kwargs):
+            out = {}
+            for _ts, path in requests:
+                _write_test_jpeg(path, 320, 180)
+                out[path] = True
+            return out
+
+    engine = HookDiscoveryEngine(
+        genai_client=MockGenAIClient("[]"),
+        media_transcoder=transcoder,
+        storyboard_extractor=FakeStoryboardExtractor(),
+    )
+
+    video_info = {
+        "video_id": "prev1234567",
+        "folder_path": str(source_dir),
+        "folder_name": "Preview_vid",
+        "file_path": None,
+        "duration": 120.0,
+        "width": 1920,
+        "height": 1080,
+        "thumbnail_url": "/assets/sources/Preview_vid/thumb.jpg",
+        "storyboards": [{"width": 320, "height": 180, "rows": 1, "columns": 1, "fps": 1.0, "fragments": []}],
+    }
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    mock_dependencies["asset_repository"].ensure_source_entry.return_value = video_info
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "prev1234567"
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"start": 0.0, "duration": 50.0, "text": "Hello world"}
+    ]
+    mock_dependencies["youtube_client"].resolve_thumbnail_stream.return_value = {
+        "video_id": "prev1234567",
+        "video": {
+            "url": "https://rr1.googlevideo.com/v720",
+            "headers": {"User-Agent": "TestUA"},
+            "width": 1280,
+            "height": 720,
+        },
+        "audio": None,
+        "muxed": False,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=engine,
+    )
+
+    job_id = "job_prog_thumb"
+    coordinator.jobs.create_job(job_id, {
+        "status": "queued",
+        "url": "https://youtube.com/watch?v=prev1234567",
+        "video_info": None,
+        "hooks": None,
+    })
+
+    raw_hooks = [{"start": 10.0, "end": 40.0, "theme": "Progressive Hook", "transcript_quote": "Hello world"}]
+    with patch.object(engine, "discover_from_transcript", return_value=raw_hooks):
+        coordinator.run_full_analysis(job_id, "https://youtube.com/watch?v=prev1234567", "en")
+
+    try:
+        immediate = coordinator.get_job_summary(job_id)
+        assert immediate["status"] == "ready"
+        assert immediate["thumbnail_upgrade_pending"] is True
+        assert immediate["hooks"][0]["thumbnail_url"] == "/assets/sources/Preview_vid/thumb_10.jpg"
+    finally:
+        upgrade_gate.set()
+
+    deadline = time.monotonic() + 3.0
+    final_summary = coordinator.get_job_summary(job_id)
+    while final_summary.get("thumbnail_upgrade_pending") and time.monotonic() < deadline:
+        time.sleep(0.02)
+        final_summary = coordinator.get_job_summary(job_id)
+
+    assert final_summary["thumbnail_upgrade_pending"] is False
+    upgraded_url = final_summary["hooks"][0]["thumbnail_url"]
+    assert upgraded_url.startswith("/assets/sources/Preview_vid/thumb_10.jpg?v=")
+    reloaded = engine.load_cached_hooks(video_info)
+    assert reloaded is not None
+    assert reloaded[0]["thumbnail_url"] == upgraded_url
+
+
+def test_replay_cached_analysis_upgrades_low_res_skips_hd_and_ready_clips(mock_dependencies, tmp_path):
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "Cached_vid"
+    clip_dir = clips_dir / "Cached_vid" / "48_80_Rendered_Hook"
+    poster_only_dir = clips_dir / "Cached_vid" / "138_170_Legacy_Poster"
+    source_dir.mkdir(parents=True)
+    clip_dir.mkdir(parents=True)
+    poster_only_dir.mkdir(parents=True)
+
+    _write_test_jpeg(source_dir / "thumb_10.jpg", 320, 180)
+    _write_test_jpeg(source_dir / "thumb_50.jpg", 320, 180)
+    _write_test_jpeg(source_dir / "thumb_90.jpg", 1280, 720)
+    _write_test_jpeg(source_dir / "thumb_140.jpg", 320, 180)
+    (clip_dir / "video.mp4").write_bytes(b"clip")
+    _write_test_jpeg(clip_dir / "thumbnail.jpg", 1920, 1080)
+    (poster_only_dir / "video.mp4").write_bytes(b"clip")
+    _write_test_jpeg(poster_only_dir / "poster.jpg", 640, 360)
+
+    hooks = [
+        {"start": 10.0, "end": 40.0, "theme": "NeedsUpgrade", "thumbnail_url": "/assets/sources/Cached_vid/thumb_10.jpg"},
+        {"start": 50.0, "end": 80.0, "theme": "Rendered Hook", "thumbnail_url": "/assets/sources/Cached_vid/thumb_50.jpg"},
+        {"start": 90.0, "end": 120.0, "theme": "AlreadyHD", "thumbnail_url": "/assets/sources/Cached_vid/thumb_90.jpg"},
+        {"start": 140.0, "end": 170.0, "theme": "LegacyPosterOnly", "thumbnail_url": "/assets/sources/Cached_vid/thumb_140.jpg"},
+    ]
+    (source_dir / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+
+    extracted_paths = []
+
+    def write_720p(args):
+        extracted_paths.append(args[-1])
+        _write_test_jpeg(args[-1], 1280, 720)
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=write_720p)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+
+    cached = {
+        "video_id": "cach1234567",
+        "folder_path": str(source_dir),
+        "folder_name": "Cached_vid",
+        "file_path": None,
+        "duration": 200.0,
+        "width": 1920,
+        "height": 1080,
+    }
+    mock_dependencies["asset_repository"].get_cached_video.return_value = cached
+    mock_dependencies["youtube_client"].resolve_thumbnail_stream.return_value = {
+        "video_id": "cach1234567",
+        "video": {"url": "https://rr1.googlevideo.com/v720", "headers": {}, "width": 1280, "height": 720},
+        "audio": None,
+        "muxed": False,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=HookDiscoveryEngine(genai_client=MockGenAIClient("[]"), media_transcoder=transcoder),
+    )
+
+    ready_resp = coordinator.replay_cached_analysis("cach1234567")
+    assert ready_resp["thumbnail_upgrade_pending"] is True
+
+    job_id = ready_resp["job_id"]
+    deadline = time.monotonic() + 3.0
+    summary = coordinator.get_job_summary(job_id)
+    while summary.get("thumbnail_upgrade_pending") and time.monotonic() < deadline:
+        time.sleep(0.02)
+        summary = coordinator.get_job_summary(job_id)
+
+    assert summary["thumbnail_upgrade_pending"] is False
+    assert summary["hooks"][0]["thumbnail_url"].startswith("/assets/sources/Cached_vid/thumb_10.jpg?v=")
+    assert summary["hooks"][1]["thumbnail_url"] == "/assets/sources/Cached_vid/thumb_50.jpg"
+    assert summary["hooks"][2]["thumbnail_url"] == "/assets/sources/Cached_vid/thumb_90.jpg"
+    assert summary["hooks"][3]["thumbnail_url"].startswith("/assets/sources/Cached_vid/thumb_140.jpg?v=")
+    extracted_names = sorted(os.path.basename(p) for p in extracted_paths)
+    assert len(extracted_names) == 2
+    assert all("thumb_50" not in n and "thumb_90" not in n for n in extracted_names)
+
+
+def test_replay_cached_analysis_session_loop_guard_prevents_retry_after_failure(mock_dependencies, tmp_path):
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "Guard_vid"
+    clips_dir.mkdir()
+    source_dir.mkdir(parents=True)
+    _write_test_jpeg(source_dir / "thumb_10.jpg", 320, 180)
+    hooks = [{"start": 10.0, "end": 40.0, "theme": "RetryOnce", "thumbnail_url": "/assets/sources/Guard_vid/thumb_10.jpg"}]
+    (source_dir / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=lambda _args: (_ for _ in ()).throw(RuntimeError("network error")))
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+
+    cached = {
+        "video_id": "gard1234567",
+        "folder_path": str(source_dir),
+        "folder_name": "Guard_vid",
+        "file_path": None,
+        "duration": 120.0,
+        "width": 1920,
+        "height": 1080,
+    }
+    mock_dependencies["asset_repository"].get_cached_video.return_value = cached
+    mock_dependencies["youtube_client"].resolve_thumbnail_stream.return_value = {
+        "video_id": "gard1234567",
+        "video": {"url": "https://rr1.googlevideo.com/v720", "headers": {}, "width": 1280, "height": 720},
+        "audio": None,
+        "muxed": False,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=HookDiscoveryEngine(genai_client=MockGenAIClient("[]"), media_transcoder=transcoder),
+    )
+
+    first_resp = coordinator.replay_cached_analysis("gard1234567")
+    assert first_resp["thumbnail_upgrade_pending"] is True
+
+    deadline = time.monotonic() + 3.0
+    first_summary = coordinator.get_job_summary(first_resp["job_id"])
+    while first_summary.get("thumbnail_upgrade_pending") and time.monotonic() < deadline:
+        time.sleep(0.02)
+        first_summary = coordinator.get_job_summary(first_resp["job_id"])
+
+    assert first_summary["thumbnail_upgrade_pending"] is False
+    assert mock_dependencies["youtube_client"].resolve_thumbnail_stream.call_count == 1
+
+    # Second cached load in the same session must not retry
+    second_resp = coordinator.replay_cached_analysis("gard1234567")
+    assert second_resp["thumbnail_upgrade_pending"] is False
+    assert mock_dependencies["youtube_client"].resolve_thumbnail_stream.call_count == 1
+
+
 
 
 

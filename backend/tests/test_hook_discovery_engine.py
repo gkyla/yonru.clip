@@ -1772,6 +1772,179 @@ def test_cover_fallback_is_not_persisted_so_hook_thumb_can_replace_it(tmp_path):
     assert persisted_after[0]["thumbnail_url"] == "/assets/sources/Fallback_vid/thumb_10.jpg"
 
 
+def _write_jpeg(path, width: int, height: int) -> None:
+    from PIL import Image
+
+    img = Image.new("RGB", (width, height), color=(12, 34, 56))
+    img.save(path, format="JPEG")
+
+
+def test_hooks_need_hd_upgrade_checks_dimensions_skip_spans_and_source_resolution(tmp_path):
+    from core.genai_client import MockGenAIClient
+
+    source_dir = tmp_path / "sources" / "Upgrade_vid"
+    source_dir.mkdir(parents=True)
+    _write_jpeg(source_dir / "thumb_10.jpg", 320, 180)
+    _write_jpeg(source_dir / "thumb_50.jpg", 1280, 720)
+    _write_jpeg(source_dir / "thumb_90.jpg", 320, 180)
+
+    engine = HookDiscoveryEngine(genai_client=MockGenAIClient("[]"))
+    hooks = [
+        {"start": 10.0, "end": 40.0, "theme": "LowRes"},
+        {"start": 50.0, "end": 80.0, "theme": "AlreadyHD"},
+        {"start": 90.0, "end": 120.0, "theme": "AlreadyRenderedClip"},
+        {"start": 130.0, "end": 160.0, "theme": "MissingFile"},
+    ]
+    video_info = {
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": "Upgrade_vid",
+        "width": 1920,
+        "height": 1080,
+    }
+
+    pending = engine.hooks_need_hd_upgrade(
+        hooks,
+        video_info,
+        skip_spans={(90.0, 120.0)},
+    )
+    assert [item.start for item in pending] == [10.0, 130.0]
+
+    # Low-resolution source video (< 640px) skips upgrade
+    low_res_video = {**video_info, "width": 426, "height": 240}
+    assert engine.hooks_need_hd_upgrade(hooks, low_res_video) == []
+
+
+def test_upgrade_hook_thumbnails_extracts_720p_versions_urls_and_persists(tmp_path):
+    from core.genai_client import MockGenAIClient
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+
+    source_dir = tmp_path / "sources" / "Upgrade_persist"
+    source_dir.mkdir(parents=True)
+    _write_jpeg(source_dir / "thumb_10.jpg", 320, 180)
+    (source_dir / "hooks.json").write_text(
+        json.dumps([
+            {
+                "start": 10.0,
+                "end": 40.0,
+                "theme": "LowRes",
+                "thumbnail_url": "/assets/sources/Upgrade_persist/thumb_10.jpg",
+            }
+        ]),
+        encoding="utf-8",
+    )
+
+    def write_720p_jpeg(args):
+        out_path = args[-1]
+        _write_jpeg(out_path, 1280, 720)
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=write_720p_jpeg)
+    adapter.simulate_output_creation = False
+    engine = HookDiscoveryEngine(
+        genai_client=MockGenAIClient("[]"),
+        media_transcoder=MediaTranscoder(adapter=adapter),
+    )
+
+    callbacks = []
+    video_info = {"file_path": None, "folder_path": str(source_dir), "folder_name": "Upgrade_persist", "width": 1920, "height": 1080, "duration": 120.0}
+    upgraded = engine.upgrade_hook_thumbnails(
+        [{"start": 10.0, "end": 40.0, "theme": "LowRes", "thumbnail_url": "/assets/sources/Upgrade_persist/thumb_10.jpg"}],
+        video_info,
+        resolve_stream=lambda refresh: {"video": {"url": "https://rr1.googlevideo.com/v720", "headers": {}, "width": 1280, "height": 720}},
+        persist=True,
+        on_hook_upgraded=lambda span, url: callbacks.append((span, url)),
+    )
+
+    thumb_url = upgraded[0]["thumbnail_url"]
+    assert thumb_url.startswith("/assets/sources/Upgrade_persist/thumb_10.jpg?v=")
+    assert callbacks == [((10.0, 40.0), thumb_url)]
+    reloaded = engine.load_cached_hooks(video_info)
+    assert reloaded is not None
+    assert reloaded[0]["thumbnail_url"] == thumb_url
+
+
+def test_upgrade_hook_thumbnails_retries_once_on_403_and_falls_back_silently(tmp_path):
+    from core.genai_client import MockGenAIClient
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+
+    source_dir = tmp_path / "sources" / "Retry_vid"
+    source_dir.mkdir(parents=True)
+    _write_jpeg(source_dir / "thumb_10.jpg", 320, 180)
+    _write_jpeg(source_dir / "thumb_50.jpg", 320, 180)
+
+    refresh_flags = []
+
+    def resolve_stream(force_refresh: bool):
+        refresh_flags.append(force_refresh)
+        return {
+            "video": {
+                "url": f"https://rr1.googlevideo.com/v720?fresh={int(force_refresh)}",
+                "headers": {},
+                "width": 1280,
+                "height": 720,
+            }
+        }
+
+    def retry_ffmpeg(args):
+        if "fresh=0" in " ".join(args):
+            # Simulate thumb_10 succeeding or both hitting 403
+            raise RuntimeError("HTTP error 403 Forbidden")
+        _write_jpeg(args[-1], 1280, 720)
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=retry_ffmpeg)
+    adapter.simulate_output_creation = False
+    engine = HookDiscoveryEngine(
+        genai_client=MockGenAIClient("[]"),
+        media_transcoder=MediaTranscoder(adapter=adapter),
+    )
+
+    hooks = [
+        {"start": 10.0, "end": 40.0, "theme": "H1", "thumbnail_url": "/assets/sources/Retry_vid/thumb_10.jpg"},
+        {"start": 50.0, "end": 80.0, "theme": "H2", "thumbnail_url": "/assets/sources/Retry_vid/thumb_50.jpg"},
+    ]
+    video_info = {"file_path": None, "folder_path": str(source_dir), "folder_name": "Retry_vid", "width": 1920, "height": 1080}
+
+    upgraded = engine.upgrade_hook_thumbnails(
+        hooks,
+        video_info,
+        resolve_stream=resolve_stream,
+        persist=False,
+    )
+    assert refresh_flags == [False, True]
+    assert all("?v=" in h["thumbnail_url"] for h in upgraded)
+
+    # Full resolver error falls back silently preserving storyboard URLs
+    fallback_dir = tmp_path / "sources" / "Fail_vid"
+    fallback_dir.mkdir(parents=True)
+    _write_jpeg(fallback_dir / "thumb_10.jpg", 320, 180)
+    fallback_hooks = [{"start": 10.0, "end": 40.0, "theme": "H1", "thumbnail_url": "/assets/sources/Fail_vid/thumb_10.jpg"}]
+    res = engine.upgrade_hook_thumbnails(
+        fallback_hooks,
+        {"file_path": None, "folder_path": str(fallback_dir), "folder_name": "Fail_vid", "width": 1920, "height": 1080},
+        resolve_stream=lambda _refresh: (_ for _ in ()).throw(RuntimeError("network down")),
+        persist=False,
+    )
+    assert res[0]["thumbnail_url"] == "/assets/sources/Fail_vid/thumb_10.jpg"
+
+
+def test_ensure_hook_thumbnails_preserves_existing_versioned_urls(tmp_path):
+    from core.genai_client import MockGenAIClient
+
+    source_dir = tmp_path / "sources" / "Versioned_vid"
+    source_dir.mkdir(parents=True)
+    _write_jpeg(source_dir / "thumb_10.jpg", 1280, 720)
+
+    engine = HookDiscoveryEngine(genai_client=MockGenAIClient("[]"))
+    prepared = engine.ensure_hook_thumbnails(
+        [{"start": 10.0, "end": 40.0, "theme": "V1", "thumbnail_url": "/assets/sources/Versioned_vid/thumb_10.jpg?v=999111"}],
+        {"file_path": None, "folder_path": str(source_dir), "folder_name": "Versioned_vid"},
+        persist=False,
+    )
+    assert prepared[0]["thumbnail_url"] == "/assets/sources/Versioned_vid/thumb_10.jpg?v=999111"
+
+
+
+
 
 
 

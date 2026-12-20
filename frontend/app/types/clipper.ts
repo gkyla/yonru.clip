@@ -551,6 +551,7 @@ export interface JobApiResponse {
     transcript_quote?: string;
   };
   hooks?: Hook[];
+  thumbnail_upgrade_pending?: boolean;
   history?: {
     undo_stack?: HistorySnapshot[];
     redo_stack?: HistorySnapshot[];

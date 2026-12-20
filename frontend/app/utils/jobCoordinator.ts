@@ -159,6 +159,7 @@ interface AnalyzeResponse {
   hooks?: Hook[];
   saved_hooks?: Hook[];
   cached?: boolean;
+  thumbnail_upgrade_pending?: boolean;
 }
 
 interface CachedVideoPayload {
@@ -185,7 +186,7 @@ interface HttpErrorLike {
   message?: string;
 }
 
-const DEFAULT_MAX_THUMBNAIL_BACKFILL_POLLS = 8;
+const DEFAULT_MAX_THUMBNAIL_BACKFILL_POLLS = 20;
 const DEFAULT_MAX_CONSECUTIVE_ERRORS = 3;
 
 export class IngestionJobCoordinator {
@@ -274,7 +275,13 @@ export class IngestionJobCoordinator {
     this.jobSessionToken += 1;
   }
 
-  private hooksNeedThumbnailBackfill(hooks?: Hook[] | null): boolean {
+  private hooksNeedThumbnailBackfill(
+    hooks?: Hook[] | null,
+    thumbnailUpgradePending?: boolean
+  ): boolean {
+    if (thumbnailUpgradePending === true) {
+      return true;
+    }
     return (
       Array.isArray(hooks) &&
       hooks.length > 0 &&
@@ -421,7 +428,12 @@ export class IngestionJobCoordinator {
       }
     }
 
-    if (this.hooksNeedThumbnailBackfill(discoveredHooks)) {
+    if (
+      this.hooksNeedThumbnailBackfill(
+        discoveredHooks,
+        res.thumbnail_upgrade_pending
+      )
+    ) {
       this.startPolling(
         res.job_id,
         {
@@ -867,7 +879,12 @@ export class IngestionJobCoordinator {
 
         if (this.pollingPhase !== 'extracting_clip') {
           if (res.status === 'ready') {
-            if (!this.hooksNeedThumbnailBackfill(res.hooks)) {
+            if (
+              !this.hooksNeedThumbnailBackfill(
+                res.hooks,
+                res.thumbnail_upgrade_pending
+              )
+            ) {
               this.haltPollTimer();
               return;
             }

@@ -4,7 +4,7 @@ Date: 2026-12-18
 
 ## Status
 
-Accepted — partially superseded by [ADR-0046](0046-1080p-streamed-preview-and-preview-stream-cache.md) (720p zero-disk preview replaced by up-to-1080p preview with **Preview Stream Cache**; no-`full.mp4`, HTTP Range proxy, and storyboard thumbnail decisions remain in force). Tracked in [Issue #457](https://github.com/gkyla/yonru.clip/issues/457).
+Accepted — partially superseded by [ADR-0046](0046-1080p-streamed-preview-and-preview-stream-cache.md) (720p zero-disk preview replaced by up-to-1080p preview with **Preview Stream Cache**; no-`full.mp4`, HTTP Range proxy, and storyboard thumbnail decisions remain in force). Amended by [ADR-0047](0047-progressive-720p-hook-thumbnails.md) (storyboard thumbnails upgraded progressively to 720p HTTP Range keyframes). Tracked in [Issue #457](https://github.com/gkyla/yonru.clip/issues/457).
 
 ## Context
 
