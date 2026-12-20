@@ -280,15 +280,37 @@
               </div>
             </div>
             <div
-              class="flex items-center justify-between text-[10px] text-slate-500 font-mono mt-4 pt-2 border-t border-surface-border/30"
+              class="flex items-center justify-between gap-2 text-[10px] text-slate-400 font-mono mt-4 pt-2 border-t border-surface-border/30"
             >
               <span
-                class="flex items-center gap-1 cursor-default"
-                :title="getVideoTimestampDisplay(vid).tooltip"
+                class="flex items-center gap-1 min-w-0 whitespace-nowrap cursor-default"
+                :title="getAddedTimestampDisplay(vid).tooltip"
               >
-                {{ getVideoTimestampDisplay(vid).relative }}
+                <Icon
+                  name="ri:calendar-line"
+                  class="text-xs shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="sr-only">Added </span>
+                <span class="truncate">{{
+                  getAddedTimestampDisplay(vid).relative
+                }}</span>
               </span>
-              <span>ID: {{ vid.video_id }}</span>
+              <span
+                v-if="getLastAnalyzedTimestampDisplay(vid)"
+                class="flex items-center gap-1 min-w-0 whitespace-nowrap cursor-default"
+                :title="getLastAnalyzedTimestampDisplay(vid)!.tooltip"
+              >
+                <Icon
+                  name="codicon:search-sparkle"
+                  class="text-xs shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="sr-only">Analyzed </span>
+                <span class="truncate">{{
+                  getLastAnalyzedTimestampDisplay(vid)!.relative
+                }}</span>
+              </span>
             </div>
           </div>
 
@@ -329,7 +351,11 @@
                 :disabled="Boolean(openingVideoId)"
                 @click.stop="$emit('reanalyze', vid.video_id)"
               >
-                <Icon name="ri:magic-line" class="text-base" />
+                <Icon
+                  name="codicon:search-sparkle"
+                  class="text-base"
+                  aria-hidden="true"
+                />
                 Reanalyze Hooks
               </button>
             </div>
@@ -400,7 +426,9 @@
             >
               {{ vid.title }}
             </h4>
-            <div class="flex items-center gap-3 mt-1.5 text-[11px]">
+            <div
+              class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[11px]"
+            >
               <div
                 class="flex items-center text-slate-300 font-semibold truncate max-w-[200px]"
                 :title="vid.channel || 'Unknown Channel'"
@@ -409,17 +437,40 @@
                   vid.channel || 'Unknown Channel'
                 }}</span>
               </div>
-              <span class="text-slate-600 select-none">•</span>
+              <span class="text-slate-600 select-none" aria-hidden="true"
+                >•</span
+              >
               <span
-                class="text-[10px] text-slate-500 font-mono shrink-0 cursor-default"
-                :title="getVideoTimestampDisplay(vid).tooltip"
+                class="flex items-center gap-1 text-[10px] text-slate-400 font-mono whitespace-nowrap shrink-0 cursor-default"
+                :title="getAddedTimestampDisplay(vid).tooltip"
               >
-                {{ getVideoTimestampDisplay(vid).relative }}
+                <Icon
+                  name="ri:calendar-line"
+                  class="text-xs shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="sr-only">Added </span>
+                <span>{{ getAddedTimestampDisplay(vid).relative }}</span>
               </span>
-              <span class="text-slate-600 select-none">•</span>
-              <span class="text-[10px] text-slate-500 font-mono shrink-0"
-                >ID: {{ vid.video_id }}</span
-              >
+              <template v-if="getLastAnalyzedTimestampDisplay(vid)">
+                <span class="text-slate-600 select-none" aria-hidden="true"
+                  >•</span
+                >
+                <span
+                  class="flex items-center gap-1 text-[10px] text-slate-400 font-mono whitespace-nowrap shrink-0 cursor-default"
+                  :title="getLastAnalyzedTimestampDisplay(vid)!.tooltip"
+                >
+                  <Icon
+                    name="codicon:search-sparkle"
+                    class="text-xs shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span class="sr-only">Analyzed </span>
+                  <span>{{
+                    getLastAnalyzedTimestampDisplay(vid)!.relative
+                  }}</span>
+                </span>
+              </template>
             </div>
           </div>
 
@@ -458,7 +509,12 @@
               :disabled="Boolean(openingVideoId)"
               @click.stop="$emit('reanalyze', vid.video_id)"
             >
-              <Icon name="ri:magic-line" class="text-base" /> Reanalyze Hooks
+              <Icon
+                name="codicon:search-sparkle"
+                class="text-base"
+                aria-hidden="true"
+              />
+              Reanalyze Hooks
             </button>
 
             <div class="flex items-center gap-3 pointer-events-auto">
@@ -594,7 +650,11 @@
               }
             "
           >
-            <Icon name="ri:magic-line" class="text-sm text-accent-500" />
+            <Icon
+              name="codicon:search-sparkle"
+              class="text-sm text-accent-500"
+              aria-hidden="true"
+            />
             Reanalyze Hooks Only
           </button>
           <button
@@ -738,6 +798,10 @@
 <script setup lang="ts">
 import type { CachedVideo } from '../../types/clipper';
 import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
+import {
+  getAddedTimestampDisplay,
+  getLastAnalyzedTimestampDisplay
+} from '../../utils/videoTimestamps';
 
 const props = defineProps<{
   cachedVideos: CachedVideo[];
@@ -829,7 +893,11 @@ interface SortOption {
 const sortOptions: SortOption[] = [
   { value: 'date:desc', label: 'NEWEST FIRST', icon: 'ri:calendar-line' },
   { value: 'date:asc', label: 'OLDEST FIRST', icon: 'ri:calendar-line' },
-  { value: 'analyzed:desc', label: 'RECENT ANALYSIS', icon: 'ri:magic-line' },
+  {
+    value: 'analyzed:desc',
+    label: 'RECENT ANALYSIS',
+    icon: 'codicon:search-sparkle'
+  },
   { value: 'title:asc', label: 'TITLE A-Z', icon: 'ri:sort-asc' },
   { value: 'title:desc', label: 'TITLE Z-A', icon: 'ri:sort-desc' },
   { value: 'duration:desc', label: 'LONGEST FIRST', icon: 'ri:time-line' },
@@ -854,70 +922,6 @@ function formatSec(sec: number) {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${s.toString().padStart(2, '0')}`;
-}
-
-function formatRelativeTime(timestamp?: number): string {
-  if (!timestamp) return 'Recently';
-  const ms = timestamp < 1e11 ? timestamp * 1000 : timestamp;
-  const now = Date.now();
-  const diffSec = Math.floor((now - ms) / 1000);
-
-  if (diffSec < 60) return 'Just now';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}h ago`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) return 'Yesterday';
-  if (diffDay < 7) return `${diffDay}d ago`;
-
-  const date = new Date(ms);
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric'
-  });
-}
-
-function formatFullDateTime(
-  timestamp?: number,
-  label: 'Added' | 'Analyzed' = 'Added'
-): string {
-  if (!timestamp) return `${label} timestamp unavailable`;
-  const ms = timestamp < 1e11 ? timestamp * 1000 : timestamp;
-  const date = new Date(ms);
-  return `${label} on ${date.toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  })}`;
-}
-
-function getVideoTimestampDisplay(vid: CachedVideo): {
-  relative: string;
-  tooltip: string;
-} {
-  const analyzedAt = vid.last_analyzed_at;
-  if (
-    state.cachedVideosSortBy.value === 'analyzed' &&
-    vid.has_hooks !== false &&
-    typeof analyzedAt === 'number' &&
-    Number.isFinite(analyzedAt) &&
-    analyzedAt > 0
-  ) {
-    return {
-      relative: formatRelativeTime(analyzedAt),
-      tooltip: formatFullDateTime(analyzedAt, 'Analyzed')
-    };
-  }
-  const fallback = vid.added_at ?? vid.mtime;
-  return {
-    relative: formatRelativeTime(fallback),
-    tooltip: formatFullDateTime(fallback, 'Added')
-  };
 }
 
 function confirmDelete(vid: CachedVideo) {

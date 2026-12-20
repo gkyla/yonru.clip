@@ -31,7 +31,11 @@
             <div
               class="w-12 h-12 rounded-2xl bg-accent-500/10 border border-accent-500/20 text-accent-500 flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(255,215,0,0.15)]"
             >
-              <Icon name="ri:magic-line" class="text-2xl" />
+              <Icon
+                name="codicon:search-sparkle"
+                class="text-2xl"
+                aria-hidden="true"
+              />
             </div>
             <div>
               <h3 class="text-xl font-black text-white tracking-wide">
@@ -81,10 +85,20 @@
             <h4 class="text-white font-bold text-xs truncate">
               {{ targetVideo.title }}
             </h4>
-            <div class="flex items-center gap-2 mt-1">
-              <span class="text-[10px] text-slate-500 font-mono"
-                >ID: {{ targetVideo.video_id }}</span
+            <div class="flex flex-wrap items-center gap-2 mt-1">
+              <span
+                v-if="lastAnalyzedDisplay"
+                class="flex items-center gap-1 text-[10px] text-slate-400 font-mono whitespace-nowrap cursor-default"
+                :title="lastAnalyzedDisplay.tooltip"
               >
+                <Icon
+                  name="codicon:search-sparkle"
+                  class="text-xs shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="sr-only">Analyzed </span>
+                <span>{{ lastAnalyzedDisplay.relative }}</span>
+              </span>
               <span
                 class="text-[10px] text-accent-500 font-bold bg-accent-500/10 px-1.5 py-0.5 rounded"
                 >Cached</span
@@ -438,7 +452,11 @@
             class="px-6 py-2.5 bg-accent-500 text-black hover:bg-accent-400 rounded-xl text-xs font-black uppercase tracking-widest transition-all shadow-[0_0_20px_rgba(255,215,0,0.25)] active:scale-95 flex items-center gap-2 cursor-pointer"
             @click="handleReanalyze"
           >
-            <Icon name="ri:magic-line" class="text-base" />
+            <Icon
+              name="codicon:search-sparkle"
+              class="text-base"
+              aria-hidden="true"
+            />
             <span>Start Reanalysis</span>
           </button>
         </div>
@@ -453,6 +471,7 @@ import type {
   HookIntentPreset,
   PromptTemplate
 } from '../../types/clipper';
+import { getLastAnalyzedTimestampDisplay } from '../../utils/videoTimestamps';
 
 const emit = defineEmits<{
   (
@@ -477,6 +496,9 @@ const API_BASE = resolveApiBase();
 const isOpen = ref(false);
 const targetVideoId = ref('');
 const targetVideo = ref<CachedVideo | null>(null);
+const lastAnalyzedDisplay = computed(() =>
+  getLastAnalyzedTimestampDisplay(targetVideo.value)
+);
 
 const isDropdownOpen = ref(false);
 const dropdownContainerRef = ref<HTMLElement | null>(null);

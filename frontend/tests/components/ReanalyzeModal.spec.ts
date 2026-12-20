@@ -23,12 +23,23 @@ const mockState = {
   focusTopic: ref(''),
   minDuration: ref(30),
   maxDuration: ref(180),
-  cachedVideos: ref([
+  cachedVideos: ref<
+    Array<{
+      video_id: string;
+      title: string;
+      duration: number;
+      thumbnail_url?: string;
+      last_analyzed_at?: number | null;
+      has_hooks?: boolean;
+    }>
+  >([
     {
       video_id: 'vid-123',
       title: 'How to Build AI Agents',
       duration: 420,
-      thumbnail_url: '/static/thumbnails/vid-123.jpg'
+      thumbnail_url: '/static/thumbnails/vid-123.jpg',
+      last_analyzed_at: Math.floor(Date.now() / 1000) - 300,
+      has_hooks: true
     }
   ])
 };
@@ -69,7 +80,55 @@ describe('HomeReanalyzeModal Component', () => {
     expect(wrapper.find('.fixed.inset-0').exists()).toBe(true);
     expect(wrapper.text()).toContain('Reanalyze Video Hooks');
     expect(wrapper.text()).toContain('How to Build AI Agents');
-    expect(wrapper.text()).toContain('ID: vid-123');
+    expect(wrapper.text()).not.toContain('ID: vid-123');
+    expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(1);
+    expect(wrapper.text()).toContain('5m ago');
+    expect(wrapper.html()).toContain('codicon:search-sparkle');
+    expect(wrapper.html()).not.toContain('ri:magic-line');
+  });
+
+  it('hides last analyzed timestamp when missing or when has_hooks is false', async () => {
+    const original = [...mockState.cachedVideos.value];
+    mockState.cachedVideos.value = [
+      {
+        video_id: 'vid-legacy',
+        title: 'Legacy Video',
+        duration: 180,
+        last_analyzed_at: null,
+        has_hooks: true
+      },
+      {
+        video_id: 'vid-no-hooks',
+        title: 'Unanalyzed Video',
+        duration: 180,
+        last_analyzed_at: Math.floor(Date.now() / 1000) - 60,
+        has_hooks: false
+      }
+    ];
+
+    try {
+      const wrapper = mount(ReanalyzeModal, {
+        global: {
+          stubs: {
+            Icon: true,
+            NuxtLink: { template: '<a><slot /></a>' }
+          }
+        }
+      });
+
+      const vm = wrapper.vm as any;
+      vm.open('vid-legacy');
+      await wrapper.vm.$nextTick();
+      expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(0);
+      expect(wrapper.text()).not.toContain('ID: vid-legacy');
+
+      vm.open('vid-no-hooks');
+      await wrapper.vm.$nextTick();
+      expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(0);
+      expect(wrapper.text()).not.toContain('ID: vid-no-hooks');
+    } finally {
+      mockState.cachedVideos.value = original;
+    }
   });
 
   it('opens unified dropdown, toggles tabs inside popover, and selects custom template', async () => {

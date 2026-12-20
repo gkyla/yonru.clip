@@ -87,21 +87,22 @@ describe('CachedVideoLibrary Component', () => {
     expect(text).toContain('Deepmind Creator');
     expect(text).toContain('Unknown Channel');
 
-    // 2. Titles and IDs
+    // 2. Titles (raw video IDs are no longer shown on cards)
     expect(text).toContain('Mastering Antigravity AI Agents');
     expect(text).toContain('Legacy Video Without Channel');
-    expect(text).toContain('ID: vid-12345678');
-    expect(text).toContain('ID: vid-87654321');
+    expect(text).not.toContain('ID: vid-12345678');
+    expect(text).not.toContain('ID: vid-87654321');
 
-    // 3. Relative time
+    // 3. Relative time and calendar icon
     expect(text).toContain('2h ago');
+    expect(wrapper.html()).toContain('ri:calendar-line');
 
     // 4. Hover tooltips on added date
     const dateElements = wrapper.findAll('[title*="Added on"]');
     expect(dateElements.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('renders channel and relative date correctly in list view', async () => {
+  it('renders channel and relative date correctly in list view without video ID', async () => {
     const wrapper = mount(CachedVideoLibrary, {
       props: {
         cachedVideos: sampleVideos,
@@ -130,7 +131,8 @@ describe('CachedVideoLibrary Component', () => {
     expect(text).toContain('Deepmind Creator');
     expect(text).toContain('Unknown Channel');
     expect(text).toContain('2h ago');
-    expect(text).toContain('ID: vid-12345678');
+    expect(text).not.toContain('ID: vid-12345678');
+    expect(wrapper.html()).toContain('ri:calendar-line');
   });
 
   it('retries failed pagination via fetchCached(false, { force: true }) without incrementing page', async () => {
@@ -446,6 +448,8 @@ describe('CachedVideoLibrary Component', () => {
       .slice(1)
       .find(b => b.text().trim() === 'RECENT ANALYSIS');
     expect(recentButton).toBeDefined();
+    expect(recentButton!.html()).toContain('codicon:search-sparkle');
+    expect(wrapper.html()).not.toContain('ri:magic-line');
     await recentButton!.trigger('click');
 
     expect(mockState.setCachedVideosSort).toHaveBeenCalledWith('analyzed:desc');
@@ -456,7 +460,7 @@ describe('CachedVideoLibrary Component', () => {
     ).toHaveLength(0);
   });
 
-  it('shows Analyzed on timestamp and tooltip only when RECENT ANALYSIS is active for analyzed videos with last_analyzed_at', async () => {
+  it('shows Added and Last Analyzed timestamps across all sort modes and uses codicon:search-sparkle', async () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const videos: CachedVideo[] = [
       {
@@ -500,23 +504,34 @@ describe('CachedVideoLibrary Component', () => {
       global: { stubs: { Icon: true } }
     });
 
-    // Default sort (date:desc) keeps Added on for all items
-    expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(0);
+    // Default sort (date:desc) keeps Added on for all items and shows Analyzed on when valid
+    expect(wrapper.findAll('[title*="Added on"]')).toHaveLength(3);
+    expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(1);
     expect(wrapper.text()).toContain('3d ago');
-    expect(wrapper.text()).not.toContain('5m ago');
+    expect(wrapper.text()).toContain('5m ago');
+    expect(wrapper.text()).toContain('2h ago');
+    expect(wrapper.text()).toContain('1h ago');
+    expect(wrapper.text()).not.toContain('ID: ');
+    expect(wrapper.html()).toContain('codicon:search-sparkle');
+    expect(wrapper.html()).not.toContain('ri:magic-line');
 
-    // Switch to RECENT ANALYSIS in grid view
+    // Switch to RECENT ANALYSIS in grid view: same dual-timestamp display
     mockState.cachedVideosSortBy.value = 'analyzed';
     mockState.cachedVideosSortOrder.value = 'desc';
     await wrapper.vm.$nextTick();
 
+    expect(wrapper.findAll('[title*="Added on"]')).toHaveLength(3);
     expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(1);
-    expect(wrapper.findAll('[title*="Added on"]')).toHaveLength(2);
+    expect(wrapper.text()).toContain('3d ago');
     expect(wrapper.text()).toContain('5m ago');
     expect(wrapper.text()).toContain('2h ago');
     expect(wrapper.text()).toContain('1h ago');
+    const gridReanalyzeBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks');
+    expect(gridReanalyzeBtn?.html()).toContain('codicon:search-sparkle');
 
-    // Verify list view matches grid view
+    // Verify list view matches grid view and keeps Reanalyze Hooks icon consistent
     const listToggle = wrapper
       .findAll('button')
       .find(b => b.html().includes('ri:list-check'));
@@ -524,10 +539,26 @@ describe('CachedVideoLibrary Component', () => {
     await listToggle!.trigger('click');
     await wrapper.vm.$nextTick();
 
+    expect(wrapper.findAll('[title*="Added on"]')).toHaveLength(3);
     expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(1);
-    expect(wrapper.findAll('[title*="Added on"]')).toHaveLength(2);
+    expect(wrapper.text()).toContain('3d ago');
     expect(wrapper.text()).toContain('5m ago');
     expect(wrapper.text()).toContain('2h ago');
     expect(wrapper.text()).toContain('1h ago');
+    expect(wrapper.text()).not.toContain('ID: ');
+    expect(wrapper.html()).not.toContain('ri:magic-line');
+    const listReanalyzeBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks');
+    expect(listReanalyzeBtn?.html()).toContain('codicon:search-sparkle');
+
+    // Duplicate modal also uses codicon:search-sparkle
+    (wrapper.vm as any).openDuplicateModal('ana-11111111');
+    await wrapper.vm.$nextTick();
+    const dupReanalyzeBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Reanalyze Hooks Only');
+    expect(dupReanalyzeBtn?.html()).toContain('codicon:search-sparkle');
+    expect(wrapper.html()).not.toContain('ri:magic-line');
   });
 });
