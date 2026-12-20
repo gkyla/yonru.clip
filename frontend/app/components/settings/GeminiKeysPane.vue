@@ -701,8 +701,8 @@
           class="pt-2 border-t border-surface-border/50 text-xs text-slate-300 max-w-[72ch]"
         >
           Google AI Studio offers a free key that works with
-          <strong class="text-white">Gemini 4 Hydrogen</strong>, the default
-          Hook Discovery Model.
+          <strong class="text-white">Gemini Helium</strong>, the default Hook
+          Discovery Model.
         </p>
       </div>
     </details>

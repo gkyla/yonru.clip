@@ -307,8 +307,8 @@ class TestGenAIClient(unittest.TestCase):
         self.assertAlmostEqual(structured_cfg.temperature, 0.2)
         self.assertEqual(structured_cfg.response_schema, schema)
 
-        # 3. Gemini 4 models omit legacy temperature while keeping response_schema
-        for model_id in ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"):
+        # 3. Gemini 4 and Helium models omit legacy temperature while keeping response_schema
+        for model_id in ("gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"):
             client.generate_json(
                 f"{model_id} Prompt",
                 model_id,
@@ -569,8 +569,8 @@ class TestGenAIClient(unittest.TestCase):
 
         client = GeminiGenAIClient(api_key="thinking-key")
 
-        # 1. Gemini 4 models default to MEDIUM and allow stepping down to LOW
-        for model_id in ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"):
+        # 1. Gemini Helium and Gemini 4 models default to MEDIUM and allow stepping down to LOW
+        for model_id in ("gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"):
             self.assertEqual(resolve_gemini_thinking_level(model_id), "MEDIUM")
             self.assertEqual(resolve_gemini_thinking_level(model_id, step_down=True), "LOW")
 
@@ -648,6 +648,7 @@ class TestGenAIClient(unittest.TestCase):
 
         GeminiGenAIClient._degradation_cache.clear()
         standard_models = (
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
@@ -709,6 +710,9 @@ class TestGenAIClient(unittest.TestCase):
         client = GeminiGenAIClient(api_key="scale-key")
 
         expected_cases = [
+            ("gemini-helium", "HIGH", 240_000, types.ThinkingLevel.HIGH),
+            ("gemini-helium", "MINIMAL", 120_000, types.ThinkingLevel.MINIMAL),
+            ("gemini-helium", "AUTO", 120_000, types.ThinkingLevel.MEDIUM),
             ("gemini-4-hydrogen", "HIGH", 240_000, types.ThinkingLevel.HIGH),
             ("gemini-4-carbon", "HIGH", 300_000, types.ThinkingLevel.HIGH),
             ("gemini-4-carbon", "LOW", 120_000, types.ThinkingLevel.LOW),

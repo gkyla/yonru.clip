@@ -15,9 +15,10 @@ import {
 } from '../../app/utils/hookDiscoveryModels';
 
 describe('hookDiscoveryModels catalog and helpers', () => {
-  it('exposes all 6 models in capability-within-group order without free-tier copy or quotaNote', () => {
-    expect(DEFAULT_HOOK_DISCOVERY_MODEL).toBe('gemini-4-hydrogen');
+  it('exposes all 7 models in capability-within-group order without free-tier copy or quotaNote', () => {
+    expect(DEFAULT_HOOK_DISCOVERY_MODEL).toBe('gemini-helium');
     expect(HOOK_DISCOVERY_MODELS.map(m => m.id)).toEqual([
+      'gemini-helium',
       'gemini-4-hydrogen',
       'gemini-3.8-flash',
       'gemini-3.6-flash',
@@ -37,9 +38,17 @@ describe('hookDiscoveryModels catalog and helpers', () => {
       }))
     ).toEqual([
       {
+        id: 'gemini-helium',
+        shortLabel: 'Helium',
+        tier: 'Default',
+        billingAccess: 'free_and_paid',
+        capabilityNote: 'Strong reasoning',
+        speedNote: 'Fast'
+      },
+      {
         id: 'gemini-4-hydrogen',
         shortLabel: '4 Hydrogen',
-        tier: 'Default',
+        tier: 'High Quality',
         billingAccess: 'free_and_paid',
         capabilityNote: 'Strong reasoning',
         speedNote: 'Deliberate'
@@ -109,6 +118,7 @@ describe('hookDiscoveryModels catalog and helpers', () => {
     ]);
     expect(groups.map(g => g.options.map(o => o.id))).toEqual([
       [
+        'gemini-helium',
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.6-flash',
@@ -126,10 +136,12 @@ describe('hookDiscoveryModels catalog and helpers', () => {
   });
 
   it('validates, normalizes, and resolves paid-only models and fallbacks', () => {
+    expect(isHookDiscoveryModelId('gemini-helium')).toBe(true);
     expect(isHookDiscoveryModelId('gemini-4-carbon')).toBe(true);
     expect(isHookDiscoveryModelId('gemini-4-neon')).toBe(true);
     expect(isHookDiscoveryModelId('gemini-4-argon')).toBe(false);
 
+    expect(normalizeHookDiscoveryModel('gemini-helium')).toBe('gemini-helium');
     expect(normalizeHookDiscoveryModel('gemini-4-carbon')).toBe(
       'gemini-4-carbon'
     );
@@ -137,10 +149,15 @@ describe('hookDiscoveryModels catalog and helpers', () => {
       'gemini-4-neon'
     );
     expect(normalizeHookDiscoveryModel('gemini-2.5-flash')).toBe(
-      'gemini-4-hydrogen'
+      'gemini-helium'
     );
-    expect(normalizeHookDiscoveryModel('gemini-unknown')).toBe(
-      'gemini-4-hydrogen'
+    expect(normalizeHookDiscoveryModel('gemini-unknown')).toBe('gemini-helium');
+
+    expect(getHookDiscoveryModelOption('gemini-helium').name).toBe(
+      'Gemini Helium'
+    );
+    expect(getHookDiscoveryModelOption('gemini-helium').shortLabel).toBe(
+      'Helium'
     );
 
     expect(getHookDiscoveryModelOption('gemini-4-carbon').name).toBe(
@@ -171,6 +188,7 @@ describe('hookDiscoveryModels catalog and helpers', () => {
     }
 
     for (const modelId of [
+      'gemini-helium',
       'gemini-3.6-flash',
       'gemini-3.5-flash-lite'
     ] as const) {
@@ -184,6 +202,10 @@ describe('hookDiscoveryModels catalog and helpers', () => {
         getThinkingLevelOptionsForModel(modelId).map(option => option.id)
       ).toEqual(['auto', 'minimal', 'low', 'medium', 'high']);
     }
+
+    expect(
+      normalizeHookDiscoveryThinkingLevel('minimal', 'gemini-helium')
+    ).toBe('minimal');
 
     expect(
       normalizeHookDiscoveryThinkingLevel('minimal', 'gemini-3.6-flash')

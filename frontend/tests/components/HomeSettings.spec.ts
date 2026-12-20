@@ -1757,10 +1757,10 @@ describe('HomeSettings Component', () => {
 
     apiSection = vm.sections.find((s: any) => s.id === 'api');
     expect(apiSection.badgeType).toBe('neutral');
-    expect(apiSection.badgeText).toBe('4 Hydrogen');
+    expect(apiSection.badgeText).toBe('Helium');
 
     statusIndicators = wrapper.findAll('[data-testid="section-status"]');
-    expect(statusIndicators[0]?.text()).toBe('4 Hydrogen');
+    expect(statusIndicators[0]?.text()).toBe('Helium');
     expect(statusIndicators[0]?.classes()).not.toContain('border');
     expect(statusIndicators[0]?.find('span.rounded-full').exists()).toBe(false);
   });
@@ -1819,13 +1819,14 @@ describe('HomeSettings Component', () => {
 
     await flushPromises();
     const vm = wrapper.vm as any;
-    expect(vm.selectedGeminiModel).toBe('gemini-4-hydrogen');
+    expect(vm.selectedGeminiModel).toBe('gemini-helium');
 
     vm.switchTab('api');
     await wrapper.vm.$nextTick();
 
     const select = wrapper.find('#hook-discovery-model-select');
     expect(select.exists()).toBe(true);
+    expect(select.find('option[value="gemini-helium"]').exists()).toBe(true);
     expect(select.find('option[value="gemini-4-hydrogen"]').exists()).toBe(
       true
     );

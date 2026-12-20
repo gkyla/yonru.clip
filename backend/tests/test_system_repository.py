@@ -40,7 +40,7 @@ def test_system_repository_settings(temp_workspace):
     assert updated["GEMINI_API_KEY"] == "updated_key"
     assert updated["FFMPEG_PATH"] == "/opt/ffmpeg"
     assert updated["NODE_PATH"] == "/usr/bin/node"
-    assert updated["GEMINI_MODEL"] == "gemini-4-hydrogen"
+    assert updated["GEMINI_MODEL"] == "gemini-helium"
 
     repo.update_settings(gemini_model="gemini-3.8-flash")
     assert repo.get_settings()["GEMINI_MODEL"] == "gemini-3.8-flash"
@@ -51,8 +51,8 @@ def test_system_repository_gemini_model_normalization_and_validation(temp_worksp
     config_store = InMemoryConfigStore({"GEMINI_MODEL": "gemini-2.5-flash"})
     repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
 
-    assert repo.get_settings()["GEMINI_MODEL"] == "gemini-4-hydrogen"
-    assert repo.check_system_health()["gemini_api"]["model"] == "gemini-4-hydrogen"
+    assert repo.get_settings()["GEMINI_MODEL"] == "gemini-helium"
+    assert repo.check_system_health()["gemini_api"]["model"] == "gemini-helium"
 
     repo.update_settings(gemini_model="gemini-3.5-flash-lite")
     assert repo.get_settings()["GEMINI_MODEL"] == "gemini-3.5-flash-lite"
@@ -61,6 +61,10 @@ def test_system_repository_gemini_model_normalization_and_validation(temp_worksp
     repo.update_settings(gemini_model="gemini-3.6-flash")
     assert repo.get_settings()["GEMINI_MODEL"] == "gemini-3.6-flash"
     assert repo.check_system_health()["gemini_api"]["model"] == "gemini-3.6-flash"
+
+    repo.update_settings(gemini_model="gemini-helium")
+    assert repo.get_settings()["GEMINI_MODEL"] == "gemini-helium"
+    assert repo.check_system_health()["gemini_api"]["model"] == "gemini-helium"
 
     repo.update_settings(gemini_model="gemini-4-hydrogen")
     assert repo.get_settings()["GEMINI_MODEL"] == "gemini-4-hydrogen"
@@ -252,18 +256,18 @@ def test_system_repository_validate_gemini_keys_success(mock_genai_client, temp_
 
     mock_instance = MagicMock()
     mock_instance.models.get.return_value = SimpleNamespace(
-        name="models/gemini-4-hydrogen",
+        name="models/gemini-helium",
         supported_actions=["generateContent", "countTokens"],
     )
     mock_genai_client.return_value = mock_instance
 
     res = repo.validate_gemini_keys("valid_key_123")
     assert res["status"] == "valid"
-    assert res["model"] == "gemini-4-hydrogen"
+    assert res["model"] == "gemini-helium"
     assert len(res["results"]) == 1
     assert res["results"][0]["key"] == "valid_key_123"
     assert res["results"][0]["status"] == "valid"
-    mock_instance.models.get.assert_called_once_with(model="gemini-4-hydrogen")
+    mock_instance.models.get.assert_called_once_with(model="gemini-helium")
     mock_instance.models.generate_content.assert_not_called()
 
 

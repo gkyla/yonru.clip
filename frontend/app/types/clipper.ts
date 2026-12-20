@@ -644,6 +644,7 @@ export type HookDiscoveryModelId =
   | 'gemini-3.5-flash-lite'
   | 'gemini-3.6-flash'
   | 'gemini-3.8-flash'
+  | 'gemini-helium'
   | 'gemini-4-hydrogen'
   | 'gemini-4-carbon'
   | 'gemini-4-neon';

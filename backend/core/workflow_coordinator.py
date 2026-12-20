@@ -229,6 +229,7 @@ class ClipWorkflowCoordinator:
     _ANALYSIS_ETA_BOUNDS_BY_MODEL: Dict[str, Tuple[float, float]] = {
         "gemini-3.5-flash-lite": (12.0, 28.0),
         "gemini-3.6-flash": (16.0, 38.0),
+        "gemini-helium": (25.0, 65.0),
         "gemini-4-hydrogen": (25.0, 65.0),
         "gemini-3.8-flash": (25.0, 65.0),
         "gemini-4-neon": (30.0, 75.0),
