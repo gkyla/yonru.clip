@@ -2,7 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { defineComponent, nextTick, ref } from 'vue';
 import { useCommandPalette } from '~/composables/useCommandPalette';
-import type { CachedVideo, Hook, PromptTemplate } from '~/types/clipper';
+import type {
+  CachedVideo,
+  Hook,
+  LastAccessedClip,
+  PromptTemplate,
+  ReadyClip
+} from '~/types/clipper';
 import {
   CATALOG_KEYS,
   CATALOG_TTLS,
@@ -28,8 +34,18 @@ const mockCachedVideosSortBy = ref('date');
 const mockCachedVideosSortOrder = ref('desc');
 const mockSavedHooks = ref<Hook[]>([]);
 const mockHooks = ref<Hook[]>([]);
+const mockReadyClips = ref<ReadyClip[]>([]);
 const mockPromptsList = ref<PromptTemplate[]>([]);
 const mockActiveHook = ref<Hook | null>(null);
+const mockFolderName = ref<string | null>(null);
+const mockJobId = ref<string | null>(null);
+const mockJobStatus = ref('idle');
+const mockJobError = ref<string | null>(null);
+const mockStartSafetyBuffer = ref(2.0);
+const mockIsNavigatingToEditor = ref(false);
+const mockLastAccessedClip = ref<LastAccessedClip | null>(null);
+const mockOpenReadyClipInEditor = vi.fn().mockResolvedValue(true);
+const mockExtractClip = vi.fn().mockResolvedValue(undefined);
 const mockExtractionMode = ref('preset');
 const mockSelectedPresetId = ref('auto');
 const mockSelectedPrompt = ref('prompt.json');
@@ -48,12 +64,21 @@ vi.mock('~/composables/useWorkspaceShell', () => ({
     cachedVideosSortOrder: mockCachedVideosSortOrder,
     savedHooks: mockSavedHooks,
     hooks: mockHooks,
+    readyClips: mockReadyClips,
     promptsList: mockPromptsList,
     activeHook: mockActiveHook,
     extractionMode: mockExtractionMode,
     selectedPresetId: mockSelectedPresetId,
     selectedPrompt: mockSelectedPrompt,
-    folderName: ref(null),
+    folderName: mockFolderName,
+    jobId: mockJobId,
+    jobStatus: mockJobStatus,
+    jobError: mockJobError,
+    startSafetyBuffer: mockStartSafetyBuffer,
+    isNavigatingToEditor: mockIsNavigatingToEditor,
+    lastAccessedClip: mockLastAccessedClip,
+    openReadyClipInEditor: mockOpenReadyClipInEditor,
+    extractClip: mockExtractClip,
     videoTitle: ref(''),
     videoDuration: ref(0)
   })
@@ -76,7 +101,15 @@ describe('useCommandPalette Composable', () => {
     mockCachedVideosSortOrder.value = 'desc';
     mockSavedHooks.value = [];
     mockHooks.value = [];
+    mockReadyClips.value = [];
     mockPromptsList.value = [];
+    mockFolderName.value = null;
+    mockJobId.value = null;
+    mockJobStatus.value = 'idle';
+    mockJobError.value = null;
+    mockStartSafetyBuffer.value = 2.0;
+    mockIsNavigatingToEditor.value = false;
+    mockLastAccessedClip.value = null;
   });
 
   afterEach(() => {
@@ -646,5 +679,164 @@ describe('useCommandPalette Composable', () => {
     expect(
       palette.filteredItems.value.some(i => i.title === 'Survives Unmount Hook')
     ).toBe(true);
+  });
+
+  it('replaces bare nav-editor with Continue Editing only when lastAccessedClip exists and idle', async () => {
+    const palette = useCommandPalette();
+    palette.open();
+
+    expect(palette.allItems.value.some(i => i.id === 'nav-editor')).toBe(false);
+    expect(
+      palette.allItems.value.some(i => i.title === 'Continue Editing')
+    ).toBe(false);
+
+    mockLastAccessedClip.value = {
+      folder: 'f1',
+      clip_id: '10_20_clip',
+      theme: 'Opening Punchline',
+      video_title: 'Podcast Episode 42'
+    };
+    await nextTick();
+
+    const resumeItem = palette.allItems.value.find(
+      i => i.title === 'Continue Editing'
+    );
+    expect(resumeItem).toBeDefined();
+    expect(resumeItem?.category).toBe('navigation');
+    expect(resumeItem?.subtitle).toBe('Opening Punchline • Podcast Episode 42');
+    expect(resumeItem?.badge).toBe('Clip');
+    expect(resumeItem?.actionLabel).toBe('Resume');
+
+    await resumeItem!.handler();
+    expect(palette.isOpen.value).toBe(false);
+    expect(mockOpenReadyClipInEditor).toHaveBeenCalledWith(
+      mockLastAccessedClip.value,
+      expect.objectContaining({ push: pushSpy })
+    );
+    expect(pushSpy).not.toHaveBeenCalledWith('/editor');
+
+    // Graceful fallback when video_title is missing
+    mockLastAccessedClip.value = {
+      folder: 'f1',
+      clip_id: '10_20_clip',
+      theme: 'Solo Clip'
+    };
+    await nextTick();
+    expect(
+      palette.allItems.value.find(i => i.title === 'Continue Editing')?.subtitle
+    ).toBe('Solo Clip');
+
+    // Hidden while a pipeline job is processing
+    mockJobStatus.value = 'transcribing';
+    await nextTick();
+    expect(
+      palette.allItems.value.some(i => i.title === 'Continue Editing')
+    ).toBe(false);
+  });
+
+  it('routes hook-clip items through openHookInEditor instead of bare /editor', async () => {
+    const palette = useCommandPalette();
+    const matchedHook: Hook = {
+      id: 'h-ready',
+      start: 10,
+      end: 20,
+      theme: 'Already Rendered'
+    };
+    const orphanHook: Hook = {
+      id: 'h-orphan',
+      start: 30,
+      end: 45,
+      theme: 'Saved Without Job',
+      saved: true
+    };
+    mockFolderName.value = 'f1';
+    mockReadyClips.value = [
+      {
+        folder_name: 'f1',
+        clip_id: '8_20_Already_Rendered',
+        theme: 'Already Rendered'
+      } as ReadyClip
+    ];
+    mockHooks.value = [matchedHook];
+    mockSavedHooks.value = [orphanHook];
+    await nextTick();
+
+    // 1. Matching Ready Clip opens via openReadyClipInEditor
+    palette.open();
+    const readyItem = palette.allItems.value.find(
+      i => i.id === 'hook-clip-h-ready'
+    );
+    expect(readyItem).toBeDefined();
+    await readyItem!.handler();
+    expect(palette.isOpen.value).toBe(false);
+    expect(mockOpenReadyClipInEditor).toHaveBeenCalledWith(
+      mockReadyClips.value[0],
+      expect.objectContaining({ push: pushSpy })
+    );
+    expect(mockExtractClip).not.toHaveBeenCalled();
+    expect(pushSpy).not.toHaveBeenCalledWith('/editor');
+
+    // 2. Unrendered hook with no active jobId warns via toast and stays put
+    vi.clearAllMocks();
+    palette.open();
+    const orphanItem = palette.allItems.value.find(
+      i => i.id === 'hook-clip-h-orphan'
+    );
+    await orphanItem!.handler();
+    expect(palette.isOpen.value).toBe(false);
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Video session is no longer active. Please reload the video.',
+      'error'
+    );
+    expect(pushSpy).not.toHaveBeenCalled();
+
+    // 3. Unrendered saved hook with active jobId extracts and navigates with query params
+    vi.clearAllMocks();
+    mockJobId.value = 'job-777';
+    mockJobStatus.value = 'ready';
+    palette.open();
+    const savedItem = palette.allItems.value.find(
+      i => i.id === 'hook-clip-h-orphan'
+    );
+    await savedItem!.handler();
+    expect(mockExtractClip).toHaveBeenCalledWith(orphanHook);
+    expect(pushSpy).toHaveBeenCalledWith({
+      path: '/editor',
+      query: {
+        job_id: 'job-777',
+        folder: 'f1',
+        hook_index: 0,
+        tab: 'saved'
+      }
+    });
+  });
+
+  it('shows an info toast when selecting a hook-clip item while a job is processing', async () => {
+    const palette = useCommandPalette();
+    const hook: Hook = {
+      id: 'h-busy',
+      start: 10,
+      end: 20,
+      theme: 'Busy Hook'
+    };
+    mockJobStatus.value = 'cutting';
+    mockHooks.value = [hook];
+    await nextTick();
+
+    palette.open();
+    const busyItem = palette.allItems.value.find(
+      i => i.id === 'hook-clip-h-busy'
+    );
+    expect(busyItem).toBeDefined();
+    await busyItem!.handler();
+
+    expect(palette.isOpen.value).toBe(false);
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'A job is still processing. Wait for it to finish before opening a clip.',
+      'info'
+    );
+    expect(mockExtractClip).not.toHaveBeenCalled();
+    expect(mockOpenReadyClipInEditor).not.toHaveBeenCalled();
+    expect(pushSpy).not.toHaveBeenCalled();
   });
 });
