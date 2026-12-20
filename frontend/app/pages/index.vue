@@ -147,10 +147,8 @@
 </template>
 
 <script setup lang="ts">
-import {
-  findMatchingClip,
-  resolveClipHookLocation
-} from '../utils/hookClipMatcher';
+import { resolveClipHookLocation } from '../utils/hookClipMatcher';
+import { openHookInEditor } from '../utils/hookEditorNavigation';
 import {
   formatPipelineStatusLabel,
   isAnalysisStatus,
@@ -769,56 +767,16 @@ async function loadReadyClip(clip: ReadyClip) {
 }
 
 async function selectHook(hook: Hook) {
-  if (isProcessing.value) return;
-
-  const matchingClip = findMatchingClip(
-    hook,
-    readyClips.value,
-    state.folderName.value,
-    state.startSafetyBuffer?.value ?? 2.0
-  );
-  if (matchingClip) {
-    await loadReadyClip(matchingClip);
-    return;
-  }
-
-  if (!state.jobId.value) {
-    state.showToast(
-      'Video session is no longer active. Please reload the video.',
-      'error'
-    );
-    return;
-  }
-
-  isNavigatingToEditor.value = true;
-  state.activeHook.value = hook;
-
-  try {
-    await state.extractClip(hook);
-
-    if (state.jobStatus.value === 'error') {
-      throw new Error(state.jobError.value || 'Failed to extract clip.');
-    }
-
-    const hooksList = state.hooks.value;
-    const hookIndex = hooksList.indexOf(hook);
-
-    await navigateTo({
-      path: '/editor',
-      query: {
-        job_id: state.jobId.value,
-        folder: state.folderName.value,
-        hook_index: hookIndex >= 0 ? hookIndex : 0,
-        tab: 'generated'
-      }
-    });
-  } catch (err: unknown) {
-    isNavigatingToEditor.value = false;
-    state.showToast(
-      err instanceof Error ? err.message : 'Failed to prepare clip assets.',
-      'error'
-    );
-  }
+  const router = useRouter();
+  await openHookInEditor(hook, {
+    state: {
+      ...state,
+      readyClips
+    },
+    router,
+    tab: 'generated',
+    onOpenReadyClip: loadReadyClip
+  });
 }
 
 async function initDashboard() {

@@ -7,6 +7,9 @@ import type {
   CachedVideo
 } from '../types/clipper';
 import { resolveApiBase } from '../utils/apiBase';
+import { openHookInEditor } from '../utils/hookEditorNavigation';
+import type { ClipHookLocation } from '../utils/hookClipMatcher';
+import { isProcessingStatus } from '../utils/pipelineStatus';
 import {
   CATALOG_KEYS,
   CATALOG_TTLS,
@@ -23,7 +26,7 @@ type PaletteFetchFn = <T>(
 
 interface PaletteRouterLike {
   push: (
-    to: string | { path: string; query?: Record<string, string> }
+    to: string | { path: string; query?: Record<string, string | number> }
   ) => unknown;
 }
 
@@ -401,27 +404,37 @@ function createCommandPaletteState() {
       }
     });
 
-    items.push({
-      id: 'nav-editor',
-      title: 'Video & Subtitle Editor',
-      subtitle: 'Multi-track timeline, typography presets, and reframing',
-      category: 'navigation',
-      icon: 'lucide:clapperboard',
-      badge: 'Page',
-      actionLabel: 'Jump',
-      keywords: [
-        'editor',
-        'timeline',
-        'subtitles',
-        'canvas',
-        'tracks',
-        'render'
-      ],
-      handler: () => {
-        close();
-        router.push('/editor');
-      }
-    });
+    const lastClip = state.lastAccessedClip.value;
+    if (lastClip && !isProcessingStatus(state.jobStatus.value)) {
+      const clipTheme = lastClip.theme || lastClip.title || 'Untitled Clip';
+      const parentVideoTitle = lastClip.video_title?.trim();
+      const subtitle = parentVideoTitle
+        ? `${clipTheme} • ${parentVideoTitle}`
+        : clipTheme;
+      items.push({
+        id: 'nav-continue-editing',
+        title: 'Continue Editing',
+        subtitle,
+        category: 'navigation',
+        icon: 'lucide:clapperboard',
+        badge: 'Clip',
+        actionLabel: 'Resume',
+        keywords: [
+          'continue',
+          'resume',
+          'editor',
+          'clip',
+          'recent',
+          'last',
+          ...clipTheme.toLowerCase().split(' '),
+          ...(lastClip.video_title || '').toLowerCase().split(' ')
+        ].filter(Boolean),
+        handler: async () => {
+          close();
+          await state.openReadyClipInEditor(lastClip, router);
+        }
+      });
+    }
 
     // 3. SETTINGS PREFERENCES SECTIONS (1:1 with /settings tabs)
     items.push({
@@ -686,13 +699,19 @@ function createCommandPaletteState() {
     }
 
     // 6. READY CLIPS & HOOKS
-    const allHooks: Hook[] = [
-      ...(state.savedHooks.value || []),
-      ...(state.hooks.value || [])
+    const allHooks: Array<{ hook: Hook; tab: ClipHookLocation['tab'] }> = [
+      ...(state.savedHooks.value || []).map(hook => ({
+        hook,
+        tab: 'saved' as const
+      })),
+      ...(state.hooks.value || []).map(hook => ({
+        hook,
+        tab: 'generated' as const
+      }))
     ];
     const seenHookIds = new Set<string>();
 
-    for (const hook of allHooks) {
+    for (const { hook, tab } of allHooks) {
       const hookId = hook.id || `${hook.start}-${hook.end}-${hook.theme}`;
       if (!seenHookIds.has(hookId) && hook.theme) {
         seenHookIds.add(hookId);
@@ -712,10 +731,20 @@ function createCommandPaletteState() {
             'segment',
             ...(hook.theme || '').toLowerCase().split(' ')
           ],
-          handler: () => {
-            state.activeHook.value = hook;
+          handler: async () => {
             close();
-            router.push('/editor');
+            if (isProcessingStatus(state.jobStatus.value)) {
+              state.showToast(
+                'A job is still processing. Wait for it to finish before opening a clip.',
+                'info'
+              );
+              return;
+            }
+            await openHookInEditor(hook, {
+              state,
+              router,
+              tab
+            });
           }
         });
       }

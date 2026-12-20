@@ -160,7 +160,8 @@ import {
 
 definePageMeta({
   layout: false,
-  keepalive: true
+  keepalive: true,
+  middleware: 'editor-guard'
 });
 
 const state = useClipperState();
