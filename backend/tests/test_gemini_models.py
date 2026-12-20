@@ -76,3 +76,60 @@ def test_validate_and_normalize_accept_paid_only_and_preserve_fallback():
 
     with pytest.raises(ValueError, match="Unsupported Hook Discovery Model"):
         gemini_models.validate_gemini_model("gemini-4-argon")
+
+
+def test_thinking_level_catalog_normalization_and_validation():
+    """Thinking level helpers expose per-model support, normalize unsupported values to auto, and validate strictly."""
+    assert gemini_models.DEFAULT_GEMINI_THINKING_LEVEL == "auto"
+
+    for model_id in (
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-3.8-flash",
+    ):
+        assert gemini_models.get_supported_thinking_levels(model_id) == (
+            "low",
+            "medium",
+            "high",
+        )
+
+    for model_id in ("gemini-3.6-flash", "gemini-3.5-flash-lite"):
+        assert gemini_models.get_supported_thinking_levels(model_id) == (
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        )
+
+    assert gemini_models.get_supported_thinking_levels("unknown-model") == ()
+
+    assert gemini_models.normalize_gemini_thinking_level(None, "gemini-4-hydrogen") == "auto"
+    assert gemini_models.normalize_gemini_thinking_level("", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.normalize_gemini_thinking_level("auto", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.normalize_gemini_thinking_level(" AUTO ", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.normalize_gemini_thinking_level("ultra", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.normalize_gemini_thinking_level("minimal", "gemini-3.6-flash") == "minimal"
+    assert gemini_models.normalize_gemini_thinking_level("minimal", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.normalize_gemini_thinking_level(" HIGH ", "gemini-4-hydrogen") == "high"
+
+    assert gemini_models.validate_gemini_thinking_level(None, "gemini-4-hydrogen") == "auto"
+    assert gemini_models.validate_gemini_thinking_level("", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.validate_gemini_thinking_level("auto", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.validate_gemini_thinking_level(" HIGH ", "gemini-4-hydrogen") == "high"
+    assert gemini_models.validate_gemini_thinking_level("minimal", "gemini-3.6-flash") == "minimal"
+
+    with pytest.raises(ValueError, match="Thinking Level must be a string"):
+        gemini_models.validate_gemini_thinking_level(123, "gemini-4-hydrogen")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="Unsupported Thinking Level"):
+        gemini_models.validate_gemini_thinking_level("ultra", "gemini-4-hydrogen")
+
+    with pytest.raises(ValueError, match="not supported"):
+        gemini_models.validate_gemini_thinking_level("minimal", "gemini-4-hydrogen")
+
+    assert gemini_models.get_gemini_thinking_level_label("auto") == "Auto"
+    assert gemini_models.get_gemini_thinking_level_label("minimal") == "Minimal"
+    assert gemini_models.get_gemini_thinking_level_label("low") == "Low"
+    assert gemini_models.get_gemini_thinking_level_label("medium") == "Medium"
+    assert gemini_models.get_gemini_thinking_level_label("high") == "High"

@@ -63,7 +63,7 @@
           id="hook-discovery-model-select"
           name="gemini_model"
           :value="activeModelId"
-          :disabled="savingModel"
+          :disabled="savingModel || savingThinkingLevel"
           aria-describedby="hook-discovery-model-desc"
           :aria-invalid="modelSaveError ? 'true' : undefined"
           class="hook-model-select w-full [@media(pointer:coarse)]:min-h-[44px] bg-[#0c0e14] border border-surface-border hover:border-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2 text-white text-xs font-medium pl-3 pr-9 py-2 appearance-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
@@ -92,41 +92,12 @@
         />
       </div>
 
-      <div id="hook-discovery-model-desc" class="flex flex-col gap-2">
-        <p class="text-xs text-slate-300 leading-relaxed max-w-[72ch]">
-          {{ activeModelOption.desc }}
-        </p>
-
-        <div
-          class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-surface-border/60 text-xs"
-        >
-          <div class="flex flex-wrap items-center gap-2">
-            <code
-              class="font-mono text-[11px] text-slate-200 bg-surface-dark border border-surface-border px-1.5 py-0.5 whitespace-nowrap"
-            >
-              {{ activeModelOption.id }}
-            </code>
-            <span class="text-slate-300">
-              {{ activeModelOption.capabilityNote }} ·
-              {{ activeModelOption.speedNote }}
-            </span>
-          </div>
-
-          <a
-            href="https://aistudio.google.com/rate-limit"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="text-slate-200 hover:text-accent-400 underline underline-offset-4 decoration-slate-500 hover:decoration-accent-400 transition-colors inline-flex items-center gap-1 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2 whitespace-nowrap"
-          >
-            <span>Check Google AI Studio rate limits</span>
-            <Icon
-              name="ri:external-link-line"
-              aria-hidden="true"
-              class="text-xs"
-            />
-          </a>
-        </div>
-      </div>
+      <p
+        id="hook-discovery-model-desc"
+        class="text-xs text-slate-300 leading-relaxed max-w-[72ch]"
+      >
+        {{ activeModelOption.desc }}
+      </p>
 
       <div
         v-if="modelSaveError"
@@ -139,6 +110,116 @@
           class="text-sm text-red-400 shrink-0"
         />
         <span>{{ modelSaveError }}</span>
+      </div>
+
+      <!-- Thinking Level Selection -->
+      <div
+        v-if="thinkingLevelOptions.length > 0"
+        class="pt-3 border-t border-surface-border/60 flex flex-col gap-2"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span
+            id="thinking-level-label"
+            class="text-[13px] font-semibold text-white"
+          >
+            Thinking Level
+          </span>
+
+          <span
+            v-if="savingThinkingLevel"
+            role="status"
+            aria-live="polite"
+            class="inline-flex items-center gap-1.5 text-accent-400 font-medium text-xs"
+          >
+            <Icon
+              name="ri:loader-4-line"
+              class="motion-safe:animate-spin text-xs"
+              aria-hidden="true"
+            />
+            <span>Saving...</span>
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-labelledby="thinking-level-label"
+          aria-describedby="thinking-level-hint"
+          class="inline-flex flex-wrap items-stretch self-start border border-surface-border bg-[#0c0e14] p-0.5 gap-0.5 max-w-full"
+        >
+          <button
+            v-for="option in thinkingLevelOptions"
+            :key="option.id"
+            type="button"
+            :aria-pressed="option.id === activeThinkingLevel"
+            :disabled="savingModel || savingThinkingLevel"
+            class="min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] px-3 py-1.5 text-xs transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2 whitespace-nowrap"
+            :class="
+              option.id === activeThinkingLevel
+                ? 'bg-accent-500/15 border border-accent-500 text-accent-400 font-semibold'
+                : 'bg-transparent border border-transparent text-slate-300 hover:text-white hover:bg-surface-dark/80 active:bg-surface-card font-medium'
+            "
+            @click="emit('selectThinkingLevel', option.id)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+
+        <div
+          class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5 text-xs"
+        >
+          <p
+            id="thinking-level-hint"
+            class="text-xs text-slate-400 leading-relaxed max-w-[60ch]"
+          >
+            {{ activeThinkingLevelOption.hint }}
+          </p>
+
+          <a
+            href="https://aistudio.google.com/rate-limit"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="ml-auto text-slate-200 hover:text-accent-400 underline underline-offset-4 decoration-slate-500 hover:decoration-accent-400 transition-colors inline-flex items-center gap-1 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2 whitespace-nowrap shrink-0"
+          >
+            <span>Check Google AI Studio rate limits</span>
+            <Icon
+              name="ri:external-link-line"
+              aria-hidden="true"
+              class="text-xs"
+            />
+          </a>
+        </div>
+
+        <div
+          v-if="thinkingLevelSaveError"
+          role="alert"
+          class="p-2.5 border border-red-500/35 bg-red-500/10 text-xs text-red-200 flex items-center gap-2"
+        >
+          <Icon
+            name="ri:error-warning-line"
+            aria-hidden="true"
+            class="text-sm text-red-400 shrink-0"
+          />
+          <span>{{ thinkingLevelSaveError }}</span>
+        </div>
+      </div>
+
+      <div
+        v-if="thinkingLevelOptions.length === 0"
+        class="flex justify-end pt-2 border-t border-surface-border/60 text-xs"
+      >
+        <a
+          href="https://aistudio.google.com/rate-limit"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-slate-200 hover:text-accent-400 underline underline-offset-4 decoration-slate-500 hover:decoration-accent-400 transition-colors inline-flex items-center gap-1 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2 whitespace-nowrap shrink-0"
+        >
+          <span>Check Google AI Studio rate limits</span>
+          <Icon
+            name="ri:external-link-line"
+            aria-hidden="true"
+            class="text-xs"
+          />
+        </a>
       </div>
     </section>
 
@@ -641,14 +722,19 @@ import type { KeyListItem } from '../HomeSettings.vue';
 import type {
   GeminiKeyTestResultStatus,
   HookDiscoveryModelId,
-  HookDiscoveryModelOption
+  HookDiscoveryModelOption,
+  HookDiscoveryThinkingLevel
 } from '../../types/clipper';
 import {
   DEFAULT_HOOK_DISCOVERY_MODEL,
+  DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL,
   HOOK_DISCOVERY_MODELS,
+  HOOK_DISCOVERY_THINKING_LEVEL_OPTIONS,
   getHookDiscoveryModelOption,
+  getThinkingLevelOptionsForModel,
   groupHookDiscoveryModels,
-  normalizeHookDiscoveryModel
+  normalizeHookDiscoveryModel,
+  normalizeHookDiscoveryThinkingLevel
 } from '../../utils/hookDiscoveryModels';
 
 const keysList = defineModel<KeyListItem[]>('keysList', { required: true });
@@ -656,9 +742,12 @@ const keysList = defineModel<KeyListItem[]>('keysList', { required: true });
 const props = withDefaults(
   defineProps<{
     selectedModel?: HookDiscoveryModelId;
+    selectedThinkingLevel?: HookDiscoveryThinkingLevel;
     modelOptions?: readonly HookDiscoveryModelOption[];
     savingModel?: boolean;
+    savingThinkingLevel?: boolean;
     modelSaveError?: string;
+    thinkingLevelSaveError?: string;
     hasUnsavedChanges: boolean;
     savingKeys?: boolean;
     testingKey: boolean;
@@ -672,9 +761,12 @@ const props = withDefaults(
   }>(),
   {
     selectedModel: DEFAULT_HOOK_DISCOVERY_MODEL,
+    selectedThinkingLevel: DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL,
     modelOptions: () => HOOK_DISCOVERY_MODELS,
     savingModel: false,
+    savingThinkingLevel: false,
     modelSaveError: '',
+    thinkingLevelSaveError: '',
     savingKeys: false,
     hasSavedKeys: null,
     apiKeyFocusRequestId: 0
@@ -683,6 +775,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'selectModel', modelId: HookDiscoveryModelId): void;
+  (e: 'selectThinkingLevel', level: HookDiscoveryThinkingLevel): void;
   (e: 'removeKey' | 'dragEnter' | 'apiKeyFocusHandled', value: number): void;
   (e: 'moveKey', index: number, direction: number): void;
   (e: 'dragStart', index: number, event: DragEvent): void;
@@ -822,6 +915,27 @@ const activeModelOption = computed(() => {
 
 const isPaidOnlyModel = computed(
   () => activeModelOption.value.billingAccess === 'paid_only'
+);
+
+const thinkingLevelOptions = computed(() =>
+  getThinkingLevelOptionsForModel(activeModelOption.value)
+);
+
+const activeThinkingLevel = computed(() => {
+  const normalized = normalizeHookDiscoveryThinkingLevel(
+    props.selectedThinkingLevel,
+    activeModelId.value
+  );
+  return thinkingLevelOptions.value.some(option => option.id === normalized)
+    ? normalized
+    : DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL;
+});
+
+const activeThinkingLevelOption = computed(
+  () =>
+    thinkingLevelOptions.value.find(
+      option => option.id === activeThinkingLevel.value
+    ) ?? HOOK_DISCOVERY_THINKING_LEVEL_OPTIONS[0]!
 );
 
 const TEST_BANNER_META: Record<

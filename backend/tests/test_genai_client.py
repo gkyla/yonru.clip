@@ -17,6 +17,7 @@ from core.genai_client import (
     build_gemini_thinking_config,
     build_hook_discovery_response_schema,
     get_hook_discovery_response_schema,
+    resolve_gemini_http_timeout_ms,
     resolve_gemini_thinking_level,
 )
 
@@ -640,6 +641,93 @@ class TestGenAIClient(unittest.TestCase):
         mock_client_1.models.generate_content_stream.return_value = [MagicMock(text="[]")]
         self.assertEqual(client.generate_json("Prompt", "gemini-4-hydrogen"), "[]")
         mock_client_2.models.generate_content_stream.assert_not_called()
+
+    @patch('core.genai_client._create_genai_client')
+    def test_timeout_scaling_matrix_and_configured_thinking_level(self, mock_sdk_client):
+        from google.genai import types
+
+        GeminiGenAIClient._degradation_cache.clear()
+        standard_models = (
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+        )
+        flagship_models = ("gemini-4-carbon", "gemini-4-neon")
+
+        # Minimal and Low stay at 120s for all models (including flagship)
+        for model_id in (*standard_models, *flagship_models):
+            for level in ("minimal", "MINIMAL", "low", "LOW"):
+                self.assertEqual(resolve_gemini_http_timeout_ms(model_id, thinking_level=level), 120_000)
+
+        # Auto / None / Medium: 120s standard, 180s flagship
+        for level in (None, "auto", "AUTO", "medium", "MEDIUM"):
+            for model_id in standard_models:
+                self.assertEqual(resolve_gemini_http_timeout_ms(model_id, thinking_level=level), 120_000)
+            for model_id in flagship_models:
+                self.assertEqual(resolve_gemini_http_timeout_ms(model_id, thinking_level=level), 180_000)
+
+        # High: 240s standard, 300s flagship
+        for model_id in standard_models:
+            self.assertEqual(resolve_gemini_http_timeout_ms(model_id, thinking_level="high"), 240_000)
+            self.assertEqual(resolve_gemini_http_timeout_ms(model_id, thinking_level="HIGH"), 240_000)
+        for model_id in flagship_models:
+            self.assertEqual(resolve_gemini_http_timeout_ms(model_id, thinking_level="high"), 300_000)
+            self.assertEqual(resolve_gemini_http_timeout_ms(model_id, thinking_level="HIGH"), 300_000)
+
+        # Configured thinking level resolution respects explicit levels without step-down
+        self.assertEqual(
+            resolve_gemini_thinking_level("gemini-3.6-flash", configured_level="minimal"),
+            "MINIMAL",
+        )
+        self.assertEqual(
+            resolve_gemini_thinking_level("gemini-3.6-flash", step_down=True, configured_level="minimal"),
+            "MINIMAL",
+        )
+        self.assertEqual(
+            resolve_gemini_thinking_level("gemini-4-hydrogen", step_down=True, configured_level="high"),
+            "HIGH",
+        )
+        self.assertEqual(
+            resolve_gemini_thinking_level("gemini-4-hydrogen", step_down=True, configured_level="medium"),
+            "MEDIUM",
+        )
+        # Unsupported explicit level safely falls back to auto behavior
+        self.assertEqual(
+            resolve_gemini_thinking_level("gemini-4-hydrogen", configured_level="minimal"),
+            "MEDIUM",
+        )
+        self.assertEqual(
+            resolve_gemini_thinking_level("gemini-4-hydrogen", step_down=True, configured_level="minimal"),
+            "LOW",
+        )
+
+        # generate_json passes scaled HttpOptions timeout and handles case-insensitive 'auto'
+        mock_instance = MagicMock()
+        mock_instance.models.generate_content_stream.side_effect = lambda **_: [MagicMock(text="[]")]
+        mock_sdk_client.return_value = mock_instance
+        client = GeminiGenAIClient(api_key="scale-key")
+
+        expected_cases = [
+            ("gemini-4-hydrogen", "HIGH", 240_000, types.ThinkingLevel.HIGH),
+            ("gemini-4-carbon", "HIGH", 300_000, types.ThinkingLevel.HIGH),
+            ("gemini-4-carbon", "LOW", 120_000, types.ThinkingLevel.LOW),
+            ("gemini-4-carbon", None, 180_000, types.ThinkingLevel.MEDIUM),
+            ("gemini-4-carbon", "auto", 180_000, types.ThinkingLevel.MEDIUM),
+            ("gemini-4-hydrogen", "AUTO", 120_000, types.ThinkingLevel.MEDIUM),
+        ]
+        for model_id, requested_level, expected_timeout_ms, expected_enum in expected_cases:
+            client.generate_json("Prompt", model_id, thinking_level=requested_level)
+            cfg = mock_instance.models.generate_content_stream.call_args.kwargs["config"]
+            self.assertEqual(cfg.http_options.timeout, expected_timeout_ms)
+            self.assertIsNotNone(cfg.thinking_config)
+            self.assertEqual(cfg.thinking_config.thinking_level, expected_enum)
+
+        # Unsupported explicit level on generate_json drops thinking_config and uses base timeout
+        client.generate_json("Prompt", "gemini-4-carbon", thinking_level="MINIMAL")
+        cfg_dropped = mock_instance.models.generate_content_stream.call_args.kwargs["config"]
+        self.assertIsNone(cfg_dropped.thinking_config)
+        self.assertEqual(cfg_dropped.http_options.timeout, 180_000)
 
 if __name__ == '__main__':
     unittest.main()

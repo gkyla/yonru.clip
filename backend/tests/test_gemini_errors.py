@@ -275,6 +275,32 @@ def test_deadline_timeout_504_and_httpx_read_timeout_classification():
         assert net_classified.detail.code == "network_error"
 
 
+def test_deadline_timeout_hint_suggests_lowering_thinking_level_when_explicit_high():
+    """Explicit High Thinking Level timeouts hint at lowering to Medium or Low; other levels keep default hint."""
+    class Status504Error(Exception):
+        def __init__(self, msg: str):
+            super().__init__(msg)
+            self.code = 504
+
+    for exc in (
+        Status504Error("504 DEADLINE_EXCEEDED. Deadline expired before operation could complete."),
+        httpx.ReadTimeout("The read operation timed out"),
+    ):
+        for level in ("high", "HIGH"):
+            err = classify_gemini_exception(exc, model_name="gemini-4-hydrogen", thinking_level=level)
+            assert err.detail.hint == (
+                "Lower Thinking Level to Medium or Low in Settings > AI Model, "
+                "or switch to a faster Hook Discovery Model and retry."
+            )
+
+        for level in (None, "auto", "medium", "low"):
+            err = classify_gemini_exception(exc, model_name="gemini-4-hydrogen", thinking_level=level)
+            assert err.detail.hint == (
+                "Retry analysis, or switch to a faster Hook Discovery Model such as "
+                "Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model."
+            )
+
+
 def test_non_key_400_invalid_argument_separates_from_auth_errors():
     """Non-key 400 INVALID_ARGUMENT classifies as non-retryable provider_error, while key/401/403 errors remain config/auth_error."""
     for config_msg in (

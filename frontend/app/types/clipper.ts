@@ -628,6 +628,18 @@ export type HookDiscoveryProviderId = 'gemini';
 
 export type HookDiscoveryBillingAccess = 'free_and_paid' | 'paid_only';
 
+export type HookDiscoveryExplicitThinkingLevel =
+  'minimal' | 'low' | 'medium' | 'high';
+
+export type HookDiscoveryThinkingLevel =
+  'auto' | HookDiscoveryExplicitThinkingLevel;
+
+export interface HookDiscoveryThinkingLevelOption {
+  id: HookDiscoveryThinkingLevel;
+  label: string;
+  hint: string;
+}
+
 export type HookDiscoveryModelId =
   | 'gemini-3.5-flash-lite'
   | 'gemini-3.6-flash'
@@ -647,6 +659,7 @@ export interface HookDiscoveryModelOption {
   capabilityNote: string;
   speedNote: string;
   desc: string;
+  supportedThinkingLevels: readonly HookDiscoveryExplicitThinkingLevel[];
 }
 
 export interface HookDiscoveryModelGroup {

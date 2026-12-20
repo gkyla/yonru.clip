@@ -4,11 +4,14 @@ import type { SystemHealth } from '../utils/systemDiagnostics';
 import type {
   HardwareProfile,
   HookDiscoveryModelId,
+  HookDiscoveryThinkingLevel,
   WhisperModelId
 } from '../types/clipper';
 import {
   DEFAULT_HOOK_DISCOVERY_MODEL,
-  normalizeHookDiscoveryModel
+  DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL,
+  normalizeHookDiscoveryModel,
+  normalizeHookDiscoveryThinkingLevel
 } from '../utils/hookDiscoveryModels';
 import {
   DEFAULT_WHISPER_MODEL,
@@ -45,6 +48,10 @@ export const useSystemDiagnostics = () => {
   const geminiModel = useState<HookDiscoveryModelId>(
     'geminiModel',
     () => DEFAULT_HOOK_DISCOVERY_MODEL
+  );
+  const geminiThinkingLevel = useState<HookDiscoveryThinkingLevel>(
+    'geminiThinkingLevel',
+    () => DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL
   );
   const whisperModel = useState<WhisperModelId>(
     'whisperModel',
@@ -132,6 +139,12 @@ export const useSystemDiagnostics = () => {
       if (res?.gemini_api?.model) {
         geminiModel.value = normalizeHookDiscoveryModel(res.gemini_api.model);
       }
+      if (res?.gemini_api?.thinking_level !== undefined) {
+        geminiThinkingLevel.value = normalizeHookDiscoveryThinkingLevel(
+          res.gemini_api.thinking_level,
+          res.gemini_api.model ?? geminiModel.value
+        );
+      }
       const startedWhisperVersion =
         inFlightHealthWhisperVersion.value ?? whisperVersionBeforeCall;
       if (
@@ -186,6 +199,7 @@ export const useSystemDiagnostics = () => {
     healthError,
     settingsScrollTarget,
     geminiModel,
+    geminiThinkingLevel,
     whisperModel,
     whisperModelSyncVersion,
     isAnyPrerequisiteMissing,

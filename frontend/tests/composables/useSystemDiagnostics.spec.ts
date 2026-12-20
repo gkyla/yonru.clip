@@ -332,4 +332,76 @@ describe('useSystemDiagnostics Composable', () => {
     expect(diagnostics.geminiModel.value).toBe('gemini-4-hydrogen');
     expect(diagnostics.whisperModel.value).toBe('small');
   });
+
+  it('hydrates and fences geminiThinkingLevel normalized against the active model', async () => {
+    const diagnostics = useSystemDiagnostics();
+    diagnostics.geminiModel.value = 'gemini-4-hydrogen';
+    diagnostics.geminiThinkingLevel.value = 'medium';
+
+    let resolveOlder!: (val: SystemHealth) => void;
+    let resolveForced!: (val: SystemHealth) => void;
+    const mockFetch = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<SystemHealth>(resolve => {
+            resolveOlder = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<SystemHealth>(resolve => {
+            resolveForced = resolve;
+          })
+      );
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const pOlder = diagnostics.checkSystemHealth();
+    const pForced = diagnostics.checkSystemHealth({ force: true });
+
+    resolveOlder({
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: {
+        status: 'Configured',
+        has_key: true,
+        model: 'gemini-3.6-flash',
+        thinking_level: 'minimal'
+      }
+    });
+    await pOlder;
+
+    expect(diagnostics.geminiThinkingLevel.value).toBe('medium');
+
+    resolveForced({
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: {
+        status: 'Configured',
+        has_key: true,
+        model: 'gemini-4-hydrogen',
+        thinking_level: 'minimal'
+      }
+    });
+    await pForced;
+
+    // Unsupported 'minimal' on gemini-4-hydrogen normalizes to 'auto'
+    expect(diagnostics.geminiThinkingLevel.value).toBe('auto');
+
+    mockFetch.mockResolvedValueOnce({
+      ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
+      node: { status: 'OK', path: '/usr/bin/node' },
+      python_env: { status: 'OK', active: true },
+      gemini_api: {
+        status: 'Configured',
+        has_key: true,
+        model: 'gemini-3.6-flash',
+        thinking_level: 'minimal'
+      }
+    });
+    await diagnostics.checkSystemHealth({ force: true });
+    expect(diagnostics.geminiThinkingLevel.value).toBe('minimal');
+  });
 });
