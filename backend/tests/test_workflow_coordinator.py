@@ -2836,6 +2836,7 @@ def test_estimate_analysis_seconds_scales_by_model_tier_and_video_length():
     expected_bounds = {
         "gemini-3.5-flash-lite": (12.0, 28.0),
         "gemini-3.6-flash": (16.0, 38.0),
+        "gemini-helium": (25.0, 65.0),
         "gemini-4-hydrogen": (25.0, 65.0),
         "gemini-3.8-flash": (25.0, 65.0),
         "gemini-4-neon": (30.0, 75.0),
@@ -2857,7 +2858,8 @@ def test_estimate_analysis_seconds_scales_by_model_tier_and_video_length():
         long_estimates[model_id] = long_est
 
     assert short_estimates["gemini-4-carbon"] > short_estimates["gemini-4-neon"]
-    assert short_estimates["gemini-4-neon"] > short_estimates["gemini-4-hydrogen"]
+    assert short_estimates["gemini-4-neon"] > short_estimates["gemini-helium"]
+    assert short_estimates["gemini-helium"] == short_estimates["gemini-4-hydrogen"]
     assert short_estimates["gemini-4-hydrogen"] == short_estimates["gemini-3.8-flash"]
     assert short_estimates["gemini-3.8-flash"] > short_estimates["gemini-3.6-flash"]
     assert short_estimates["gemini-3.6-flash"] > short_estimates["gemini-3.5-flash-lite"]

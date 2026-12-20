@@ -11,6 +11,7 @@ import core.gemini_models as gemini_models
 def test_hook_discovery_models_catalog_order_billing_and_copy():
     """Catalog lists Free Tier Available then Paid Only models without free-tier copy."""
     assert [m["id"] for m in gemini_models.HOOK_DISCOVERY_MODELS] == [
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
@@ -20,6 +21,7 @@ def test_hook_discovery_models_catalog_order_billing_and_copy():
     ]
 
     by_id = {m["id"]: m for m in gemini_models.HOOK_DISCOVERY_MODELS}
+    assert by_id["gemini-helium"]["billing_access"] == "free_and_paid"
     assert by_id["gemini-4-hydrogen"]["billing_access"] == "free_and_paid"
     assert by_id["gemini-3.8-flash"]["billing_access"] == "free_and_paid"
     assert by_id["gemini-3.6-flash"]["billing_access"] == "free_and_paid"
@@ -27,10 +29,13 @@ def test_hook_discovery_models_catalog_order_billing_and_copy():
     assert by_id["gemini-4-carbon"]["billing_access"] == "paid_only"
     assert by_id["gemini-4-neon"]["billing_access"] == "paid_only"
 
+    assert by_id["gemini-helium"]["tier"] == "Default"
+    assert by_id["gemini-4-hydrogen"]["tier"] == "High Quality"
     assert by_id["gemini-3.5-flash-lite"]["tier"] == "Lightweight"
     assert by_id["gemini-4-carbon"]["tier"] == "Flagship"
     assert by_id["gemini-4-neon"]["tier"] == "Frontier"
 
+    assert by_id["gemini-helium"]["short_label"] == "HELIUM"
     assert by_id["gemini-4-carbon"]["short_label"] == "4 CARBON"
     assert by_id["gemini-4-neon"]["short_label"] == "4 NEON"
 
@@ -49,6 +54,7 @@ def test_paid_only_gemini_model_helpers():
     assert gemini_models.is_paid_only_gemini_model(' "gemini-4-neon" ') is True
 
     for model_id in (
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
@@ -60,15 +66,20 @@ def test_paid_only_gemini_model_helpers():
 
 def test_validate_and_normalize_accept_paid_only_and_preserve_fallback():
     """Validation and normalization support Carbon/Neon while preserving default and fallback constants."""
-    assert gemini_models.DEFAULT_GEMINI_MODEL == "gemini-4-hydrogen"
+    assert gemini_models.DEFAULT_GEMINI_MODEL == "gemini-helium"
     assert gemini_models.HIGH_QUOTA_FALLBACK_GEMINI_MODEL == "gemini-3.5-flash-lite"
 
+    assert gemini_models.validate_gemini_model("gemini-helium") == "gemini-helium"
+    assert gemini_models.validate_gemini_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
     assert gemini_models.validate_gemini_model("gemini-4-carbon") == "gemini-4-carbon"
     assert gemini_models.validate_gemini_model(' "gemini-4-neon" ') == "gemini-4-neon"
+    assert gemini_models.normalize_gemini_model("gemini-helium") == "gemini-helium"
+    assert gemini_models.normalize_gemini_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
     assert gemini_models.normalize_gemini_model("gemini-4-carbon") == "gemini-4-carbon"
     assert gemini_models.normalize_gemini_model("gemini-4-neon") == "gemini-4-neon"
-    assert gemini_models.normalize_gemini_model("gemini-2.5-flash") == "gemini-4-hydrogen"
+    assert gemini_models.normalize_gemini_model("gemini-2.5-flash") == "gemini-helium"
 
+    assert gemini_models.get_gemini_model_label("gemini-helium") == "Gemini Helium"
     assert gemini_models.get_gemini_model_label("gemini-4-carbon") == "Gemini 4 Carbon"
     assert gemini_models.get_gemini_model_label("gemini-4-neon") == "Gemini 4 Neon"
     assert gemini_models.get_gemini_model_label(' "gemini-4-neon" ') == "Gemini 4 Neon"
@@ -94,7 +105,7 @@ def test_thinking_level_catalog_normalization_and_validation():
             "high",
         )
 
-    for model_id in ("gemini-3.6-flash", "gemini-3.5-flash-lite"):
+    for model_id in ("gemini-helium", "gemini-3.6-flash", "gemini-3.5-flash-lite"):
         assert gemini_models.get_supported_thinking_levels(model_id) == (
             "minimal",
             "low",
@@ -109,6 +120,7 @@ def test_thinking_level_catalog_normalization_and_validation():
     assert gemini_models.normalize_gemini_thinking_level("auto", "gemini-4-hydrogen") == "auto"
     assert gemini_models.normalize_gemini_thinking_level(" AUTO ", "gemini-4-hydrogen") == "auto"
     assert gemini_models.normalize_gemini_thinking_level("ultra", "gemini-4-hydrogen") == "auto"
+    assert gemini_models.normalize_gemini_thinking_level("minimal", "gemini-helium") == "minimal"
     assert gemini_models.normalize_gemini_thinking_level("minimal", "gemini-3.6-flash") == "minimal"
     assert gemini_models.normalize_gemini_thinking_level("minimal", "gemini-4-hydrogen") == "auto"
     assert gemini_models.normalize_gemini_thinking_level(" HIGH ", "gemini-4-hydrogen") == "high"
@@ -117,6 +129,7 @@ def test_thinking_level_catalog_normalization_and_validation():
     assert gemini_models.validate_gemini_thinking_level("", "gemini-4-hydrogen") == "auto"
     assert gemini_models.validate_gemini_thinking_level("auto", "gemini-4-hydrogen") == "auto"
     assert gemini_models.validate_gemini_thinking_level(" HIGH ", "gemini-4-hydrogen") == "high"
+    assert gemini_models.validate_gemini_thinking_level("minimal", "gemini-helium") == "minimal"
     assert gemini_models.validate_gemini_thinking_level("minimal", "gemini-3.6-flash") == "minimal"
 
     with pytest.raises(ValueError, match="Thinking Level must be a string"):

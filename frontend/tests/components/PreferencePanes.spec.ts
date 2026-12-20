@@ -409,6 +409,7 @@ describe('GeminiKeysPane Component', () => {
       )
     ).toEqual([
       [
+        'gemini-helium',
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.6-flash',
@@ -416,8 +417,9 @@ describe('GeminiKeysPane Component', () => {
       ],
       ['gemini-4-carbon', 'gemini-4-neon']
     ]);
-    expect(modelSelect.findAll('option').length).toBe(6);
+    expect(modelSelect.findAll('option').length).toBe(7);
     expect(modelSelect.findAll('option').map(o => o.text().trim())).toEqual([
+      'Gemini Helium',
       'Gemini 4 Hydrogen',
       'Gemini 3.8 Flash',
       'Gemini 3.6 Flash',
@@ -775,7 +777,7 @@ describe('GeminiKeysPane Component', () => {
     expect(guide.text()).toContain('AIzaSy...');
     expect(guide.text()).toContain('Save Keys');
     expect(guide.text()).toContain(
-      'Google AI Studio offers a free key that works with Gemini 4 Hydrogen, the default Hook Discovery Model.'
+      'Google AI Studio offers a free key that works with Gemini Helium, the default Hook Discovery Model.'
     );
     expect(guide.text().toLowerCase()).not.toContain('free-tier');
     expect(guide.text()).not.toContain('.env');

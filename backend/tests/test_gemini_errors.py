@@ -147,10 +147,10 @@ def test_quota_error_paid_only_models_require_billing_and_avoid_free_tier(
     assert model_label in msg
     assert model_id in msg
     assert "billing" in msg.lower()
-    assert "Gemini 4 Hydrogen" in msg
+    assert "Gemini Helium" in msg
     assert "Gemini 3.5 Flash-Lite" in msg
     assert "billing" in hint.lower()
-    assert "Gemini 4 Hydrogen" in hint
+    assert "Gemini Helium" in hint
     assert "Gemini 3.5 Flash-Lite" in hint
     assert "free-tier" not in msg.lower()
     assert "free tier" not in msg.lower()
@@ -161,6 +161,7 @@ def test_quota_error_paid_only_models_require_billing_and_avoid_free_tier(
 @pytest.mark.parametrize(
     ("model_id", "model_label"),
     [
+        ("gemini-helium", "Gemini Helium"),
         ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
         ("gemini-3.8-flash", "Gemini 3.8 Flash"),
         ("gemini-3.6-flash", "Gemini 3.6 Flash"),
@@ -206,7 +207,7 @@ def test_quota_error_fallback_model_avoids_self_recommendation_and_free_tier_cop
     [
         (
             "gemini-4-carbon",
-            ["Quota exceeded", "paid-only", "billing", "Gemini 4 Hydrogen", "Gemini 3.5 Flash-Lite"],
+            ["Quota exceeded", "paid-only", "billing", "Gemini Helium", "Gemini 3.5 Flash-Lite"],
         ),
         (
             "gemini-4-hydrogen",

@@ -1,16 +1,25 @@
 from typing import Dict, List, Optional
 
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL = "gemini-helium"
 HIGH_QUOTA_FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
 LEGACY_DEPRECATED_GEMINI_MODELS = frozenset({"gemini-2.5-flash"})
 
 HOOK_DISCOVERY_MODELS: List[Dict[str, str]] = [
     {
+        "id": "gemini-helium",
+        "provider": "gemini",
+        "label": "Gemini Helium",
+        "short_label": "HELIUM",
+        "tier": "Default",
+        "billing_access": "free_and_paid",
+        "description": "Fast, high-efficiency reasoning for sharp hook nuance and tight start/end boundaries across long transcripts.",
+    },
+    {
         "id": "gemini-4-hydrogen",
         "provider": "gemini",
         "label": "Gemini 4 Hydrogen",
         "short_label": "4 HYDROGEN",
-        "tier": "Default",
+        "tier": "High Quality",
         "billing_access": "free_and_paid",
         "description": "Strong Gemini 4 reasoning for sharp hook nuance and tight start/end boundaries, trading some speed for precision.",
     },
@@ -73,6 +82,7 @@ ALLOWED_GEMINI_THINKING_LEVELS = frozenset(
     (DEFAULT_GEMINI_THINKING_LEVEL, *EXPLICIT_GEMINI_THINKING_LEVELS)
 )
 SUPPORTED_THINKING_LEVELS_BY_MODEL: Dict[str, tuple[str, ...]] = {
+    "gemini-helium": ("minimal", "low", "medium", "high"),
     "gemini-4-hydrogen": ("low", "medium", "high"),
     "gemini-4-carbon": ("low", "medium", "high"),
     "gemini-4-neon": ("low", "medium", "high"),

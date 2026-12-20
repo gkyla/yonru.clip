@@ -9,7 +9,7 @@ import type {
 } from '../types/clipper';
 
 export const DEFAULT_HOOK_DISCOVERY_MODEL: HookDiscoveryModelId =
-  'gemini-4-hydrogen';
+  'gemini-helium';
 
 export const DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL: HookDiscoveryThinkingLevel =
   'auto';
@@ -50,21 +50,34 @@ export const HOOK_DISCOVERY_THINKING_LEVEL_OPTIONS: readonly HookDiscoveryThinki
   ];
 
 const DEFAULT_MODEL_OPTION: HookDiscoveryModelOption = {
-  id: 'gemini-4-hydrogen',
+  id: 'gemini-helium',
   provider: 'gemini',
   providerLabel: 'Gemini',
-  name: 'Gemini 4 Hydrogen',
-  shortLabel: '4 Hydrogen',
+  name: 'Gemini Helium',
+  shortLabel: 'Helium',
   tier: 'Default',
   billingAccess: 'free_and_paid',
   capabilityNote: 'Strong reasoning',
-  speedNote: 'Deliberate',
-  desc: 'Strong reasoning for sharp hook boundaries.',
-  supportedThinkingLevels: STANDARD_THINKING_LEVELS
+  speedNote: 'Fast',
+  desc: 'Fast, high-efficiency reasoning for sharp hook boundaries.',
+  supportedThinkingLevels: EXTENDED_THINKING_LEVELS
 };
 
 export const HOOK_DISCOVERY_MODELS: readonly HookDiscoveryModelOption[] = [
   DEFAULT_MODEL_OPTION,
+  {
+    id: 'gemini-4-hydrogen',
+    provider: 'gemini',
+    providerLabel: 'Gemini',
+    name: 'Gemini 4 Hydrogen',
+    shortLabel: '4 Hydrogen',
+    tier: 'High Quality',
+    billingAccess: 'free_and_paid',
+    capabilityNote: 'Strong reasoning',
+    speedNote: 'Deliberate',
+    desc: 'Strong reasoning for sharp hook boundaries.',
+    supportedThinkingLevels: STANDARD_THINKING_LEVELS
+  },
   {
     id: 'gemini-3.8-flash',
     provider: 'gemini',

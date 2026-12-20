@@ -552,8 +552,9 @@ def test_deprecated_hook_generator_compat_shims_removed(fake_transcoder):
 def test_discover_from_transcript_uses_default_and_dynamic_config_models(
     sample_transcript, sample_gemini_response, fake_transcoder
 ):
-    """Models are ordered Free Tier Available then Paid Only with gemini-4-hydrogen as default and dynamic config updates."""
+    """Models are ordered Free Tier Available then Paid Only with gemini-helium as default and dynamic config updates."""
     assert [m["id"] for m in HOOK_DISCOVERY_MODELS] == [
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
@@ -570,9 +571,13 @@ def test_discover_from_transcript_uses_default_and_dynamic_config_models(
     )
 
     engine.discover_from_transcript(sample_transcript)
-    assert mock_client.last_model_name == DEFAULT_GEMINI_MODEL == "gemini-4-hydrogen"
+    assert mock_client.last_model_name == DEFAULT_GEMINI_MODEL == "gemini-helium"
 
     config_store.set("GEMINI_MODEL", "gemini-2.5-flash")
+    engine.discover_from_transcript(sample_transcript)
+    assert mock_client.last_model_name == "gemini-helium"
+
+    config_store.set("GEMINI_MODEL", "gemini-4-hydrogen")
     engine.discover_from_transcript(sample_transcript)
     assert mock_client.last_model_name == "gemini-4-hydrogen"
 
@@ -738,7 +743,7 @@ def test_quota_exhaustion_on_paid_only_carbon_gives_billing_guidance(
     assert client.calls == 1
     assert "Gemini 4 Carbon" in msg
     assert "billing" in msg.lower()
-    assert "Gemini 4 Hydrogen" in msg
+    assert "Gemini Helium" in msg
     assert "Gemini 3.5 Flash-Lite" in msg
     assert "free-tier" not in msg.lower()
     assert "free tier" not in msg.lower()

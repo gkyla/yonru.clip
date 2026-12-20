@@ -175,7 +175,10 @@ GEMINI_FLAGSHIP_HIGH_THINKING_HTTP_TIMEOUT_MS = 300_000
 _FLAGSHIP_TIMEOUT_MODELS = frozenset({"gemini-4-carbon", "gemini-4-neon"})
 
 _GEMINI_4_MODELS = frozenset({"gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"})
+_AUTO_MEDIUM_THINKING_MODELS = frozenset({"gemini-helium", *_GEMINI_4_MODELS})
+_NO_TEMPERATURE_MODELS = frozenset({"gemini-helium", *_GEMINI_4_MODELS})
 _THINKING_LOW_CAPABLE_MODELS = frozenset({
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
     "gemini-4-neon",
@@ -226,7 +229,7 @@ def resolve_gemini_thinking_level(
         return normalized_configured.upper()
     if step_down:
         return "LOW" if cleaned in _THINKING_LOW_CAPABLE_MODELS else None
-    return "MEDIUM" if cleaned in _GEMINI_4_MODELS else None
+    return "MEDIUM" if cleaned in _AUTO_MEDIUM_THINKING_MODELS else None
 
 
 def build_gemini_thinking_config(
@@ -327,7 +330,12 @@ class GeminiGenAIClient(GenAIClient):
             raise ValueError("No Gemini API keys provided.")
 
         config_kwargs: Dict[str, Any] = {"response_mime_type": "application/json"}
-        if temperature is not None and not model_name.startswith("gemini-4-"):
+        cleaned_model = model_name.strip().strip("\"'").lower()
+        if (
+            temperature is not None
+            and cleaned_model not in _NO_TEMPERATURE_MODELS
+            and not cleaned_model.startswith("gemini-4-")
+        ):
             config_kwargs["temperature"] = temperature
         if response_schema is not None:
             config_kwargs["response_schema"] = response_schema
