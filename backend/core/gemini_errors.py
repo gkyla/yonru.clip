@@ -505,6 +505,7 @@ def classify_gemini_exception(
     exc: Exception,
     model_name: str = DEFAULT_GEMINI_MODEL,
     model_label: Optional[str] = None,
+    thinking_level: Optional[str] = None,
 ) -> HookDiscoveryError:
     """Map any Gemini SDK, HTTP, network, or parsing exception into a HookDiscoveryError."""
     if isinstance(exc, HookDiscoveryError):
@@ -658,6 +659,16 @@ def classify_gemini_exception(
     if is_deadline_timeout_error(exc):
         is_read_timeout = type(exc).__name__ == "ReadTimeout" and code != 504 and "504" not in lower
         reason_label = "before completing transcript analysis" if is_read_timeout else "(504 DEADLINE_EXCEEDED) before completing transcript analysis"
+        normalized_level = (thinking_level or "").strip().lower()
+        hint = (
+            "Lower Thinking Level to Medium or Low in Settings > AI Model, "
+            "or switch to a faster Hook Discovery Model and retry."
+            if normalized_level == "high"
+            else (
+                "Retry analysis, or switch to a faster Hook Discovery Model such as "
+                "Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model."
+            )
+        )
         return HookDiscoveryError(
             ErrorDetail(
                 origin="provider",
@@ -667,10 +678,7 @@ def classify_gemini_exception(
                     f"{label} ({model_name}) timed out {reason_label}. "
                     "This is a timeout on Gemini's side, not a bug in Yonru Clip."
                 ),
-                hint=(
-                    "Retry analysis, or switch to a faster Hook Discovery Model such as "
-                    "Gemini 3.6 Flash or Gemini 3.5 Flash-Lite in Settings > AI Model."
-                ),
+                hint=hint,
                 model=model_name,
                 raw_error=raw_text or None,
                 retryable=True,

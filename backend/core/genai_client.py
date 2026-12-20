@@ -6,6 +6,11 @@ import re
 import threading
 from typing import TYPE_CHECKING, Optional, List, Dict, Any
 from abc import ABC, abstractmethod
+from core.gemini_models import (
+    DEFAULT_GEMINI_THINKING_LEVEL,
+    SUPPORTED_THINKING_LEVELS_BY_MODEL,
+    normalize_gemini_thinking_level,
+)
 from core.gemini_errors import (
     HookDiscoveryCancelledError,
     is_5xx_or_overload_error,
@@ -165,6 +170,8 @@ def __getattr__(name: str) -> Any:
 
 GEMINI_DEFAULT_HTTP_TIMEOUT_MS = 120_000
 GEMINI_FLAGSHIP_HTTP_TIMEOUT_MS = 180_000
+GEMINI_HIGH_THINKING_HTTP_TIMEOUT_MS = 240_000
+GEMINI_FLAGSHIP_HIGH_THINKING_HTTP_TIMEOUT_MS = 300_000
 _FLAGSHIP_TIMEOUT_MODELS = frozenset({"gemini-4-carbon", "gemini-4-neon"})
 
 _GEMINI_4_MODELS = frozenset({"gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"})
@@ -176,26 +183,47 @@ _THINKING_LOW_CAPABLE_MODELS = frozenset({
     "gemini-3.6-flash",
 })
 _SUPPORTED_THINKING_LEVELS_BY_MODEL: Dict[str, frozenset[str]] = {
-    "gemini-4-hydrogen": frozenset({"LOW", "MEDIUM", "HIGH"}),
-    "gemini-4-carbon": frozenset({"LOW", "MEDIUM", "HIGH"}),
-    "gemini-4-neon": frozenset({"LOW", "MEDIUM", "HIGH"}),
-    "gemini-3.8-flash": frozenset({"LOW", "MEDIUM", "HIGH"}),
-    "gemini-3.6-flash": frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"}),
-    "gemini-3.5-flash-lite": frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"}),
+    model_id: frozenset(level.upper() for level in levels)
+    for model_id, levels in SUPPORTED_THINKING_LEVELS_BY_MODEL.items()
 }
 
 
-def resolve_gemini_http_timeout_ms(model_name: str) -> int:
-    """Return per-request HTTP timeout in milliseconds for the given Gemini model tier."""
+def resolve_gemini_http_timeout_ms(
+    model_name: str,
+    thinking_level: Optional[str] = None,
+) -> int:
+    """Return per-request HTTP timeout in milliseconds scaled by model tier and Thinking Level."""
     cleaned = model_name.strip().strip("\"'").lower()
-    if cleaned in _FLAGSHIP_TIMEOUT_MODELS:
+    is_flagship = cleaned in _FLAGSHIP_TIMEOUT_MODELS
+    normalized_level = (
+        thinking_level.strip().strip("\"'").lower()
+        if isinstance(thinking_level, str)
+        else ""
+    )
+    if normalized_level in ("minimal", "low"):
+        return GEMINI_DEFAULT_HTTP_TIMEOUT_MS
+    if normalized_level == "high":
+        return (
+            GEMINI_FLAGSHIP_HIGH_THINKING_HTTP_TIMEOUT_MS
+            if is_flagship
+            else GEMINI_HIGH_THINKING_HTTP_TIMEOUT_MS
+        )
+    if is_flagship:
         return GEMINI_FLAGSHIP_HTTP_TIMEOUT_MS
     return GEMINI_DEFAULT_HTTP_TIMEOUT_MS
 
 
-def resolve_gemini_thinking_level(model_name: str, *, step_down: bool = False) -> Optional[str]:
-    """Return the default or stepped-down ThinkingLevel name supported by the Gemini model."""
+def resolve_gemini_thinking_level(
+    model_name: str,
+    *,
+    step_down: bool = False,
+    configured_level: Optional[str] = None,
+) -> Optional[str]:
+    """Return the ThinkingLevel name for a Gemini model, respecting explicit settings or auto step-down."""
     cleaned = model_name.strip().strip("\"'").lower()
+    normalized_configured = normalize_gemini_thinking_level(configured_level, cleaned)
+    if normalized_configured != DEFAULT_GEMINI_THINKING_LEVEL:
+        return normalized_configured.upper()
     if step_down:
         return "LOW" if cleaned in _THINKING_LOW_CAPABLE_MODELS else None
     return "MEDIUM" if cleaned in _GEMINI_4_MODELS else None
@@ -306,20 +334,26 @@ class GeminiGenAIClient(GenAIClient):
 
         from google.genai import types
 
-        config_kwargs["http_options"] = types.HttpOptions(
-            timeout=resolve_gemini_http_timeout_ms(model_name)
-        )
-        config_kwargs["automatic_function_calling"] = (
-            types.AutomaticFunctionCallingConfig(disable=True)
+        requested_level = (
+            thinking_level.strip().strip("\"'").lower()
+            if isinstance(thinking_level, str)
+            else ""
         )
         effective_thinking_level = (
             thinking_level
-            if thinking_level is not None
+            if requested_level and requested_level != DEFAULT_GEMINI_THINKING_LEVEL
             else resolve_gemini_thinking_level(model_name, step_down=False)
         )
         thinking_cfg = build_gemini_thinking_config(model_name, effective_thinking_level)
         if thinking_cfg is not None:
             config_kwargs["thinking_config"] = thinking_cfg
+        timeout_level = effective_thinking_level if thinking_cfg is not None else None
+        config_kwargs["http_options"] = types.HttpOptions(
+            timeout=resolve_gemini_http_timeout_ms(model_name, thinking_level=timeout_level)
+        )
+        config_kwargs["automatic_function_calling"] = (
+            types.AutomaticFunctionCallingConfig(disable=True)
+        )
         config = types.GenerateContentConfig(**config_kwargs)
 
         last_exception = None

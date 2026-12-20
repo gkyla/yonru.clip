@@ -121,7 +121,7 @@ The framed analysis progress panel in the Home workspace tracking source video a
 _Avoid_: Loading spinner, progress modal, analysis bar, bento stepper
 
 **Pipeline Status Card**:
-The media and configuration card within the Pipeline Progress Stepper displaying the active source video thumbnail, title, channel, duration, active **Prompt Template**, **Hook Discovery Model**, and **Transcription Engine Preset** (for clip transcription).
+The media and configuration card within the Pipeline Progress Stepper displaying the active source video thumbnail, title, channel, duration, active **Prompt Template**, **Hook Discovery Model** (appending `· <Level>` inline when **Thinking Level** is explicitly overridden), and **Transcription Engine Preset** (for clip transcription).
 _Avoid_: Tech card, details box, status panel, debugger console
 
 **Pipeline Error Card**:
@@ -336,6 +336,10 @@ _Avoid_: Hook script, AI helper, hook fetcher, virality detector
 The curated GenAI model selected for AI-assisted transcript hook discovery and **API Key Connection Check**, grouped into free-tier-available models—defaulting to **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) alongside optional 3.x models (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`)—and paid-only Gemini 4 models (`gemini-4-carbon`, `gemini-4-neon`), tagged with a provider identifier for future multi-provider expansion.
 _Avoid_: Hook analysis model, AI model, Gemini tier
 
+**Thinking Level**:
+The model-aware reasoning control in Settings (`Auto` default plus the active **Hook Discovery Model**'s native levels: `Minimal`, `Low`, `Medium`, `High`) that auto-scales Gemini HTTP timeouts (`120s` for `Minimal`/`Low`, `120s` standard / `180s` flagship for `Auto`/`Medium`, `240s` standard / `300s` flagship for `High`) and governs timeout retry behavior (`Auto` steps down once to `Low`; explicit `Minimal`, `Low`, and `Medium` retry once at the chosen level; explicit `High` fails fast after one full attempt with a recovery hint).
+_Avoid_: Thinking mode, reasoning depth, reasoning effort, thinking budget
+
 **API Key Connection Check**:
 The zero-quota credential and model-availability check in Settings that confirms an API key can authenticate and access the selected **Hook Discovery Model** without sending a prompt or consuming generation quota.
 _Avoid_: Live ping, quota check, prompt probe, generation test
@@ -353,7 +357,7 @@ The backend aggregate store responsible for cutting Ready Clips from source vide
 _Avoid_: Asset repository, clip manager, clip file handler
 
 **Home Settings & Preference Panes**:
-The modular configuration workspace (`HomeSettings`) and dedicated preference pane components (`GeminiKeysPane`, `TranscriptionEnginePane`, `YouTubeCookiesPane`, `SystemEnvironmentPane`) responsible for **Hook Discovery Model** selection and API failover key pools, Whisper transcription models, optional YouTube authentication cookies, and required local system tools and binary paths (FFmpeg, Node.js, Python environment, and the **Video Exporter Browser**).
+The modular configuration workspace (`HomeSettings`) and dedicated preference pane components (`GeminiKeysPane`, `TranscriptionEnginePane`, `YouTubeCookiesPane`, `SystemEnvironmentPane`) responsible for **Hook Discovery Model** and **Thinking Level** selection and API failover key pools, Whisper transcription models, optional YouTube authentication cookies, and required local system tools and binary paths (FFmpeg, Node.js, Python environment, and the **Video Exporter Browser**).
 _Avoid_: Settings modal, monolith config, options tab
 
 **Unified Launcher**:

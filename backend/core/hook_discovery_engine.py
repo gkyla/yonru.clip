@@ -28,10 +28,12 @@ from core.gemini_errors import (
 from core.gemini_models import (
     ALLOWED_GEMINI_MODELS,
     DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_THINKING_LEVEL,
     HOOK_DISCOVERY_MODELS,
     LEGACY_DEPRECATED_GEMINI_MODELS,
     get_gemini_model_label,
     normalize_gemini_model,
+    normalize_gemini_thinking_level,
     validate_gemini_model,
 )
 from core.prompt_repository import FilePromptRepository, PromptRepository
@@ -190,6 +192,14 @@ class HookDiscoveryEngine:
             if isinstance(configured, str) and configured.strip():
                 return normalize_gemini_model(configured)
         return normalize_gemini_model(self.model_name)
+
+    def get_active_thinking_level(self, model_name: Optional[str] = None) -> str:
+        """Resolve active Thinking Level dynamically from config_store, normalized against the model."""
+        active_model = normalize_gemini_model(model_name or self.get_active_model_name())
+        if self.config_store is not None:
+            configured = self.config_store.get("GEMINI_THINKING_LEVEL")
+            return normalize_gemini_thinking_level(configured, active_model)
+        return DEFAULT_GEMINI_THINKING_LEVEL
 
     _RE_BOUNDARY_PUNCT = re.compile(r"[^\w\s]+", re.UNICODE)
     _BOUNDARY_FILLER_PHRASES = frozenset({
@@ -699,7 +709,12 @@ class HookDiscoveryEngine:
 
         max_retries = 3
         effective_max_retries = max_retries
-        current_thinking_level = resolve_gemini_thinking_level(active_model, step_down=False)
+        configured_thinking_level = self.get_active_thinking_level(active_model)
+        current_thinking_level = resolve_gemini_thinking_level(
+            active_model,
+            step_down=False,
+            configured_level=configured_thinking_level,
+        )
         last_error: Optional[HookDiscoveryError] = None
 
         def _notify_attempt(attempt_num: int, state: str) -> None:
@@ -793,6 +808,7 @@ class HookDiscoveryEngine:
                     e,
                     model_name=active_model,
                     model_label=get_gemini_model_label(active_model),
+                    thinking_level=configured_thinking_level,
                 )
                 last_error = classified
 
@@ -804,8 +820,19 @@ class HookDiscoveryEngine:
                     raise classified from e
 
                 if is_deadline_timeout_error(e):
+                    if configured_thinking_level == "high":
+                        print(
+                            f"[hook-discovery-engine] Explicit High Thinking Level timed out for "
+                            f"{active_model}. Failing fast without retry."
+                        )
+                        raise classified from e
                     effective_max_retries = min(effective_max_retries, attempt + 2)
-                    current_thinking_level = resolve_gemini_thinking_level(active_model, step_down=True)
+                    if configured_thinking_level == DEFAULT_GEMINI_THINKING_LEVEL:
+                        current_thinking_level = resolve_gemini_thinking_level(
+                            active_model,
+                            step_down=True,
+                            configured_level=DEFAULT_GEMINI_THINKING_LEVEL,
+                        )
 
                 print(
                     f"[hook-discovery-engine] Transient error ({classified.detail.origin}/{classified.detail.code}) "

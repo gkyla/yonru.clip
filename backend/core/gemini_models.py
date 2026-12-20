@@ -67,6 +67,27 @@ PAID_ONLY_GEMINI_MODELS = frozenset(
 )
 _MODEL_LABELS_BY_ID = {m["id"]: m["label"] for m in HOOK_DISCOVERY_MODELS}
 
+DEFAULT_GEMINI_THINKING_LEVEL = "auto"
+EXPLICIT_GEMINI_THINKING_LEVELS: tuple[str, ...] = ("minimal", "low", "medium", "high")
+ALLOWED_GEMINI_THINKING_LEVELS = frozenset(
+    (DEFAULT_GEMINI_THINKING_LEVEL, *EXPLICIT_GEMINI_THINKING_LEVELS)
+)
+SUPPORTED_THINKING_LEVELS_BY_MODEL: Dict[str, tuple[str, ...]] = {
+    "gemini-4-hydrogen": ("low", "medium", "high"),
+    "gemini-4-carbon": ("low", "medium", "high"),
+    "gemini-4-neon": ("low", "medium", "high"),
+    "gemini-3.8-flash": ("low", "medium", "high"),
+    "gemini-3.6-flash": ("minimal", "low", "medium", "high"),
+    "gemini-3.5-flash-lite": ("minimal", "low", "medium", "high"),
+}
+_THINKING_LEVEL_LABELS: Dict[str, str] = {
+    "auto": "Auto",
+    "minimal": "Minimal",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+}
+
 
 def _clean_model_id(raw_model: str) -> str:
     return raw_model.strip().strip("\"'")
@@ -110,3 +131,52 @@ def validate_gemini_model(raw_model: Optional[str]) -> str:
     raise ValueError(
         f"Unsupported Hook Discovery Model '{raw_model}'. Allowed models: {allowed_list}."
     )
+
+
+def get_supported_thinking_levels(model_id: str) -> tuple[str, ...]:
+    """Return the native explicit Thinking Level IDs supported by the given model."""
+    cleaned = _clean_model_id(model_id).lower()
+    return SUPPORTED_THINKING_LEVELS_BY_MODEL.get(cleaned, ())
+
+
+def get_gemini_thinking_level_label(level: str) -> str:
+    """Return the display label for a Thinking Level ID."""
+    cleaned = level.strip().strip("\"'").lower()
+    return _THINKING_LEVEL_LABELS.get(cleaned, cleaned.capitalize() if cleaned else "Auto")
+
+
+def normalize_gemini_thinking_level(raw_level: Optional[str], model_id: str) -> str:
+    """Normalize unset, unknown, or unsupported Thinking Level values safely to 'auto'."""
+    if not isinstance(raw_level, str):
+        return DEFAULT_GEMINI_THINKING_LEVEL
+    cleaned = raw_level.strip().strip("\"'").lower()
+    if not cleaned or cleaned == DEFAULT_GEMINI_THINKING_LEVEL:
+        return DEFAULT_GEMINI_THINKING_LEVEL
+    if cleaned not in get_supported_thinking_levels(model_id):
+        return DEFAULT_GEMINI_THINKING_LEVEL
+    return cleaned
+
+
+def validate_gemini_thinking_level(raw_level: Optional[str], model_id: str) -> str:
+    """Validate an explicit Thinking Level selection against the target model."""
+    if raw_level is None:
+        return DEFAULT_GEMINI_THINKING_LEVEL
+    if not isinstance(raw_level, str):
+        raise ValueError("Thinking Level must be a string.")
+    cleaned = raw_level.strip().strip("\"'").lower()
+    if not cleaned or cleaned == DEFAULT_GEMINI_THINKING_LEVEL:
+        return DEFAULT_GEMINI_THINKING_LEVEL
+    if cleaned not in ALLOWED_GEMINI_THINKING_LEVELS:
+        allowed_list = ", ".join((DEFAULT_GEMINI_THINKING_LEVEL, *EXPLICIT_GEMINI_THINKING_LEVELS))
+        raise ValueError(
+            f"Unsupported Thinking Level '{raw_level}'. Allowed values: {allowed_list}."
+        )
+    supported = get_supported_thinking_levels(model_id)
+    if cleaned not in supported:
+        model_label = get_gemini_model_label(model_id)
+        supported_list = ", ".join(supported) if supported else "none"
+        raise ValueError(
+            f"Thinking Level '{cleaned}' is not supported by {model_label} ({model_id}). "
+            f"Supported levels: {supported_list}."
+        )
+    return cleaned

@@ -1605,6 +1605,170 @@ def test_discover_503_keeps_medium_then_504_steps_down_to_low_on_attempt_three(
     assert client.levels == ["MEDIUM", "MEDIUM", "LOW"]
 
 
+def test_discover_reads_configured_thinking_level_and_falls_back_when_unsupported(
+    sample_transcript, sample_gemini_response, fake_transcoder
+):
+    """HookDiscoveryEngine forwards GEMINI_THINKING_LEVEL and falls back to Auto when unsupported."""
+    class RecordingClient(GenAIClient):
+        def __init__(self):
+            self.levels = []
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.levels.append((model_name, thinking_level))
+            return sample_gemini_response
+
+    client = RecordingClient()
+    store = InMemoryConfigStore({"GEMINI_MODEL": "gemini-3.6-flash", "GEMINI_THINKING_LEVEL": "minimal"})
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        config_store=store,
+        sleep_fn=lambda _: None,
+    )
+    assert engine.get_active_thinking_level() == "minimal"
+    engine.discover_from_transcript(sample_transcript)
+    assert client.levels == [("gemini-3.6-flash", "MINIMAL")]
+
+    # Unsupported persisted level on gemini-4-hydrogen safely falls back to Auto (MEDIUM)
+    store.set("GEMINI_MODEL", "gemini-4-hydrogen")
+    assert engine.get_active_thinking_level() == "auto"
+    engine.discover_from_transcript(sample_transcript)
+    assert client.levels[-1] == ("gemini-4-hydrogen", "MEDIUM")
+
+
+@pytest.mark.parametrize(
+    "model_id,configured_level,expected_upper",
+    [
+        ("gemini-3.6-flash", "minimal", "MINIMAL"),
+        ("gemini-4-hydrogen", "low", "LOW"),
+        ("gemini-4-hydrogen", "medium", "MEDIUM"),
+    ],
+)
+def test_discover_explicit_non_high_level_retries_once_without_downgrading(
+    sample_transcript, fake_transcoder, model_id, configured_level, expected_upper
+):
+    """Explicit Minimal, Low, or Medium retries once at the exact chosen level on 504/ReadTimeout."""
+    class PersistentTimeoutClient(GenAIClient):
+        def __init__(self):
+            self.levels = []
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.levels.append(thinking_level)
+            raise httpx.ReadTimeout("The read operation timed out")
+
+    sleep_calls = []
+    client = PersistentTimeoutClient()
+    store = InMemoryConfigStore({"GEMINI_MODEL": model_id, "GEMINI_THINKING_LEVEL": configured_level})
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        config_store=store,
+        sleep_fn=sleep_calls.append,
+    )
+    with pytest.raises(HookDiscoveryError):
+        engine.discover_from_transcript(sample_transcript)
+
+    assert client.levels == [expected_upper, expected_upper]
+    assert sleep_calls == [2.0]
+
+
+@pytest.mark.parametrize(
+    "make_timeout_error",
+    [
+        lambda: MockAPIError("504 DEADLINE_EXCEEDED. Deadline expired before operation could complete.", 504),
+        lambda: httpx.ReadTimeout("The read operation timed out"),
+    ],
+)
+def test_discover_explicit_high_fails_fast_on_timeout_with_recovery_hint(
+    sample_transcript, fake_transcoder, make_timeout_error
+):
+    """Explicit High fails fast after 1 attempt on timeout and suggests Medium or Low in Settings > AI Model."""
+    class HighTimeoutClient(GenAIClient):
+        def __init__(self):
+            self.levels = []
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.levels.append(thinking_level)
+            raise make_timeout_error()
+
+    sleep_calls = []
+    client = HighTimeoutClient()
+    store = InMemoryConfigStore({"GEMINI_MODEL": "gemini-4-hydrogen", "GEMINI_THINKING_LEVEL": "high"})
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        config_store=store,
+        sleep_fn=sleep_calls.append,
+    )
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        engine.discover_from_transcript(sample_transcript)
+
+    assert client.levels == ["HIGH"]
+    assert sleep_calls == []
+    assert "Medium or Low" in exc_info.value.detail.hint
+    assert "Settings > AI Model" in exc_info.value.detail.hint
+
+
+def test_discover_explicit_high_still_retries_on_503_overload(
+    sample_transcript, sample_gemini_response, fake_transcoder
+):
+    """Explicit High only fails fast on timeout; transient 503 overload still retries at HIGH."""
+    class OverloadThenOkClient(GenAIClient):
+        def __init__(self):
+            self.levels = []
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.levels.append(thinking_level)
+            if len(self.levels) == 1:
+                raise MockAPIError("503 UNAVAILABLE. high demand", 503)
+            return sample_gemini_response
+
+    client = OverloadThenOkClient()
+    store = InMemoryConfigStore({"GEMINI_MODEL": "gemini-4-hydrogen", "GEMINI_THINKING_LEVEL": "high"})
+    engine = HookDiscoveryEngine(
+        genai_client=client,
+        media_transcoder=fake_transcoder,
+        config_store=store,
+        sleep_fn=lambda _: None,
+    )
+    hooks = engine.discover_from_transcript(sample_transcript)
+
+    assert len(hooks) == 2
+    assert client.levels == ["HIGH", "HIGH"]
+
+
 def test_discover_forwards_cancel_event_and_aborts_mid_stream_without_retry(
     sample_transcript, fake_transcoder
 ):

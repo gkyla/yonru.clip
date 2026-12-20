@@ -1,11 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_HOOK_DISCOVERY_MODEL,
+  DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL,
   HOOK_DISCOVERY_MODELS,
+  formatHookDiscoveryModelChipLabel,
   getHookDiscoveryModelOption,
+  getSupportedThinkingLevelsForModel,
+  getThinkingLevelLabel,
+  getThinkingLevelOptionsForModel,
   groupHookDiscoveryModels,
   isHookDiscoveryModelId,
-  normalizeHookDiscoveryModel
+  normalizeHookDiscoveryModel,
+  normalizeHookDiscoveryThinkingLevel
 } from '../../app/utils/hookDiscoveryModels';
 
 describe('hookDiscoveryModels catalog and helpers', () => {
@@ -143,5 +149,78 @@ describe('hookDiscoveryModels catalog and helpers', () => {
     expect(getHookDiscoveryModelOption('gemini-4-neon').shortLabel).toBe(
       '4 Neon'
     );
+  });
+
+  it('exposes per-model Thinking Level support, normalization, options, and chip label formatting', () => {
+    expect(DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL).toBe('auto');
+
+    for (const modelId of [
+      'gemini-4-hydrogen',
+      'gemini-4-carbon',
+      'gemini-4-neon',
+      'gemini-3.8-flash'
+    ] as const) {
+      expect(getSupportedThinkingLevelsForModel(modelId)).toEqual([
+        'low',
+        'medium',
+        'high'
+      ]);
+      expect(
+        getThinkingLevelOptionsForModel(modelId).map(option => option.id)
+      ).toEqual(['auto', 'low', 'medium', 'high']);
+    }
+
+    for (const modelId of [
+      'gemini-3.6-flash',
+      'gemini-3.5-flash-lite'
+    ] as const) {
+      expect(getSupportedThinkingLevelsForModel(modelId)).toEqual([
+        'minimal',
+        'low',
+        'medium',
+        'high'
+      ]);
+      expect(
+        getThinkingLevelOptionsForModel(modelId).map(option => option.id)
+      ).toEqual(['auto', 'minimal', 'low', 'medium', 'high']);
+    }
+
+    expect(
+      normalizeHookDiscoveryThinkingLevel('minimal', 'gemini-3.6-flash')
+    ).toBe('minimal');
+    expect(
+      normalizeHookDiscoveryThinkingLevel('minimal', 'gemini-4-hydrogen')
+    ).toBe('auto');
+    expect(normalizeHookDiscoveryThinkingLevel('HIGH', 'gemini-4-carbon')).toBe(
+      'high'
+    );
+    expect(
+      normalizeHookDiscoveryThinkingLevel(undefined, 'gemini-4-hydrogen')
+    ).toBe('auto');
+    expect(
+      normalizeHookDiscoveryThinkingLevel('ultra', 'gemini-4-hydrogen')
+    ).toBe('auto');
+
+    for (const option of getThinkingLevelOptionsForModel('gemini-3.6-flash')) {
+      expect(option.hint.toLowerCase()).not.toContain('timeout');
+      expect(option.hint).not.toMatch(/\b\d+s\b/);
+    }
+
+    expect(getThinkingLevelLabel('auto')).toBe('Auto');
+    expect(getThinkingLevelLabel('minimal')).toBe('Minimal');
+    expect(getThinkingLevelLabel('high')).toBe('High');
+
+    expect(formatHookDiscoveryModelChipLabel('gemini-4-hydrogen', 'auto')).toBe(
+      'Gemini 4 Hydrogen'
+    );
+    expect(formatHookDiscoveryModelChipLabel('gemini-4-hydrogen', 'high')).toBe(
+      'Gemini 4 Hydrogen · High'
+    );
+    expect(
+      formatHookDiscoveryModelChipLabel('gemini-4-hydrogen', 'minimal')
+    ).toBe('Gemini 4 Hydrogen');
+    expect(
+      formatHookDiscoveryModelChipLabel('gemini-3.6-flash', 'minimal')
+    ).toBe('Gemini 3.6 Flash · Minimal');
   });
 });

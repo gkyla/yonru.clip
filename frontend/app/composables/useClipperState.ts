@@ -634,6 +634,7 @@ function createClipperState() {
     showIframeDebug,
     whisperModels: WHISPER_MODELS,
     geminiModel: diagnostics.geminiModel,
+    geminiThinkingLevel: diagnostics.geminiThinkingLevel,
     hookDiscoveryModels: HOOK_DISCOVERY_MODELS,
     activeSafeZone,
     safeZoneOpacity,

@@ -363,7 +363,7 @@
               >
               <span
                 class="text-xs font-mono font-semibold text-slate-100 px-2 py-0.5 bg-surface-dark border border-surface-border/70 truncate"
-                :title="activeGeminiModelId"
+                :title="displayHookDiscoveryModelTitle"
               >
                 {{ displayHookDiscoveryModel }}
               </span>
@@ -412,8 +412,11 @@ import type {
   PromptTemplate
 } from '../../types/clipper';
 import {
-  getHookDiscoveryModelOption,
-  normalizeHookDiscoveryModel
+  DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL,
+  formatHookDiscoveryModelChipLabel,
+  getThinkingLevelLabel,
+  normalizeHookDiscoveryModel,
+  normalizeHookDiscoveryThinkingLevel
 } from '../../utils/hookDiscoveryModels';
 import {
   formatClockDuration,
@@ -590,8 +593,24 @@ const activeGeminiModelId = computed(() =>
   normalizeHookDiscoveryModel(state.geminiModel?.value)
 );
 
-const displayHookDiscoveryModel = computed(
-  () => getHookDiscoveryModelOption(activeGeminiModelId.value).name
+const activeGeminiThinkingLevel = computed(() =>
+  normalizeHookDiscoveryThinkingLevel(
+    state.geminiThinkingLevel?.value,
+    activeGeminiModelId.value
+  )
+);
+
+const displayHookDiscoveryModel = computed(() =>
+  formatHookDiscoveryModelChipLabel(
+    activeGeminiModelId.value,
+    activeGeminiThinkingLevel.value
+  )
+);
+
+const displayHookDiscoveryModelTitle = computed(() =>
+  activeGeminiThinkingLevel.value === DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL
+    ? activeGeminiModelId.value
+    : `${activeGeminiModelId.value} (Thinking Level: ${getThinkingLevelLabel(activeGeminiThinkingLevel.value)})`
 );
 
 function extractYoutubeId(url: string): string | null {

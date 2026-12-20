@@ -54,18 +54,27 @@ class SystemRepository:
     def get_settings(self) -> Dict[str, str]:
         """Retrieve system settings from config store, sanitizing placeholder API keys."""
         from core.genai_client import sanitize_gemini_api_key_config
-        from core.hook_discovery_engine import normalize_gemini_model
+        from core.gemini_models import (
+            normalize_gemini_model,
+            normalize_gemini_thinking_level,
+        )
         from core.whisper_models import parse_configured_whisper_model
 
         raw_gemini = self.config_store.get("GEMINI_API_KEY", "") or ""
         sanitized_gemini = sanitize_gemini_api_key_config(raw_gemini)
+        active_model = normalize_gemini_model(self.config_store.get("GEMINI_MODEL", ""))
+        thinking_level = normalize_gemini_thinking_level(
+            self.config_store.get("GEMINI_THINKING_LEVEL", ""),
+            active_model,
+        )
         configured_whisper = parse_configured_whisper_model(
             self.config_store.get("WHISPER_MODEL", "")
         )
 
         return {
             "GEMINI_API_KEY": sanitized_gemini,
-            "GEMINI_MODEL": normalize_gemini_model(self.config_store.get("GEMINI_MODEL", "")),
+            "GEMINI_MODEL": active_model,
+            "GEMINI_THINKING_LEVEL": thinking_level,
             "WHISPER_MODEL": configured_whisper or "",
             "FFMPEG_PATH": self.config_store.get("FFMPEG_PATH", "") or "",
             "NODE_PATH": self.config_store.get("NODE_PATH", "") or "",
@@ -75,26 +84,57 @@ class SystemRepository:
         self,
         gemini_api_key: Optional[str] = None,
         gemini_model: Optional[str] = None,
+        gemini_thinking_level: Optional[str] = None,
         whisper_model: Optional[str] = None,
         ffmpeg_path: Optional[str] = None,
         node_path: Optional[str] = None,
     ) -> None:
-        """Update system settings in config store."""
+        """Update system settings in config store atomically for validated model and thinking level fields."""
+        from core.gemini_models import (
+            DEFAULT_GEMINI_THINKING_LEVEL,
+            normalize_gemini_model,
+            normalize_gemini_thinking_level,
+            validate_gemini_model,
+            validate_gemini_thinking_level,
+        )
+
+        validated_model = validate_gemini_model(gemini_model) if gemini_model is not None else None
+        effective_model = (
+            validated_model
+            if validated_model is not None
+            else normalize_gemini_model(self.config_store.get("GEMINI_MODEL", ""))
+        )
+        validated_thinking_level = (
+            validate_gemini_thinking_level(gemini_thinking_level, effective_model)
+            if gemini_thinking_level is not None
+            else None
+        )
+        validated_whisper: Optional[str] = None
+        if whisper_model is not None:
+            from core.whisper_models import validate_whisper_model
+
+            validated_whisper = validate_whisper_model(whisper_model)
+
         if gemini_api_key is not None:
             from core.genai_client import sanitize_gemini_api_key_config
 
             self.config_store.set(
                 "GEMINI_API_KEY", sanitize_gemini_api_key_config(gemini_api_key)
             )
-        if gemini_model is not None:
-            from core.hook_discovery_engine import validate_gemini_model
-
-            validated_model = validate_gemini_model(gemini_model)
+        if validated_model is not None:
             self.config_store.set("GEMINI_MODEL", validated_model)
-        if whisper_model is not None:
-            from core.whisper_models import validate_whisper_model
-
-            validated_whisper = validate_whisper_model(whisper_model)
+        if validated_thinking_level is not None:
+            self.config_store.set("GEMINI_THINKING_LEVEL", validated_thinking_level)
+        elif validated_model is not None:
+            raw_thinking = self.config_store.get("GEMINI_THINKING_LEVEL", "") or ""
+            cleaned_thinking = raw_thinking.strip().strip("\"'").lower()
+            if (
+                cleaned_thinking
+                and normalize_gemini_thinking_level(raw_thinking, effective_model)
+                != cleaned_thinking
+            ):
+                self.config_store.set("GEMINI_THINKING_LEVEL", DEFAULT_GEMINI_THINKING_LEVEL)
+        if validated_whisper is not None:
             self.config_store.set("WHISPER_MODEL", validated_whisper)
         if ffmpeg_path is not None:
             self.config_store.set("FFMPEG_PATH", ffmpeg_path)
@@ -258,15 +298,22 @@ class SystemRepository:
         except (ImportError, ValueError):
             venv_ok = False
 
-        # 4. Check GEMINI_API_KEY, GEMINI_MODEL, and WHISPER_MODEL
+        # 4. Check GEMINI_API_KEY, GEMINI_MODEL, GEMINI_THINKING_LEVEL, and WHISPER_MODEL
         from core.genai_client import extract_valid_gemini_keys
-        from core.hook_discovery_engine import normalize_gemini_model
+        from core.gemini_models import (
+            normalize_gemini_model,
+            normalize_gemini_thinking_level,
+        )
         from core.whisper_models import DEFAULT_WHISPER_MODEL, parse_configured_whisper_model
 
         gemini_key = self.config_store.get("GEMINI_API_KEY") or ""
         valid_keys = extract_valid_gemini_keys(gemini_key)
         has_key = len(valid_keys) > 0
         gemini_model = normalize_gemini_model(self.config_store.get("GEMINI_MODEL", ""))
+        gemini_thinking_level = normalize_gemini_thinking_level(
+            self.config_store.get("GEMINI_THINKING_LEVEL", ""),
+            gemini_model,
+        )
         configured_whisper = parse_configured_whisper_model(
             self.config_store.get("WHISPER_MODEL", "")
         )
@@ -296,6 +343,7 @@ class SystemRepository:
                 "status": "Configured" if has_key else "Not Configured",
                 "has_key": has_key,
                 "model": gemini_model,
+                "thinking_level": gemini_thinking_level,
             },
             "whisper": {
                 "status": "Configured" if configured_whisper else "Default",

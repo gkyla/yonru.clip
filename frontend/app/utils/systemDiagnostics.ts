@@ -5,6 +5,7 @@
 export interface DependencyStatus {
   status: string;
   model?: string;
+  thinking_level?: string;
   configured?: boolean;
   [key: string]: unknown;
 }

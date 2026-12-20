@@ -154,9 +154,12 @@
             v-if="activeTab === 'api'"
             v-model:keys-list="keysList"
             :selected-model="selectedGeminiModel"
+            :selected-thinking-level="selectedThinkingLevel"
             :model-options="hookDiscoveryModels"
             :saving-model="savingGeminiModel"
+            :saving-thinking-level="savingThinkingLevel"
             :model-save-error="modelSaveError"
+            :thinking-level-save-error="thinkingLevelSaveError"
             :has-unsaved-changes="hasUnsavedChanges"
             :saving-keys="savingKeys"
             :testing-key="testingKey"
@@ -165,6 +168,7 @@
             :has-saved-keys="hasSavedApiKeys"
             :api-key-focus-request-id="pendingApiKeyFocusRequestId"
             @select-model="updateGeminiModel"
+            @select-thinking-level="updateGeminiThinkingLevel"
             @api-key-focus-handled="handleApiKeyFocusHandled"
             @add-key="addKey"
             @remove-key="removeKey"
@@ -231,7 +235,9 @@ import SystemEnvironmentPane from './settings/SystemEnvironmentPane.vue';
 import {
   HOOK_DISCOVERY_MODELS,
   getHookDiscoveryModelOption,
-  normalizeHookDiscoveryModel
+  getThinkingLevelLabel,
+  normalizeHookDiscoveryModel,
+  normalizeHookDiscoveryThinkingLevel
 } from '../utils/hookDiscoveryModels';
 import {
   getWhisperModelOption,
@@ -248,6 +254,7 @@ import type {
   GeminiKeyTestResultStatus,
   GeminiKeyValidationStatus,
   HookDiscoveryModelId,
+  HookDiscoveryThinkingLevel,
   WhisperModelId
 } from '../types/clipper';
 
@@ -341,8 +348,16 @@ const hasValidApiKey = computed(() => {
 const selectedGeminiModel = ref<HookDiscoveryModelId>(
   normalizeHookDiscoveryModel(state.geminiModel?.value)
 );
+const selectedThinkingLevel = ref<HookDiscoveryThinkingLevel>(
+  normalizeHookDiscoveryThinkingLevel(
+    state.geminiThinkingLevel?.value,
+    selectedGeminiModel.value
+  )
+);
 const savingGeminiModel = ref(false);
+const savingThinkingLevel = ref(false);
 const modelSaveError = ref('');
+const thinkingLevelSaveError = ref('');
 const hookDiscoveryModels = state.hookDiscoveryModels ?? HOOK_DISCOVERY_MODELS;
 const activeGeminiModelOption = computed(() =>
   getHookDiscoveryModelOption(selectedGeminiModel.value)
@@ -1069,6 +1084,15 @@ async function fetchSettings() {
         state.geminiModel.value = normalizedModel;
       }
 
+      const normalizedThinkingLevel = normalizeHookDiscoveryThinkingLevel(
+        res.settings.GEMINI_THINKING_LEVEL,
+        normalizedModel
+      );
+      selectedThinkingLevel.value = normalizedThinkingLevel;
+      if (state.geminiThinkingLevel) {
+        state.geminiThinkingLevel.value = normalizedThinkingLevel;
+      }
+
       const configuredWhisper = parseWhisperModel(res.settings.WHISPER_MODEL);
       if (
         configuredWhisper &&
@@ -1156,14 +1180,22 @@ async function updateGeminiModel(newModel: HookDiscoveryModelId) {
   const normalizedTarget = normalizeHookDiscoveryModel(newModel);
   if (
     savingGeminiModel.value ||
+    savingThinkingLevel.value ||
     normalizedTarget === selectedGeminiModel.value
   ) {
     return;
   }
 
   const previousModel = selectedGeminiModel.value;
+  const previousThinkingLevel = selectedThinkingLevel.value;
+  const nextThinkingLevel = normalizeHookDiscoveryThinkingLevel(
+    previousThinkingLevel,
+    normalizedTarget
+  );
   selectedGeminiModel.value = normalizedTarget;
+  selectedThinkingLevel.value = nextThinkingLevel;
   modelSaveError.value = '';
+  thinkingLevelSaveError.value = '';
   savingGeminiModel.value = true;
 
   try {
@@ -1177,12 +1209,16 @@ async function updateGeminiModel(newModel: HookDiscoveryModelId) {
     if (state.geminiModel) {
       state.geminiModel.value = normalizedTarget;
     }
+    if (state.geminiThinkingLevel) {
+      state.geminiThinkingLevel.value = nextThinkingLevel;
+    }
     resetKeyValidationState();
     const label = getHookDiscoveryModelOption(normalizedTarget).name;
     state.showToast?.(`Hook Discovery Model switched to ${label}.`, 'success');
     refreshSystemHealth();
   } catch (e: unknown) {
     selectedGeminiModel.value = previousModel;
+    selectedThinkingLevel.value = previousThinkingLevel;
     const errObj = e as { data?: { detail?: string }; message?: string };
     const errMsg =
       errObj?.data?.detail ||
@@ -1195,6 +1231,51 @@ async function updateGeminiModel(newModel: HookDiscoveryModelId) {
     );
   } finally {
     savingGeminiModel.value = false;
+  }
+}
+
+async function updateGeminiThinkingLevel(newLevel: HookDiscoveryThinkingLevel) {
+  const normalizedTarget = normalizeHookDiscoveryThinkingLevel(
+    newLevel,
+    selectedGeminiModel.value
+  );
+  if (
+    savingThinkingLevel.value ||
+    savingGeminiModel.value ||
+    normalizedTarget === selectedThinkingLevel.value
+  ) {
+    return;
+  }
+
+  const previousLevel = selectedThinkingLevel.value;
+  selectedThinkingLevel.value = normalizedTarget;
+  thinkingLevelSaveError.value = '';
+  savingThinkingLevel.value = true;
+
+  try {
+    await $fetch(`${API_BASE}/api/system-settings`, {
+      method: 'PUT',
+      body: {
+        GEMINI_THINKING_LEVEL: normalizedTarget
+      }
+    });
+
+    if (state.geminiThinkingLevel) {
+      state.geminiThinkingLevel.value = normalizedTarget;
+    }
+    const label = getThinkingLevelLabel(normalizedTarget);
+    state.showToast?.(`Thinking Level set to ${label}.`, 'success');
+    refreshSystemHealth();
+  } catch (e: unknown) {
+    selectedThinkingLevel.value = previousLevel;
+    const errMsg = extractFetchErrorMessage(
+      e,
+      'Failed to save Thinking Level.'
+    );
+    thinkingLevelSaveError.value = errMsg;
+    state.showToast?.(`Failed to update Thinking Level: ${errMsg}`, 'error');
+  } finally {
+    savingThinkingLevel.value = false;
   }
 }
 

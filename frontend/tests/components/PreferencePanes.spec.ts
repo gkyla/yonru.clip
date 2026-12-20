@@ -384,9 +384,9 @@ describe('GeminiKeysPane Component', () => {
     expect(wrapper.text()).toContain('Provider:');
     expect(wrapper.text()).toContain('Gemini');
     expect(wrapper.text()).toContain(
-      'Fastest, lightest hook scan for quick passes and straightforward transcripts.'
+      'Fastest, lightest scan for simple transcripts.'
     );
-    expect(wrapper.text()).toContain('Quick scan · Fastest');
+    expect(wrapper.text()).not.toContain('Quick scan · Fastest');
     expect(wrapper.text().toLowerCase()).not.toContain('free-tier');
     expect(
       wrapper.find('[data-testid="hook-model-paid-indicator"]').exists()
@@ -486,7 +486,7 @@ describe('GeminiKeysPane Component', () => {
     ).toBe(true);
   });
 
-  it('renders Paid API indicator and capability notes for paid-only models and hides indicator for free-available models', async () => {
+  it('renders Paid API indicator for paid-only models, hides removed model metadata row, and hides indicator for free-available models', async () => {
     const wrapper = mount(GeminiKeysPane, {
       props: {
         keysList: [],
@@ -507,9 +507,14 @@ describe('GeminiKeysPane Component', () => {
     expect(paidIndicator.exists()).toBe(true);
     expect(paidIndicator.text()).toBe('Paid API');
     expect(wrapper.text()).toContain(
-      'Deepest Gemini 4 reasoning for subtle storytelling and layered debates, taking more time for maximum hook precision.'
+      'Deepest reasoning for subtle stories and layered debates.'
     );
-    expect(wrapper.text()).toContain('Maximum reasoning · Deliberate');
+    expect(wrapper.text()).not.toContain('Maximum reasoning · Deliberate');
+    expect(
+      wrapper
+        .find('section[aria-labelledby="hook-discovery-model-label"] code')
+        .exists()
+    ).toBe(false);
 
     const modelSelect = wrapper.find('select#hook-discovery-model-select');
     await modelSelect.setValue('gemini-4-neon');
@@ -826,6 +831,111 @@ describe('GeminiKeysPane Component', () => {
           .element as HTMLDetailsElement
       ).open
     ).toBe(false);
+  });
+
+  it('renders Thinking Level segmented buttons filtered per model, emits selectThinkingLevel, and hides when unsupported', async () => {
+    const wrapper = mount(GeminiKeysPane, {
+      props: {
+        keysList: [],
+        selectedModel: 'gemini-4-hydrogen' as const,
+        selectedThinkingLevel: 'high' as const,
+        savingModel: false,
+        savingThinkingLevel: false,
+        thinkingLevelSaveError: '',
+        hasUnsavedChanges: false,
+        testingKey: false,
+        testResult: { status: 'idle' as const, message: '' },
+        draggedIndex: null
+      },
+      global: globalMountOptions
+    });
+
+    const group = wrapper.find(
+      '[role="group"][aria-labelledby="thinking-level-label"]'
+    );
+    expect(group.exists()).toBe(true);
+    const buttons = group.findAll('button');
+    expect(buttons.map(btn => btn.text().trim())).toEqual([
+      'Auto',
+      'Low',
+      'Medium',
+      'High'
+    ]);
+    expect(buttons[3]?.attributes('aria-pressed')).toBe('true');
+    expect(buttons[0]?.attributes('aria-pressed')).toBe('false');
+    expect(wrapper.text()).not.toContain('—');
+
+    const hintRow = wrapper.find('#thinking-level-hint').element.parentElement;
+    expect(hintRow?.textContent).toContain(
+      'Check Google AI Studio rate limits'
+    );
+
+    await buttons[1]!.trigger('click');
+    expect(wrapper.emitted('selectThinkingLevel')).toEqual([['low']]);
+
+    // Switching to 3.6 Flash exposes Minimal option
+    await wrapper.setProps({
+      selectedModel: 'gemini-3.6-flash' as const,
+      selectedThinkingLevel: 'minimal' as const
+    });
+    const extendedButtons = wrapper
+      .find('[role="group"][aria-labelledby="thinking-level-label"]')
+      .findAll('button');
+    expect(extendedButtons.map(btn => btn.text().trim())).toEqual([
+      'Auto',
+      'Minimal',
+      'Low',
+      'Medium',
+      'High'
+    ]);
+    expect(extendedButtons[1]?.attributes('aria-pressed')).toBe('true');
+
+    // Saving state disables buttons and shows status; error renders alert
+    await wrapper.setProps({
+      savingThinkingLevel: true,
+      thinkingLevelSaveError: 'Unsupported Thinking Level'
+    });
+    expect(wrapper.text()).toContain('Saving...');
+    expect(
+      wrapper.find('#hook-discovery-model-select').attributes('disabled')
+    ).toBeDefined();
+    expect(
+      wrapper
+        .find('[role="group"][aria-labelledby="thinking-level-label"]')
+        .findAll('button')
+        .every(btn => btn.attributes('disabled') !== undefined)
+    ).toBe(true);
+    expect(wrapper.find('[role="alert"]').text()).toContain(
+      'Unsupported Thinking Level'
+    );
+
+    // Model without thinking support hides the Thinking Level control entirely
+    await wrapper.setProps({
+      selectedModel: 'gemini-4-hydrogen' as const,
+      modelOptions: [
+        {
+          id: 'gemini-4-hydrogen' as const,
+          provider: 'gemini' as const,
+          providerLabel: 'Gemini',
+          name: 'Gemini 4 Hydrogen',
+          shortLabel: '4 Hydrogen',
+          tier: 'Default',
+          billingAccess: 'free_and_paid' as const,
+          capabilityNote: 'Strong reasoning',
+          speedNote: 'Deliberate',
+          desc: 'Test model with no thinking levels.',
+          supportedThinkingLevels: []
+        }
+      ],
+      savingThinkingLevel: false,
+      thinkingLevelSaveError: ''
+    });
+    expect(
+      wrapper
+        .find('[role="group"][aria-labelledby="thinking-level-label"]')
+        .exists()
+    ).toBe(false);
+    expect(wrapper.text()).toContain('Check Google AI Studio rate limits');
   });
 });
 

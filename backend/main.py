@@ -317,6 +317,7 @@ DefaultThumbnailStyleRequest = DefaultCoverStyleRequest
 class SystemSettingsRequest(BaseModel):
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: Optional[str] = None
+    GEMINI_THINKING_LEVEL: Optional[str] = None
     WHISPER_MODEL: Optional[str] = None
     FFMPEG_PATH: Optional[str] = None
     NODE_PATH: Optional[str] = None
@@ -838,6 +839,7 @@ def update_system_settings(req: SystemSettingsRequest):
         system_repository.update_settings(
             gemini_api_key=req.GEMINI_API_KEY,
             gemini_model=req.GEMINI_MODEL,
+            gemini_thinking_level=req.GEMINI_THINKING_LEVEL,
             whisper_model=req.WHISPER_MODEL,
             ffmpeg_path=req.FFMPEG_PATH,
             node_path=req.NODE_PATH,

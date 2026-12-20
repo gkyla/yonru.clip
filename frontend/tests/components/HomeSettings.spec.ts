@@ -21,6 +21,7 @@ const mockHardwareError = ref<string | null>(null);
 const mockDetectHardwareProfile = vi.fn();
 const mockWhisperModel = ref('base');
 const mockGeminiModel = ref('gemini-3.5-flash-lite');
+const mockGeminiThinkingLevel = ref('auto');
 const mockShowToast = vi.fn();
 const mockCheckSystemHealth = vi.fn();
 const mockInvalidateSystemHealthCache = vi.fn(() => {
@@ -42,6 +43,7 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
     detectHardwareProfile: mockDetectHardwareProfile,
     whisperModel: mockWhisperModel,
     geminiModel: mockGeminiModel,
+    geminiThinkingLevel: mockGeminiThinkingLevel,
     hookDiscoveryModels: HOOK_DISCOVERY_MODELS,
     language: ref('auto'),
     whisperModels: [
@@ -100,6 +102,7 @@ describe('HomeSettings Component', () => {
     mockHardwareError.value = null;
     mockWhisperModel.value = 'base';
     mockGeminiModel.value = 'gemini-3.5-flash-lite';
+    mockGeminiThinkingLevel.value = 'auto';
     mockShowToast.mockClear();
     mockCheckSystemHealth.mockClear();
     mockInvalidateSystemHealthCache.mockClear();
@@ -1981,6 +1984,122 @@ describe('HomeSettings Component', () => {
     expect(wrapper.text()).toContain(
       'Key authentication and access to Gemini 4 Carbon verified without using generation quota. Paid billing access and rate limits are checked when Hook Discovery runs.'
     );
+  });
+
+  it('hydrates, auto-saves, rolls back Thinking Level, and resets unsupported level on model switch', async () => {
+    const putBodies: unknown[] = [];
+    let shouldFailThinkingSave = false;
+    let shouldFailModelSwitch = false;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn().mockImplementation((url, options) => {
+        const urlStr = String(url);
+        if (
+          urlStr.includes('/api/system-settings') &&
+          options?.method === 'PUT'
+        ) {
+          putBodies.push(options.body);
+          if (shouldFailThinkingSave) {
+            return Promise.reject({
+              data: { detail: 'Unsupported Thinking Level' }
+            });
+          }
+          if (shouldFailModelSwitch) {
+            return Promise.reject({
+              data: { detail: 'Failed to save model' }
+            });
+          }
+          return Promise.resolve({ status: 'ok' });
+        }
+        if (urlStr.includes('/api/system-settings')) {
+          return Promise.resolve({
+            settings: {
+              GEMINI_API_KEY: 'AIzaSy_test_key',
+              GEMINI_MODEL: 'gemini-3.6-flash',
+              GEMINI_THINKING_LEVEL: 'minimal',
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          });
+        }
+        return Promise.resolve({});
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtIcon: true
+        }
+      }
+    });
+
+    await flushPromises();
+    const apiTabButton = wrapper
+      .findAll('nav button')
+      .find(b => b.text().includes('AI Model'));
+    expect(apiTabButton).toBeDefined();
+    await apiTabButton!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    expect(mockGeminiThinkingLevel.value).toBe('minimal');
+
+    const getThinkingBtn = (label: string) =>
+      wrapper
+        .find('[role="group"][aria-labelledby="thinking-level-label"]')
+        .findAll('button')
+        .find(btn => btn.text().trim() === label);
+
+    // 1. Auto-save explicit thinking level click
+    await getThinkingBtn('Low')!.trigger('click');
+    await flushPromises();
+    expect(putBodies).toEqual([{ GEMINI_THINKING_LEVEL: 'low' }]);
+    expect(mockGeminiThinkingLevel.value).toBe('low');
+    expect(mockShowToast).toHaveBeenCalledWith(
+      'Thinking Level set to Low.',
+      'success'
+    );
+
+    // 2. Rollback + alert when Thinking Level save fails
+    shouldFailThinkingSave = true;
+    await getThinkingBtn('High')!.trigger('click');
+    await flushPromises();
+    expect(mockGeminiThinkingLevel.value).toBe('low');
+    expect(wrapper.find('[role="alert"]').text()).toContain(
+      'Unsupported Thinking Level'
+    );
+    shouldFailThinkingSave = false;
+
+    // 3. Keeping supported level across model switch (3.6 Flash low -> 4 Hydrogen low)
+    const select = wrapper.find('#hook-discovery-model-select');
+    await select.setValue('gemini-4-hydrogen');
+    await flushPromises();
+    expect(mockGeminiModel.value).toBe('gemini-4-hydrogen');
+    expect(mockGeminiThinkingLevel.value).toBe('low');
+
+    // 4. Switch back to 3.6 Flash and select minimal
+    await select.setValue('gemini-3.6-flash');
+    await flushPromises();
+    await getThinkingBtn('Minimal')!.trigger('click');
+    await flushPromises();
+    expect(mockGeminiThinkingLevel.value).toBe('minimal');
+
+    // 5. Failed switch to 4 Hydrogen rolls back both model and minimal thinking level
+    shouldFailModelSwitch = true;
+    await select.setValue('gemini-4-hydrogen');
+    await flushPromises();
+    expect(mockGeminiModel.value).toBe('gemini-3.6-flash');
+    expect(mockGeminiThinkingLevel.value).toBe('minimal');
+
+    // 6. Successful switch to 4 Hydrogen resets unsupported 'minimal' to 'auto'
+    shouldFailModelSwitch = false;
+    await select.setValue('gemini-4-hydrogen');
+    await flushPromises();
+    expect(mockGeminiModel.value).toBe('gemini-4-hydrogen');
+    expect(mockGeminiThinkingLevel.value).toBe('auto');
+    expect(putBodies.at(-1)).toEqual({ GEMINI_MODEL: 'gemini-4-hydrogen' });
   });
 
   function buildSystemSettingsResponse(whisperModel: string) {

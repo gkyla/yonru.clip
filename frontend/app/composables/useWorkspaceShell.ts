@@ -412,6 +412,7 @@ function createWorkspaceShell() {
     isAnyPrerequisiteMissing: diagnostics.isAnyPrerequisiteMissing,
     settingsScrollTarget: diagnostics.settingsScrollTarget,
     geminiModel: diagnostics.geminiModel,
+    geminiThinkingLevel: diagnostics.geminiThinkingLevel,
     hardwareProfile: diagnostics.hardwareProfile,
     detectingHardware: diagnostics.detectingHardware,
     hardwareError: diagnostics.hardwareError,

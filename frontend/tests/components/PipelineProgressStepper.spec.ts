@@ -22,6 +22,7 @@ const mockVideoUrl = ref<string | null>(null);
 const mockHasHeatmap = ref(false);
 const mockWhisperModel = ref('base');
 const mockGeminiModel = ref('gemini-3.5-flash-lite');
+const mockGeminiThinkingLevel = ref('auto');
 const mockSelectedPrompt = ref('prompt.json');
 const mockSelectedPresetId = ref('educational');
 const mockExtractionMode = ref('preset');
@@ -47,6 +48,7 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
     hasHeatmap: mockHasHeatmap,
     whisperModel: mockWhisperModel,
     geminiModel: mockGeminiModel,
+    geminiThinkingLevel: mockGeminiThinkingLevel,
     selectedPrompt: mockSelectedPrompt,
     selectedPresetId: mockSelectedPresetId,
     extractionMode: mockExtractionMode,
@@ -100,6 +102,7 @@ describe('PipelineProgressStepper Component', () => {
     mockHasHeatmap.value = false;
     mockWhisperModel.value = 'base';
     mockGeminiModel.value = 'gemini-3.5-flash-lite';
+    mockGeminiThinkingLevel.value = 'auto';
     mockSelectedPrompt.value = 'prompt.json';
     mockSelectedPresetId.value = 'educational';
     mockExtractionMode.value = 'preset';
@@ -478,6 +481,64 @@ describe('PipelineProgressStepper Component', () => {
 
     expect(wrapper.text()).toContain('Hook Discovery Model');
     expect(wrapper.text()).toContain('Gemini 3.8 Flash');
+  });
+
+  it('appends Thinking Level suffix on Hook Discovery Model chip only when explicitly overridden', () => {
+    mockVideoTitle.value = 'Reasoning Showcase';
+    mockVideoDuration.value = 300;
+    mockGeminiModel.value = 'gemini-4-hydrogen';
+    mockGeminiThinkingLevel.value = 'auto';
+
+    const autoWrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages: defaultStages,
+        progressPercent: 50,
+        loadingLabel: 'ANALYZING...'
+      },
+      global: { stubs: globalStubs }
+    });
+    expect(autoWrapper.text()).toContain('Gemini 4 Hydrogen');
+    expect(autoWrapper.text()).not.toContain('Gemini 4 Hydrogen · Auto');
+
+    mockGeminiThinkingLevel.value = 'high';
+    const highWrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages: defaultStages,
+        progressPercent: 50,
+        loadingLabel: 'ANALYZING...'
+      },
+      global: { stubs: globalStubs }
+    });
+    expect(highWrapper.text()).toContain('Gemini 4 Hydrogen · High');
+    expect(highWrapper.html()).toContain(
+      'title="gemini-4-hydrogen (Thinking Level: High)"'
+    );
+
+    mockGeminiModel.value = 'gemini-3.6-flash';
+    mockGeminiThinkingLevel.value = 'minimal';
+    const minimalWrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages: defaultStages,
+        progressPercent: 50,
+        loadingLabel: 'ANALYZING...'
+      },
+      global: { stubs: globalStubs }
+    });
+    expect(minimalWrapper.text()).toContain('Gemini 3.6 Flash · Minimal');
+
+    // Unsupported persisted level normalizes to plain model name (Auto)
+    mockGeminiModel.value = 'gemini-4-hydrogen';
+    mockGeminiThinkingLevel.value = 'minimal';
+    const fallbackWrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages: defaultStages,
+        progressPercent: 50,
+        loadingLabel: 'ANALYZING...'
+      },
+      global: { stubs: globalStubs }
+    });
+    expect(fallbackWrapper.text()).toContain('Gemini 4 Hydrogen');
+    expect(fallbackWrapper.text()).not.toContain('Minimal');
   });
 
   it('displays Smart Preset name when preset mode is active even if selectedPrompt holds a UUID', () => {

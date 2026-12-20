@@ -75,6 +75,57 @@ def test_system_repository_gemini_model_normalization_and_validation(temp_worksp
         repo.update_settings(gemini_model="gemini-unknown-99")
 
 
+def test_system_repository_thinking_level_persistence_reset_and_atomic_validation(temp_workspace):
+    """Thinking level defaults to auto, normalizes unsupported values, resets on model switch, and validates atomically."""
+    _, cookies_file = temp_workspace
+    config_store = InMemoryConfigStore({
+        "GEMINI_MODEL": "gemini-4-hydrogen",
+        "GEMINI_THINKING_LEVEL": "minimal",
+    })
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "auto"
+    assert repo.check_system_health()["gemini_api"]["thinking_level"] == "auto"
+
+    repo.update_settings(gemini_thinking_level="high")
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "high"
+    assert repo.check_system_health()["gemini_api"]["thinking_level"] == "high"
+
+    with pytest.raises(ValueError, match="Unsupported Thinking Level"):
+        repo.update_settings(gemini_thinking_level="ultra")
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "high"
+
+    with pytest.raises(ValueError, match="not supported"):
+        repo.update_settings(gemini_thinking_level="minimal")
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "high"
+
+    # Switching to a model that supports minimal allows setting minimal
+    repo.update_settings(gemini_model="gemini-3.6-flash", gemini_thinking_level="minimal")
+    assert repo.get_settings()["GEMINI_MODEL"] == "gemini-3.6-flash"
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "minimal"
+
+    # Switching to a model that still supports low keeps low (even if quoted in storage)
+    config_store.set("GEMINI_THINKING_LEVEL", '"low"')
+    repo.update_settings(gemini_model="gemini-4-hydrogen")
+    assert repo.get_settings()["GEMINI_MODEL"] == "gemini-4-hydrogen"
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "low"
+    assert config_store.get("GEMINI_THINKING_LEVEL") == '"low"'
+
+    # Switching from minimal (3.6 Flash) to 4 Hydrogen resets stored level to auto
+    repo.update_settings(gemini_model="gemini-3.6-flash", gemini_thinking_level="minimal")
+    repo.update_settings(gemini_model="gemini-4-hydrogen")
+    assert repo.get_settings()["GEMINI_MODEL"] == "gemini-4-hydrogen"
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "auto"
+    assert config_store.get("GEMINI_THINKING_LEVEL") == "auto"
+
+    # Simultaneous incompatible update fails atomically without saving GEMINI_MODEL
+    repo.update_settings(gemini_model="gemini-3.6-flash", gemini_thinking_level="low")
+    with pytest.raises(ValueError, match="not supported"):
+        repo.update_settings(gemini_model="gemini-4-hydrogen", gemini_thinking_level="minimal")
+    assert repo.get_settings()["GEMINI_MODEL"] == "gemini-3.6-flash"
+    assert repo.get_settings()["GEMINI_THINKING_LEVEL"] == "low"
+
+
 def test_system_repository_cookies_lifecycle(temp_workspace):
     temp_dir, cookies_file = temp_workspace
     config_store = InMemoryConfigStore()
@@ -866,6 +917,23 @@ def test_api_system_settings_and_validate_key_reject_invalid_model(temp_workspac
         )
         assert bad_validate.status_code == 400
         assert "Unsupported Hook Discovery Model" in bad_validate.json()["detail"]
+
+        ok_level = client.put("/api/system-settings", json={"GEMINI_THINKING_LEVEL": "minimal"})
+        assert ok_level.status_code == 200
+        assert client.get("/api/system-settings").json()["settings"]["GEMINI_THINKING_LEVEL"] == "minimal"
+
+        bad_level = client.put("/api/system-settings", json={"GEMINI_THINKING_LEVEL": "ultra"})
+        assert bad_level.status_code == 400
+        assert "Unsupported Thinking Level" in bad_level.json()["detail"]
+
+        # Switching to 4 Hydrogen resets unsupported 'minimal' to 'auto'
+        switch_res = client.put("/api/system-settings", json={"GEMINI_MODEL": "gemini-4-hydrogen"})
+        assert switch_res.status_code == 200
+        assert client.get("/api/system-settings").json()["settings"]["GEMINI_THINKING_LEVEL"] == "auto"
+
+        unsupported_level = client.put("/api/system-settings", json={"GEMINI_THINKING_LEVEL": "minimal"})
+        assert unsupported_level.status_code == 400
+        assert "not supported" in unsupported_level.json()["detail"]
 
 
 def test_system_repository_whisper_model_normalization_and_validation(temp_workspace):
