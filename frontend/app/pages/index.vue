@@ -372,6 +372,17 @@ const stages = computed<PipelineStepperStage[]>(() => {
       detail: stg.detail ?? null,
       attempt: stg.attempt,
       maxAttempts: stg.max_attempts,
+      retryTriggers: Array.isArray(stg.retry_triggers)
+        ? stg.retry_triggers.map(trigger => ({
+            attempt: trigger.attempt,
+            code: trigger.code,
+            summary: trigger.summary,
+            statusCode: trigger.status_code ?? null
+          }))
+        : undefined,
+      retryDelaySeconds: stg.retry_delay_seconds ?? null,
+      retryTimeoutCapped: Boolean(stg.retry_timeout_capped),
+      thinkingLevelSteppedDown: Boolean(stg.thinking_level_stepped_down),
       completedItems: stg.completed_items,
       totalItems: stg.total_items,
       startedAt: stg.started_at ?? null,

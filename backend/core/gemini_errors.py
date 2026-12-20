@@ -501,6 +501,28 @@ def invalid_response_error(
     )
 
 
+def extract_retry_status_code(
+    exc: Exception,
+    classified: Optional[HookDiscoveryError] = None,
+) -> Optional[int]:
+    """Return an explicit HTTP status code from the exception without exposing raw error text."""
+    code = _extract_status_code(exc)
+    if isinstance(code, int) and 400 <= code <= 599:
+        return code
+    if classified is not None and (
+        classified.detail.code == "high_demand"
+        or (
+            classified.detail.code == "provider_error"
+            and is_5xx_or_overload_error(exc)
+        )
+    ):
+        lower = str(exc).lower()
+        for candidate in (504, 503, 502, 500):
+            if _has_status_code(lower, candidate):
+                return candidate
+    return None
+
+
 def classify_gemini_exception(
     exc: Exception,
     model_name: str = DEFAULT_GEMINI_MODEL,

@@ -5,12 +5,16 @@
   >
     <div
       data-testid="pipeline-shell"
-      class="bg-[#0b0c10] border border-surface-border/60 p-6 sm:p-10 rounded-none shadow-2xl relative overflow-hidden w-full flex flex-col items-center"
+      class="bg-[#0b0c10] border border-surface-border/60 p-6 sm:p-10 rounded-none shadow-2xl relative w-full flex flex-col items-center"
     >
       <div
         aria-hidden="true"
-        class="absolute inset-0 bg-noise opacity-[0.02] mix-blend-overlay pointer-events-none"
-      ></div>
+        class="absolute inset-0 overflow-hidden pointer-events-none"
+      >
+        <div
+          class="absolute inset-0 bg-noise opacity-[0.02] mix-blend-overlay"
+        ></div>
+      </div>
 
       <!-- 1. Centered Header -->
       <div
@@ -55,7 +59,7 @@
       <ol
         data-testid="pipeline-stages-list"
         role="list"
-        class="relative z-10 w-full grid gap-y-0 md:gap-x-0 text-left"
+        class="relative z-20 w-full grid gap-y-0 md:gap-x-0 text-left"
         :class="stageGridClass"
       >
         <li
@@ -114,38 +118,21 @@
             </div>
           </div>
 
-          <!-- Stage Label, Badges, Live Detail, Slim Bar & Telemetry -->
+          <!-- Stage Label, Live Detail, Slim Bar, Telemetry & Non-Shifting Badges -->
           <div
-            class="flex-1 min-w-0 md:w-full md:px-3 md:mt-3 flex flex-col md:items-center"
+            class="relative flex-1 min-w-0 md:w-full md:px-3 md:mt-3 flex flex-col md:items-center"
           >
             <span
+              data-testid="stage-title"
               class="text-xs sm:text-sm font-semibold leading-snug"
               :class="stg.state === 'pending' ? 'text-slate-400' : 'text-white'"
             >
               {{ idx + 1 }}. {{ stg.name }}
             </span>
 
-            <div
-              v-if="stg.isParallelActive || stg.retryBadge"
-              class="mt-1 flex items-center flex-wrap md:justify-center gap-1.5"
-            >
-              <span
-                v-if="stg.isParallelActive"
-                class="text-[11px] font-medium px-1.5 py-0.5 leading-none bg-surface-panel border border-accent-500/40 text-accent-400"
-              >
-                Parallel
-              </span>
-
-              <span
-                v-if="stg.retryBadge"
-                class="text-[11px] font-mono font-mono-numbers px-1.5 py-0.5 leading-none bg-amber-500/10 border border-amber-500/40 text-amber-300"
-              >
-                {{ stg.retryBadge }}
-              </span>
-            </div>
-
             <p
-              class="text-xs text-slate-400 mt-1 line-clamp-2 md:max-w-[24ch] leading-snug"
+              data-testid="stage-description"
+              class="text-xs text-slate-400 mt-1 line-clamp-2 min-h-[2rem] md:max-w-[24ch] leading-4"
               :title="stg.description"
             >
               {{ stg.description }}
@@ -187,13 +174,106 @@
                 <span class="text-slate-400">Waiting</span>
               </template>
             </div>
+
+            <div
+              v-if="stg.isParallelActive || stg.retryBadge"
+              data-testid="stage-badge-slot"
+              class="relative mt-1.5 flex items-center flex-wrap md:flex-nowrap md:justify-center gap-1.5 md:mt-0 md:absolute md:top-full md:left-0 md:right-0 md:pt-2"
+            >
+              <span
+                v-if="stg.isParallelActive"
+                class="text-[11px] font-medium whitespace-nowrap shrink-0 px-1.5 py-0.5 leading-none bg-surface-panel border border-accent-500/40 text-accent-400"
+              >
+                Parallel
+              </span>
+
+              <div
+                v-if="stg.retryBadge"
+                class="inline-flex items-center gap-1 shrink-0"
+              >
+                <span
+                  class="text-[11px] font-mono font-mono-numbers whitespace-nowrap px-1.5 py-0.5 leading-none bg-transparent border border-amber-500/40 text-amber-300"
+                >
+                  {{ stg.retryBadge }}
+                </span>
+
+                <div
+                  v-if="hasRetryTooltipContent(stg.retryInfo)"
+                  :ref="el => setRetryTooltipContainer(stg.id, el)"
+                  data-testid="retry-tooltip-container"
+                  class="md:relative inline-flex items-center shrink-0"
+                  @mouseenter="openRetryTooltip(stg.id)"
+                  @mouseleave="closeRetryTooltipOnHover(stg.id)"
+                  @focusin="openRetryTooltip(stg.id)"
+                  @focusout="handleRetryTooltipFocusOut($event, stg.id)"
+                >
+                  <button
+                    type="button"
+                    :aria-label="`Why ${stg.name} is retrying`"
+                    :aria-expanded="
+                      isRetryTooltipOpen(stg.id) ? 'true' : 'false'
+                    "
+                    :aria-controls="
+                      isRetryTooltipOpen(stg.id)
+                        ? retryTooltipDomId(stg.id)
+                        : undefined
+                    "
+                    class="relative inline-flex items-center justify-center w-[18px] h-[18px] rounded-none border border-amber-500/40 bg-transparent text-amber-300 hover:bg-amber-500/10 hover:border-amber-400/70 hover:text-amber-200 transition-colors duration-150 motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:outline-offset-2 before:content-[''] before:absolute before:-inset-2"
+                    @click.stop="toggleRetryTooltipPinned(stg.id)"
+                    @keydown.escape.stop="closeRetryTooltip(stg.id)"
+                  >
+                    <Icon
+                      name="ri:information-line"
+                      aria-hidden="true"
+                      class="text-[11px]"
+                    />
+                  </button>
+
+                  <div
+                    v-if="isRetryTooltipOpen(stg.id) && stg.retryInfo"
+                    :id="retryTooltipDomId(stg.id)"
+                    role="tooltip"
+                    class="absolute top-full left-0 w-full max-w-[18rem] md:left-1/2 md:-translate-x-1/2 md:w-72 md:max-w-none pt-2 z-30 text-left"
+                    @keydown.escape.stop="closeRetryTooltip(stg.id)"
+                  >
+                    <div
+                      class="bg-surface-card border border-surface-border/80 shadow-2xl p-3 rounded-none text-xs leading-snug text-slate-200 space-y-1.5"
+                    >
+                      <p class="font-semibold text-white">Retry history</p>
+                      <ul
+                        v-if="stg.retryInfo.attempts.length > 0"
+                        class="space-y-1 text-slate-200"
+                      >
+                        <li v-for="line in stg.retryInfo.attempts" :key="line">
+                          {{ line }}
+                        </li>
+                      </ul>
+                      <div
+                        v-if="hasRetryTooltipNotes(stg.retryInfo)"
+                        class="pt-1.5 border-t border-surface-border/60 space-y-1 text-[11px] text-slate-400"
+                      >
+                        <p v-if="stg.retryInfo.waitNote" class="text-amber-300">
+                          {{ stg.retryInfo.waitNote }}
+                        </p>
+                        <p v-if="stg.retryInfo.timeoutCapNote">
+                          {{ stg.retryInfo.timeoutCapNote }}
+                        </p>
+                        <p v-if="stg.retryInfo.thinkingStepDownNote">
+                          {{ stg.retryInfo.thinkingStepDownNote }}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </li>
       </ol>
 
       <!-- 3. Full-Width Overall Progress Bar -->
       <div
-        class="relative z-10 w-full border-t border-surface-border/50 mt-7 pt-6 mb-7 text-left"
+        class="relative z-10 w-full border-t border-surface-border/50 mt-7 md:mt-10 pt-6 mb-7 text-left"
       >
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <div class="flex items-baseline gap-2.5">
@@ -389,6 +469,7 @@
         class="relative z-10 mt-7 flex flex-col items-center gap-2 text-center"
       >
         <button
+          data-testid="pipeline-return-btn"
           type="button"
           class="min-h-[44px] px-5 bg-surface-dark border border-surface-border hover:border-red-500/40 hover:text-red-300 active:bg-surface-panel rounded-none cursor-pointer text-xs font-semibold tracking-wide text-slate-200 transition-colors duration-150 inline-flex items-center justify-center gap-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
           @click="$emit('cancel')"
@@ -405,6 +486,7 @@
 </template>
 
 <script setup lang="ts">
+import type { ComponentPublicInstance } from 'vue';
 import type {
   CachedVideo,
   PipelineStageStatus,
@@ -422,6 +504,7 @@ import {
   formatClockDuration,
   formatCompactDuration,
   resolvePipelineOverallSummary,
+  type ResolvedRetryInfo,
   type ResolvedStageTelemetry
 } from '../../utils/pipelineProgress';
 import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
@@ -446,11 +529,115 @@ defineExpose({ thumbnailLoadError });
 const mountedAtSec = Date.now() / 1000;
 const nowEpochSeconds = ref<number>(mountedAtSec);
 let tickerTimer: ReturnType<typeof setInterval> | null = null;
+const tooltipInstanceId = useId();
+const activeRetryTooltipId = ref<string | null>(null);
+const pinnedRetryTooltipId = ref<string | null>(null);
+const retryTooltipContainers = new Map<string, HTMLElement>();
+
+function hasRetryTooltipNotes(info: ResolvedRetryInfo | null): boolean {
+  return Boolean(
+    info && (info.waitNote || info.timeoutCapNote || info.thinkingStepDownNote)
+  );
+}
+
+function hasRetryTooltipContent(info: ResolvedRetryInfo | null): boolean {
+  return Boolean(
+    info && (info.attempts.length > 0 || hasRetryTooltipNotes(info))
+  );
+}
+
+function retryTooltipDomId(stageId: string): string {
+  return `${tooltipInstanceId}-retry-tooltip-${stageId}`;
+}
+
+function isRetryTooltipOpen(stageId: string): boolean {
+  return (
+    activeRetryTooltipId.value === stageId ||
+    pinnedRetryTooltipId.value === stageId
+  );
+}
+
+function setRetryTooltipContainer(
+  stageId: string,
+  el: Element | ComponentPublicInstance | null
+): void {
+  if (el instanceof HTMLElement) {
+    retryTooltipContainers.set(stageId, el);
+  } else {
+    retryTooltipContainers.delete(stageId);
+  }
+}
+
+function openRetryTooltip(stageId: string): void {
+  activeRetryTooltipId.value = stageId;
+}
+
+function closeRetryTooltipOnHover(stageId: string): void {
+  if (pinnedRetryTooltipId.value === stageId) return;
+  if (activeRetryTooltipId.value === stageId) {
+    activeRetryTooltipId.value = null;
+  }
+}
+
+function handleRetryTooltipFocusOut(event: FocusEvent, stageId: string): void {
+  if (pinnedRetryTooltipId.value === stageId) return;
+  const current = event.currentTarget;
+  const next = event.relatedTarget;
+  if (
+    current instanceof HTMLElement &&
+    next instanceof Node &&
+    current.contains(next)
+  ) {
+    return;
+  }
+  if (activeRetryTooltipId.value === stageId) {
+    activeRetryTooltipId.value = null;
+  }
+}
+
+function toggleRetryTooltipPinned(stageId: string): void {
+  if (pinnedRetryTooltipId.value === stageId) {
+    pinnedRetryTooltipId.value = null;
+    activeRetryTooltipId.value = null;
+  } else {
+    pinnedRetryTooltipId.value = stageId;
+    activeRetryTooltipId.value = stageId;
+  }
+}
+
+function closeRetryTooltip(stageId?: string): void {
+  if (!stageId || pinnedRetryTooltipId.value === stageId) {
+    pinnedRetryTooltipId.value = null;
+  }
+  if (!stageId || activeRetryTooltipId.value === stageId) {
+    activeRetryTooltipId.value = null;
+  }
+}
+
+function handleDocumentPointerDown(event: Event): void {
+  const openId = pinnedRetryTooltipId.value ?? activeRetryTooltipId.value;
+  if (!openId) return;
+  const container = retryTooltipContainers.get(openId);
+  const target = event.target;
+  if (container && target instanceof Node && container.contains(target)) {
+    return;
+  }
+  closeRetryTooltip();
+}
+
+function handleDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return;
+  if (activeRetryTooltipId.value || pinnedRetryTooltipId.value) {
+    closeRetryTooltip();
+  }
+}
 
 onMounted(() => {
   tickerTimer = setInterval(() => {
     nowEpochSeconds.value = Date.now() / 1000;
   }, 1000);
+  document.addEventListener('pointerdown', handleDocumentPointerDown);
+  document.addEventListener('keydown', handleDocumentKeydown);
 });
 
 onUnmounted(() => {
@@ -458,6 +645,8 @@ onUnmounted(() => {
     clearInterval(tickerTimer);
     tickerTimer = null;
   }
+  document.removeEventListener('pointerdown', handleDocumentPointerDown);
+  document.removeEventListener('keydown', handleDocumentKeydown);
 });
 
 const isEffectiveReanalysis = computed(() =>
@@ -476,6 +665,22 @@ const summary = computed(() =>
     effectiveStartedAt.value,
     nowEpochSeconds.value
   )
+);
+
+watch(
+  () => summary.value.resolvedStages,
+  stages => {
+    const openId = pinnedRetryTooltipId.value ?? activeRetryTooltipId.value;
+    if (!openId) return;
+    const match = stages.find(stage => stage.id === openId);
+    if (
+      !match ||
+      !match.retryBadge ||
+      !hasRetryTooltipContent(match.retryInfo)
+    ) {
+      closeRetryTooltip(openId);
+    }
+  }
 );
 
 const elapsedClock = computed(() =>

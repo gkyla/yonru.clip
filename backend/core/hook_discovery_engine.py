@@ -21,6 +21,7 @@ from core.gemini_errors import (
     HookDiscoveryError,
     HookDiscoveryQuotaError,
     classify_gemini_exception,
+    extract_retry_status_code,
     invalid_response_error,
     is_deadline_timeout_error,
     missing_api_key_error,
@@ -639,7 +640,7 @@ class HookDiscoveryEngine:
         video_info: Optional[dict] = None,
         options: Optional[HookDiscoveryOptions] = None,
         grouped_segments: Optional[list] = None,
-        on_attempt: Optional[Callable[[int, int, str], None]] = None,
+        on_attempt: Optional[Callable[..., None]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
         """Direct AI transcript hook discovery with sentence grouping, retries, and scoring."""
@@ -716,18 +717,60 @@ class HookDiscoveryEngine:
             configured_level=configured_thinking_level,
         )
         last_error: Optional[HookDiscoveryError] = None
+        retry_triggers: List[Dict[str, Any]] = []
+        thinking_level_stepped_down = False
 
-        def _notify_attempt(attempt_num: int, state: str) -> None:
+        def _callback_accepts_retry_info(callback: Callable[..., Any]) -> bool:
+            try:
+                sig = inspect.signature(callback)
+            except (TypeError, ValueError):
+                return False
+            positional_count = 0
+            for param in sig.parameters.values():
+                if param.kind == inspect.Parameter.VAR_POSITIONAL:
+                    return True
+                if param.kind in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                ):
+                    positional_count += 1
+            return positional_count >= 4
+
+        accepts_retry_info = (
+            on_attempt is not None and _callback_accepts_retry_info(on_attempt)
+        )
+
+        def _notify_attempt(
+            attempt_num: int,
+            state: str,
+            retry_delay_seconds: Optional[float] = None,
+        ) -> None:
             if on_attempt is None:
                 return
             if cancel_event is not None and cancel_event.is_set():
                 return
             try:
-                on_attempt(
-                    attempt_num,
-                    effective_max_retries,
-                    state,
-                )
+                if accepts_retry_info:
+                    retry_info: Dict[str, Any] = {
+                        "retry_triggers": [dict(item) for item in retry_triggers],
+                        "retry_delay_seconds": (
+                            retry_delay_seconds if state == "retrying" else None
+                        ),
+                        "retry_timeout_capped": effective_max_retries < max_retries,
+                        "thinking_level_stepped_down": thinking_level_stepped_down,
+                    }
+                    on_attempt(
+                        attempt_num,
+                        effective_max_retries,
+                        state,
+                        retry_info,
+                    )
+                else:
+                    on_attempt(
+                        attempt_num,
+                        effective_max_retries,
+                        state,
+                    )
             except Exception as exc:
                 print(f"[hook-discovery-engine] Attempt callback error: {exc}")
 
@@ -828,22 +871,40 @@ class HookDiscoveryEngine:
                         raise classified from e
                     effective_max_retries = min(effective_max_retries, attempt + 2)
                     if configured_thinking_level == DEFAULT_GEMINI_THINKING_LEVEL:
-                        current_thinking_level = resolve_gemini_thinking_level(
+                        next_thinking_level = resolve_gemini_thinking_level(
                             active_model,
                             step_down=True,
                             configured_level=DEFAULT_GEMINI_THINKING_LEVEL,
                         )
+                        if (
+                            next_thinking_level != current_thinking_level
+                            and next_thinking_level == "LOW"
+                        ):
+                            thinking_level_stepped_down = True
+                        current_thinking_level = next_thinking_level
 
                 print(
                     f"[hook-discovery-engine] Transient error ({classified.detail.origin}/{classified.detail.code}) "
                     f"on attempt {attempt + 1}/{effective_max_retries}: {e}"
                 )
                 if attempt + 1 < effective_max_retries:
-                    _notify_attempt(attempt + 1, "retrying")
+                    retry_triggers.append(
+                        {
+                            "attempt": attempt + 1,
+                            "code": classified.detail.code,
+                            "summary": classified.detail.title,
+                            "status_code": extract_retry_status_code(e, classified),
+                        }
+                    )
                     delay = (
                         2.0 * (2 ** attempt)
                         if classified.detail.code in ("high_demand", "provider_error", "network_error")
                         else 1.0
+                    )
+                    _notify_attempt(
+                        attempt + 1,
+                        "retrying",
+                        retry_delay_seconds=delay,
                     )
                     if cancel_event is not None and self._sleep is time.sleep:
                         if cancel_event.wait(delay):

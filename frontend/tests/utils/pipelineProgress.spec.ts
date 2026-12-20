@@ -138,6 +138,134 @@ describe('pipelineProgress telemetry helpers', () => {
     expect(resolvedPending.timingLabel).toBe('Waiting');
   });
 
+  it('resolves AI Analysis retry trigger history and notes starting at attempt 2 only', () => {
+    const attemptOneStage: PipelineStepperStage = {
+      id: 'analysis',
+      name: 'AI Analysis',
+      description: 'Analyzing transcript for hooks',
+      icon: 'ri:file-search-line',
+      state: 'active',
+      attempt: 1,
+      maxAttempts: 3,
+      retryTriggers: [
+        {
+          attempt: 1,
+          code: 'high_demand',
+          summary: 'Gemini is experiencing high demand',
+          statusCode: 503
+        }
+      ],
+      retryDelaySeconds: 2
+    };
+    const resolvedAttemptOne = resolveStageTelemetry(
+      attemptOneStage,
+      [attemptOneStage],
+      1005
+    );
+    expect(resolvedAttemptOne.retryBadge).toBeNull();
+    expect(resolvedAttemptOne.retryInfo).toBeNull();
+
+    const nonAnalysisStage: PipelineStepperStage = {
+      id: 'ingestion',
+      name: 'Ingestion',
+      description: 'Retrying',
+      icon: 'ri:link-m',
+      state: 'active',
+      attempt: 2,
+      maxAttempts: 3,
+      retryTriggers: [
+        {
+          attempt: 1,
+          code: 'network_error',
+          summary: 'Could not reach Gemini servers',
+          statusCode: null
+        }
+      ]
+    };
+    const resolvedIngestion = resolveStageTelemetry(
+      nonAnalysisStage,
+      [nonAnalysisStage],
+      1005
+    );
+    expect(resolvedIngestion.retryBadge).toBeNull();
+    expect(resolvedIngestion.retryInfo).toBeNull();
+
+    const waitingRetryStage: PipelineStepperStage = {
+      id: 'analysis',
+      name: 'AI Analysis',
+      description: 'Retrying AI analysis',
+      icon: 'ri:file-search-line',
+      state: 'active',
+      attempt: 2,
+      maxAttempts: 2,
+      retryTriggers: [
+        {
+          attempt: 1,
+          code: 'provider_error',
+          summary: 'Gemini timed out analyzing transcript',
+          statusCode: 504
+        }
+      ],
+      retryDelaySeconds: 2,
+      retryTimeoutCapped: true,
+      thinkingLevelSteppedDown: true
+    };
+    const resolvedWaiting = resolveStageTelemetry(
+      waitingRetryStage,
+      [waitingRetryStage],
+      1005
+    );
+    expect(resolvedWaiting.retryBadge).toBe('Retry 2/2');
+    expect(resolvedWaiting.retryInfo).toEqual({
+      attempts: ['Attempt 1: Gemini timed out analyzing transcript (504)'],
+      waitNote: 'Waiting 2s before next try',
+      timeoutCapNote: 'Capped at 2 attempts after timeout',
+      thinkingStepDownNote: 'Thinking Level stepped down from Auto to Low'
+    });
+
+    const runningThirdAttempt: PipelineStepperStage = {
+      id: 'analysis',
+      name: 'AI Analysis',
+      description: 'Retrying AI analysis',
+      icon: 'ri:file-search-line',
+      state: 'active',
+      attempt: 3,
+      maxAttempts: 3,
+      retryTriggers: [
+        {
+          attempt: 1,
+          code: 'high_demand',
+          summary: 'Gemini is experiencing high demand',
+          statusCode: 503
+        },
+        {
+          attempt: 2,
+          code: 'invalid_response',
+          summary: 'Gemini returned an unusable response',
+          statusCode: null
+        }
+      ],
+      retryDelaySeconds: null,
+      retryTimeoutCapped: false,
+      thinkingLevelSteppedDown: false
+    };
+    const resolvedThird = resolveStageTelemetry(
+      runningThirdAttempt,
+      [runningThirdAttempt],
+      1005
+    );
+    expect(resolvedThird.retryBadge).toBe('Retry 3/3');
+    expect(resolvedThird.retryInfo).toEqual({
+      attempts: [
+        'Attempt 1: Gemini is experiencing high demand (503)',
+        'Attempt 2: Gemini returned an unusable response'
+      ],
+      waitNote: null,
+      timeoutCapNote: null,
+      thinkingStepDownNote: null
+    });
+  });
+
   it('uses max remaining ETA across parallel stages instead of summing them', () => {
     const stages: PipelineStepperStage[] = [
       {

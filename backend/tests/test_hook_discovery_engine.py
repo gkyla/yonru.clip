@@ -1610,6 +1610,165 @@ def test_discover_503_keeps_medium_then_504_steps_down_to_low_on_attempt_three(
     assert client.levels == ["MEDIUM", "MEDIUM", "LOW"]
 
 
+def test_discover_emits_plain_retry_trigger_history_and_metadata(
+    sample_transcript, sample_gemini_response, fake_transcoder
+):
+    """4-arg on_attempt receives per-attempt retry history, delay while waiting, timeout cap, and step-down flags without raw dumps."""
+    class MixedTransientClient(GenAIClient):
+        def __init__(self):
+            self.calls = 0
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.calls += 1
+            if self.calls == 1:
+                raise MockAPIError("503 UNAVAILABLE secret_stack_payload", 503)
+            if self.calls == 2:
+                raise MockAPIError("504 DEADLINE_EXCEEDED internal_trace_blob", 504)
+            return sample_gemini_response
+
+    events = []
+    engine = HookDiscoveryEngine(
+        genai_client=MixedTransientClient(),
+        media_transcoder=fake_transcoder,
+        model_name="gemini-4-hydrogen",
+        sleep_fn=lambda _: None,
+    )
+
+    def on_attempt(attempt, max_attempts, state, retry_info=None):
+        events.append((attempt, max_attempts, state, retry_info))
+
+    hooks = engine.discover_from_transcript(sample_transcript, on_attempt=on_attempt)
+    assert len(hooks) == 2
+    assert len(events) == 5
+
+    # Attempt 1 running: clean slate
+    assert events[0] == (
+        1,
+        3,
+        "running",
+        {
+            "retry_triggers": [],
+            "retry_delay_seconds": None,
+            "retry_timeout_capped": False,
+            "thinking_level_stepped_down": False,
+        },
+    )
+
+    # Attempt 1 failed (503) -> waiting 2s for Attempt 2
+    assert events[1][0:3] == (1, 3, "retrying")
+    assert events[1][3]["retry_delay_seconds"] == 2.0
+    assert events[1][3]["retry_timeout_capped"] is False
+    assert events[1][3]["thinking_level_stepped_down"] is False
+    assert events[1][3]["retry_triggers"] == [
+        {
+            "attempt": 1,
+            "code": "high_demand",
+            "summary": "Gemini is experiencing high demand",
+            "status_code": 503,
+        }
+    ]
+    assert "secret_stack_payload" not in str(events[1][3])
+
+    # Attempt 2 running: wait delay cleared, Attempt 1 trigger kept
+    assert events[2][0:3] == (2, 3, "running")
+    assert events[2][3]["retry_delay_seconds"] is None
+    assert len(events[2][3]["retry_triggers"]) == 1
+
+    # Attempt 2 failed (504) -> waiting 4s for Attempt 3, Auto -> Low step-down, not capped below 3 because 2 + 2 >= 3
+    assert events[3][0:3] == (2, 3, "retrying")
+    assert events[3][3]["retry_delay_seconds"] == 4.0
+    assert events[3][3]["retry_timeout_capped"] is False
+    assert events[3][3]["thinking_level_stepped_down"] is True
+    assert events[3][3]["retry_triggers"] == [
+        {
+            "attempt": 1,
+            "code": "high_demand",
+            "summary": "Gemini is experiencing high demand",
+            "status_code": 503,
+        },
+        {
+            "attempt": 2,
+            "code": "provider_error",
+            "summary": "Gemini timed out analyzing transcript",
+            "status_code": 504,
+        },
+    ]
+    assert "internal_trace_blob" not in str(events[3][3])
+
+    # Attempt 3 running: wait delay cleared, both Attempt 1 & 2 history kept
+    assert events[4][0:3] == (3, 3, "running")
+    assert events[4][3]["retry_delay_seconds"] is None
+    assert events[4][3]["thinking_level_stepped_down"] is True
+    assert len(events[4][3]["retry_triggers"]) == 2
+
+
+def test_discover_sets_timeout_capped_when_first_attempt_times_out(
+    sample_transcript, sample_gemini_response, fake_transcoder
+):
+    """ReadTimeout on Attempt 1 caps max_attempts to 2, sets retry_timeout_capped, and leaves status_code as None."""
+    class ReadTimeoutOnceClient(GenAIClient):
+        def __init__(self):
+            self.calls = 0
+
+        def generate_json(
+            self,
+            prompt,
+            model_name,
+            response_schema=None,
+            temperature=None,
+            thinking_level=None,
+            cancel_event=None,
+        ):
+            self.calls += 1
+            if self.calls == 1:
+                raise httpx.ReadTimeout("The read operation timed out")
+            return sample_gemini_response
+
+    events = []
+    engine = HookDiscoveryEngine(
+        genai_client=ReadTimeoutOnceClient(),
+        media_transcoder=fake_transcoder,
+        model_name="gemini-4-hydrogen",
+        sleep_fn=lambda _: None,
+    )
+    hooks = engine.discover_from_transcript(
+        sample_transcript,
+        on_attempt=lambda a, m, s, info=None: events.append((a, m, s, info)),
+    )
+    assert len(hooks) == 2
+    assert events[1][0:3] == (1, 2, "retrying")
+    assert events[1][3]["retry_timeout_capped"] is True
+    assert events[1][3]["thinking_level_stepped_down"] is True
+    assert events[1][3]["retry_delay_seconds"] == 2.0
+    assert events[1][3]["retry_triggers"] == [
+        {
+            "attempt": 1,
+            "code": "provider_error",
+            "summary": "Gemini timed out analyzing transcript",
+            "status_code": None,
+        }
+    ]
+
+
+def test_extract_retry_status_code_omits_code_when_absent():
+    """Plain high-demand text without an HTTP status code omits status_code instead of inventing 503."""
+    from core.gemini_errors import classify_gemini_exception, extract_retry_status_code
+
+    err = RuntimeError("Model overloaded right now")
+    classified = classify_gemini_exception(err)
+    assert classified.detail.code == "high_demand"
+    assert extract_retry_status_code(err, classified) is None
+    assert extract_retry_status_code(MockAPIError("503 UNAVAILABLE", 503), classified) == 503
+
+
 def test_discover_reads_configured_thinking_level_and_falls_back_when_unsupported(
     sample_transcript, sample_gemini_response, fake_transcoder
 ):

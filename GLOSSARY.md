@@ -117,8 +117,12 @@ The dynamic, tolerance-based alignment mechanism within the Timeline Viewport th
 _Avoid_: Grid lock, hard snap, timeline lock, magnetic grip
 
 **Pipeline Progress Stepper**:
-The framed analysis progress panel in the Home workspace tracking source video analysis across Ingestion, AI Analysis, and Visual Previews (or Cache Lookup as Stage 1 during cached video reanalysis or missing-hooks fallback), with overall and per-stage progress and ETA telemetry.
+The framed analysis progress panel in the Home workspace tracking source video analysis across Ingestion, AI Analysis, and Visual Previews (or Cache Lookup as Stage 1 during cached video reanalysis or missing-hooks fallback), with overall and per-stage progress, ETA telemetry, and non-shifting AI Analysis retry status paired with a plain-language **Retry Trigger** history starting on the second attempt.
 _Avoid_: Loading spinner, progress modal, analysis bar, bento stepper
+
+**Retry Trigger**:
+The plain-language cause recorded when an AI Analysis attempt fails with a transient error and triggers another try, surfaced as a per-attempt history starting on the second attempt alongside any **Thinking Level** step-down, timeout attempt cap, or temporary wait note without exposing raw error dumps.
+_Avoid_: Retry dump, raw error tooltip, stack hint
 
 **Pipeline Status Card**:
 The media and configuration card within the Pipeline Progress Stepper displaying the active source video thumbnail, title, channel, duration, active **Prompt Template**, **Hook Discovery Model** (appending `· <Level>` inline when **Thinking Level** is explicitly overridden), and **Transcription Engine Preset** (for clip transcription).

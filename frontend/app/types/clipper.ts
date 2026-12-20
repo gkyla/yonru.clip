@@ -472,6 +472,20 @@ export interface LastAnalysisRequest {
 
 export type PipelineStageStatus = 'pending' | 'active' | 'completed' | 'error';
 
+export interface PipelineRetryTriggerTelemetry {
+  attempt: number;
+  code: string;
+  summary: string;
+  status_code?: number | null;
+}
+
+export interface PipelineRetryTrigger {
+  attempt: number;
+  code: string;
+  summary: string;
+  statusCode?: number | null;
+}
+
 export interface PipelineStageTelemetry {
   id: string;
   label: string;
@@ -484,6 +498,10 @@ export interface PipelineStageTelemetry {
   detail?: string | null;
   attempt?: number;
   max_attempts?: number;
+  retry_triggers?: PipelineRetryTriggerTelemetry[];
+  retry_delay_seconds?: number | null;
+  retry_timeout_capped?: boolean;
+  thinking_level_stepped_down?: boolean;
   completed_items?: number;
   total_items?: number;
   started_at?: number | null;
@@ -505,6 +523,10 @@ export interface PipelineStepperStage {
   detail?: string | null;
   attempt?: number;
   maxAttempts?: number;
+  retryTriggers?: PipelineRetryTrigger[];
+  retryDelaySeconds?: number | null;
+  retryTimeoutCapped?: boolean;
+  thinkingLevelSteppedDown?: boolean;
   completedItems?: number;
   totalItems?: number;
   startedAt?: number | null;

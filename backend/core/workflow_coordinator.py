@@ -1609,24 +1609,38 @@ class ClipWorkflowCoordinator:
             is_estimated=True,
             attempt=1,
             max_attempts=3,
+            retry_triggers=[],
+            retry_delay_seconds=None,
+            retry_timeout_capped=False,
+            thinking_level_stepped_down=False,
             detail="Analyzing transcript for hooks",
         )
 
         analysis_cancel_event = threading.Event()
         analysis_lock = threading.Lock()
 
-        def on_analysis_attempt(attempt: int, max_attempts: int, state: str) -> None:
+        def on_analysis_attempt(
+            attempt: int,
+            max_attempts: int,
+            state: str,
+            retry_info: Optional[Dict[str, Any]] = None,
+        ) -> None:
             if state == "retrying":
                 next_attempt = min(max_attempts, attempt + 1)
                 stage_fields: Dict[str, Any] = {
                     "status": "active",
                     "attempt": next_attempt,
                     "max_attempts": max_attempts,
-                    "detail": f"Retrying AI analysis ({next_attempt}/{max_attempts})",
+                    "detail": "Retrying AI analysis",
+                    "retry_delay_seconds": (
+                        retry_info.get("retry_delay_seconds")
+                        if retry_info is not None
+                        else None
+                    ),
                 }
             else:
                 msg = (
-                    f"Retrying AI analysis ({attempt}/{max_attempts})"
+                    "Retrying AI analysis"
                     if attempt > 1
                     else "Analyzing transcript for hooks"
                 )
@@ -1635,7 +1649,20 @@ class ClipWorkflowCoordinator:
                     "attempt": attempt,
                     "max_attempts": max_attempts,
                     "detail": msg,
+                    "retry_delay_seconds": None,
                 }
+            if retry_info is not None:
+                raw_triggers = retry_info.get("retry_triggers")
+                if isinstance(raw_triggers, list):
+                    stage_fields["retry_triggers"] = [
+                        dict(item) for item in raw_triggers if isinstance(item, dict)
+                    ]
+                stage_fields["retry_timeout_capped"] = bool(
+                    retry_info.get("retry_timeout_capped", False)
+                )
+                stage_fields["thinking_level_stepped_down"] = bool(
+                    retry_info.get("thinking_level_stepped_down", False)
+                )
             with analysis_lock:
                 if analysis_cancel_event.is_set():
                     return

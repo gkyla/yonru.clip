@@ -2642,6 +2642,137 @@ def test_run_full_analysis_early_metadata_three_linear_stages_and_preview_progre
     assert final_stages["previews"]["total_items"] == 1
 
 
+def test_run_full_analysis_propagates_retry_metadata_and_clears_wait_delay(mock_dependencies, tmp_path):
+    """ClipWorkflowCoordinator records plain 'Retrying AI analysis' detail, retry trigger history, and clears wait delay once running."""
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+
+    adapter = FakeMediaAdapter(default_duration=120.0)
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+
+    engine = HookDiscoveryEngine(
+        config_store=mock_dependencies["config_store"],
+        genai_client=MockGenAIClient("[]"),
+        prompt_repository=mock_dependencies["prompt_repository"],
+        media_transcoder=transcoder,
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=engine,
+    )
+    job_id = "job-retry-meta"
+    url = "https://www.youtube.com/watch?v=retry123456"
+    coordinator.jobs.create_job(job_id, {"status": "queued", "url": url})
+    video_dir = tmp_path / "video_retry123456"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    (video_dir / "thumb.jpg").write_bytes(b"\xff\xd8\xffcover")
+
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "retry123456"
+    mock_dependencies["youtube_client"].get_video_info_fast.return_value = {
+        "id": "retry123456",
+        "title": "Retry Talk",
+        "channel": "Demo",
+        "duration": 120.0,
+    }
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"start": 0.0, "duration": 25.0, "text": "Opening hook"}
+    ]
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    mock_dependencies["asset_repository"].ensure_source_entry.return_value = {
+        "video_id": "retry123456",
+        "title": "Retry Talk",
+        "channel": "Demo",
+        "file_path": None,
+        "folder_path": str(video_dir),
+        "duration": 120.0,
+        "fps": 30.0,
+        "folder_name": "video_retry123456",
+        "thumbnail_url": "/assets/sources/video_retry123456/thumb.jpg",
+        "has_local_video": False,
+    }
+
+    snapshots = []
+
+    def fake_discover(*args, on_attempt=None, **kwargs):
+        assert on_attempt is not None
+        retry_trigger = {
+            "attempt": 1,
+            "code": "provider_error",
+            "summary": "Gemini timed out analyzing transcript",
+            "status_code": 504,
+        }
+        on_attempt(
+            1,
+            3,
+            "running",
+            {
+                "retry_triggers": [],
+                "retry_delay_seconds": None,
+                "retry_timeout_capped": False,
+                "thinking_level_stepped_down": False,
+            },
+        )
+        on_attempt(
+            1,
+            2,
+            "retrying",
+            {
+                "retry_triggers": [retry_trigger],
+                "retry_delay_seconds": 2.0,
+                "retry_timeout_capped": True,
+                "thinking_level_stepped_down": True,
+            },
+        )
+        mid_stages = {s["id"]: s for s in coordinator.get_job_summary(job_id)["stages"]}
+        snapshots.append(dict(mid_stages["analysis"]))
+
+        on_attempt(
+            2,
+            2,
+            "running",
+            {
+                "retry_triggers": [retry_trigger],
+                "retry_delay_seconds": None,
+                "retry_timeout_capped": True,
+                "thinking_level_stepped_down": True,
+            },
+        )
+        running_stages = {s["id"]: s for s in coordinator.get_job_summary(job_id)["stages"]}
+        snapshots.append(dict(running_stages["analysis"]))
+        return [{"start": 0.0, "end": 25.0, "theme": "Retry Hook", "transcript_quote": "Opening hook"}]
+
+    with patch.object(coordinator.hook_discovery_engine, "discover_from_transcript", side_effect=fake_discover):
+        coordinator.run_full_analysis(job_id, url, "id", force_reanalyze=False)
+
+    retrying_stage, retry_running_stage = snapshots
+    assert retrying_stage["detail"] == "Retrying AI analysis"
+    assert retrying_stage["attempt"] == 2
+    assert retrying_stage["max_attempts"] == 2
+    assert retrying_stage["retry_delay_seconds"] == 2.0
+    assert retrying_stage["retry_timeout_capped"] is True
+    assert retrying_stage["thinking_level_stepped_down"] is True
+    assert retrying_stage["retry_triggers"] == [
+        {
+            "attempt": 1,
+            "code": "provider_error",
+            "summary": "Gemini timed out analyzing transcript",
+            "status_code": 504,
+        }
+    ]
+
+    assert retry_running_stage["detail"] == "Retrying AI analysis"
+    assert retry_running_stage["retry_delay_seconds"] is None
+    assert retry_running_stage["retry_timeout_capped"] is True
+    assert retry_running_stage["thinking_level_stepped_down"] is True
+    assert len(retry_running_stage["retry_triggers"]) == 1
+
+
 def test_run_full_analysis_cached_reanalysis_uses_three_stages_and_extracting_previews(mock_dependencies, tmp_path):
     """Cached force re-analysis tracks 3 stages (cache_lookup, analysis, previews) and transitions through extracting_previews."""
     from core.genai_client import MockGenAIClient

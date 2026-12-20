@@ -3,6 +3,13 @@ import type {
   PipelineStepperStage
 } from '../types/clipper';
 
+export interface ResolvedRetryInfo {
+  attempts: string[];
+  waitNote: string | null;
+  timeoutCapNote: string | null;
+  thinkingStepDownNote: string | null;
+}
+
 export interface ResolvedStageTelemetry {
   id: string;
   name: string;
@@ -16,6 +23,7 @@ export interface ResolvedStageTelemetry {
   isOvertime: boolean;
   isParallelActive: boolean;
   retryBadge: string | null;
+  retryInfo: ResolvedRetryInfo | null;
   statusText: string;
   timingLabel: string;
 }
@@ -75,14 +83,53 @@ export function resolveStageTelemetry(
     ).length > 1
   );
 
-  const retryBadge =
+  const isAnalysisRetryActive =
+    stage.id === 'analysis' &&
     stage.state === 'active' &&
     typeof stage.attempt === 'number' &&
     typeof stage.maxAttempts === 'number' &&
     stage.attempt > 1 &&
-    stage.maxAttempts > 1
-      ? `Retry ${stage.attempt}/${stage.maxAttempts}`
-      : null;
+    stage.maxAttempts > 1;
+
+  const retryBadge = isAnalysisRetryActive
+    ? `Retry ${stage.attempt}/${stage.maxAttempts}`
+    : null;
+
+  const retryInfo: ResolvedRetryInfo | null = isAnalysisRetryActive
+    ? {
+        attempts: (stage.retryTriggers ?? [])
+          .filter(
+            trigger =>
+              typeof trigger.attempt === 'number' &&
+              trigger.attempt < (stage.attempt ?? 0) &&
+              typeof trigger.summary === 'string' &&
+              trigger.summary.trim().length > 0
+          )
+          .slice()
+          .sort((a, b) => a.attempt - b.attempt)
+          .slice(0, 2)
+          .map(trigger => {
+            const statusSuffix =
+              typeof trigger.statusCode === 'number' &&
+              Number.isFinite(trigger.statusCode)
+                ? ` (${trigger.statusCode})`
+                : '';
+            return `Attempt ${trigger.attempt}: ${trigger.summary.trim()}${statusSuffix}`;
+          }),
+        waitNote:
+          typeof stage.retryDelaySeconds === 'number' &&
+          Number.isFinite(stage.retryDelaySeconds) &&
+          stage.retryDelaySeconds > 0
+            ? `Waiting ${formatCompactDuration(stage.retryDelaySeconds)} before next try`
+            : null,
+        timeoutCapNote: stage.retryTimeoutCapped
+          ? `Capped at ${stage.maxAttempts} attempts after timeout`
+          : null,
+        thinkingStepDownNote: stage.thinkingLevelSteppedDown
+          ? 'Thinking Level stepped down from Auto to Low'
+          : null
+      }
+    : null;
 
   const rawDescription =
     stage.detail ||
@@ -111,6 +158,7 @@ export function resolveStageTelemetry(
       isOvertime: false,
       isParallelActive: false,
       retryBadge: null,
+      retryInfo: null,
       statusText: `Done${doneSuffix}`,
       timingLabel: '100%'
     };
@@ -130,6 +178,7 @@ export function resolveStageTelemetry(
       isOvertime: false,
       isParallelActive: false,
       retryBadge: null,
+      retryInfo: null,
       statusText: 'Failed',
       timingLabel: 'Failed'
     };
@@ -149,6 +198,7 @@ export function resolveStageTelemetry(
       isOvertime: false,
       isParallelActive: false,
       retryBadge: null,
+      retryInfo: null,
       statusText: 'Waiting',
       timingLabel: 'Waiting'
     };
@@ -213,6 +263,7 @@ export function resolveStageTelemetry(
     isOvertime,
     isParallelActive,
     retryBadge,
+    retryInfo,
     statusText,
     timingLabel
   };

@@ -1,7 +1,7 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { nextTick, ref } from 'vue';
 import PipelineProgressStepper from '../../app/components/home/PipelineProgressStepper.vue';
 import type {
   LastAnalysisRequest,
@@ -296,7 +296,8 @@ describe('PipelineProgressStepper Component', () => {
       }
     });
 
-    const cancelBtn = wrapper.find('button');
+    const cancelBtn = wrapper.find('[data-testid="pipeline-return-btn"]');
+    expect(cancelBtn.exists()).toBe(true);
     expect(cancelBtn.attributes('type')).toBe('button');
     expect(cancelBtn.text()).toContain('Return to Library');
     await cancelBtn.trigger('click');
@@ -360,7 +361,7 @@ describe('PipelineProgressStepper Component', () => {
       {
         id: 'analysis',
         name: 'AI Analysis',
-        description: 'Retrying AI analysis (2/3)',
+        description: 'Retrying AI analysis',
         icon: 'ri:file-search-line',
         state: 'active',
         percent: 30,
@@ -403,6 +404,259 @@ describe('PipelineProgressStepper Component', () => {
     expect(wrapper.text()).toContain('7s');
     expect(wrapper.text()).toContain('~15s');
     expect(wrapper.text()).toContain('Waiting');
+  });
+
+  it('places Parallel and Retry chips in the non-shifting slot below telemetry with locked 2-line description', () => {
+    const nowSec = Date.now() / 1000;
+    const stages: PipelineStepperStage[] = [
+      {
+        id: 'preview_download',
+        name: 'Fast Preview',
+        description: 'Downloading 360p preview',
+        icon: 'ri:download-cloud-2-line',
+        state: 'active',
+        percent: 50,
+        etaSeconds: 10,
+        parallelGroup: 'download_and_analyze',
+        startedAt: nowSec - 4
+      },
+      {
+        id: 'analysis',
+        name: 'AI Analysis',
+        description: 'Retrying AI analysis',
+        icon: 'ri:file-search-line',
+        state: 'active',
+        percent: 30,
+        etaSeconds: 15,
+        estimatedSeconds: 20,
+        isEstimated: true,
+        parallelGroup: 'download_and_analyze',
+        attempt: 2,
+        maxAttempts: 3,
+        retryTriggers: [
+          {
+            attempt: 1,
+            code: 'high_demand',
+            summary: 'Gemini is experiencing high demand',
+            statusCode: 503
+          }
+        ],
+        startedAt: nowSec - 4
+      }
+    ];
+
+    const wrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages,
+        progressPercent: 40,
+        loadingLabel: 'ANALYZING...',
+        pipelineStartedAt: nowSec - 4
+      },
+      global: { stubs: globalStubs }
+    });
+
+    const shell = wrapper.find('[data-testid="pipeline-shell"]');
+    expect(shell.classes()).not.toContain('overflow-hidden');
+
+    const analysisStage = wrapper.find('[data-stage-id="analysis"]');
+    const titleEl = analysisStage.find('[data-testid="stage-title"]');
+    const descEl = analysisStage.find('[data-testid="stage-description"]');
+    const badgeSlot = analysisStage.find('[data-testid="stage-badge-slot"]');
+    expect(descEl.classes()).toContain('min-h-[2rem]');
+    expect(badgeSlot.exists()).toBe(true);
+    expect(badgeSlot.classes()).toContain('md:absolute');
+    expect(badgeSlot.text()).toContain('Parallel');
+    expect(badgeSlot.text()).toContain('Retry 2/3');
+
+    // Badge slot sits AFTER the description in DOM order (below telemetry), never between title and description.
+    expect(titleEl.element.nextElementSibling).toBe(descEl.element);
+  });
+
+  it('hides retry chip and info button on attempt 1', () => {
+    const nowSec = Date.now() / 1000;
+    const stages: PipelineStepperStage[] = [
+      {
+        id: 'analysis',
+        name: 'AI Analysis',
+        description: 'Analyzing transcript for hooks',
+        icon: 'ri:file-search-line',
+        state: 'active',
+        percent: 25,
+        etaSeconds: 18,
+        estimatedSeconds: 20,
+        isEstimated: true,
+        attempt: 1,
+        maxAttempts: 3,
+        retryTriggers: [
+          {
+            attempt: 1,
+            code: 'high_demand',
+            summary: 'Gemini is experiencing high demand',
+            statusCode: 503
+          }
+        ],
+        startedAt: nowSec - 3
+      }
+    ];
+
+    const wrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages,
+        progressPercent: 25,
+        loadingLabel: 'ANALYZING...',
+        pipelineStartedAt: nowSec - 3
+      },
+      global: { stubs: globalStubs }
+    });
+
+    expect(wrapper.text()).not.toContain('Retry 1/3');
+    expect(
+      wrapper.find('[aria-label="Why AI Analysis is retrying"]').exists()
+    ).toBe(false);
+  });
+
+  it('opens and dismisses retry trigger history tooltip on hover, focus, click, Escape, and outside click', async () => {
+    const nowSec = Date.now() / 1000;
+    const stages: PipelineStepperStage[] = [
+      {
+        id: 'analysis',
+        name: 'AI Analysis',
+        description: 'Retrying AI analysis',
+        icon: 'ri:file-search-line',
+        state: 'active',
+        percent: 30,
+        etaSeconds: 15,
+        estimatedSeconds: 20,
+        isEstimated: true,
+        attempt: 2,
+        maxAttempts: 2,
+        retryTriggers: [
+          {
+            attempt: 1,
+            code: 'provider_error',
+            summary: 'Gemini timed out analyzing transcript',
+            statusCode: 504
+          }
+        ],
+        retryDelaySeconds: 2,
+        retryTimeoutCapped: true,
+        thinkingLevelSteppedDown: true,
+        startedAt: nowSec - 5
+      }
+    ];
+
+    const wrapper = mount(PipelineProgressStepper, {
+      attachTo: document.body,
+      props: {
+        stages,
+        progressPercent: 30,
+        loadingLabel: 'ANALYZING...',
+        pipelineStartedAt: nowSec - 5
+      },
+      global: { stubs: globalStubs }
+    });
+
+    try {
+      const trigger = wrapper.find(
+        '[aria-label="Why AI Analysis is retrying"]'
+      );
+      const container = wrapper.find('[data-testid="retry-tooltip-container"]');
+      expect(trigger.exists()).toBe(true);
+      expect(trigger.attributes('aria-expanded')).toBe('false');
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(false);
+
+      // Hover opens tooltip with full plain-language context
+      await container.trigger('mouseenter');
+      expect(trigger.attributes('aria-expanded')).toBe('true');
+      const tooltip = wrapper.find('[role="tooltip"]');
+      expect(tooltip.exists()).toBe(true);
+      expect(tooltip.text()).toContain(
+        'Attempt 1: Gemini timed out analyzing transcript (504)'
+      );
+      expect(tooltip.text()).toContain('Waiting 2s before next try');
+      expect(tooltip.text()).toContain('Capped at 2 attempts after timeout');
+      expect(tooltip.text()).toContain(
+        'Thinking Level stepped down from Auto to Low'
+      );
+
+      // Mouseleave closes unpinned hover tooltip
+      await container.trigger('mouseleave');
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(false);
+
+      // Focus opens, Escape dismisses
+      await container.trigger('focusin');
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(true);
+      await trigger.trigger('keydown', { key: 'Escape' });
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(false);
+
+      // Click pins open across mouseleave; outside click dismisses
+      await trigger.trigger('click');
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(true);
+      await container.trigger('mouseleave');
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(true);
+      document.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await nextTick();
+      expect(wrapper.find('[role="tooltip"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('lists both Attempt 1 and Attempt 2 triggers on Retry 3/3 and hides wait note while running', async () => {
+    const nowSec = Date.now() / 1000;
+    const stages: PipelineStepperStage[] = [
+      {
+        id: 'analysis',
+        name: 'AI Analysis',
+        description: 'Retrying AI analysis',
+        icon: 'ri:file-search-line',
+        state: 'active',
+        percent: 45,
+        etaSeconds: 10,
+        estimatedSeconds: 20,
+        isEstimated: true,
+        attempt: 3,
+        maxAttempts: 3,
+        retryTriggers: [
+          {
+            attempt: 1,
+            code: 'high_demand',
+            summary: 'Gemini is experiencing high demand',
+            statusCode: 503
+          },
+          {
+            attempt: 2,
+            code: 'invalid_response',
+            summary: 'Gemini returned an unusable response',
+            statusCode: null
+          }
+        ],
+        retryDelaySeconds: null,
+        startedAt: nowSec - 8
+      }
+    ];
+
+    const wrapper = mount(PipelineProgressStepper, {
+      props: {
+        stages,
+        progressPercent: 45,
+        loadingLabel: 'ANALYZING...',
+        pipelineStartedAt: nowSec - 8
+      },
+      global: { stubs: globalStubs }
+    });
+
+    await wrapper
+      .find('[aria-label="Why AI Analysis is retrying"]')
+      .trigger('click');
+    const tooltip = wrapper.find('[role="tooltip"]');
+    expect(tooltip.text()).toContain(
+      'Attempt 1: Gemini is experiencing high demand (503)'
+    );
+    expect(tooltip.text()).toContain(
+      'Attempt 2: Gemini returned an unusable response'
+    );
+    expect(tooltip.text()).not.toContain('before next try');
   });
 
   it('switches to calm In progress copy past estimate without amber styling or extra header chip', () => {
