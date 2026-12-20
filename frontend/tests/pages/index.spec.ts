@@ -138,6 +138,16 @@ const mockState = {
     return `${m}:${s.toString().padStart(2, '0')}`;
   },
   fetchCached: vi.fn().mockResolvedValue({}),
+  setCachedVideosSort: vi.fn((val: string) => {
+    const [by, order] = val.split(':');
+    if (by && order) {
+      mockState.cachedVideosSortBy.value = by;
+      mockState.cachedVideosSortOrder.value = order;
+      return true;
+    }
+    return false;
+  }),
+  restoreCachedSortPreference: vi.fn(),
   fetchReadyClips: vi.fn(
     async (options?: { force?: boolean; silent?: boolean }) => {
       if (!options?.silent && mockState.readyClips.value.length === 0) {
@@ -883,6 +893,30 @@ describe('Index Page & Sub-Modules', () => {
     expect(mockState.fetchCached).toHaveBeenCalledWith(true);
     expect(mockState.fetchReadyClips).toHaveBeenCalledWith();
     expect(mockState.youtubeUrl.value).toBe('');
+  });
+
+  it('restores cached sort preference before the initial fetchCached(true) call in initDashboard', async () => {
+    mockState.restoreCachedSortPreference.mockClear();
+    mockState.fetchCached.mockClear();
+
+    mount(index, {
+      global: {
+        stubs: {
+          NuxtLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          NuxtIcon: true
+        }
+      }
+    });
+
+    await flushPromises();
+
+    expect(mockState.restoreCachedSortPreference).toHaveBeenCalledTimes(1);
+    expect(mockState.fetchCached).toHaveBeenCalledWith(true);
+    const restoreOrder =
+      mockState.restoreCachedSortPreference.mock.invocationCallOrder[0]!;
+    const fetchOrder = mockState.fetchCached.mock.invocationCallOrder[0]!;
+    expect(restoreOrder).toBeLessThan(fetchOrder);
   });
 
   it('triggers ReanalyzeModal.open when triggerReanalyze is invoked', async () => {

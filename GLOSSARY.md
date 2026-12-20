@@ -308,6 +308,10 @@ _Avoid_: Dual slider, time scrub, range picker, clip trimmer
 The local storage repository and grid interface showcasing previously ingested and processed source videos for reanalysis, instant **Load Hooks** access, or local management without re-downloading.
 _Avoid_: Download history, video cache list, saved files, Load Cache Hooks, Open Hooks
 
+**Last Analyzed**:
+The timestamp of a **Source Video / Cached Video**'s most recent successful AI hook discovery run (initial analysis, reanalysis, or missing-hooks fallback) that saved hooks. **Load Hooks**, manual hook edits, background **Hook Thumbnail** upgrades, and failed or empty runs never update it.
+_Avoid_: File modified time, last opened, last viewed
+
 **Editor Transition Overlay**:
 The transient full-screen loading state displayed while preparing media assets, timeline tracks, and studio components when transitioning from the Home workspace to the Studio Editor.
 _Avoid_: Loading screen, wait modal, editor spinner, cinematic loading overlay

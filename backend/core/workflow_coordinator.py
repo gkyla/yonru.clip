@@ -1837,12 +1837,20 @@ class ClipWorkflowCoordinator:
                 detail=f"Extracted {done}/{total} thumbnails",
             )
 
+        hooks_persisted = False
+
+        def on_hooks_persisted() -> None:
+            nonlocal hooks_persisted
+            hooks_persisted = True
+
         finalize_kwargs: Dict[str, Any] = {
             "options": options,
             "grouped_segments": grouped_segments,
         }
         if self._accepts_kwarg(self.hook_discovery_engine.finalize_discovered_hooks, "on_frame_progress"):
             finalize_kwargs["on_frame_progress"] = on_preview_frames
+        if self._accepts_kwarg(self.hook_discovery_engine.finalize_discovered_hooks, "on_hooks_persisted"):
+            finalize_kwargs["on_hooks_persisted"] = on_hooks_persisted
         if (
             prefetched_sheets
             and self._accepts_kwarg(
@@ -1874,6 +1882,11 @@ class ClipWorkflowCoordinator:
                 error_detail=empty_err.detail.to_dict(),
             )
             return
+
+        if filtered and hooks_persisted:
+            folder_name = video_info.get("folder_name")
+            if isinstance(folder_name, str) and folder_name:
+                self.asset_repository.mark_video_analyzed(folder_name)
 
         self.jobs.update_stage(
             job_id,

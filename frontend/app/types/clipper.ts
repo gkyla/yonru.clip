@@ -64,6 +64,15 @@ export interface CommandPaletteGroup {
   subgroups?: CommandPaletteSubGroup[];
 }
 
+export type CachedSortValue =
+  | 'date:desc'
+  | 'date:asc'
+  | 'analyzed:desc'
+  | 'title:asc'
+  | 'title:desc'
+  | 'duration:desc'
+  | 'duration:asc';
+
 export interface CachedVideo {
   video_id: string;
   title: string;
@@ -71,6 +80,8 @@ export interface CachedVideo {
   folder_name: string;
   channel?: string;
   added_at?: number;
+  last_analyzed_at?: number | null;
+  has_hooks?: boolean;
   mtime?: number;
   has_heatmap?: boolean;
   has_local_video?: boolean;

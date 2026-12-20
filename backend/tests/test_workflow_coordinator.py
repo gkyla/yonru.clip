@@ -4204,6 +4204,109 @@ def test_run_full_analysis_cached_reanalysis_succeeds_even_when_youtube_metadata
     mock_dependencies["asset_repository"].ensure_source_entry.assert_not_called()
 
 
+def test_run_full_analysis_marks_video_analyzed_only_when_saving_non_empty_hooks(mock_dependencies, tmp_path):
+    """Only runs that save non-empty hooks mark last_analyzed_at; Load Hooks and empty runs do not."""
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    folder_name = "Test_Analyzed_ana12345678"
+    source_dir = tmp_path / folder_name
+    source_dir.mkdir()
+    video_info = {
+        "video_id": "ana12345678",
+        "title": "Test Analyzed",
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": folder_name,
+        "duration": 120.0,
+        "fps": 30.0,
+        "has_local_video": False,
+    }
+
+    url = "https://youtube.com/watch?v=ana12345678"
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "ana12345678"
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"text": "Hello world segment", "start": 0.0, "duration": 40.0}
+    ]
+    mock_dependencies["config_store"].get.return_value = "fake-gemini-key"
+    mock_dependencies["asset_repository"].get_cached_video.return_value = video_info
+
+    # 1. Load Hooks cache hit (force_reanalyze=False with existing hooks) must NOT call mark_video_analyzed
+    cached_hooks = [{"start": 0.0, "end": 30.0, "title": "Cached Hook"}]
+    coordinator.jobs.create_job("job_cache_hit", {"status": "queued", "url": url})
+    with patch.object(coordinator.hook_discovery_engine, "load_cached_hooks", return_value=cached_hooks):
+        coordinator.run_full_analysis("job_cache_hit", url, "en", force_reanalyze=False)
+    assert coordinator.jobs["job_cache_hit"]["status"] == "ready"
+    mock_dependencies["asset_repository"].mark_video_analyzed.assert_not_called()
+
+    # 2. Missing-hooks fallback (force_reanalyze=False, load_cached_hooks returns None) MUST call mark_video_analyzed
+    discovered = [{"start": 5.0, "end": 40.0, "theme": "Fresh Hook", "virality_score": 88}]
+    coordinator.jobs.create_job("job_missing_hooks", {"status": "queued", "url": url})
+    with (
+        patch.object(coordinator.hook_discovery_engine, "load_cached_hooks", return_value=None),
+        patch.object(coordinator.hook_discovery_engine, "discover_from_transcript", return_value=discovered),
+        patch.object(coordinator.hook_discovery_engine, "sanitize_and_prepare_hooks", return_value=discovered),
+    ):
+        coordinator.run_full_analysis("job_missing_hooks", url, "en", force_reanalyze=False)
+    assert coordinator.jobs["job_missing_hooks"]["status"] == "ready"
+    assert (source_dir / "hooks.json").exists()
+    mock_dependencies["asset_repository"].mark_video_analyzed.assert_called_once_with(folder_name)
+
+    # 3. Reanalysis saving non-empty hooks MUST call mark_video_analyzed again
+    mock_dependencies["asset_repository"].mark_video_analyzed.reset_mock()
+    coordinator.jobs.create_job("job_reanalyze", {"status": "queued", "url": url})
+    with (
+        patch.object(coordinator.hook_discovery_engine, "discover_from_transcript", return_value=discovered),
+        patch.object(coordinator.hook_discovery_engine, "sanitize_and_prepare_hooks", return_value=discovered),
+    ):
+        coordinator.run_full_analysis("job_reanalyze", url, "en", force_reanalyze=True)
+    assert coordinator.jobs["job_reanalyze"]["status"] == "ready"
+    mock_dependencies["asset_repository"].mark_video_analyzed.assert_called_once_with(folder_name)
+
+    # 4. Initial analysis (no cached video) saving non-empty hooks MUST call mark_video_analyzed
+    mock_dependencies["asset_repository"].mark_video_analyzed.reset_mock()
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    mock_dependencies["asset_repository"].ensure_source_entry.return_value = video_info
+    coordinator.jobs.create_job("job_initial", {"status": "queued", "url": url})
+    with (
+        patch.object(coordinator.hook_discovery_engine, "discover_from_transcript", return_value=discovered),
+        patch.object(coordinator.hook_discovery_engine, "sanitize_and_prepare_hooks", return_value=discovered),
+    ):
+        coordinator.run_full_analysis("job_initial", url, "en", force_reanalyze=False)
+    assert coordinator.jobs["job_initial"]["status"] == "ready"
+    mock_dependencies["asset_repository"].mark_video_analyzed.assert_called_once_with(folder_name)
+
+    # 5. Empty hooks run MUST NOT call mark_video_analyzed
+    mock_dependencies["asset_repository"].mark_video_analyzed.reset_mock()
+    mock_dependencies["asset_repository"].get_cached_video.return_value = video_info
+    coordinator.jobs.create_job("job_empty", {"status": "queued", "url": url})
+    with (
+        patch.object(coordinator.hook_discovery_engine, "discover_from_transcript", return_value=[]),
+        patch.object(coordinator.hook_discovery_engine, "sanitize_and_prepare_hooks", return_value=[]),
+    ):
+        coordinator.run_full_analysis("job_empty", url, "en", force_reanalyze=True)
+    assert coordinator.jobs["job_empty"]["status"] == "error"
+    mock_dependencies["asset_repository"].mark_video_analyzed.assert_not_called()
+
+    # 6. Disk write failure saving hooks.json MUST NOT call mark_video_analyzed (even when prior hooks.json exists)
+    mock_dependencies["asset_repository"].mark_video_analyzed.reset_mock()
+    coordinator.jobs.create_job("job_write_fail", {"status": "queued", "url": url})
+    with (
+        patch.object(coordinator.hook_discovery_engine, "discover_from_transcript", return_value=discovered),
+        patch.object(coordinator.hook_discovery_engine, "sanitize_and_prepare_hooks", return_value=discovered),
+        patch("core.hook_discovery_engine.os.replace", side_effect=OSError("disk full")),
+    ):
+        coordinator.run_full_analysis("job_write_fail", url, "en", force_reanalyze=True)
+    assert coordinator.jobs["job_write_fail"]["status"] == "ready"
+    mock_dependencies["asset_repository"].mark_video_analyzed.assert_not_called()
+
+
 
 
 

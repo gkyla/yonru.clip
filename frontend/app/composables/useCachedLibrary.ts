@@ -7,6 +7,7 @@ import {
   type Ref
 } from 'vue';
 import type {
+  CachedSortValue,
   CachedVideo,
   LastAccessedClip,
   Hook,
@@ -25,6 +26,22 @@ import {
 export interface FetchReadyClipsOptions {
   force?: boolean;
   silent?: boolean;
+}
+
+export const CACHED_SORT_STORAGE_KEY = 'yonru_cached_sort';
+
+export const ALLOWED_CACHED_SORT_OPTIONS: readonly CachedSortValue[] = [
+  'date:desc',
+  'date:asc',
+  'analyzed:desc',
+  'title:asc',
+  'title:desc',
+  'duration:desc',
+  'duration:asc'
+];
+
+function isAllowedCachedSort(value: string): value is CachedSortValue {
+  return ALLOWED_CACHED_SORT_OPTIONS.some(opt => opt === value);
 }
 
 let lastAccessedSyncScope: EffectScope | null = null;
@@ -420,6 +437,45 @@ export const useCachedLibrary = () => {
     }
   }
 
+  function applyCachedVideosSort(sortValue: CachedSortValue): void {
+    const [by, order] = sortValue.split(':');
+    if (by && order) {
+      cachedVideosSortBy.value = by;
+      cachedVideosSortOrder.value = order;
+    }
+  }
+
+  function setCachedVideosSort(sortValue: string): boolean {
+    if (!isAllowedCachedSort(sortValue)) {
+      return false;
+    }
+    applyCachedVideosSort(sortValue);
+    if (import.meta.client && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(CACHED_SORT_STORAGE_KEY, sortValue);
+      } catch {
+        // Ignore storage write failures in restricted environments.
+      }
+    }
+    return true;
+  }
+
+  function restoreCachedSortPreference(): void {
+    if (!import.meta.client || typeof localStorage === 'undefined') {
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(CACHED_SORT_STORAGE_KEY);
+      if (saved && isAllowedCachedSort(saved)) {
+        applyCachedVideosSort(saved);
+        return;
+      }
+    } catch {
+      // Fall back to default sort if storage cannot be read.
+    }
+    applyCachedVideosSort('date:desc');
+  }
+
   async function fetchReadyClips(
     options: FetchReadyClipsOptions = {}
   ): Promise<ReadyClip[]> {
@@ -506,6 +562,8 @@ export const useCachedLibrary = () => {
     fetchReadyClips,
     invalidateReadyClipsCache,
     invalidateCachedVideosCache,
-    invalidateCachedVideoSource
+    invalidateCachedVideoSource,
+    setCachedVideosSort,
+    restoreCachedSortPreference
   };
 };

@@ -38,14 +38,16 @@ class _SourceCatalogEntry:
     raw_title: Optional[str]
     channel: str
     added_at: float
+    last_analyzed_at: Optional[float]
     has_local_video: bool
     hd_ready: bool
     has_thumb: bool
+    has_hooks: bool
     specs: Optional[MediaSpecs]
     raw_meta: Optional[Dict[str, Any]]
 
     @property
-    def fingerprint(self) -> Tuple[Optional[str], int, int, Optional[Tuple[int, int]], bool, bool]:
+    def fingerprint(self) -> Tuple[Optional[str], int, int, Optional[Tuple[int, int]], bool, bool, bool]:
         return (
             self.target_filename,
             self.media_mtime_ns,
@@ -53,6 +55,7 @@ class _SourceCatalogEntry:
             self.meta_sig,
             self.has_thumb,
             self.has_local_video,
+            self.has_hooks,
         )
 
 
@@ -91,6 +94,10 @@ class AssetStore(ABC):
     def prune_legacy_previews(self) -> Dict[str, int]:
         """Remove obsolete 360p preview.mp4 files while preserving catalog metadata."""
         return {"deleted_files": 0, "reclaimed_bytes": 0}
+
+    def mark_video_analyzed(self, folder_name: str, analyzed_at: Optional[float] = None) -> Optional[float]:
+        """Record the timestamp of the latest successful hook discovery run for a source folder."""
+        return None
 
 
     @abstractmethod
@@ -192,10 +199,11 @@ class AssetRepository(AssetStore):
         video_id: str,
         default_added_at: Optional[float] = None,
     ) -> dict:
-        """Resolve title, channel, and added_at from parsed metadata with folder-name fallback."""
+        """Resolve title, channel, added_at, and last_analyzed_at from parsed metadata with folder-name fallback."""
         title = None
         channel = "Unknown Channel"
         added_at = default_added_at
+        last_analyzed_at = None
         if isinstance(raw_meta, dict):
             title = raw_meta.get("title") or raw_meta.get("raw_title")
             if raw_meta.get("channel"):
@@ -207,6 +215,7 @@ class AssetRepository(AssetStore):
                     added_at = float(raw_meta["added_at"])
                 except (TypeError, ValueError):
                     pass
+            last_analyzed_at = cls._positive_number(raw_meta.get("last_analyzed_at"))
 
         if not title:
             title = cls._parse_folder_fallback_title(folder_name, video_id)
@@ -215,6 +224,7 @@ class AssetRepository(AssetStore):
             "title": str(title),
             "channel": str(channel),
             "added_at": added_at,
+            "last_analyzed_at": last_analyzed_at,
         }
 
     @staticmethod
@@ -484,7 +494,8 @@ class AssetRepository(AssetStore):
             return None
 
         has_thumb = os.path.exists(os.path.join(folder_path, "thumb.jpg"))
-        fp = (target_filename, media_mtime_ns, media_size, meta_sig, has_thumb, has_local_video)
+        has_hooks = os.path.exists(os.path.join(folder_path, "hooks.json"))
+        fp = (target_filename, media_mtime_ns, media_size, meta_sig, has_thumb, has_local_video, has_hooks)
 
         with self._index_lock:
             existing = self._source_catalog.get(folder_name)
@@ -536,9 +547,11 @@ class AssetRepository(AssetStore):
             raw_title=raw_title_val,
             channel=meta["channel"],
             added_at=added_at_val,
+            last_analyzed_at=meta["last_analyzed_at"],
             has_local_video=has_local_video,
             hd_ready=has_local_video,
             has_thumb=has_thumb,
+            has_hooks=has_hooks,
             specs=specs,
             raw_meta=dict(raw_meta) if raw_meta is not None else None,
         )
@@ -598,6 +611,7 @@ class AssetRepository(AssetStore):
             "title": entry.title,
             "channel": entry.channel,
             "added_at": entry.added_at,
+            "last_analyzed_at": entry.last_analyzed_at,
             "duration": specs.duration,
             "fps": specs.fps,
             "file_path": entry.target_path,
@@ -609,6 +623,7 @@ class AssetRepository(AssetStore):
             "height": specs.height,
             "has_local_video": entry.has_local_video,
             "hd_ready": entry.hd_ready,
+            "has_hooks": entry.has_hooks,
             "heatmap": [],
         }
 
@@ -1008,6 +1023,7 @@ class AssetRepository(AssetStore):
             "folder_name": entry.folder_name,
             "channel": entry.channel,
             "added_at": entry.added_at,
+            "last_analyzed_at": entry.last_analyzed_at,
             "resolution": f"{specs.width}x{specs.height}",
             "duration": specs.duration,
             "mtime": entry.mtime,
@@ -1016,6 +1032,7 @@ class AssetRepository(AssetStore):
             "youtube_url": f"https://youtube.com/watch?v={entry.video_id}",
             "has_local_video": entry.has_local_video,
             "hd_ready": entry.hd_ready,
+            "has_hooks": entry.has_hooks,
         }
 
     def list_cached_videos(
@@ -1067,6 +1084,15 @@ class AssetRepository(AssetStore):
         elif sort_by == "duration":
             reverse = (order != "asc")
             candidates.sort(key=lambda x: float(self._ensure_entry_specs(x).duration or 0.0), reverse=reverse)
+        elif sort_by == "analyzed":
+            candidates.sort(
+                key=lambda x: (
+                    0 if x.has_hooks else 1,
+                    -(x.last_analyzed_at if (x.has_hooks and x.last_analyzed_at is not None) else x.added_at),
+                    -x.added_at,
+                    x.folder_name.lower(),
+                )
+            )
         else:
             reverse = (order != "asc")
             candidates.sort(key=lambda x: x.added_at, reverse=reverse)
@@ -1084,16 +1110,20 @@ class AssetRepository(AssetStore):
             "has_more": has_more
         }
 
-    def delete_cached_video(self, folder_name: str) -> int:
-        """Delete titled source folder securely with validation."""
+    def _resolve_safe_source_folder(self, folder_name: str) -> str:
+        """Validate folder_name and return its safe resolved path under source_dir."""
         if not folder_name or not re.match(r"^[\w\s.\-\[\]]+$", folder_name) or ".." in folder_name:
             raise ValueError(f"Invalid or unsafe folder name: {folder_name}")
 
-        base_src = os.path.abspath(self.source_dir)
-        src_path = os.path.abspath(os.path.join(base_src, folder_name))
-        
+        base_src = os.path.realpath(self.source_dir)
+        src_path = os.path.realpath(os.path.join(self.source_dir, folder_name))
         if os.path.commonpath([base_src, src_path]) != base_src:
             raise ValueError(f"Path traversal detected: {folder_name}")
+        return src_path
+
+    def delete_cached_video(self, folder_name: str) -> int:
+        """Delete titled source folder securely with validation."""
+        src_path = self._resolve_safe_source_folder(folder_name)
 
         if os.path.exists(src_path) and os.path.isdir(src_path):
             shutil.rmtree(src_path)
@@ -1143,6 +1173,24 @@ class AssetRepository(AssetStore):
         with open(hooks_path, "w", encoding="utf-8") as f:
             json.dump(hooks, f, ensure_ascii=False, indent=2)
         return True
+
+    def mark_video_analyzed(self, folder_name: str, analyzed_at: Optional[float] = None) -> Optional[float]:
+        """Persist last_analyzed_at in metadata.json and invalidate the cached source catalog entry."""
+        src_path = self._resolve_safe_source_folder(folder_name)
+
+        if not os.path.isdir(src_path):
+            return None
+
+        ts = time.time() if analyzed_at is None else self._positive_number(analyzed_at)
+        if ts is None:
+            return None
+
+        existing_meta = self._read_source_metadata(src_path) or {}
+        updated_meta = {**existing_meta, "last_analyzed_at": ts}
+        if self._write_source_metadata(src_path, updated_meta) is None:
+            return None
+        self.invalidate_catalog(folder_name)
+        return ts
 
 
 

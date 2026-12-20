@@ -461,6 +461,8 @@ function createWorkspaceShell() {
     invalidateReadyClipsCache: library.invalidateReadyClipsCache,
     invalidateCachedVideosCache: library.invalidateCachedVideosCache,
     invalidateCachedVideoSource: library.invalidateCachedVideoSource,
+    setCachedVideosSort: library.setCachedVideosSort,
+    restoreCachedSortPreference: library.restoreCachedSortPreference,
     setLastAccessed: library.setLastAccessed,
     setLastClip: library.setLastClip,
     fetchSavedHooks: library.fetchSavedHooks,

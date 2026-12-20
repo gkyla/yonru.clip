@@ -16,7 +16,16 @@ const mockState = {
   hooks: ref([]),
   folderName: ref(''),
   openingCachedVideoId: ref<string | null>(null),
-  fetchCached: vi.fn()
+  fetchCached: vi.fn(),
+  setCachedVideosSort: vi.fn((val: string) => {
+    const [by, order] = val.split(':');
+    if (by && order) {
+      mockState.cachedVideosSortBy.value = by;
+      mockState.cachedVideosSortOrder.value = order;
+      return true;
+    }
+    return false;
+  })
 };
 
 vi.mock('../../app/composables/useWorkspaceShell', () => ({
@@ -56,6 +65,7 @@ describe('CachedVideoLibrary Component', () => {
     mockState.hooks.value = [];
     mockState.openingCachedVideoId.value = null;
     mockState.fetchCached.mockClear();
+    mockState.setCachedVideosSort.mockClear();
   });
 
   it('renders channel name, fallback, and relative added date in grid view', () => {
@@ -392,5 +402,132 @@ describe('CachedVideoLibrary Component', () => {
       expect(dupReanalyze.attributes('disabled')).toBeDefined();
     }
     mockState.openingCachedVideoId.value = null;
+  });
+
+  it('lists RECENT ANALYSIS right after OLDEST FIRST, keeps NEWEST FIRST default, and delegates selection', async () => {
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: sampleVideos,
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: { stubs: { Icon: true } }
+    });
+
+    const sortTrigger = wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'NEWEST FIRST');
+    expect(sortTrigger).toBeDefined();
+
+    await sortTrigger!.trigger('click');
+
+    const menuButtons = wrapper
+      .findAll('button')
+      .filter(b =>
+        [
+          'NEWEST FIRST',
+          'OLDEST FIRST',
+          'RECENT ANALYSIS',
+          'TITLE A-Z',
+          'TITLE Z-A',
+          'LONGEST FIRST',
+          'SHORTEST FIRST'
+        ].includes(b.text().trim())
+      );
+    // Index 0 is the trigger; menu options follow in order.
+    const menuLabels = menuButtons.slice(1).map(b => b.text().trim());
+    expect(menuLabels.slice(0, 3)).toEqual([
+      'NEWEST FIRST',
+      'OLDEST FIRST',
+      'RECENT ANALYSIS'
+    ]);
+
+    const recentButton = menuButtons
+      .slice(1)
+      .find(b => b.text().trim() === 'RECENT ANALYSIS');
+    expect(recentButton).toBeDefined();
+    await recentButton!.trigger('click');
+
+    expect(mockState.setCachedVideosSort).toHaveBeenCalledWith('analyzed:desc');
+    expect(mockState.fetchCached).toHaveBeenCalledWith(true);
+    expect(wrapper.text()).toContain('RECENT ANALYSIS');
+    expect(
+      wrapper.findAll('button').filter(b => b.text().trim() === 'OLDEST FIRST')
+    ).toHaveLength(0);
+  });
+
+  it('shows Analyzed on timestamp and tooltip only when RECENT ANALYSIS is active for analyzed videos with last_analyzed_at', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const videos: CachedVideo[] = [
+      {
+        video_id: 'ana-11111111',
+        title: 'Freshly Reanalyzed',
+        duration: 180,
+        folder_name: 'Freshly_Reanalyzed_ana-11111111',
+        channel: 'Creator',
+        added_at: nowSec - 86400 * 3, // 3 days ago
+        last_analyzed_at: nowSec - 300, // 5m ago
+        has_hooks: true
+      },
+      {
+        video_id: 'leg-22222222',
+        title: 'Legacy Analyzed',
+        duration: 120,
+        folder_name: 'Legacy_Analyzed_leg-22222222',
+        channel: 'Creator',
+        added_at: nowSec - 7200, // 2h ago
+        last_analyzed_at: null,
+        has_hooks: true
+      },
+      {
+        video_id: 'una-33333333',
+        title: 'Unanalyzed Folder',
+        duration: 90,
+        folder_name: 'Unanalyzed_Folder_una-33333333',
+        channel: 'Creator',
+        added_at: nowSec - 3600, // 1h ago
+        last_analyzed_at: nowSec - 60, // ignored when has_hooks is false
+        has_hooks: false
+      }
+    ];
+
+    const wrapper = mount(CachedVideoLibrary, {
+      props: {
+        cachedVideos: videos,
+        isCachedLoading: false,
+        isProcessing: false
+      },
+      global: { stubs: { Icon: true } }
+    });
+
+    // Default sort (date:desc) keeps Added on for all items
+    expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(0);
+    expect(wrapper.text()).toContain('3d ago');
+    expect(wrapper.text()).not.toContain('5m ago');
+
+    // Switch to RECENT ANALYSIS in grid view
+    mockState.cachedVideosSortBy.value = 'analyzed';
+    mockState.cachedVideosSortOrder.value = 'desc';
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(1);
+    expect(wrapper.findAll('[title*="Added on"]')).toHaveLength(2);
+    expect(wrapper.text()).toContain('5m ago');
+    expect(wrapper.text()).toContain('2h ago');
+    expect(wrapper.text()).toContain('1h ago');
+
+    // Verify list view matches grid view
+    const listToggle = wrapper
+      .findAll('button')
+      .find(b => b.html().includes('ri:list-check'));
+    expect(listToggle).toBeDefined();
+    await listToggle!.trigger('click');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.findAll('[title*="Analyzed on"]')).toHaveLength(1);
+    expect(wrapper.findAll('[title*="Added on"]')).toHaveLength(2);
+    expect(wrapper.text()).toContain('5m ago');
+    expect(wrapper.text()).toContain('2h ago');
+    expect(wrapper.text()).toContain('1h ago');
   });
 });

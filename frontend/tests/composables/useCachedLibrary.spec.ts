@@ -170,6 +170,43 @@ describe('useCachedLibrary Composable', () => {
       });
     });
 
+    it('persists and restores valid sort preferences and falls back to date:desc for invalid values', () => {
+      const library = useCachedLibrary();
+
+      expect(library.setCachedVideosSort('analyzed:desc')).toBe(true);
+      expect(library.cachedVideosSortBy.value).toBe('analyzed');
+      expect(library.cachedVideosSortOrder.value).toBe('desc');
+      expect(localStorage.getItem('yonru_cached_sort')).toBe('analyzed:desc');
+
+      // Invalid values are ignored without overwriting stored valid value
+      expect(library.setCachedVideosSort('analyzed:asc')).toBe(false);
+      expect(library.setCachedVideosSort('bogus:desc')).toBe(false);
+      expect(library.cachedVideosSortBy.value).toBe('analyzed');
+      expect(library.cachedVideosSortOrder.value).toBe('desc');
+      expect(localStorage.getItem('yonru_cached_sort')).toBe('analyzed:desc');
+
+      // Reset state in memory and restore from localStorage
+      library.cachedVideosSortBy.value = 'date';
+      library.cachedVideosSortOrder.value = 'desc';
+      library.restoreCachedSortPreference();
+      expect(library.cachedVideosSortBy.value).toBe('analyzed');
+      expect(library.cachedVideosSortOrder.value).toBe('desc');
+
+      // Corrupted or unsupported persisted values fall back to date:desc
+      localStorage.setItem('yonru_cached_sort', 'invalid:value');
+      library.restoreCachedSortPreference();
+      expect(library.cachedVideosSortBy.value).toBe('date');
+      expect(library.cachedVideosSortOrder.value).toBe('desc');
+
+      // Missing key falls back to date:desc
+      localStorage.removeItem('yonru_cached_sort');
+      library.cachedVideosSortBy.value = 'title';
+      library.cachedVideosSortOrder.value = 'asc';
+      library.restoreCachedSortPreference();
+      expect(library.cachedVideosSortBy.value).toBe('date');
+      expect(library.cachedVideosSortOrder.value).toBe('desc');
+    });
+
     it('accumulates videos on subsequent page loads without reset', async () => {
       const library = useCachedLibrary();
       const page1Videos: CachedVideo[] = [
