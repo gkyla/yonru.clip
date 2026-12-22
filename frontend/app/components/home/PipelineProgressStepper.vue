@@ -508,6 +508,7 @@ import {
   type ResolvedStageTelemetry
 } from '../../utils/pipelineProgress';
 import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
+import { formatPromptPresetLabel } from '../../utils/promptPresets';
 
 const props = defineProps<{
   stages: PipelineStepperStage[];
@@ -838,15 +839,7 @@ function formatDuration(seconds: number): string {
 }
 
 function formatIntentPreset(preset?: string): string {
-  if (!preset) return 'Auto Virality';
-  const map: Record<string, string> = {
-    auto: 'Auto Virality',
-    humor: 'Funny & Relatable',
-    educational: 'Edukasi & Debunk',
-    storytelling: 'Story & Deep Talk',
-    debate: 'Hot Takes'
-  };
-  return map[preset] || preset.charAt(0).toUpperCase() + preset.slice(1);
+  return formatPromptPresetLabel(preset, state.promptPresets?.value);
 }
 
 const displayPromptTemplate = computed(() => {

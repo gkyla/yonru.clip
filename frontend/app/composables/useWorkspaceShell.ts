@@ -423,7 +423,11 @@ function createWorkspaceShell() {
     hookDiscoveryModels: HOOK_DISCOVERY_MODELS,
 
     // Prompts repository
+    promptPresets: promptRepo.promptPresets,
+    promptFolders: promptRepo.promptFolders,
     promptsList: promptRepo.promptsList,
+    isPromptsLoading: promptRepo.isPromptsLoading,
+    promptsError: promptRepo.promptsError,
     selectedPrompt: promptRepo.selectedPrompt,
     extractionMode: promptRepo.extractionMode,
     selectedPresetId: promptRepo.selectedPresetId,
@@ -434,7 +438,11 @@ function createWorkspaceShell() {
     createPrompt: promptRepo.createPrompt,
     addPrompt: promptRepo.addPrompt,
     editPrompt: promptRepo.editPrompt,
+    movePrompt: promptRepo.movePrompt,
     deletePrompt: promptRepo.deletePrompt,
+    createFolder: promptRepo.createFolder,
+    renameFolder: promptRepo.renameFolder,
+    deleteFolder: promptRepo.deleteFolder,
 
     // Cached library & saved hooks
     cachedVideos: library.cachedVideos,

@@ -5,16 +5,22 @@ import ReanalyzeModal from '../../app/components/home/ReanalyzeModal.vue';
 import { ref } from 'vue';
 
 const mockState = {
+  promptFolders: ref([
+    { id: 'f-podcast', name: 'Podcast' },
+    { id: 'f-empty', name: 'Empty Folder' }
+  ]),
   promptsList: ref([
     {
       id: 'prompt.json',
       name: 'Standard Viral Hook',
-      description: 'Casual podcast conversations and talk shows'
+      description: 'Casual podcast conversations and talk shows',
+      folderId: 'f-podcast'
     },
     {
       id: 'funny.json',
       name: 'Comedy Punchlines',
-      description: 'Rapid standup jokes and candid vlog humor'
+      description: 'Rapid standup jokes and candid vlog humor',
+      folderId: 'f-podcast'
     }
   ]),
   selectedPrompt: ref('prompt.json'),
@@ -147,8 +153,8 @@ describe('HomeReanalyzeModal Component', () => {
     vm.open('vid-123');
     await wrapper.vm.$nextTick();
 
-    // Default selection is Auto Detect Virality
-    expect(wrapper.text()).toContain('Auto Detect Virality');
+    // Default selection is Virality
+    expect(wrapper.text()).toContain('Virality');
 
     // Open dropdown
     const dropdownTrigger = wrapper.find('button[class*="bg-surface-card"]');
@@ -158,6 +164,7 @@ describe('HomeReanalyzeModal Component', () => {
     expect(vm.isDropdownOpen).toBe(true);
     expect(wrapper.text()).toContain('Smart Presets');
     expect(wrapper.text()).toContain('Custom Templates');
+    expect(wrapper.text()).toContain('Educational & Debunk');
 
     // Switch to Custom Templates tab inside popover
     const customTabBtn = wrapper
@@ -167,6 +174,8 @@ describe('HomeReanalyzeModal Component', () => {
     await customTabBtn!.trigger('click');
 
     expect(vm.dropdownTab).toBe('custom');
+    expect(wrapper.text()).toContain('Podcast');
+    expect(wrapper.text()).not.toContain('Empty Folder');
     expect(wrapper.text()).toContain('Comedy Punchlines');
     expect(wrapper.text()).toContain(
       'Rapid standup jokes and candid vlog humor'
@@ -234,5 +243,27 @@ describe('HomeReanalyzeModal Component', () => {
         autoHooks: true
       }
     ]);
+  });
+
+  it('falls back to Virality when selected custom prompt was deleted', async () => {
+    mockState.extractionMode.value = 'custom';
+    mockState.selectedPrompt.value = 'deleted-prompt-id';
+
+    const wrapper = mount(ReanalyzeModal, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtLink: { template: '<a><slot /></a>' }
+        }
+      }
+    });
+
+    const vm = wrapper.vm as any;
+    vm.open('vid-123');
+    await wrapper.vm.$nextTick();
+
+    expect(vm.extractionMode).toBe('preset');
+    expect(vm.selectedPresetId).toBe('auto');
+    expect(wrapper.text()).toContain('Virality');
   });
 });

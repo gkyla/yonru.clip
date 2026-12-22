@@ -16,8 +16,7 @@ describe('PromptDetailCanvas Component', () => {
       },
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -38,8 +37,7 @@ describe('PromptDetailCanvas Component', () => {
       },
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -58,6 +56,8 @@ describe('PromptDetailCanvas Component', () => {
       props: {
         editingId: 'prompt-1',
         isCreatingNew: false,
+        folders: [{ id: 'f-1', name: 'Podcast' }],
+        folderId: 'f-1',
         promptName: 'Comedy Roast',
         description: 'Punchy standup bits and crowd banter',
         promptText: 'Extract punchy roasts',
@@ -65,8 +65,7 @@ describe('PromptDetailCanvas Component', () => {
       },
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -82,14 +81,54 @@ describe('PromptDetailCanvas Component', () => {
     );
     expect((nameInput.element as HTMLInputElement).value).toBe('Comedy Roast');
 
+    const folderTrigger = wrapper.find(
+      '[data-testid="prompt-folder-select-trigger"]'
+    );
+    expect(folderTrigger.exists()).toBe(true);
+    expect(folderTrigger.element.tagName).toBe('BUTTON');
+    expect(folderTrigger.attributes('aria-haspopup')).toBe('listbox');
+    expect(folderTrigger.attributes('aria-expanded')).toBe('false');
+    expect(folderTrigger.classes()).toContain('min-h-[42px]');
+    expect(folderTrigger.text()).toContain('Podcast');
+    const folderTriggerId = folderTrigger.attributes('id');
+    expect(folderTriggerId).toBeTruthy();
+    expect(wrapper.find(`label[for="${folderTriggerId}"]`).text()).toBe(
+      'Folder'
+    );
+
     const descInput = wrapper.find('[data-testid="prompt-description-input"]');
     expect(descInput.exists()).toBe(true);
-    expect(descInput.attributes('rows')).toBe('2');
+    expect(descInput.attributes('rows')).toBe('1');
     expect(descInput.attributes('maxlength')).toBe('160');
-    expect(descInput.classes()).toContain('resize-none');
+    expect(descInput.classes()).toEqual(
+      expect.arrayContaining([
+        'whitespace-pre',
+        'overflow-x-auto',
+        'overflow-y-hidden',
+        'resize-none'
+      ])
+    );
     expect((descInput.element as HTMLTextAreaElement).value).toBe(
       'Punchy standup bits and crowd banter'
     );
+
+    const instructionsInput = wrapper.find(
+      '[data-testid="prompt-instructions-input"]'
+    );
+    expect(instructionsInput.exists()).toBe(true);
+    expect(instructionsInput.element.tagName).toBe('TEXTAREA');
+    expect(instructionsInput.classes()).toContain('font-sans');
+    expect(instructionsInput.classes()).toContain('font-medium');
+    expect(instructionsInput.classes()).not.toContain('font-mono');
+    const instructionsId = instructionsInput.attributes('id');
+    expect(instructionsId).toBeTruthy();
+    expect(wrapper.find(`label[for="${instructionsId}"]`).text()).toBe(
+      'Prompt Instructions'
+    );
+    await instructionsInput.setValue('Updated instructions text');
+    expect(wrapper.emitted('update:promptText')?.[0]).toEqual([
+      'Updated instructions text'
+    ]);
 
     const updateBtn = wrapper
       .findAll('button')
@@ -119,6 +158,8 @@ describe('PromptDetailCanvas Component', () => {
       props: {
         editingId: null,
         isCreatingNew: true,
+        folders: [{ id: 'f-1', name: 'Podcast' }],
+        folderId: 'f-1',
         promptName: 'New Hook',
         description: '',
         promptText: 'Prompt body',
@@ -126,8 +167,7 @@ describe('PromptDetailCanvas Component', () => {
       },
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -181,8 +221,7 @@ describe('PromptDetailCanvas Component', () => {
       },
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -237,7 +276,6 @@ describe('PromptDetailCanvas Component', () => {
         },
         stubs: {
           Icon: true,
-          PromptEditor: true,
           transition: false
         }
       }
@@ -274,5 +312,60 @@ describe('PromptDetailCanvas Component', () => {
     });
 
     wrapper.unmount();
+  });
+
+  it('uses LibraryDropdown listbox behavior for folders including placeholder and empty state', async () => {
+    const wrapper = mount(PromptDetailCanvas, {
+      props: {
+        editingId: null,
+        isCreatingNew: true,
+        isDuplicating: true,
+        folders: [
+          { id: 'f-health', name: 'Health' },
+          { id: 'f-podcast', name: 'Podcast' }
+        ],
+        folderId: '',
+        promptName: 'New Copy',
+        description: '',
+        promptText: 'Body',
+        isDirty: false
+      },
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    });
+
+    const trigger = wrapper.find(
+      '[data-testid="prompt-folder-select-trigger"]'
+    );
+    // Does not silently fall back to first folder when folderId is empty
+    expect(trigger.text()).toContain('Select a folder...');
+    expect(trigger.classes()).toContain('border-amber-400/80');
+
+    await trigger.trigger('click');
+    expect(trigger.attributes('aria-expanded')).toBe('true');
+    const options = wrapper.findAll(
+      '[data-testid="prompt-folder-select-option"]'
+    );
+    expect(options).toHaveLength(2);
+    expect(options.every(o => o.attributes('aria-selected') === 'false')).toBe(
+      true
+    );
+
+    const podcastOption = wrapper.find(
+      '[data-testid="prompt-folder-select-option"][data-value="f-podcast"]'
+    );
+    await podcastOption.trigger('click');
+    expect(wrapper.emitted('update:folderId')?.[0]).toEqual(['f-podcast']);
+    expect(trigger.attributes('aria-expanded')).toBe('false');
+
+    // Empty custom folders list renders a helpful status message inside the panel
+    await wrapper.setProps({ folders: [] });
+    await trigger.trigger('click');
+    expect(
+      wrapper.find('[data-testid="prompt-folder-select-empty"]').text()
+    ).toContain('No custom folders yet.');
   });
 });

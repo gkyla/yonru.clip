@@ -17,6 +17,10 @@ import {
   buildCachedVideosCacheKey,
   getWorkspaceCatalogCache
 } from '../utils/workspaceCatalogCache';
+import {
+  buildFolderNameMap,
+  resolvePromptPresets
+} from '../utils/promptPresets';
 import { useWorkspaceShell } from './useWorkspaceShell';
 
 type PaletteFetchFn = <T>(
@@ -548,49 +552,12 @@ function createCommandPaletteState() {
     });
 
     // 4. PROMPT TEMPLATES
-    const defaultPrompts = [
-      {
-        id: 'prompt-preset-auto',
-        name: 'Auto AI Viral Hook Detector',
-        desc: 'Balanced viral moments detection with high audience retention',
-        presetId: 'auto' as const,
-        icon: 'lucide:sparkles'
-      },
-      {
-        id: 'prompt-preset-humor',
-        name: 'Humor & Funny Moments',
-        desc: 'Focuses on jokes, hilarious reactions, and comedic punchlines',
-        presetId: 'humor' as const,
-        icon: 'lucide:smile'
-      },
-      {
-        id: 'prompt-preset-educational',
-        name: 'Educational & Actionable Tips',
-        desc: 'Highlights lessons, insightful advice, and intellectual takeaways',
-        presetId: 'educational' as const,
-        icon: 'lucide:graduation-cap'
-      },
-      {
-        id: 'prompt-preset-storytelling',
-        name: 'Storytelling & Narratives',
-        desc: 'Captures suspenseful stories, emotional beats, and narratives',
-        presetId: 'storytelling' as const,
-        icon: 'lucide:book-open'
-      },
-      {
-        id: 'prompt-preset-debate',
-        name: 'Debates & Polarized Discussions',
-        desc: 'Extracts heated discussions, controversial takes, and arguments',
-        presetId: 'debate' as const,
-        icon: 'lucide:flame'
-      }
-    ];
-
-    for (const p of defaultPrompts) {
+    const canonicalPresets = resolvePromptPresets(state.promptPresets?.value);
+    for (const p of canonicalPresets) {
       items.push({
-        id: p.id,
+        id: `prompt-preset-${p.id}`,
         title: p.name,
-        subtitle: p.desc,
+        subtitle: p.description,
         category: 'prompts',
         subcategory: 'preset',
         groupLabel: 'Preset Prompt',
@@ -600,14 +567,16 @@ function createCommandPaletteState() {
         keywords: [
           'prompt',
           'preset',
+          'presets',
           'hook',
           'template',
-          p.presetId,
-          ...p.name.toLowerCase().split(' ')
+          p.id,
+          ...p.name.toLowerCase().split(/\s+/).filter(Boolean),
+          ...p.description.toLowerCase().split(/\s+/).filter(Boolean)
         ],
         handler: () => {
           state.extractionMode.value = 'preset';
-          state.selectedPresetId.value = p.presetId;
+          state.selectedPresetId.value = p.id;
           state.selectedPrompt.value = 'prompt.json';
           state.showToast(`Applied preset: ${p.name}`, 'success');
           close();
@@ -618,6 +587,7 @@ function createCommandPaletteState() {
 
     // Dynamic custom prompts from state
     if (state.promptsList.value && Array.isArray(state.promptsList.value)) {
+      const folderNameMap = buildFolderNameMap(state.promptFolders?.value);
       const seenCustomPromptIds = new Set<string>();
       for (const customP of state.promptsList.value) {
         if (
@@ -630,6 +600,12 @@ function createCommandPaletteState() {
           const descKeywords = trimmedDesc
             ? trimmedDesc.toLowerCase().split(/\s+/).filter(Boolean)
             : [];
+          const folderName = customP.folderId
+            ? folderNameMap.get(customP.folderId)
+            : undefined;
+          const folderKeywords = folderName
+            ? folderName.toLowerCase().split(/\s+/).filter(Boolean)
+            : [];
           items.push({
             id: `custom-prompt-${customP.id}`,
             title: customP.name,
@@ -638,12 +614,13 @@ function createCommandPaletteState() {
             subcategory: 'custom',
             groupLabel: 'Custom Prompt',
             icon: 'lucide:file-text',
-            badge: 'Custom',
+            badge: folderName || 'Custom',
             actionLabel: 'Apply',
             keywords: [
               'prompt',
               'custom',
               'template',
+              ...folderKeywords,
               ...customP.name.toLowerCase().split(/\s+/).filter(Boolean),
               ...descKeywords
             ],

@@ -1,32 +1,46 @@
 <template>
   <div ref="rootRef" class="relative select-none" :data-testid="testId">
     <button
+      :id="triggerId"
       ref="triggerRef"
       type="button"
       :data-testid="`${testId}-trigger`"
-      :aria-label="`${label}: ${activeOption?.label ?? ''}`"
+      :aria-label="`${label}: ${displayLabel}`"
       aria-haspopup="listbox"
       :aria-expanded="open"
       :aria-controls="listboxId"
-      class="min-h-[44px] sm:min-h-[38px] bg-surface-dark border px-3 rounded-none text-xs flex items-center justify-between gap-2.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+      class="bg-surface-dark border rounded-none flex items-center justify-between gap-2.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
       :class="[
+        size === 'form'
+          ? 'min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] px-3.5 py-2.5 text-sm'
+          : 'min-h-[44px] sm:min-h-[38px] px-3 text-xs',
         triggerClass,
         uppercase ? 'font-bold uppercase tracking-wider' : 'font-medium',
         open
           ? 'border-accent-500/60 text-white'
-          : 'border-surface-border text-slate-200 hover:border-white/25 hover:text-white'
+          : invalid
+            ? 'border-amber-400/80 text-slate-200 hover:border-amber-400 hover:text-white'
+            : 'border-surface-border text-slate-200 hover:border-white/25 hover:text-white'
       ]"
       @click="toggleOpen"
       @keydown="handleTriggerKeydown"
     >
       <span class="flex items-center gap-2 min-w-0">
         <Icon
-          v-if="activeOption?.icon"
-          :name="activeOption.icon"
-          class="text-accent-500 text-sm shrink-0"
+          v-if="displayIcon"
+          :name="displayIcon"
+          class="text-sm shrink-0"
+          :class="activeOption ? 'text-accent-500' : 'text-slate-400'"
           aria-hidden="true"
         />
-        <span class="truncate">{{ activeOption?.label }}</span>
+        <span
+          class="truncate"
+          :class="{
+            'text-slate-400 font-normal': !activeOption && placeholder
+          }"
+        >
+          {{ displayLabel }}
+        </span>
         <span
           v-if="activeOption?.meta"
           class="text-[11px] font-medium tabular-nums text-slate-400 shrink-0"
@@ -61,6 +75,14 @@
         @keydown="handleListboxKeydown"
       >
         <div class="overflow-y-auto max-h-60 custom-scrollbar">
+          <p
+            v-if="options.length === 0 && emptyText"
+            role="status"
+            :data-testid="`${testId}-empty`"
+            class="px-3 py-2.5 text-xs text-slate-400"
+          >
+            {{ emptyText }}
+          </p>
           <button
             v-for="(opt, idx) in options"
             :key="opt.value"
@@ -145,12 +167,24 @@ const props = withDefaults(
     open: boolean;
     options: LibraryDropdownOption[];
     label: string;
+    placeholder?: string;
+    placeholderIcon?: string;
+    emptyText?: string;
+    triggerId?: string;
+    invalid?: boolean;
+    size?: 'compact' | 'form';
     uppercase?: boolean;
     triggerClass?: string;
     panelClass?: string;
     testId?: string;
   }>(),
   {
+    placeholder: undefined,
+    placeholderIcon: undefined,
+    emptyText: undefined,
+    triggerId: undefined,
+    invalid: false,
+    size: 'compact',
     uppercase: false,
     triggerClass: '',
     panelClass: 'w-full right-0',
@@ -170,10 +204,18 @@ const optionRefs = ref<HTMLButtonElement[]>([]);
 const focusedIndex = ref(0);
 const pendingFocusOption = ref(false);
 
-const activeOption = computed<LibraryDropdownOption | undefined>(
-  () =>
-    props.options.find(opt => opt.value === props.modelValue) ??
-    props.options[0]
+const activeOption = computed<LibraryDropdownOption | undefined>(() => {
+  const matched = props.options.find(opt => opt.value === props.modelValue);
+  if (matched) return matched;
+  return props.placeholder ? undefined : props.options[0];
+});
+
+const displayLabel = computed(
+  () => activeOption.value?.label ?? props.placeholder ?? ''
+);
+
+const displayIcon = computed(
+  () => activeOption.value?.icon ?? props.placeholderIcon
 );
 
 onBeforeUpdate(() => {

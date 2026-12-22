@@ -226,68 +226,88 @@
                     >
                   </div>
                   <div
-                    v-if="state.promptsList.value.length === 0"
-                    class="p-4 text-center text-slate-500 text-[11px]"
+                    v-if="groupedCustomPrompts.length === 0"
+                    class="p-4 text-center text-slate-400 text-[11px]"
                   >
                     No custom templates yet.
                   </div>
                   <div
                     v-else
-                    class="flex flex-col gap-1 max-h-[260px] overflow-y-auto custom-scrollbar pr-1"
+                    class="flex flex-col gap-2 max-h-[260px] overflow-y-auto custom-scrollbar pr-1"
                   >
-                    <button
-                      v-for="p in state.promptsList.value"
-                      :key="p.id"
-                      class="w-full px-2.5 py-2 rounded-xl text-left transition-all flex items-start gap-2.5 hover:bg-white/[0.04] cursor-pointer group"
-                      :class="{
-                        'bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold':
-                          state.extractionMode.value === 'custom' &&
-                          state.selectedPrompt.value === p.id
-                      }"
-                      @click="
-                        state.extractionMode.value = 'custom';
-                        state.selectedPrompt.value = p.id;
-                        isPresetDropdownOpen = false;
-                      "
+                    <div
+                      v-for="group in groupedCustomPrompts"
+                      :key="group.folder.id"
+                      :data-testid="`analyzer-folder-group-${group.folder.id}`"
+                      class="flex flex-col gap-1"
                     >
-                      <Icon
-                        name="ri:code-s-slash-line"
-                        class="text-sm mt-0.5 shrink-0"
-                        :class="
-                          state.extractionMode.value === 'custom' &&
-                          state.selectedPrompt.value === p.id
-                            ? 'text-purple-400'
-                            : 'text-slate-500 group-hover:text-slate-300'
+                      <div
+                        class="flex items-center gap-1.5 px-2 pt-1 text-[11px] font-semibold text-slate-400"
+                      >
+                        <Icon
+                          name="ri:folder-3-line"
+                          class="text-xs shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span class="truncate">{{ group.folder.name }}</span>
+                      </div>
+                      <button
+                        v-for="p in group.prompts"
+                        :key="p.id"
+                        type="button"
+                        class="w-full px-2.5 py-2 rounded-xl text-left transition-all flex items-start gap-2.5 hover:bg-white/[0.04] cursor-pointer group focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
+                        :class="{
+                          'bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold':
+                            state.extractionMode.value === 'custom' &&
+                            state.selectedPrompt.value === p.id
+                        }"
+                        @click="
+                          state.extractionMode.value = 'custom';
+                          state.selectedPrompt.value = p.id;
+                          isPresetDropdownOpen = false;
                         "
-                      />
-                      <div class="flex-1 min-w-0">
-                        <div
-                          class="text-xs font-semibold leading-snug truncate"
+                      >
+                        <Icon
+                          name="ri:code-s-slash-line"
+                          class="text-sm mt-0.5 shrink-0"
                           :class="
                             state.extractionMode.value === 'custom' &&
                             state.selectedPrompt.value === p.id
-                              ? 'text-purple-300'
-                              : 'text-slate-200 group-hover:text-white'
+                              ? 'text-purple-400'
+                              : 'text-slate-400 group-hover:text-slate-200'
                           "
-                        >
-                          {{ p.name }}
+                          aria-hidden="true"
+                        />
+                        <div class="flex-1 min-w-0">
+                          <div
+                            class="text-xs font-semibold leading-snug truncate"
+                            :class="
+                              state.extractionMode.value === 'custom' &&
+                              state.selectedPrompt.value === p.id
+                                ? 'text-purple-300'
+                                : 'text-slate-200 group-hover:text-white'
+                            "
+                          >
+                            {{ p.name }}
+                          </div>
+                          <div
+                            v-if="p.description?.trim()"
+                            class="text-[10px] text-slate-400 leading-tight mt-0.5 font-normal line-clamp-2"
+                          >
+                            {{ p.description.trim() }}
+                          </div>
                         </div>
-                        <div
-                          v-if="p.description?.trim()"
-                          class="text-[10px] text-slate-400 leading-tight mt-0.5 font-normal line-clamp-2"
-                        >
-                          {{ p.description.trim() }}
-                        </div>
-                      </div>
-                      <Icon
-                        v-if="
-                          state.extractionMode.value === 'custom' &&
-                          state.selectedPrompt.value === p.id
-                        "
-                        name="ri:check-line"
-                        class="text-purple-400 text-xs shrink-0 mt-0.5"
-                      />
-                    </button>
+                        <Icon
+                          v-if="
+                            state.extractionMode.value === 'custom' &&
+                            state.selectedPrompt.value === p.id
+                          "
+                          name="ri:check-line"
+                          class="text-purple-400 text-xs shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -781,7 +801,7 @@
         </div>
 
         <!-- Section: Custom Templates (if any) -->
-        <div v-if="state.promptsList.value.length" class="flex flex-col gap-2">
+        <div v-if="groupedCustomPrompts.length" class="flex flex-col gap-3">
           <div class="flex items-center justify-between">
             <label
               class="text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1"
@@ -796,40 +816,58 @@
               >Manage</NuxtLink
             >
           </div>
-          <div class="grid grid-cols-1 gap-1.5">
-            <button
-              v-for="p in state.promptsList.value"
-              :key="p.id"
-              class="w-full p-3 rounded-xl border text-left transition-all flex items-start justify-between cursor-pointer"
-              :class="
-                state.extractionMode.value === 'custom' &&
-                state.selectedPrompt.value === p.id
-                  ? 'bg-purple-500/20 border-purple-500 text-purple-300 font-bold'
-                  : 'bg-surface-dark border-surface-border text-slate-300'
-              "
-              @click="
-                state.extractionMode.value = 'custom';
-                state.selectedPrompt.value = p.id;
-              "
+          <div
+            v-for="group in groupedCustomPrompts"
+            :key="group.folder.id"
+            class="flex flex-col gap-1.5"
+          >
+            <div
+              class="flex items-center gap-1.5 px-1 text-[11px] font-semibold text-slate-400"
             >
-              <div class="flex-1 min-w-0 pr-2">
-                <div class="text-xs font-semibold truncate">{{ p.name }}</div>
-                <div
-                  v-if="p.description?.trim()"
-                  class="text-[10px] text-slate-400 font-normal leading-tight mt-0.5 line-clamp-2"
-                >
-                  {{ p.description.trim() }}
-                </div>
-              </div>
               <Icon
-                v-if="
+                name="ri:folder-3-line"
+                class="text-xs shrink-0"
+                aria-hidden="true"
+              />
+              <span class="truncate">{{ group.folder.name }}</span>
+            </div>
+            <div class="grid grid-cols-1 gap-1.5">
+              <button
+                v-for="p in group.prompts"
+                :key="p.id"
+                type="button"
+                class="w-full p-3 [@media(pointer:coarse)]:min-h-[44px] rounded-xl border text-left transition-all flex items-start justify-between cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
+                :class="
                   state.extractionMode.value === 'custom' &&
                   state.selectedPrompt.value === p.id
+                    ? 'bg-purple-500/20 border-purple-500 text-purple-300 font-bold'
+                    : 'bg-surface-dark border-surface-border text-slate-300'
                 "
-                name="ri:check-line"
-                class="text-purple-400 text-base shrink-0 mt-0.5"
-              />
-            </button>
+                @click="
+                  state.extractionMode.value = 'custom';
+                  state.selectedPrompt.value = p.id;
+                "
+              >
+                <div class="flex-1 min-w-0 pr-2">
+                  <div class="text-xs font-semibold truncate">{{ p.name }}</div>
+                  <div
+                    v-if="p.description?.trim()"
+                    class="text-[10px] text-slate-400 font-normal leading-tight mt-0.5 line-clamp-2"
+                  >
+                    {{ p.description.trim() }}
+                  </div>
+                </div>
+                <Icon
+                  v-if="
+                    state.extractionMode.value === 'custom' &&
+                    state.selectedPrompt.value === p.id
+                  "
+                  name="ri:check-line"
+                  class="text-purple-400 text-base shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -924,6 +962,10 @@ import type {
   HookIntentPreset,
   HardwareModelEstimate
 } from '../../types/clipper';
+import {
+  groupPromptsByFolder,
+  resolvePromptPresets
+} from '../../utils/promptPresets';
 
 const props = defineProps<{
   isProcessing?: boolean;
@@ -959,38 +1001,20 @@ interface PresetOption {
   desc: string;
 }
 
-const presetOptions: PresetOption[] = [
-  {
-    id: 'auto',
-    label: 'Auto Detect Virality',
-    icon: 'ri:fire-fill',
-    desc: 'Identifies highest-retention moments across all styles'
-  },
-  {
-    id: 'humor',
-    label: 'Funny & Relatable',
-    icon: 'ri:emotion-laugh-line',
-    desc: 'Focuses on punchlines, comedic timing, and humor'
-  },
-  {
-    id: 'educational',
-    label: 'Edukasi & Debunk',
-    icon: 'ri:lightbulb-line',
-    desc: 'Debunks myths, explains facts, and provides simple analogies'
-  },
-  {
-    id: 'storytelling',
-    label: 'Story & Deep Talk',
-    icon: 'ri:mic-line',
-    desc: 'Narrative story arcs, turning points, and personal reflections'
-  },
-  {
-    id: 'debate',
-    label: 'Hot Takes',
-    icon: 'ri:flashlight-fill',
-    desc: 'Bold opinions, passionate arguments, and controversial takes'
-  }
-];
+const presetOptions = computed<PresetOption[]>(() =>
+  resolvePromptPresets(state.promptPresets?.value).map(preset => ({
+    id: preset.id,
+    label: preset.name,
+    icon: preset.icon,
+    desc: preset.description
+  }))
+);
+
+const groupedCustomPrompts = computed(() =>
+  groupPromptsByFolder(state.promptFolders?.value, state.promptsList.value, {
+    includeEmptyFolders: false
+  })
+);
 
 const currentPrompt = computed(() => {
   return state.promptsList.value.find(
@@ -1009,10 +1033,12 @@ const currentPresetOption = computed(() => {
       isCustom: true
     };
   }
-  const found = presetOptions.find(p => p.id === state.selectedPresetId.value);
+  const found = presetOptions.value.find(
+    p => p.id === state.selectedPresetId.value
+  );
   return found
     ? { ...found, isCustom: false }
-    : { ...presetOptions[0]!, isCustom: false };
+    : { ...presetOptions.value[0]!, isCustom: false };
 });
 
 const durationPresets = [

@@ -36,6 +36,7 @@ const mockSavedHooks = ref<any[]>([
   }
 ]);
 const mockHooks = ref<any[]>([]);
+const mockPromptFolders = ref<any[]>([]);
 const mockPromptsList = ref<any[]>([]);
 
 vi.mock('~/composables/useWorkspaceShell', () => ({
@@ -47,6 +48,7 @@ vi.mock('~/composables/useWorkspaceShell', () => ({
     savedHooks: mockSavedHooks,
     hooks: mockHooks,
     readyClips: ref([]),
+    promptFolders: mockPromptFolders,
     promptsList: mockPromptsList,
     activeHook: ref(null),
     extractionMode: ref('preset'),
@@ -220,6 +222,47 @@ describe('CommandPaletteModal Component', () => {
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
       mockHooks.value = [];
+    }
+  });
+
+  it('shows canonical preset names, folder badges on custom prompts, and indexes folder names', async () => {
+    mockPromptFolders.value = [{ id: 'f-podcast', name: 'Podcast' }];
+    mockPromptsList.value = [
+      {
+        id: 'p-1',
+        name: 'DR tirta v2',
+        description: 'Blunt health myth busting',
+        folderId: 'f-podcast'
+      }
+    ];
+
+    try {
+      const palette = useCommandPalette();
+      palette.open();
+
+      const wrapper = mount(CommandPaletteModal, {
+        global: {
+          stubs: {
+            Teleport: true,
+            Icon: { template: '<span class="icon-stub" />' },
+            NuxtIcon: { template: '<span class="nuxt-icon-stub" />' }
+          }
+        }
+      });
+
+      expect(wrapper.text()).toContain('Virality');
+      expect(wrapper.text()).toContain('Educational & Debunk');
+      expect(wrapper.text()).not.toContain('Auto AI Viral Hook Detector');
+
+      const input = wrapper.find('input[type="text"]');
+      await input.setValue('Podcast');
+      await nextTick();
+
+      expect(wrapper.text()).toContain('DR tirta v2');
+      expect(wrapper.text()).toContain('Podcast');
+    } finally {
+      mockPromptFolders.value = [];
+      mockPromptsList.value = [];
     }
   });
 });

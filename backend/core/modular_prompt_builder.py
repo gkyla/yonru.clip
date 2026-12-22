@@ -1,6 +1,6 @@
 import html
 import re
-from typing import Optional, Dict
+from typing import Any, Dict, List, Optional
 
 _RE_BR_TAG = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _RE_LIST_OPEN_TAG = re.compile(r"</?(?:ul|ol)(?:\s[^>]*)?>", re.IGNORECASE)
@@ -9,6 +9,71 @@ _RE_BLOCK_CLOSE_TAG = re.compile(r"</(?:p|div|li|h[1-6]|blockquote|tr)>", re.IGN
 _RE_HTML_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 _RE_EXCESS_NEWLINES = re.compile(r"\n{3,}")
 
+PROMPT_PRESETS: tuple[Dict[str, Any], ...] = (
+    {
+        "id": "auto",
+        "name": "Virality",
+        "description": "Identifies highest-retention moments across all styles",
+        "icon": "ri:fire-fill",
+        "prompt": """Identify compelling, high-retention podcast moments across all styles:
+- Unusually honest, bold, or unfiltered statements
+- Unexpectedly funny, witty, or relatable punchlines
+- Surprising revelations, debunked misconceptions, or eye-opening facts
+- Engaging storytelling with strong emotional peaks or plot twists
+- Relatable thoughts that make viewers think "that is so honest" or "so relatable".""",
+    },
+    {
+        "id": "humor",
+        "name": "Funny & Relatable",
+        "description": "Focuses on punchlines, comedic timing, and humor",
+        "icon": "ri:emotion-laugh-line",
+        "prompt": """Prioritize funny, entertaining, and relatable moments:
+- Spontaneous laughter, sharp comedic timing, and witty comebacks
+- Absurd, hilarious, or self-deprecating personal experiences
+- Punchlines and banter between speakers
+- Highly relatable everyday observations that evoke humor
+- Moments where the speaker is playfully blunt or sarcastic.""",
+    },
+    {
+        "id": "educational",
+        "name": "Educational & Debunk",
+        "description": "Debunks myths, explains facts, and provides simple analogies",
+        "icon": "ri:lightbulb-line",
+        "prompt": """Prioritize educational breakdowns, medical/scientific revelations, and "MYTHS & FACTS" segments:
+- Direct debunking of common myths, misconceptions, or dangerous misinformation
+- Clear, simple analogies that make complex topics instantly understandable
+- Authoritative, passionate, or eye-opening explanations from experts
+- Surprising health, science, or life facts that contradict common belief
+- Practical, actionable advice backed by solid reasoning.""",
+    },
+    {
+        "id": "storytelling",
+        "name": "Story & Deep Talk",
+        "description": "Narrative story arcs, turning points, and personal reflections",
+        "icon": "ri:mic-line",
+        "prompt": """Prioritize narrative story arcs and personal reflections:
+- Gripping personal stories (real cases, turning points, failures, triumphs)
+- Clear narrative structure: 1. Setup/Context, 2. Conflict/Shocking moment, 3. Resolution/Lesson
+- Deep emotional moments, vulnerability, and life lessons
+- Sudden twists or realizations where things didn't go as expected
+- Stories that keep the audience eager to know what happened next.""",
+    },
+    {
+        "id": "debate",
+        "name": "Hot Takes",
+        "description": "Bold opinions, passionate arguments, and controversial takes",
+        "icon": "ri:flashlight-fill",
+        "prompt": """Prioritize controversial, opinionated, and passionate discourse:
+- Bold, unfiltered opinions that challenge mainstream consensus
+- Passionate arguments, healthy debate, or strong rebuttals
+- "Unpopular opinions" delivered with conviction and authentic emotion
+- Statements that provoke immediate thought, curiosity, or discussion in the comments
+- Raw, direct reactions to pressing societal or industry topics.""",
+    },
+)
+
+PROMPT_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in PROMPT_PRESETS)
+
 
 class ModularCompositePromptBuilder:
     """
@@ -16,49 +81,29 @@ class ModularCompositePromptBuilder:
     Dynamically assembles Core Guardrails, Intent Archetypes, Topic Focus Directives,
     and Target Constraints into a high-precision prompt for Gemini hook extraction.
     """
-    
-    ARCHETYPES: Dict[str, str] = {
-        "auto": """Identify compelling, high-retention podcast moments across all styles:
-- Unusually honest, bold, or unfiltered statements
-- Unexpectedly funny, witty, or relatable punchlines
-- Surprising revelations, debunked misconceptions, or eye-opening facts
-- Engaging storytelling with strong emotional peaks or plot twists
-- Relatable thoughts that make viewers think "that is so honest" or "so relatable".""",
 
-        "humor": """Prioritize funny, entertaining, and relatable moments:
-- Spontaneous laughter, sharp comedic timing, and witty comebacks
-- Absurd, hilarious, or self-deprecating personal experiences
-- Punchlines and banter between speakers
-- Highly relatable everyday observations that evoke humor
-- Moments where the speaker is playfully blunt or sarcastic.""",
+    ARCHETYPES: Dict[str, str] = {p["id"]: p["prompt"] for p in PROMPT_PRESETS}
 
-        "educational": """Prioritize educational breakdowns, medical/scientific revelations, and "MYTHS & FACTS" segments:
-- Direct debunking of common myths, misconceptions, or dangerous misinformation
-- Clear, simple analogies that make complex topics instantly understandable
-- Authoritative, passionate, or eye-opening explanations from experts
-- Surprising health, science, or life facts that contradict common belief
-- Practical, actionable advice backed by solid reasoning.""",
-
-        "storytelling": """Prioritize narrative story arcs and personal reflections:
-- Gripping personal stories (real cases, turning points, failures, triumphs)
-- Clear narrative structure: 1. Setup/Context, 2. Conflict/Shocking moment, 3. Resolution/Lesson
-- Deep emotional moments, vulnerability, and life lessons
-- Sudden twists or realizations where things didn't go as expected
-- Stories that keep the audience eager to know what happened next.""",
-
-        "debate": """Prioritize controversial, opinionated, and passionate discourse:
-- Bold, unfiltered opinions that challenge mainstream consensus
-- Passionate arguments, healthy debate, or strong rebuttals
-- "Unpopular opinions" delivered with conviction and authentic emotion
-- Statements that provoke immediate thought, curiosity, or discussion in the comments
-- Raw, direct reactions to pressing societal or industry topics."""
-    }
+    @classmethod
+    def list_presets(cls) -> List[Dict[str, Any]]:
+        """Return defensive copies of the canonical read-only Prompt Presets catalog."""
+        return [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "description": p["description"],
+                "icon": p["icon"],
+                "prompt": p["prompt"],
+                "isPreset": True,
+            }
+            for p in PROMPT_PRESETS
+        ]
 
     def __init__(self):
         pass
 
     @staticmethod
-    def _sanitize_archetype_text(text: str) -> str:
+    def sanitize_archetype_text(text: str) -> str:
         """Strip rich-text HTML markup while keeping readable structure and entities intact."""
         normalized = _RE_BR_TAG.sub("\n", text)
         normalized = _RE_LIST_OPEN_TAG.sub("\n", normalized)
@@ -69,6 +114,10 @@ class ModularCompositePromptBuilder:
         lines = [line.strip() for line in normalized.splitlines()]
         collapsed = _RE_EXCESS_NEWLINES.sub("\n\n", "\n".join(lines))
         return collapsed.strip()
+
+    @classmethod
+    def _sanitize_archetype_text(cls, text: str) -> str:
+        return cls.sanitize_archetype_text(text)
 
     @staticmethod
     def _compute_soft_hook_floor(video_duration: Optional[float]) -> Optional[int]:

@@ -33,16 +33,22 @@ if (typeof global.history === 'undefined') {
 const mockState = {
   youtubeUrl: ref('https://youtube.com/watch?v=dQw4w9WgXcQ'),
   selectedPrompt: ref('prompt.json'),
+  promptFolders: ref([
+    { id: 'f-podcast', name: 'Podcast' },
+    { id: 'f-empty', name: 'Empty Folder' }
+  ]),
   promptsList: ref([
     {
       id: 'prompt.json',
       name: 'Default Viral Short',
-      description: 'Balanced viral hooks for casual podcast conversations'
+      description: 'Balanced viral hooks for casual podcast conversations',
+      folderId: 'f-podcast'
     },
     {
       id: 'custom.json',
       name: 'Custom Clip Archetype',
-      description: ''
+      description: '',
+      folderId: 'f-podcast'
     }
   ]),
   extractionMode: ref('preset'),
@@ -176,19 +182,22 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     });
 
     const vm = wrapper.vm as any;
-    expect(vm.currentPresetOption.label).toBe('Auto Detect Virality');
+    expect(vm.currentPresetOption.label).toBe('Virality');
 
     // Open preset dropdown
     vm.isPresetDropdownOpen = true;
     await wrapper.vm.$nextTick();
 
     const text = wrapper.text();
-    expect(text).toContain('Auto Detect Virality');
+    expect(text).toContain('Virality');
     expect(text).toContain('Funny & Relatable');
-    expect(text).toContain('Edukasi & Debunk');
+    expect(text).toContain('Educational & Debunk');
     expect(text).toContain('Story & Deep Talk');
     expect(text).toContain('Hot Takes');
     expect(text).toContain('Custom Templates');
+    // Groups custom templates under non-empty folder headers and hides empty folders
+    expect(text).toContain('Podcast');
+    expect(text).not.toContain('Empty Folder');
   });
 
   it('switches active preset when user clicks a preset option in dropdown', async () => {

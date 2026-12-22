@@ -1,6 +1,39 @@
 import pytest
 from core.modular_prompt_builder import ModularCompositePromptBuilder
 
+def test_canonical_prompt_presets_catalog():
+    from core.modular_prompt_builder import PROMPT_PRESET_IDS, PROMPT_PRESETS
+
+    presets = ModularCompositePromptBuilder.list_presets()
+    assert len(presets) == 5
+    assert [p["id"] for p in presets] == [
+        "auto",
+        "humor",
+        "educational",
+        "storytelling",
+        "debate",
+    ]
+    assert [p["name"] for p in presets] == [
+        "Virality",
+        "Funny & Relatable",
+        "Educational & Debunk",
+        "Story & Deep Talk",
+        "Hot Takes",
+    ]
+    assert PROMPT_PRESET_IDS == frozenset(
+        {"auto", "humor", "educational", "storytelling", "debate"}
+    )
+    assert len(PROMPT_PRESETS) == 5
+    for preset in presets:
+        assert preset["isPreset"] is True
+        assert preset["description"]
+        assert preset["icon"].startswith("ri:")
+        assert preset["prompt"] == ModularCompositePromptBuilder.ARCHETYPES[preset["id"]]
+    # Mutating returned copy must not affect canonical catalog
+    presets[0]["name"] = "Mutated"
+    assert ModularCompositePromptBuilder.list_presets()[0]["name"] == "Virality"
+
+
 def test_default_auto_preset_generation():
     builder = ModularCompositePromptBuilder()
     transcript_text = "[0.00s - 5.00s] Halo semuanya\n[5.00s - 15.00s] Ini adalah podcast rahasia"
