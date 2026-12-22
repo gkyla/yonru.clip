@@ -20,6 +20,7 @@ import {
   type CachedVideosCachePayload,
   buildCachedVideosCacheKey,
   buildSavedHooksCacheKey,
+  buildStreamInfoCacheKey,
   getWorkspaceCatalogCache
 } from '../utils/workspaceCatalogCache';
 
@@ -428,12 +429,40 @@ export const useCachedLibrary = () => {
     getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
   }
 
+  function resolveStreamInfoVideoId(targetFolder?: string): string | null {
+    const folder = targetFolder?.trim();
+    if (!folder) {
+      return null;
+    }
+    const matched = cachedVideos.value.find(
+      v => v.folder_name === folder || v.video_id === folder
+    );
+    if (matched?.video_id?.trim()) {
+      return matched.video_id.trim();
+    }
+    const stored = lastAccessedVideoStored.value;
+    if (
+      stored &&
+      (stored.folder_name === folder || stored.video_id === folder) &&
+      stored.video_id?.trim()
+    ) {
+      return stored.video_id.trim();
+    }
+    return null;
+  }
+
   function invalidateCachedVideoSource(targetFolder?: string): void {
     const cache = getWorkspaceCatalogCache();
     cache.invalidate(CATALOG_KEYS.cachedVideosPrefix);
     cache.invalidate(CATALOG_KEYS.readyClips);
     if (targetFolder) {
       cache.invalidate(buildSavedHooksCacheKey(targetFolder));
+    }
+    const resolvedVideoId = resolveStreamInfoVideoId(targetFolder);
+    if (resolvedVideoId) {
+      cache.invalidate(buildStreamInfoCacheKey(resolvedVideoId));
+    } else {
+      cache.invalidate(CATALOG_KEYS.streamInfoPrefix);
     }
   }
 

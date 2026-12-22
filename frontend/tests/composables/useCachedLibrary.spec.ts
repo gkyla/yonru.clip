@@ -6,7 +6,9 @@ import type { CachedVideo, Hook } from '../../app/types/clipper';
 import { resolveApiBase } from '../../app/utils/apiBase';
 import {
   CATALOG_KEYS,
+  CATALOG_TTLS,
   buildSavedHooksCacheKey,
+  buildStreamInfoCacheKey,
   getWorkspaceCatalogCache
 } from '../../app/utils/workspaceCatalogCache';
 
@@ -929,6 +931,63 @@ describe('useCachedLibrary Composable', () => {
       await pending;
 
       expect(library.savedHooks.value).toEqual([]);
+    });
+
+    it('invalidates only matching streamInfo cache entry when folder maps to a known video_id and falls back to prefix invalidation otherwise', () => {
+      const library = useCachedLibrary();
+      const cache = getWorkspaceCatalogCache();
+      const keyA = buildStreamInfoCacheKey('vid-a');
+      const keyB = buildStreamInfoCacheKey('vid-b');
+
+      library.cachedVideos.value = [
+        {
+          folder_name: 'folder-a',
+          video_id: 'vid-a',
+          title: 'A'
+        } as CachedVideo
+      ];
+      cache.prime(
+        keyA,
+        { video_id: 'vid-a', mode: 'muxed', video_url: '/a' },
+        CATALOG_TTLS.streamInfo
+      );
+      cache.prime(
+        keyB,
+        { video_id: 'vid-b', mode: 'muxed', video_url: '/b' },
+        CATALOG_TTLS.streamInfo
+      );
+
+      library.invalidateCachedVideoSource('folder-a');
+
+      expect(cache.hasFresh(keyA, CATALOG_TTLS.streamInfo)).toBe(false);
+      expect(cache.hasFresh(keyB, CATALOG_TTLS.streamInfo)).toBe(true);
+
+      // Unknown folder falls back to invalidating all streamInfo:* entries
+      cache.prime(
+        keyA,
+        { video_id: 'vid-a', mode: 'muxed', video_url: '/a' },
+        CATALOG_TTLS.streamInfo
+      );
+      library.invalidateCachedVideoSource('unloaded-folder');
+
+      expect(cache.hasFresh(keyA, CATALOG_TTLS.streamInfo)).toBe(false);
+      expect(cache.hasFresh(keyB, CATALOG_TTLS.streamInfo)).toBe(false);
+
+      // Omitted folder also invalidates all streamInfo:* entries
+      cache.prime(
+        keyA,
+        { video_id: 'vid-a', mode: 'muxed', video_url: '/a' },
+        CATALOG_TTLS.streamInfo
+      );
+      cache.prime(
+        keyB,
+        { video_id: 'vid-b', mode: 'muxed', video_url: '/b' },
+        CATALOG_TTLS.streamInfo
+      );
+      library.invalidateCachedVideoSource();
+
+      expect(cache.hasFresh(keyA, CATALOG_TTLS.streamInfo)).toBe(false);
+      expect(cache.hasFresh(keyB, CATALOG_TTLS.streamInfo)).toBe(false);
     });
 
     it('shares activeReadyClipsLoads and isReadyClipsLoading across multiple useCachedLibrary() instances', async () => {

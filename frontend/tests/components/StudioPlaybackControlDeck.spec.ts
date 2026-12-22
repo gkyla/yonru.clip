@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { nextTick, ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import StudioPlaybackControlDeck from '../../app/components/shared/StudioPlaybackControlDeck.vue';
 
@@ -101,9 +102,9 @@ describe('StudioPlaybackControlDeck', () => {
 
   it('emits set-volume on vertical volume drag and arrow keys', async () => {
     const wrapper = mountDeck({ volume: 0.5, isMuted: false });
-    expect(
-      wrapper.find('[data-testid="player-volume-percent"]').text()
-    ).toBe('50%');
+    expect(wrapper.find('[data-testid="player-volume-percent"]').text()).toBe(
+      '50%'
+    );
 
     const vbar = wrapper.find('[data-testid="player-vertical-volume-bar"]');
     vi.spyOn(vbar.element, 'getBoundingClientRect').mockReturnValue({
@@ -143,11 +144,47 @@ describe('StudioPlaybackControlDeck', () => {
 
   it('hides fullscreen button when showFullscreen is false and hides deck when isVisible is false', () => {
     const wrapper = mountDeck({ showFullscreen: false, isVisible: false });
-    expect(
-      wrapper.find('[data-testid="player-fullscreen-btn"]').exists()
-    ).toBe(false);
+    expect(wrapper.find('[data-testid="player-fullscreen-btn"]').exists()).toBe(
+      false
+    );
     const deck = wrapper.find('[data-testid="studio-control-deck"]');
     expect(deck.classes()).toContain('opacity-0');
     expect(deck.classes()).toContain('pointer-events-none');
+  });
+
+  it('reactively reads live playback time from currentTimeSource without currentTime prop', async () => {
+    const timeRef = ref(12);
+    const wrapper = mount(StudioPlaybackControlDeck, {
+      props: {
+        isPlaying: true,
+        currentTimeSource: () => timeRef.value,
+        duration: 60,
+        volume: 0.8,
+        isMuted: false
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtIcon: true
+        }
+      }
+    });
+
+    const timeDisplay = wrapper.find('[data-testid="player-time-display"]');
+    const scrubber = wrapper.find('[data-testid="player-scrubber"]');
+    expect(timeDisplay.text()).toContain('00:12 /');
+    expect(scrubber.attributes('aria-valuenow')).toBe('12');
+    expect(wrapper.find('.bg-accent-500').attributes('style')).toContain(
+      'width: 20%'
+    );
+
+    timeRef.value = 30;
+    await nextTick();
+
+    expect(timeDisplay.text()).toContain('00:30 /');
+    expect(scrubber.attributes('aria-valuenow')).toBe('30');
+    expect(wrapper.find('.bg-accent-500').attributes('style')).toContain(
+      'width: 50%'
+    );
   });
 });

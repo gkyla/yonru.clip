@@ -203,9 +203,7 @@
                 <StudioPlaybackControlDeck
                   density="standard"
                   :is-playing="player.isPlaying.value"
-                  :current-time="
-                    deckScrubPreviewTime ?? player.relativeTime.value
-                  "
+                  :current-time-source="readDeckCurrentTime"
                   :duration="player.hookDuration.value"
                   :volume="player.volume.value"
                   :is-muted="player.isMuted.value"
@@ -428,7 +426,7 @@
                     :start="effectiveStartSec"
                     :end="effectiveEndSec"
                     :video-duration="effectiveVideoDuration"
-                    :current-time="modalCurrentTime"
+                    :current-time-source="readModalCurrentTime"
                     @drag-start="onSliderDragStart"
                     @update:start="onSliderUpdateStart"
                     @update:end="onSliderUpdateEnd"
@@ -703,7 +701,6 @@ const resolvedHasLocalVideo = computed(() =>
 );
 
 const resolvedLocalVideoUrl = computed(() => {
-  if (!props.modelValue || !currentHook.value) return null;
   if (props.videoUrl) return props.videoUrl;
   if (resolvedHasLocalVideo.value) {
     if (state.videoUrl.value) return state.videoUrl.value;
@@ -715,15 +712,7 @@ const resolvedLocalVideoUrl = computed(() => {
   return null;
 });
 
-const activeStreamVideoId = computed(() =>
-  props.modelValue && currentHook.value ? resolvedVideoId.value : null
-);
-
 const player = useStreamedHookPlayer({
-  videoId: activeStreamVideoId,
-  localVideoUrl: resolvedLocalVideoUrl,
-  effectiveStart: effectiveStartSec,
-  hookEnd: effectiveEndSec,
   apiBase: () => API_BASE,
   videoEl: modalVideoPlayer,
   audioEl: modalAudioPlayer,
@@ -738,6 +727,11 @@ const player = useStreamedHookPlayer({
   autoplay: () => Boolean(props.modelValue && currentHook.value),
   enablePrefetch: true
 });
+
+const readDeckCurrentTime = (): number =>
+  deckScrubPreviewTime.value ?? player.relativeTime.value;
+
+const readModalCurrentTime = (): number => player.currentAbsoluteTime.value;
 
 const isStreamedMode = computed(() => player.isStreamed.value);
 const effectiveVideoDuration = computed(() => {
@@ -1055,6 +1049,9 @@ function applyHookStart(nextStartSec: number): number {
   const clamped = Math.min(snapped, maxStart);
   currentHook.value.start = clamped + state.startSafetyBuffer.value;
   startInputStr.value = formatTimecode(clamped);
+  player.updateBounds(effectiveStartSec.value, effectiveEndSec.value, {
+    clampCurrentTime: false
+  });
   return clamped;
 }
 
@@ -1068,6 +1065,9 @@ function applyHookEnd(nextEndSec: number): number {
   );
   currentHook.value.end = clamped;
   endInputStr.value = formatTimecode(clamped);
+  player.updateBounds(effectiveStartSec.value, effectiveEndSec.value, {
+    clampCurrentTime: false
+  });
   return clamped;
 }
 
@@ -1192,6 +1192,7 @@ function resetToDefaultDuration() {
     const nextEnd = effectiveEndSec.value;
     startInputStr.value = formatTimecode(nextStart);
     endInputStr.value = formatTimecode(nextEnd);
+    player.updateBounds(nextStart, nextEnd, { clampCurrentTime: false });
     updateMicroWindow(nextStart, nextEnd);
     if (modalVideoPlayer.value) {
       player.seekAbsolute(nextStart, { resume: shouldResume });
@@ -1366,13 +1367,57 @@ function handleModalKeydown(e: KeyboardEvent) {
   }
 }
 
+function buildActiveSourceKey(
+  videoId: string | null | undefined,
+  localVideoUrl: string | null | undefined
+): string | null {
+  const local = (localVideoUrl ?? '').trim();
+  if (local) return `local:${local}`;
+  const vid = (videoId ?? '').trim();
+  if (vid) return `stream:${vid}`;
+  return null;
+}
+
+let lastBoundHook: Hook | null | undefined;
+let lastOpenedSourceKey: string | null = null;
+
 watch(
-  () => props.modelValue,
-  isOpen => {
-    if (!isOpen) {
+  [
+    () => props.modelValue,
+    () => props.hook,
+    resolvedVideoId,
+    resolvedLocalVideoUrl
+  ],
+  ([isOpen, newHook, videoId, localVideoUrl]) => {
+    const hookChanged = newHook !== lastBoundHook;
+    if (hookChanged) {
+      lastBoundHook = newHook;
+      resetTransientInteractionState();
+      currentHook.value = newHook;
+      if (newHook) {
+        if (newHook.originalStart === undefined) {
+          newHook.originalStart = newHook.start;
+        }
+        if (newHook.originalEnd === undefined) {
+          newHook.originalEnd = newHook.end;
+        }
+        const nextStart = effectiveStartSec.value;
+        const nextEnd = effectiveEndSec.value;
+        startInputStr.value = formatTimecode(nextStart);
+        endInputStr.value = formatTimecode(nextEnd);
+        updateMicroWindow(nextStart, nextEnd);
+        activeModalTab.value = 'breakdown';
+      } else {
+        showAdjustDuration.value = false;
+        activeModalTab.value = 'breakdown';
+      }
+    }
+
+    if (!isOpen || !newHook) {
+      lastOpenedSourceKey = null;
       hasVideoFrame.value = false;
       resetTransientInteractionState();
-      player.teardown();
+      player.close();
       if (deckHideTimer) {
         clearTimeout(deckHideTimer);
         deckHideTimer = null;
@@ -1381,39 +1426,34 @@ watch(
         clearTimeout(centerFlashTimer);
         centerFlashTimer = null;
       }
-    } else {
-      isDeckPointerVisible.value = true;
+      return;
     }
-  }
+
+    const nextSourceKey = buildActiveSourceKey(videoId, localVideoUrl);
+    const sameOpenSource =
+      nextSourceKey !== null && nextSourceKey === lastOpenedSourceKey;
+    if (!sameOpenSource) {
+      hasVideoFrame.value = false;
+    }
+    lastOpenedSourceKey = nextSourceKey;
+    isDeckPointerVisible.value = true;
+    void player.openHook(
+      videoId,
+      effectiveStartSec.value,
+      effectiveEndSec.value,
+      { localVideoUrl }
+    );
+  },
+  { immediate: true }
 );
 
 watch(
-  () => props.hook,
-  newHook => {
-    player.cancelPrefetch();
-    resetTransientInteractionState();
-    currentHook.value = newHook;
-    hasVideoFrame.value = false;
-    if (newHook) {
-      if (newHook.originalStart === undefined) {
-        newHook.originalStart = newHook.start;
-      }
-      if (newHook.originalEnd === undefined) {
-        newHook.originalEnd = newHook.end;
-      }
-      const nextStart = effectiveStartSec.value;
-      const nextEnd = effectiveEndSec.value;
-      startInputStr.value = formatTimecode(nextStart);
-      endInputStr.value = formatTimecode(nextEnd);
-      updateMicroWindow(nextStart, nextEnd);
-      activeModalTab.value = 'breakdown';
-      player.seekAbsolute(nextStart);
-    } else {
-      showAdjustDuration.value = false;
-      activeModalTab.value = 'breakdown';
-    }
+  [effectiveStartSec, effectiveEndSec],
+  ([nextStart, nextEnd]) => {
+    if (!props.modelValue || !currentHook.value) return;
+    player.updateBounds(nextStart, nextEnd);
   },
-  { immediate: true }
+  { flush: 'post' }
 );
 
 watch(
@@ -1438,7 +1478,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   cancelPendingTimingStep();
-  player.teardown();
+  player.close();
   if (deckHideTimer) {
     clearTimeout(deckHideTimer);
     deckHideTimer = null;

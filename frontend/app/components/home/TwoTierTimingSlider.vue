@@ -66,13 +66,16 @@
         ></div>
         <!-- Macro Playhead Indicator -->
         <div
-          v-if="currentTime !== undefined && currentTime >= 0"
+          v-if="resolvedCurrentTime !== undefined && resolvedCurrentTime >= 0"
           data-test="macro-playhead"
           class="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_4px_rgba(255,255,255,0.8)] pointer-events-none z-10"
           :style="{
             left: `${Math.max(
               0,
-              Math.min(100, (currentTime / effectiveTotalDuration) * 100)
+              Math.min(
+                100,
+                (resolvedCurrentTime / effectiveTotalDuration) * 100
+              )
             )}%`
           }"
         ></div>
@@ -144,14 +147,14 @@
           <!-- Micro Playhead Indicator -->
           <div
             v-if="
-              currentTime !== undefined &&
-              currentTime >= microWindowStart &&
-              currentTime <= microWindowEnd
+              resolvedCurrentTime !== undefined &&
+              resolvedCurrentTime >= microWindowStart &&
+              resolvedCurrentTime <= microWindowEnd
             "
             data-test="micro-playhead"
             class="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.9)] pointer-events-none z-20 -translate-x-1/2"
             :style="{
-              left: `${((currentTime - microWindowStart) / microDuration) * 100}%`
+              left: `${((resolvedCurrentTime - microWindowStart) / microDuration) * 100}%`
             }"
           ></div>
 
@@ -270,7 +273,12 @@ const props = defineProps<{
   end: number;
   videoDuration: number;
   currentTime?: number;
+  currentTimeSource?: () => number | undefined;
 }>();
+
+const resolvedCurrentTime = computed<number | undefined>(() =>
+  props.currentTimeSource ? props.currentTimeSource() : props.currentTime
+);
 
 const emit = defineEmits<{
   (e: 'update:start' | 'update:end', val: number): void;

@@ -49,9 +49,7 @@
       <div
         class="w-full bg-white/20 rounded-full overflow-hidden transition-all"
         :class="
-          isCanvas
-            ? 'h-3 group-hover/scrub:h-4'
-            : 'h-1.5 group-hover/scrub:h-2'
+          isCanvas ? 'h-3 group-hover/scrub:h-4' : 'h-1.5 group-hover/scrub:h-2'
         "
       >
         <!-- Filled Progress Track (Matte Gold, no glow) -->
@@ -193,7 +191,8 @@ import { computed, onUnmounted, ref } from 'vue';
 const props = withDefaults(
   defineProps<{
     isPlaying: boolean;
-    currentTime: number;
+    currentTime?: number;
+    currentTimeSource?: () => number;
     duration: number;
     volume: number;
     isMuted: boolean;
@@ -203,6 +202,8 @@ const props = withDefaults(
     density?: 'standard' | 'canvas';
   }>(),
   {
+    currentTime: 0,
+    currentTimeSource: undefined,
     isFullscreen: false,
     showFullscreen: true,
     isVisible: true,
@@ -237,12 +238,17 @@ const safeDuration = computed(() =>
   Number.isFinite(props.duration) && props.duration > 0 ? props.duration : 0
 );
 
+const rawCurrentTime = computed(() =>
+  props.currentTimeSource ? props.currentTimeSource() : props.currentTime
+);
+
 const clampedCurrentTime = computed(() => {
-  if (!Number.isFinite(props.currentTime) || props.currentTime < 0) return 0;
+  const current = rawCurrentTime.value;
+  if (!Number.isFinite(current) || current < 0) return 0;
   if (safeDuration.value > 0) {
-    return Math.min(safeDuration.value, props.currentTime);
+    return Math.min(safeDuration.value, current);
   }
-  return props.currentTime;
+  return current;
 });
 
 const progressPercent = computed(() => {

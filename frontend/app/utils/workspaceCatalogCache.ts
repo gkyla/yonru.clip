@@ -8,7 +8,8 @@ export const CATALOG_KEYS = {
   prompts: 'prompts',
   systemHealth: 'systemHealth',
   cachedVideosPrefix: 'cachedVideos:',
-  savedHooksPrefix: 'savedHooks:'
+  savedHooksPrefix: 'savedHooks:',
+  streamInfoPrefix: 'streamInfo:'
 } as const;
 
 /**
@@ -21,7 +22,8 @@ export const CATALOG_TTLS = {
   imageLibrary: 60_000,
   prompts: 60_000,
   savedHooks: 30_000,
-  systemHealth: 30_000
+  systemHealth: 30_000,
+  streamInfo: 120_000
 } as const;
 
 const DEFAULT_TTL_MS = 30_000;
@@ -64,6 +66,13 @@ export function buildCachedVideosCacheKey({
  */
 export function buildSavedHooksCacheKey(folder: string): string {
   return `${CATALOG_KEYS.savedHooksPrefix}${folder}`;
+}
+
+/**
+ * Builds a cache key for streamed hook preview metadata scoped to a YouTube video ID.
+ */
+export function buildStreamInfoCacheKey(videoId: string): string {
+  return `${CATALOG_KEYS.streamInfoPrefix}${videoId.trim()}`;
 }
 
 /**
