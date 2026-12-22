@@ -222,6 +222,20 @@ export interface DeepAuditResult {
   suggestions: string;
 }
 
+export interface PromptFolder {
+  id: string;
+  name: string;
+}
+
+export interface PromptPreset {
+  id: HookIntentPreset;
+  name: string;
+  description: string;
+  icon: string;
+  prompt: string;
+  isPreset: true;
+}
+
 export interface PromptTemplate {
   id: string;
   name: string;
@@ -229,6 +243,13 @@ export interface PromptTemplate {
   prompt?: string;
   numHooks?: number;
   autoHooks?: boolean;
+  folderId?: string;
+}
+
+export interface PromptCatalogPayload {
+  presets: PromptPreset[];
+  folders: PromptFolder[];
+  prompts: PromptTemplate[];
 }
 
 export interface HistorySnapshot {

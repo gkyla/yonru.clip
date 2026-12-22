@@ -292,7 +292,7 @@
                   </div>
 
                   <div
-                    v-if="state.promptsList.value.length === 0"
+                    v-if="groupedCustomPrompts.length === 0"
                     class="p-6 bg-surface-panel/30 border border-surface-border/50 border-dashed rounded-xl text-center flex flex-col items-center justify-center"
                   >
                     <Icon
@@ -307,63 +307,82 @@
                       class="text-xs text-accent-500 font-bold hover:underline"
                       @click="close"
                     >
-                      Create template &rarr;
+                      Create template
                     </NuxtLink>
                   </div>
                   <div
                     v-else
-                    class="flex flex-col gap-1 max-h-56 overflow-y-auto custom-scrollbar pr-0.5"
+                    class="flex flex-col gap-2 max-h-56 overflow-y-auto custom-scrollbar pr-0.5"
                   >
-                    <button
-                      v-for="p in state.promptsList.value"
-                      :key="p.id"
-                      type="button"
-                      class="w-full p-2.5 rounded-xl text-left transition-all flex items-center justify-between hover:bg-white/[0.04] cursor-pointer group"
-                      :class="{
-                        'bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold':
-                          extractionMode === 'custom' &&
-                          selectedPromptFile === p.id
-                      }"
-                      @click="selectCustomPrompt(p.id)"
+                    <div
+                      v-for="group in groupedCustomPrompts"
+                      :key="group.folder.id"
+                      :data-testid="`reanalyze-folder-group-${group.folder.id}`"
+                      class="flex flex-col gap-1"
                     >
-                      <div class="flex items-center gap-2.5 min-w-0 truncate">
+                      <div
+                        class="flex items-center gap-1.5 px-2 pt-1 text-[11px] font-semibold text-slate-400"
+                      >
                         <Icon
-                          name="ri:code-s-slash-line"
-                          class="text-base shrink-0"
-                          :class="
+                          name="ri:folder-3-line"
+                          class="text-xs shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span class="truncate">{{ group.folder.name }}</span>
+                      </div>
+                      <button
+                        v-for="p in group.prompts"
+                        :key="p.id"
+                        type="button"
+                        class="w-full p-2.5 rounded-xl text-left transition-all flex items-center justify-between hover:bg-white/[0.04] cursor-pointer group focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
+                        :class="{
+                          'bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold':
                             extractionMode === 'custom' &&
                             selectedPromptFile === p.id
-                              ? 'text-purple-400'
-                              : 'text-slate-400 group-hover:text-white'
-                          "
-                        />
-                        <div class="flex flex-col min-w-0 truncate">
-                          <span
-                            class="text-xs truncate"
+                        }"
+                        @click="selectCustomPrompt(p.id)"
+                      >
+                        <div class="flex items-center gap-2.5 min-w-0 truncate">
+                          <Icon
+                            name="ri:code-s-slash-line"
+                            class="text-base shrink-0"
                             :class="
                               extractionMode === 'custom' &&
                               selectedPromptFile === p.id
-                                ? 'text-purple-300 font-bold'
-                                : 'text-slate-200 group-hover:text-white'
+                                ? 'text-purple-400'
+                                : 'text-slate-400 group-hover:text-white'
                             "
-                            >{{ p.name }}</span
-                          >
-                          <span
-                            v-if="p.description?.trim()"
-                            class="text-[10px] text-slate-400 font-normal truncate"
-                            >{{ p.description.trim() }}</span
-                          >
+                            aria-hidden="true"
+                          />
+                          <div class="flex flex-col min-w-0 truncate">
+                            <span
+                              class="text-xs truncate"
+                              :class="
+                                extractionMode === 'custom' &&
+                                selectedPromptFile === p.id
+                                  ? 'text-purple-300 font-bold'
+                                  : 'text-slate-200 group-hover:text-white'
+                              "
+                              >{{ p.name }}</span
+                            >
+                            <span
+                              v-if="p.description?.trim()"
+                              class="text-[10px] text-slate-400 font-normal truncate"
+                              >{{ p.description.trim() }}</span
+                            >
+                          </div>
                         </div>
-                      </div>
-                      <Icon
-                        v-if="
-                          extractionMode === 'custom' &&
-                          selectedPromptFile === p.id
-                        "
-                        name="ri:check-line"
-                        class="text-purple-400 text-base shrink-0 ml-2"
-                      />
-                    </button>
+                        <Icon
+                          v-if="
+                            extractionMode === 'custom' &&
+                            selectedPromptFile === p.id
+                          "
+                          name="ri:check-line"
+                          class="text-purple-400 text-base shrink-0 ml-2"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -471,6 +490,10 @@ import type {
   HookIntentPreset,
   PromptTemplate
 } from '../../types/clipper';
+import {
+  groupPromptsByFolder,
+  resolvePromptPresets
+} from '../../utils/promptPresets';
 import { getLastAnalyzedTimestampDisplay } from '../../utils/videoTimestamps';
 
 const emit = defineEmits<{
@@ -518,38 +541,20 @@ interface PresetOption {
   desc: string;
 }
 
-const presetOptions: PresetOption[] = [
-  {
-    id: 'auto',
-    label: 'Auto Detect Virality',
-    icon: 'ri:fire-fill',
-    desc: 'Identifies highest-retention moments across all styles'
-  },
-  {
-    id: 'humor',
-    label: 'Funny & Relatable',
-    icon: 'ri:emotion-laugh-line',
-    desc: 'Focuses on punchlines, comedic timing, and humor'
-  },
-  {
-    id: 'educational',
-    label: 'Edukasi & Debunk',
-    icon: 'ri:lightbulb-line',
-    desc: 'Debunks myths, explains facts, and provides simple analogies'
-  },
-  {
-    id: 'storytelling',
-    label: 'Story & Deep Talk',
-    icon: 'ri:mic-line',
-    desc: 'Narrative story arcs, turning points, and personal reflections'
-  },
-  {
-    id: 'debate',
-    label: 'Hot Takes',
-    icon: 'ri:flashlight-fill',
-    desc: 'Bold opinions, passionate arguments, and controversial takes'
-  }
-];
+const presetOptions = computed<PresetOption[]>(() =>
+  resolvePromptPresets(state.promptPresets?.value).map(preset => ({
+    id: preset.id,
+    label: preset.name,
+    icon: preset.icon,
+    desc: preset.description
+  }))
+);
+
+const groupedCustomPrompts = computed(() =>
+  groupPromptsByFolder(state.promptFolders?.value, state.promptsList.value, {
+    includeEmptyFolders: false
+  })
+);
 
 const currentSelectedOption = computed(() => {
   if (extractionMode.value === 'custom') {
@@ -563,8 +568,8 @@ const currentSelectedOption = computed(() => {
     };
   }
   const preset =
-    presetOptions.find(p => p.id === selectedPresetId.value) ||
-    presetOptions[0]!;
+    presetOptions.value.find(p => p.id === selectedPresetId.value) ||
+    presetOptions.value[0]!;
   return {
     label: preset.label,
     icon: preset.icon,
@@ -647,6 +652,17 @@ function open(videoId: string) {
     if (firstPrompt) {
       selectedPromptFile.value = firstPrompt.id;
     }
+  }
+
+  if (
+    extractionMode.value === 'custom' &&
+    !state.promptsList.value.some(
+      (p: PromptTemplate) => p.id === selectedPromptFile.value
+    )
+  ) {
+    extractionMode.value = 'preset';
+    dropdownTab.value = 'preset';
+    selectedPresetId.value = 'auto';
   }
 
   focusTopic.value = state.focusTopic.value || '';

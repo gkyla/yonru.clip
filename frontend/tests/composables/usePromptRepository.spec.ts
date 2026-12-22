@@ -34,30 +34,146 @@ describe('usePromptRepository Composable', () => {
   });
 
   describe('fetchPrompts', () => {
-    it('fetches prompt templates from /api/prompts and updates promptsList', async () => {
+    it('fetches presets, folders, and prompts from /api/prompts and falls back to Auto preset when active custom prompt is removed', async () => {
+      const mockPresets = [
+        {
+          id: 'auto' as const,
+          name: 'Virality',
+          description: 'Balanced moments',
+          icon: 'ri:fire-fill',
+          prompt: 'Auto body',
+          isPreset: true as const
+        }
+      ];
+      const mockFolders = [{ id: 'f-podcast', name: 'Podcast' }];
       const mockPrompts: PromptTemplate[] = [
         {
           id: 'custom-1.json',
           name: 'Tech Breakdown',
-          description: 'Deep tech insights'
+          description: 'Deep tech insights',
+          folderId: 'f-podcast'
         },
         {
           id: 'custom-2.json',
           name: 'Humor Clip',
-          description: 'Funny clips and punchlines'
+          description: 'Funny clips and punchlines',
+          folderId: 'f-podcast'
         }
       ];
       vi.stubGlobal(
         '$fetch',
-        vi.fn().mockResolvedValue({ prompts: mockPrompts })
+        vi.fn().mockResolvedValue({
+          presets: mockPresets,
+          folders: mockFolders,
+          prompts: mockPrompts
+        })
       );
 
       const repo = usePromptRepository();
+      repo.extractionMode.value = 'custom';
+      repo.selectedPrompt.value = 'deleted-prompt-id';
+      repo.selectedPresetId.value = 'humor';
+
       await repo.fetchPrompts();
 
+      expect(repo.promptPresets.value).toEqual(mockPresets);
+      expect(repo.promptFolders.value).toEqual(mockFolders);
       expect(repo.promptsList.value).toEqual(mockPrompts);
-      // Since 'prompt.json' was not in the returned list, auto-selects the first one
       expect(repo.selectedPrompt.value).toBe('custom-1.json');
+      expect(repo.extractionMode.value).toBe('preset');
+      expect(repo.selectedPresetId.value).toBe('auto');
+      expect(repo.promptsError.value).toBeNull();
+      expect(repo.isPromptsLoading.value).toBe(false);
+    });
+
+    it('creates, renames, deletes folders and moves prompts while invalidating cache', async () => {
+      const mockFetch = vi
+        .fn()
+        .mockImplementation((url: string, opts?: any) => {
+          if (
+            url.includes('/api/prompt-folders/f-1') &&
+            opts?.method === 'PUT'
+          ) {
+            return Promise.resolve({
+              status: 'ok',
+              folder: { id: 'f-1', name: 'Deep Podcasts' }
+            });
+          }
+          if (
+            url.includes('/api/prompt-folders/f-1') &&
+            opts?.method === 'DELETE'
+          ) {
+            return Promise.resolve({
+              status: 'ok',
+              deletedFolderId: 'f-1',
+              movedCount: 1,
+              deletedPromptIds: []
+            });
+          }
+          if (url.includes('/api/prompt-folders') && opts?.method === 'POST') {
+            return Promise.resolve({
+              status: 'ok',
+              folder: { id: 'f-new', name: 'Podcast' }
+            });
+          }
+          if (
+            url.includes('/api/prompts/p-1/move') &&
+            opts?.method === 'PATCH'
+          ) {
+            return Promise.resolve({
+              status: 'ok',
+              prompt: {
+                id: 'p-1',
+                name: 'Ep 1',
+                description: '',
+                folderId: 'f-new'
+              }
+            });
+          }
+          return Promise.resolve({
+            presets: [],
+            folders: [{ id: 'f-new', name: 'Podcast' }],
+            prompts: [
+              { id: 'p-1', name: 'Ep 1', description: '', folderId: 'f-new' }
+            ]
+          });
+        });
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const mockNotifier = {
+        toast: ref(null),
+        showToast: vi.fn(),
+        dismissToast: vi.fn()
+      };
+      const repo = usePromptRepository(mockNotifier);
+
+      const created = await repo.createFolder('Podcast');
+      expect(created).toEqual({ id: 'f-new', name: 'Podcast' });
+
+      const renamed = await repo.renameFolder('f-1', 'Deep Podcasts');
+      expect(renamed).toEqual({ id: 'f-1', name: 'Deep Podcasts' });
+
+      const moved = await repo.movePrompt('p-1', 'f-new');
+      expect(moved).toBe(true);
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/prompts/p-1/move'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: { folderId: 'f-new' }
+        })
+      );
+
+      const deleted = await repo.deleteFolder('f-1', {
+        moveToFolderId: 'f-new'
+      });
+      expect(deleted).toBe(true);
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/prompt-folders/f-1'),
+        expect.objectContaining({
+          method: 'DELETE',
+          body: { moveToFolderId: 'f-new', deletePrompts: false }
+        })
+      );
     });
 
     it('preserves selectedPrompt if it exists in the fetched list', async () => {

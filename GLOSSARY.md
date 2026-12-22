@@ -273,8 +273,20 @@ The modal dialog (`BlacklistSettings.vue`) orchestrating detection thresholds, c
 _Avoid_: Blacklist popup, censor dialog, safety modal monolith
 
 **Prompt Templates**:
-The dedicated template workspace in Yonru Clip (`/prompts`) for creating, organizing, and editing AI hook detection prompts and extraction instructions.
+The dedicated template workspace in Yonru Clip (`/prompts`) for browsing read-only **Prompt Presets** and organizing, creating, and editing **Custom Prompt Templates** inside single-level **Prompt Folders**.
 _Avoid_: Prompt settings, AI config, template screen
+
+**Prompt Folder**:
+A single-level container organizing hook detection templates in **Prompt Templates** (`/prompts`) and template pickers, either the pinned read-only `Presets` system folder or a user-created custom folder.
+_Avoid_: Prompt group, prompt category, template directory
+
+**Prompt Preset**:
+One of Yonru's five built-in, read-only hook detection archetypes (`Virality`, `Funny & Relatable`, `Educational & Debunk`, `Story & Deep Talk`, `Hot Takes`) housed in the pinned `Presets` **Prompt Folder**, inspectable in **Prompt Templates** and duplicatable into a custom folder.
+_Avoid_: Smart Preset, Smart Intent Preset, built-in template
+
+**Custom Prompt Template**:
+A creator-authored hook detection template that always belongs to a user-created **Prompt Folder**.
+_Avoid_: Loose template, unfiled prompt, custom preset
 
 **Prompt Description**:
 A short, single-paragraph, creator-written summary explaining when to choose a **Prompt Template** across pickers, lists, and the **Command Palette**. Strictly human-facing metadata for browsing and searching, never sent to the **Hook Discovery Engine**.

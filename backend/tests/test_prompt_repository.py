@@ -1,298 +1,298 @@
-import pytest
-import tempfile
 import json
+import os
 import shutil
 import sys
-import os
+import tempfile
+import pytest
 
 # Dynamic path resolution to backend root
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.prompt_repository import (
-    PromptDTO,
+    MAX_FOLDER_NAME_LENGTH,
+    MIGRATED_DEFAULT_FOLDER_NAME,
+    PROMPT_STORE_VERSION,
     FilePromptRepository,
-    InMemoryPromptRepository
+    InMemoryPromptRepository,
+    PromptDTO,
+    PromptFolderDTO,
 )
 
 
-def test_in_memory_prompt_repository():
-    """Verify InMemoryPromptRepository listing, retrieving, adding, editing, and deleting."""
+def test_in_memory_prompt_repository_folders_and_prompts():
+    """Verify InMemoryPromptRepository folder CRUD, prompt CRUD, move, and preset guards."""
+    initial_folder = PromptFolderDTO(id="folder-1", name="Podcast")
     initial_prompt = PromptDTO(
-        id="prompt.json::0",
+        id="prompt-1",
         name="Initial Hook",
         description="Initial plain-text description",
         prompt="Initial prompt template",
         num_hooks=3,
-        auto_hooks=False
+        auto_hooks=False,
+        folder_id="folder-1",
     )
-    repo = InMemoryPromptRepository([initial_prompt])
+    repo = InMemoryPromptRepository([initial_prompt], initial_folders=[initial_folder])
 
-    # 1. List
+    # 1. Presets catalog
+    presets = repo.list_presets()
+    assert len(presets) == 5
+    assert [p["id"] for p in presets] == ["auto", "humor", "educational", "storytelling", "debate"]
+
+    # 2. Folders & prompts list
+    assert [f.name for f in repo.list_folders()] == ["Podcast"]
     prompts = repo.list_prompts()
     assert len(prompts) == 1
-    assert prompts[0].id == "prompt.json::0"
-    assert prompts[0].name == "Initial Hook"
-    assert prompts[0].description == "Initial plain-text description"
+    assert prompts[0].folder_id == "folder-1"
     dto_dict = prompts[0].to_dict()
     assert dto_dict["description"] == "Initial plain-text description"
+    assert dto_dict["folderId"] == "folder-1"
     assert "suitableFor" not in dto_dict
 
-    # 2. Get Text
-    assert repo.get_prompt_text("prompt.json::0") == "Initial prompt template"
+    # 3. Get Text
+    assert repo.get_prompt_text("prompt-1") == "Initial prompt template"
     assert repo.get_prompt_text("nonexistent") is None
 
-    # 3. Add
-    repo.add_prompt(
+    # 4. Create folder + alphabetical ordering
+    alpha = repo.create_folder("  Alpha Shows ")
+    assert alpha.name == "Alpha Shows"
+    assert [f.name for f in repo.list_folders()] == ["Alpha Shows", "Podcast"]
+
+    # 5. Add prompt requires valid folder_id and returns PromptDTO
+    with pytest.raises(ValueError, match="folder"):
+        repo.add_prompt(name="Orphan", description="", prompt="Body")
+    with pytest.raises(ValueError, match="folder"):
+        repo.add_prompt(name="Bad Folder", description="", prompt="Body", folder_id="missing")
+
+    created = repo.add_prompt(
         name="Added Hook",
         description="Line 1\nLine 2  ",
         prompt="Added prompt template",
         num_hooks=5,
-        auto_hooks=True
+        auto_hooks=True,
+        folder_id=alpha.id,
     )
-    prompts = repo.list_prompts()
-    assert len(prompts) == 2
-    added_uuid = prompts[1].id
-    assert added_uuid != "prompt.json::1"
-    assert len(added_uuid) > 10  # is a generated UUID
-    assert prompts[1].name == "Added Hook"
-    assert prompts[1].description == "Line 1 Line 2"
-    assert prompts[1].auto_hooks is True
+    assert created.id
+    assert created.folder_id == alpha.id
+    assert created.description == "Line 1 Line 2"
+    assert created.auto_hooks is True
 
-    # 4. Edit
-    repo.edit_prompt(
-        id=added_uuid,
+    # 6. Edit prompt (including changing folder)
+    updated = repo.edit_prompt(
+        id=created.id,
         name="Edited Hook",
         description="  Updated single line\r\nwith humor  ",
         prompt="Edited prompt template",
         num_hooks=7,
-        auto_hooks=False
+        auto_hooks=False,
+        folder_id="folder-1",
     )
-    prompts = repo.list_prompts()
-    assert len(prompts) == 2
-    assert prompts[1].name == "Edited Hook"
-    assert prompts[1].description == "Updated single line with humor"
-    assert prompts[1].num_hooks == 7
-    assert prompts[1].auto_hooks is False
+    assert updated.name == "Edited Hook"
+    assert updated.description == "Updated single line with humor"
+    assert updated.folder_id == "folder-1"
+    assert updated.num_hooks == 7
+    assert updated.auto_hooks is False
 
-    # 5. Invalid Edit raising error
+    # 7. Move prompt
+    moved = repo.move_prompt(created.id, alpha.id)
+    assert moved.folder_id == alpha.id
+    fetched = repo.get_prompt(created.id)
+    assert fetched is not None
+    assert fetched.folder_id == alpha.id
+
+    # 8. Invalid edit/move/delete & read-only preset guards
     with pytest.raises(KeyError):
         repo.edit_prompt("invalid_id", "Name", "", "Prompt")
+    with pytest.raises(PermissionError, match="preset"):
+        repo.edit_prompt("auto", "Hacked", "", "Prompt")
+    with pytest.raises(PermissionError, match="preset"):
+        repo.move_prompt("humor", alpha.id)
+    with pytest.raises(PermissionError, match="preset"):
+        repo.delete_prompt("educational")
 
-    # 6. Delete
-    repo.delete_prompt(added_uuid)
-    prompts = repo.list_prompts()
-    assert len(prompts) == 1
-    assert prompts[0].id == "prompt.json::0"
-
+    # 9. Delete prompt
+    repo.delete_prompt(created.id)
+    assert len(repo.list_prompts()) == 1
     with pytest.raises(KeyError):
-        repo.delete_prompt(added_uuid)
+        repo.delete_prompt(created.id)
 
 
-def test_file_prompt_repository():
-    """Verify FilePromptRepository against temporary directory file mutations."""
-    temp_dir = tempfile.mkdtemp()
-    try:
-        repo = FilePromptRepository(temp_dir)
-
-        # 1. Empty List
-        assert len(repo.list_prompts()) == 0
-
-        # 2. Add prompt (creates prompt.json)
-        repo.add_prompt(
-            name="Education Hook",
-            description="Sharp health breakdown clips",
-            prompt="Debunk the health myths using {num_hooks} hooks.",
-            num_hooks=10,
-            auto_hooks=False
-        )
-
-        prompts = repo.list_prompts()
-        assert len(prompts) == 1
-        uuid1 = prompts[0].id
-        assert len(uuid1) > 10
-        assert prompts[0].name == "Education Hook"
-        assert prompts[0].description == "Sharp health breakdown clips"
-
-        # 3. Get raw prompt text
-        text = repo.get_prompt_text(uuid1)
-        assert text == "Debunk the health myths using {num_hooks} hooks."
-
-        # 4. Add another prompt (appends to prompt.json) with empty/whitespace description
-        repo.add_prompt(
-            name="Story Hook",
-            description="   ",
-            prompt="Tell a story.",
-            num_hooks=5,
-            auto_hooks=True
-        )
-        prompts = repo.list_prompts()
-        assert len(prompts) == 2
-        uuid2 = prompts[1].id
-        assert uuid2 != uuid1
-        assert prompts[1].description == ""
-
-        # 5. Edit prompt
-        repo.edit_prompt(
-            id=uuid1,
-            name="Updated Education Hook",
-            description="Line one\nLine two",
-            prompt="Debunk sciences myths.",
-            num_hooks=8,
-            auto_hooks=True
-        )
-
-        prompts = repo.list_prompts()
-        assert len(prompts) == 2
-        assert prompts[0].name == "Updated Education Hook"
-        assert prompts[0].description == "Line one Line two"
-        assert prompts[0].prompt == "Debunk sciences myths."
-        assert prompts[0].num_hooks == 8
-        assert prompts[0].auto_hooks is True
-
-        # 6. Verify file contents on disk
-        with open(os.path.join(temp_dir, "prompt.json"), "r", encoding="utf-8") as f:
-            data = json.load(f)
-            assert len(data) == 2
-            assert data[0]["promptName"] == "Updated Education Hook"
-            assert data[0]["description"] == "Line one Line two"
-            assert "suitableFor" not in data[0]
-            assert data[0]["id"] == uuid1
-            assert data[1]["promptName"] == "Story Hook"
-            assert data[1]["description"] == ""
-            assert data[1]["id"] == uuid2
-
-        # 7. Delete prompt
-        repo.delete_prompt(uuid1)
-        prompts = repo.list_prompts()
-        assert len(prompts) == 1
-        assert prompts[0].id == uuid2
-        assert prompts[0].name == "Story Hook"
-
-        # Verify on disk
-        with open(os.path.join(temp_dir, "prompt.json"), "r", encoding="utf-8") as f:
-            data = json.load(f)
-            assert len(data) == 1
-            assert data[0]["id"] == uuid2
-
-        # Delete the last prompt (file should be removed/deleted)
-        repo.delete_prompt(uuid2)
-        assert len(repo.list_prompts()) == 0
-        assert not os.path.exists(os.path.join(temp_dir, "prompt.json"))
-
-    finally:
-        shutil.rmtree(temp_dir)
-
-
-def test_prompt_validation():
-    """Verify validate_prompt rejects invalid prompt parameters."""
-    repo = InMemoryPromptRepository([])
-
-    # Empty name
-    with pytest.raises(ValueError, match="Prompt name cannot be empty"):
-        repo.add_prompt(name="", description="", prompt="Valid prompt text")
-
-    # Empty prompt
-    with pytest.raises(ValueError, match="Prompt template text cannot be empty"):
-        repo.add_prompt(name="Valid Name", description="", prompt="   ")
-
-    # Description exceeding 160 chars
-    with pytest.raises(ValueError, match="160 characters or fewer"):
-        repo.add_prompt(
-            name="Valid Name",
-            description="x" * 161,
-            prompt="Valid prompt text",
-        )
-
-    # Exactly 160 chars is allowed
-    repo.add_prompt(name="Max Length", description="x" * 160, prompt="Valid prompt text")
-    assert len(repo.list_prompts()[0].description) == 160
-
-    # Invalid hook counts
-    with pytest.raises(ValueError, match="num_hooks must be between 1 and 50"):
-        repo.add_prompt(name="Valid Name", description="", prompt="Valid prompt", num_hooks=0)
-
-    with pytest.raises(ValueError, match="num_hooks must be between 1 and 50"):
-        repo.add_prompt(name="Valid Name", description="", prompt="Valid prompt", num_hooks=100)
-
-
-def test_get_prompt_and_format_prompt():
-    """Verify get_prompt and format_prompt on InMemory and FilePromptRepository."""
-    temp_dir = tempfile.mkdtemp()
-    try:
-        repo = FilePromptRepository(temp_dir)
-        repo.add_prompt(
-            name="Template Test",
-            description="Testing formatting helpers",
-            prompt="Generate {num_hooks} hooks for topic {topic} from: {transcript}",
-            num_hooks=5
-        )
-        prompts = repo.list_prompts()
-        p_id = prompts[0].id
-
-        # get_prompt
-        dto = repo.get_prompt(p_id)
-        assert dto is not None
-        assert dto.name == "Template Test"
-        assert dto.description == "Testing formatting helpers"
-        assert dto.num_hooks == 5
-
-        # format_prompt
-        formatted = repo.format_prompt(p_id, {"num_hooks": 3, "topic": "AI", "transcript": "sample transcript"})
-        assert formatted == "Generate 3 hooks for topic AI from: sample transcript"
-
-        # Non-existent prompt
-        assert repo.get_prompt("non_existent_id") is None
-        assert repo.format_prompt("non_existent_id", {}) is None
-    finally:
-        shutil.rmtree(temp_dir)
-
-
-def test_file_prompt_repository_seeds_from_example_without_duplicating_or_overwriting(tmp_path):
-    """Verify prompt.example.json seeds missing prompt.json once, is ignored during queries, and preserves edits."""
+def test_file_prompt_repository_v2_fresh_install_and_crud(tmp_path):
+    """Verify clean fresh install ignores prompt.example.json and supports full v2 folder + prompt CRUD."""
     example_file = tmp_path / "prompt.example.json"
-    example_payload = [
-        {
-            "id": "starter-1",
-            "promptName": "Starter Prompt",
-            "description": "General starter summary",
-            "prompt": "Starter text",
-            "numHooks": 5,
-            "autoHooks": False,
-        }
-    ]
-    example_file.write_text(json.dumps(example_payload, indent=2), encoding="utf-8")
+    example_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "legacy-personal",
+                    "promptName": "DR.Tirta Personal",
+                    "description": "Should not auto-seed",
+                    "prompt": "Personal text",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
 
-    # 1. Missing prompt.json should be seeded from prompt.example.json
     repo = FilePromptRepository(str(tmp_path))
-    prompts = repo.list_prompts()
-    assert len(prompts) == 1
-    assert prompts[0].id == "starter-1"
-    assert prompts[0].name == "Starter Prompt"
-    assert prompts[0].description == "General starter summary"
-    assert (tmp_path / "prompt.json").is_file()
 
-    # 2. Editing prompt mutates prompt.json, never prompt.example.json
+    # Fresh install starts clean with only read-only presets, zero custom folders/prompts
+    assert len(repo.list_presets()) == 5
+    assert repo.list_folders() == []
+    assert repo.list_prompts() == []
+    assert not (tmp_path / "prompt.json").exists()
+
+    # Create folders (sorted A-Z)
+    podcast = repo.create_folder("Podcast")
+    health = repo.create_folder("Health")
+    assert [f.name for f in repo.list_folders()] == ["Health", "Podcast"]
+
+    # Add prompts requiring folder_id
+    with pytest.raises(ValueError, match="folder"):
+        repo.add_prompt(name="No Folder", description="", prompt="Body")
+
+    p1 = repo.add_prompt(
+        name="Education Hook",
+        description="Sharp health breakdown clips",
+        prompt="Debunk the health myths using {num_hooks} hooks.",
+        num_hooks=10,
+        auto_hooks=False,
+        folder_id=health.id,
+    )
+    p2 = repo.add_prompt(
+        name="Story Hook",
+        description="   ",
+        prompt="Tell a story.",
+        num_hooks=5,
+        auto_hooks=True,
+        folder_id=podcast.id,
+    )
+
+    # Rename folder preserves stable UUID associations
+    renamed = repo.rename_folder(health.id, "Medical & Health")
+    assert renamed.id == health.id
+    assert renamed.name == "Medical & Health"
+    fetched_after_rename = repo.get_prompt(p1.id)
+    assert fetched_after_rename is not None
+    assert fetched_after_rename.folder_id == health.id
+
+    # Edit prompt
     repo.edit_prompt(
-        id="starter-1",
-        name="Creator Custom Prompt",
-        description="High-energy gaming commentary",
-        prompt="Custom text",
+        id=p1.id,
+        name="Updated Education Hook",
+        description="Line one\nLine two",
+        prompt="Debunk science myths.",
         num_hooks=8,
         auto_hooks=True,
     )
-    assert json.loads(example_file.read_text(encoding="utf-8"))[0]["promptName"] == "Starter Prompt"
+    fetched_after_edit = repo.get_prompt(p1.id)
+    assert fetched_after_edit is not None
+    assert fetched_after_edit.folder_id == health.id
+    assert fetched_after_edit.description == "Line one Line two"
 
-    # 3. Re-opening repository preserves local prompt.json edits without overwriting
-    reloaded = FilePromptRepository(str(tmp_path))
-    reloaded_prompts = reloaded.list_prompts()
-    assert len(reloaded_prompts) == 1
-    assert reloaded_prompts[0].name == "Creator Custom Prompt"
-    assert reloaded_prompts[0].description == "High-energy gaming commentary"
-    assert reloaded_prompts[0].prompt == "Custom text"
+    # Move prompt across folders
+    repo.move_prompt(p1.id, podcast.id)
+    fetched_after_move = repo.get_prompt(p1.id)
+    assert fetched_after_move is not None
+    assert fetched_after_move.folder_id == podcast.id
+
+    # Verify v2 envelope on disk
+    disk = json.loads((tmp_path / "prompt.json").read_text(encoding="utf-8"))
+    assert disk["version"] == PROMPT_STORE_VERSION
+    assert {f["id"]: f["name"] for f in disk["folders"]} == {
+        health.id: "Medical & Health",
+        podcast.id: "Podcast",
+    }
+    assert len(disk["prompts"]) == 2
+    assert disk["prompts"][0]["folderId"] == podcast.id
+    assert "suitableFor" not in disk["prompts"][0]
+
+    # Empty folder deletes immediately
+    res_empty = repo.delete_folder(health.id)
+    assert res_empty["deletedFolderId"] == health.id
+    assert res_empty["movedCount"] == 0
+    assert res_empty["deletedPromptIds"] == []
+    assert [f.id for f in repo.list_folders()] == [podcast.id]
+
+    # Deleting last prompt keeps v2 envelope and empty folder intact
+    repo.delete_prompt(p1.id)
+    repo.delete_prompt(p2.id)
+    assert repo.list_prompts() == []
+    assert [f.id for f in repo.list_folders()] == [podcast.id]
+    assert (tmp_path / "prompt.json").exists()
+
+    # Read-only preset guards
+    with pytest.raises(PermissionError, match="preset"):
+        repo.edit_prompt("auto", "Nope", "", "Body")
+    with pytest.raises(PermissionError, match="preset"):
+        repo.move_prompt("debate", podcast.id)
+    with pytest.raises(PermissionError, match="preset"):
+        repo.delete_prompt("storytelling")
 
 
-def test_file_prompt_repository_drops_legacy_suitable_for_cleanly(tmp_path, monkeypatch):
-    """Verify legacy suitableFor is stripped on load without joining tags, and removed cleanly on edit."""
+def test_folder_validation_and_non_empty_delete_options(tmp_path):
+    """Verify folder name rules and move-vs-cascade non-empty folder deletion."""
+    repo = FilePromptRepository(str(tmp_path))
+
+    # Validation rules
+    with pytest.raises(ValueError, match="empty"):
+        repo.create_folder("   ")
+    with pytest.raises(ValueError, match=str(MAX_FOLDER_NAME_LENGTH)):
+        repo.create_folder("x" * (MAX_FOLDER_NAME_LENGTH + 1))
+    with pytest.raises(ValueError, match="reserved"):
+        repo.create_folder("presets")
+    with pytest.raises(ValueError, match="reserved"):
+        repo.create_folder("  PRESETS ")
+
+    podcast = repo.create_folder("Podcast")
+    with pytest.raises(ValueError, match="already exists"):
+        repo.create_folder("podcast")
+
+    # Same-folder rename (including casing tweak) is allowed
+    same = repo.rename_folder(podcast.id, "Podcast")
+    assert same.name == "Podcast"
+
+    archive = repo.create_folder("Archive")
+    with pytest.raises(ValueError, match="already exists"):
+        repo.rename_folder(archive.id, "  PODCAST ")
+    p1 = repo.add_prompt("Ep 1", "", "Body 1", folder_id=podcast.id)
+    p2 = repo.add_prompt("Ep 2", "", "Body 2", folder_id=podcast.id)
+
+    # Non-empty delete requires move target OR delete_prompts=True
+    with pytest.raises(ValueError, match="Move"):
+        repo.delete_folder(podcast.id)
+    with pytest.raises(ValueError, match="both"):
+        repo.delete_folder(podcast.id, move_to_folder_id=archive.id, delete_prompts=True)
+    with pytest.raises(ValueError, match="different"):
+        repo.delete_folder(podcast.id, move_to_folder_id=podcast.id)
+    with pytest.raises(ValueError, match="not found"):
+        repo.delete_folder(podcast.id, move_to_folder_id="missing")
+
+    # Move prompts to another folder and delete old folder
+    moved_result = repo.delete_folder(podcast.id, move_to_folder_id=archive.id)
+    assert moved_result["deletedFolderId"] == podcast.id
+    assert moved_result["movedCount"] == 2
+    assert moved_result["deletedPromptIds"] == []
+    assert [f.id for f in repo.list_folders()] == [archive.id]
+    assert {p.id: p.folder_id for p in repo.list_prompts()} == {
+        p1.id: archive.id,
+        p2.id: archive.id,
+    }
+
+    # Cascade delete folder and all prompts inside it
+    cascade_result = repo.delete_folder(archive.id, delete_prompts=True)
+    assert cascade_result["deletedFolderId"] == archive.id
+    assert cascade_result["movedCount"] == 0
+    assert set(cascade_result["deletedPromptIds"]) == {p1.id, p2.id}
+    assert repo.list_folders() == []
+    assert repo.list_prompts() == []
+
+    # Deleting missing folder raises KeyError
+    with pytest.raises(KeyError):
+        repo.delete_folder("missing")
+
+
+def test_file_prompt_repository_migrates_legacy_array_and_dict_into_general(tmp_path, monkeypatch):
+    """Verify legacy flat list and single dict migrate once into 'General', stripping suitableFor."""
     list_file = tmp_path / "prompt.json"
     list_file.write_text(
         json.dumps(
@@ -321,18 +321,30 @@ def test_file_prompt_repository_drops_legacy_suitable_for_cleanly(tmp_path, monk
     )
 
     repo = FilePromptRepository(str(tmp_path))
+    folders = repo.list_folders()
+    assert len(folders) == 1
+    assert folders[0].name == MIGRATED_DEFAULT_FOLDER_NAME
+    general_id = folders[0].id
+
     prompts = repo.list_prompts()
-    assert [p.description for p in prompts] == ["", ""]
+    assert {p.id for p in prompts} == {"legacy-list-1", "legacy-dict-1"}
+    assert all(p.folder_id == general_id for p in prompts)
+    assert all(p.description == "" for p in prompts)
 
-    saved_list = json.loads(list_file.read_text(encoding="utf-8"))
-    assert "suitableFor" not in saved_list[0]
-    assert saved_list[0]["description"] == ""
+    # Disk prompt.json is now v2 envelope with suitableFor removed
+    saved = json.loads(list_file.read_text(encoding="utf-8"))
+    assert saved["version"] == 2
+    assert len(saved["folders"]) == 1
+    assert saved["folders"][0]["id"] == general_id
+    assert saved["folders"][0]["name"] == "General"
+    assert len(saved["prompts"]) == 2
+    for item in saved["prompts"]:
+        assert "suitableFor" not in item
+        assert item["folderId"] == general_id
+    # Extra legacy file was consolidated cleanly and removed
+    assert not dict_file.exists()
 
-    saved_dict = json.loads(dict_file.read_text(encoding="utf-8"))
-    assert "suitableFor" not in saved_dict
-    assert saved_dict["description"] == ""
-
-    # Subsequent list_prompts must not rewrite unchanged files
+    # Subsequent reads must NOT rewrite unchanged v2 prompt.json
     dump_calls = 0
     original_dump = json.dump
 
@@ -342,31 +354,179 @@ def test_file_prompt_repository_drops_legacy_suitable_for_cleanly(tmp_path, monk
         return original_dump(*args, **kwargs)
 
     monkeypatch.setattr(json, "dump", counting_dump)
-    assert [p.description for p in repo.list_prompts()] == ["", ""]
+    assert len(repo.list_prompts()) == 2
+    assert len(repo.list_folders()) == 1
     assert dump_calls == 0
 
-    # Editing an entry that still has suitableFor also cleans it
-    list_file.write_text(
+
+def test_file_prompt_repository_migrates_legacy_html_prompt_text_once(tmp_path, monkeypatch):
+    """Verify TipTap HTML prompt text migrates to plain text once without altering plain prompts."""
+    store = tmp_path / "prompt.json"
+    plain_prompt = "Allow scores <75 with <custom_token> intact.\n\nKeep blank line."
+    store.write_text(
         json.dumps(
-            [
-                {
-                    "id": "legacy-list-1",
-                    "promptName": "Legacy List Prompt",
-                    "suitableFor": ["stale"],
-                    "prompt": "Prompt body",
-                }
-            ]
+            {
+                "version": 2,
+                "folders": [{"id": "f-1", "name": "General"}],
+                "prompts": [
+                    {
+                        "id": "html-1",
+                        "promptName": "Legacy HTML Prompt",
+                        "description": "Migrated",
+                        "prompt": (
+                            "<p><strong>Focus:</strong> Bold takes &amp; stories.</p>"
+                            "<ul><li>Line one<br/>line two&nbsp;here</li></ul><p></p>"
+                        ),
+                        "numHooks": 10,
+                        "autoHooks": True,
+                        "folderId": "f-1",
+                    },
+                    {
+                        "id": "plain-1",
+                        "promptName": "Plain Prompt",
+                        "description": "",
+                        "prompt": plain_prompt,
+                        "numHooks": 10,
+                        "autoHooks": False,
+                        "folderId": "f-1",
+                    },
+                ],
+            }
         ),
         encoding="utf-8",
     )
-    repo.edit_prompt(
-        id="legacy-list-1",
-        name="Cleaned Prompt",
-        description="Fresh summary",
-        prompt="Updated body",
+
+    repo = FilePromptRepository(str(tmp_path))
+    prompts = {p.id: p for p in repo.list_prompts()}
+    assert prompts["html-1"].prompt == (
+        "Focus: Bold takes & stories.\n\n- Line one\nline two here"
     )
-    edited_list = json.loads(list_file.read_text(encoding="utf-8"))
-    assert "suitableFor" not in edited_list[0]
-    assert edited_list[0]["description"] == "Fresh summary"
+    assert prompts["plain-1"].prompt == plain_prompt
+
+    saved = json.loads(store.read_text(encoding="utf-8"))
+    saved_by_id = {p["id"]: p for p in saved["prompts"]}
+    assert "<p>" not in saved_by_id["html-1"]["prompt"]
+    assert "<strong>" not in saved_by_id["html-1"]["prompt"]
+    assert "&amp;" not in saved_by_id["html-1"]["prompt"]
+    assert saved_by_id["plain-1"]["prompt"] == plain_prompt
+
+    dump_calls = 0
+    original_dump = json.dump
+
+    def counting_dump(*args, **kwargs):
+        nonlocal dump_calls
+        dump_calls += 1
+        return original_dump(*args, **kwargs)
+
+    monkeypatch.setattr(json, "dump", counting_dump)
+    assert len(repo.list_prompts()) == 2
+    assert dump_calls == 0
 
 
+def test_file_prompt_repository_repairs_orphaned_v2_prompt(tmp_path):
+    """Verify a v2 prompt referencing a missing folderId is auto-reassigned to General."""
+    store = tmp_path / "prompt.json"
+    store.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "folders": [],
+                "prompts": [
+                    {
+                        "id": "orphan-1",
+                        "promptName": "Orphan Prompt",
+                        "description": "",
+                        "prompt": "Keep me safe",
+                        "folderId": "deleted-folder-id",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    repo = FilePromptRepository(str(tmp_path))
+    folders = repo.list_folders()
+    prompts = repo.list_prompts()
+    assert len(folders) == 1
+    assert folders[0].name == "General"
+    assert prompts[0].folder_id == folders[0].id
+
+
+def test_prompt_validation():
+    """Verify validate_prompt rejects invalid prompt parameters."""
+    repo = InMemoryPromptRepository([])
+    folder = repo.create_folder("General")
+
+    with pytest.raises(ValueError, match="Prompt name cannot be empty"):
+        repo.add_prompt(name="", description="", prompt="Valid prompt text", folder_id=folder.id)
+
+    with pytest.raises(ValueError, match="Prompt template text cannot be empty"):
+        repo.add_prompt(name="Valid Name", description="", prompt="   ", folder_id=folder.id)
+
+    with pytest.raises(ValueError, match="160 characters or fewer"):
+        repo.add_prompt(
+            name="Valid Name",
+            description="x" * 161,
+            prompt="Valid prompt text",
+            folder_id=folder.id,
+        )
+
+    created = repo.add_prompt(
+        name="Max Length",
+        description="x" * 160,
+        prompt="Valid prompt text",
+        folder_id=folder.id,
+    )
+    assert len(created.description) == 160
+
+    with pytest.raises(ValueError, match="num_hooks must be between 1 and 50"):
+        repo.add_prompt(
+            name="Valid Name",
+            description="",
+            prompt="Valid prompt",
+            num_hooks=0,
+            folder_id=folder.id,
+        )
+
+    with pytest.raises(ValueError, match="num_hooks must be between 1 and 50"):
+        repo.add_prompt(
+            name="Valid Name",
+            description="",
+            prompt="Valid prompt",
+            num_hooks=100,
+            folder_id=folder.id,
+        )
+
+
+def test_get_prompt_and_format_prompt():
+    """Verify get_prompt and format_prompt on FilePromptRepository."""
+    temp_dir = tempfile.mkdtemp()
+    try:
+        repo = FilePromptRepository(temp_dir)
+        folder = repo.create_folder("Testing")
+        created = repo.add_prompt(
+            name="Template Test",
+            description="Testing formatting helpers",
+            prompt="Generate {num_hooks} hooks for topic {topic} from: {transcript}",
+            num_hooks=5,
+            folder_id=folder.id,
+        )
+
+        dto = repo.get_prompt(created.id)
+        assert dto is not None
+        assert dto.name == "Template Test"
+        assert dto.description == "Testing formatting helpers"
+        assert dto.folder_id == folder.id
+        assert dto.num_hooks == 5
+
+        formatted = repo.format_prompt(
+            created.id,
+            {"num_hooks": 3, "topic": "AI", "transcript": "sample transcript"},
+        )
+        assert formatted == "Generate 3 hooks for topic AI from: sample transcript"
+
+        assert repo.get_prompt("non_existent_id") is None
+        assert repo.format_prompt("non_existent_id", {}) is None
+    finally:
+        shutil.rmtree(temp_dir)

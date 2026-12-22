@@ -114,7 +114,11 @@ function createClipperState() {
 
   // Prompts & presets state delegated from usePromptRepository sub-composable
   const {
+    promptPresets,
+    promptFolders,
     promptsList,
+    isPromptsLoading,
+    promptsError,
     selectedPrompt,
     extractionMode,
     selectedPresetId,
@@ -125,7 +129,11 @@ function createClipperState() {
     createPrompt,
     addPrompt,
     editPrompt,
-    deletePrompt
+    movePrompt,
+    deletePrompt,
+    createFolder,
+    renameFolder,
+    deleteFolder
   } = promptRepo;
 
   // Cached video library & saved hooks state delegated from useWorkspaceShell sub-composable
@@ -591,7 +599,11 @@ function createClipperState() {
     fullTranscript,
     transcriptRevision,
     bumpTranscriptRevision,
+    promptPresets,
+    promptFolders,
     promptsList,
+    isPromptsLoading,
+    promptsError,
     selectedPrompt,
     extractionMode,
     selectedPresetId,
@@ -741,7 +753,11 @@ function createClipperState() {
     createPrompt,
     addPrompt,
     editPrompt,
+    movePrompt,
     deletePrompt,
+    createFolder,
+    renameFolder,
+    deleteFolder,
     fetchSavedHooks,
     saveHook,
     deleteSavedHook,

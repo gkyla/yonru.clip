@@ -1,10 +1,18 @@
 // @vitest-environment nuxt
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { flushPromises, mount } from '@vue/test-utils';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
+
+enableAutoUnmount(afterEach);
 import HomePrompts from '../../app/components/HomePrompts.vue';
 import PromptDetailCanvas from '../../app/components/prompts/PromptDetailCanvas.vue';
+import { DEFAULT_PROMPT_PRESETS } from '../../app/utils/promptPresets';
 
+const mockPromptPresets = ref([...DEFAULT_PROMPT_PRESETS]);
+const mockPromptFolders = ref<Array<{ id: string; name: string }>>([
+  { id: 'f-podcast', name: 'Podcast' },
+  { id: 'f-health', name: 'Health' }
+]);
 const mockPromptsList = ref<any[]>([
   {
     id: 'prompt.json::0',
@@ -12,7 +20,8 @@ const mockPromptsList = ref<any[]>([
     description: 'Candid banter and bold podcast moments',
     prompt: 'Podcast prompt {num_hooks}',
     numHooks: 5,
-    autoHooks: false
+    autoHooks: false,
+    folderId: 'f-podcast'
   },
   {
     id: 'prompt.json::1',
@@ -20,10 +29,13 @@ const mockPromptsList = ref<any[]>([
     description: 'Clear health facts and science myth busting',
     prompt: 'Explainer prompt {duration_constraint}',
     numHooks: 10,
-    autoHooks: true
+    autoHooks: true,
+    folderId: 'f-health'
   }
 ]);
 const mockSelectedPrompt = ref('prompt.json::0');
+const mockIsPromptsLoading = ref(false);
+const mockPromptsError = ref<string | null>(null);
 const mockFetchPrompts = vi.fn().mockResolvedValue({});
 const mockCreatePrompt = vi.fn(
   async (
@@ -32,30 +44,81 @@ const mockCreatePrompt = vi.fn(
     _prompt: string,
     _numHooks?: number,
     _autoHooks?: boolean,
-    options?: { onCreated?: (id?: string) => void }
+    options?: { folderId?: string; onCreated?: (id?: string) => void }
   ) => {
     options?.onCreated?.('prompt.json::created');
     return true;
   }
 );
 const mockEditPrompt = vi.fn().mockResolvedValue(true);
+const mockMovePrompt = vi.fn(async (id: string, folderId: string) => {
+  mockPromptsList.value = mockPromptsList.value.map(p =>
+    p.id === id ? { ...p, folderId } : p
+  );
+  return true;
+});
 const mockDeletePrompt = vi.fn().mockResolvedValue(true);
+const mockCreateFolder = vi.fn(async (name: string) => {
+  const created = { id: `f-${name.toLowerCase().replace(/\s+/g, '-')}`, name };
+  mockPromptFolders.value = [...mockPromptFolders.value, created];
+  return created;
+});
+const mockRenameFolder = vi.fn(async (id: string, name: string) => {
+  mockPromptFolders.value = mockPromptFolders.value.map(f =>
+    f.id === id ? { ...f, name } : f
+  );
+  return { id, name };
+});
+const mockDeleteFolder = vi.fn(
+  async (
+    id: string,
+    options?: { moveToFolderId?: string; deletePrompts?: boolean }
+  ) => {
+    if (options?.moveToFolderId) {
+      mockPromptsList.value = mockPromptsList.value.map(p =>
+        p.folderId === id ? { ...p, folderId: options.moveToFolderId } : p
+      );
+    } else if (options?.deletePrompts) {
+      mockPromptsList.value = mockPromptsList.value.filter(
+        p => p.folderId !== id
+      );
+    }
+    mockPromptFolders.value = mockPromptFolders.value.filter(f => f.id !== id);
+    return true;
+  }
+);
 const mockShowToast = vi.fn();
 
 vi.mock('../../app/composables/useWorkspaceShell', () => ({
   useWorkspaceShell: () => ({
+    promptPresets: mockPromptPresets,
+    promptFolders: mockPromptFolders,
     promptsList: mockPromptsList,
+    isPromptsLoading: mockIsPromptsLoading,
+    promptsError: mockPromptsError,
     selectedPrompt: mockSelectedPrompt,
     fetchPrompts: mockFetchPrompts,
     createPrompt: mockCreatePrompt,
     editPrompt: mockEditPrompt,
+    movePrompt: mockMovePrompt,
     deletePrompt: mockDeletePrompt,
+    createFolder: mockCreateFolder,
+    renameFolder: mockRenameFolder,
+    deleteFolder: mockDeleteFolder,
     showToast: mockShowToast
   })
 }));
 
 describe('HomePrompts Component', () => {
   beforeEach(() => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.clear();
+    }
+    mockPromptPresets.value = [...DEFAULT_PROMPT_PRESETS];
+    mockPromptFolders.value = [
+      { id: 'f-podcast', name: 'Podcast' },
+      { id: 'f-health', name: 'Health' }
+    ];
     mockPromptsList.value = [
       {
         id: 'prompt.json::0',
@@ -63,7 +126,8 @@ describe('HomePrompts Component', () => {
         description: 'Candid banter and bold podcast moments',
         prompt: 'Podcast prompt {num_hooks}',
         numHooks: 5,
-        autoHooks: false
+        autoHooks: false,
+        folderId: 'f-podcast'
       },
       {
         id: 'prompt.json::1',
@@ -71,14 +135,21 @@ describe('HomePrompts Component', () => {
         description: 'Clear health facts and science myth busting',
         prompt: 'Explainer prompt {duration_constraint}',
         numHooks: 10,
-        autoHooks: true
+        autoHooks: true,
+        folderId: 'f-health'
       }
     ];
     mockSelectedPrompt.value = 'prompt.json::0';
+    mockIsPromptsLoading.value = false;
+    mockPromptsError.value = null;
     mockFetchPrompts.mockClear();
     mockCreatePrompt.mockClear();
     mockEditPrompt.mockClear();
+    mockMovePrompt.mockClear();
     mockDeletePrompt.mockClear();
+    mockCreateFolder.mockClear();
+    mockRenameFolder.mockClear();
+    mockDeleteFolder.mockClear();
     mockShowToast.mockClear();
   });
 
@@ -86,8 +157,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -106,8 +176,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -129,8 +198,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -178,13 +246,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          // Use real prompt editor slot/text-area or stub it
-          PromptEditor: {
-            props: ['modelValue'],
-            template:
-              '<textarea data-testid="prompt-editor-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
-          }
+          Icon: true
         }
       }
     });
@@ -196,7 +258,7 @@ describe('HomePrompts Component', () => {
     await firstCard!.trigger('click');
     await wrapper.vm.$nextTick();
 
-    const textarea = wrapper.find('[data-testid="prompt-editor-stub"]');
+    const textarea = wrapper.find('[data-testid="prompt-instructions-input"]');
     expect(textarea.exists()).toBe(true);
 
     // Set updated prompt text
@@ -221,7 +283,8 @@ describe('HomePrompts Component', () => {
       'Candid banter and bold podcast moments',
       'Updated archetype criteria for podcast',
       10,
-      true
+      true,
+      { folderId: 'f-podcast' }
     );
   });
 
@@ -229,8 +292,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -298,8 +360,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -314,28 +375,35 @@ describe('HomePrompts Component', () => {
     expect(wrapper.text()).not.toContain('100% Natural AI Detection');
   });
 
-  it('displays descriptions in list cards, filters by description, and tracks description dirty/revert/save state', async () => {
+  it('hides descriptions in sidebar at rest, reveals them on description search match, and tracks description dirty/revert/save state', async () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
 
     await wrapper.vm.$nextTick();
 
-    // Sidebar displays description and filters by it
-    expect(wrapper.text()).toContain('Candid banter and bold podcast moments');
+    // Sidebar stays single-line at rest and reveals matching description while searching
+    expect(
+      wrapper.find('[data-testid="prompt-search-description"]').exists()
+    ).toBe(false);
     const searchInput = wrapper.find('input[placeholder*="Search prompts"]');
     await searchInput.setValue('science myth');
     await wrapper.vm.$nextTick();
     expect(wrapper.text()).toContain('Education Explainer');
+    expect(wrapper.text()).toContain(
+      'Clear health facts and science myth busting'
+    );
     expect(wrapper.text()).not.toContain('Podcast Hooks');
 
     await searchInput.setValue('');
     await wrapper.vm.$nextTick();
+    expect(
+      wrapper.find('[data-testid="prompt-search-description"]').exists()
+    ).toBe(false);
 
     // Editing description shows Unsaved indicator and UI Revert restores baseline
     const descInput = wrapper.find('[data-testid="prompt-description-input"]');
@@ -382,7 +450,8 @@ describe('HomePrompts Component', () => {
       'Revised description text',
       'Podcast prompt {num_hooks}',
       10,
-      true
+      true,
+      { folderId: 'f-podcast' }
     );
   });
 
@@ -390,8 +459,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -455,8 +523,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -500,8 +567,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -551,8 +617,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -599,8 +664,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: true
+          Icon: true
         }
       }
     });
@@ -619,12 +683,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: {
-            props: ['modelValue'],
-            template:
-              '<textarea data-testid="prompt-editor-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
-          }
+          Icon: true
         }
       }
     });
@@ -641,8 +700,19 @@ describe('HomePrompts Component', () => {
       'input[placeholder*="Comedy Podcast Hooks"]'
     );
     await nameInput.setValue('New Viral Hook');
-    const textarea = wrapper.find('[data-testid="prompt-editor-stub"]');
+    const textarea = wrapper.find('[data-testid="prompt-instructions-input"]');
     await textarea.setValue('Focus on dramatic tension.');
+    await wrapper.vm.$nextTick();
+
+    // Select required folder before saving
+    await wrapper
+      .find('[data-testid="prompt-folder-select-trigger"]')
+      .trigger('click');
+    await wrapper
+      .find(
+        '[data-testid="prompt-folder-select-option"][data-value="f-podcast"]'
+      )
+      .trigger('click');
     await wrapper.vm.$nextTick();
 
     const saveBtn = wrapper
@@ -659,7 +729,10 @@ describe('HomePrompts Component', () => {
       'Focus on dramatic tension.',
       10,
       true,
-      expect.objectContaining({ onCreated: expect.any(Function) })
+      expect.objectContaining({
+        folderId: 'f-podcast',
+        onCreated: expect.any(Function)
+      })
     );
     expect(wrapper.text()).toContain('Modify Prompt Template');
     expect(wrapper.text()).not.toContain('New Prompt Configuration');
@@ -680,12 +753,7 @@ describe('HomePrompts Component', () => {
     const wrapper = mount(HomePrompts, {
       global: {
         stubs: {
-          Icon: true,
-          PromptEditor: {
-            props: ['modelValue'],
-            template:
-              '<textarea data-testid="prompt-editor-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
-          }
+          Icon: true
         }
       }
     });
@@ -720,8 +788,16 @@ describe('HomePrompts Component', () => {
       .find('input[placeholder*="Comedy Podcast Hooks"]')
       .setValue('Smooth Prompt');
     await wrapper
-      .find('[data-testid="prompt-editor-stub"]')
+      .find('[data-testid="prompt-instructions-input"]')
       .setValue('Keep focus smooth.');
+    await wrapper
+      .find('[data-testid="prompt-folder-select-trigger"]')
+      .trigger('click');
+    await wrapper
+      .find(
+        '[data-testid="prompt-folder-select-option"][data-value="f-podcast"]'
+      )
+      .trigger('click');
     await wrapper.vm.$nextTick();
 
     const saveBtn = wrapper
@@ -744,7 +820,6 @@ describe('HomePrompts Component', () => {
         },
         stubs: {
           Icon: true,
-          PromptEditor: true,
           transition: false
         }
       }
@@ -774,5 +849,210 @@ describe('HomePrompts Component', () => {
     });
 
     wrapper.unmount();
+  });
+
+  it('shows read-only Presets folder on fresh install and opens unsaved duplicate draft requiring folder selection', async () => {
+    mockPromptFolders.value = [];
+    mockPromptsList.value = [];
+
+    const wrapper = mount(HomePrompts, {
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    });
+
+    await flushPromises();
+
+    expect(
+      wrapper.find('[data-testid="presets-folder-section"]').exists()
+    ).toBe(true);
+    expect(
+      wrapper.find('[data-testid="custom-folders-empty-state"]').exists()
+    ).toBe(true);
+    expect(wrapper.find('[data-testid="preset-readonly-view"]').exists()).toBe(
+      true
+    );
+    expect(wrapper.text()).toContain('Virality');
+    expect(wrapper.text()).toContain('Prompt Instructions');
+    expect(wrapper.find('[data-testid="preset-readonly-badge"]').exists()).toBe(
+      false
+    );
+
+    // Duplicate preset opens pre-filled unsaved draft with empty folder and Save disabled
+    await wrapper.find('[data-testid="duplicate-preset-btn"]').trigger('click');
+    await wrapper.vm.$nextTick();
+
+    expect((wrapper.vm as any).isCreatingNew).toBe(true);
+    expect((wrapper.vm as any).promptName).toBe('Virality (Copy)');
+    expect((wrapper.vm as any).promptFolderId).toBe('');
+    expect(
+      wrapper.find('[data-testid="prompt-save-btn"]').attributes('disabled')
+    ).toBeDefined();
+
+    // Create a new folder inline from the editor
+    await wrapper
+      .find('[data-testid="inline-new-folder-toggle"]')
+      .trigger('click');
+    await wrapper
+      .find('[data-testid="inline-new-folder-input"]')
+      .setValue('Podcast');
+    await wrapper
+      .find('[data-testid="inline-new-folder-submit"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockCreateFolder).toHaveBeenCalledWith('Podcast');
+    expect((wrapper.vm as any).promptFolderId).toBe('f-podcast');
+    expect(
+      wrapper.find('[data-testid="prompt-save-btn"]').attributes('disabled')
+    ).toBeUndefined();
+  });
+
+  it('tracks folder change in editor dirty/revert/save state and supports quick Move modal', async () => {
+    const wrapper = mount(HomePrompts, {
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    });
+
+    await flushPromises();
+    expect((wrapper.vm as any).editingId).toBe('prompt.json::0');
+    expect((wrapper.vm as any).promptFolderId).toBe('f-podcast');
+
+    // Change folder in editor -> marks dirty
+    await wrapper
+      .find('[data-testid="prompt-folder-select-trigger"]')
+      .trigger('click');
+    await wrapper
+      .find(
+        '[data-testid="prompt-folder-select-option"][data-value="f-health"]'
+      )
+      .trigger('click');
+    await wrapper.vm.$nextTick();
+    expect((wrapper.vm as any).isDirty).toBe(true);
+
+    // Revert restores original folder
+    await (wrapper.vm as any).executeRevertPrompt();
+    await wrapper.vm.$nextTick();
+    expect((wrapper.vm as any).promptFolderId).toBe('f-podcast');
+    expect((wrapper.vm as any).isDirty).toBe(false);
+
+    // Quick Move modal from sidebar row moves prompt and updates baseline
+    await wrapper
+      .find('[data-testid="prompt-move-prompt.json::0"]')
+      .trigger('click');
+    await wrapper.vm.$nextTick();
+    expect((wrapper.vm as any).showMoveModal).toBe(true);
+
+    await wrapper
+      .find('[data-testid="move-prompt-folder-select"]')
+      .setValue('f-health');
+    await wrapper.find('[data-testid="move-prompt-confirm"]').trigger('click');
+    await flushPromises();
+
+    expect(mockMovePrompt).toHaveBeenCalledWith('prompt.json::0', 'f-health');
+    expect((wrapper.vm as any).promptFolderId).toBe('f-health');
+    expect((wrapper.vm as any).isDirty).toBe(false);
+  });
+
+  it('matches folder names in search and restores manual collapse state when cleared', async () => {
+    const wrapper = mount(HomePrompts, {
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    });
+
+    await flushPromises();
+
+    // Manually collapse Podcast folder
+    await wrapper
+      .find('[data-testid="folder-toggle-f-podcast"]')
+      .trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(
+      wrapper
+        .find('[data-testid="folder-toggle-f-podcast"]')
+        .attributes('aria-expanded')
+    ).toBe('false');
+
+    // Searching by folder name auto-expands it and shows prompts inside
+    const searchInput = wrapper.find('input[placeholder*="Search prompts"]');
+    await searchInput.setValue('podcast');
+    await wrapper.vm.$nextTick();
+    expect(
+      wrapper
+        .find('[data-testid="folder-toggle-f-podcast"]')
+        .attributes('aria-expanded')
+    ).toBe('true');
+    expect(wrapper.text()).toContain('Podcast Hooks');
+    expect(
+      wrapper.find('[data-testid="custom-folder-section-f-health"]').exists()
+    ).toBe(false);
+
+    // Clearing search restores collapsed state
+    await searchInput.setValue('');
+    await wrapper.vm.$nextTick();
+    expect(
+      wrapper
+        .find('[data-testid="folder-toggle-f-podcast"]')
+        .attributes('aria-expanded')
+    ).toBe('false');
+  });
+
+  it('handles folder deletion with move-to-folder and cascade delete', async () => {
+    const wrapper = mount(HomePrompts, {
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    });
+
+    await flushPromises();
+
+    // Delete Podcast (1 prompt) -> move to Health
+    await wrapper
+      .find('[data-testid="folder-delete-f-podcast"]')
+      .trigger('click');
+    await wrapper.vm.$nextTick();
+    expect((wrapper.vm as any).showFolderDeleteModal).toBe(true);
+
+    await wrapper
+      .find('[data-testid="folder-delete-target-select"]')
+      .setValue('f-health');
+    await wrapper
+      .find('[data-testid="folder-delete-confirm"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockDeleteFolder).toHaveBeenCalledWith('f-podcast', {
+      moveToFolderId: 'f-health'
+    });
+    expect((wrapper.vm as any).promptFolderId).toBe('f-health');
+
+    // Delete Health (now 2 prompts) -> delete all
+    await wrapper
+      .find('[data-testid="folder-delete-f-health"]')
+      .trigger('click');
+    await wrapper.vm.$nextTick();
+    await wrapper
+      .find('input[type="radio"][value="delete_all"]')
+      .setValue(true);
+    await wrapper
+      .find('[data-testid="folder-delete-confirm"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockDeleteFolder).toHaveBeenCalledWith('f-health', {
+      deletePrompts: true
+    });
+    expect((wrapper.vm as any).editingId).toBeNull();
+    expect((wrapper.vm as any).selectedPresetId).toBe('auto');
   });
 });

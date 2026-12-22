@@ -186,7 +186,7 @@ describe('PipelineProgressStepper Component', () => {
     expect(wrapper.text()).toContain('(for clips)');
     expect(wrapper.text()).toContain('BASE');
     expect(wrapper.text()).toContain('Prompt Template');
-    expect(wrapper.text()).toContain('Edukasi & Debunk');
+    expect(wrapper.text()).toContain('Educational & Debunk');
 
     // External link to YouTube has accessible name and opens in new tab
     const externalLink = wrapper.find(
@@ -819,7 +819,7 @@ describe('PipelineProgressStepper Component', () => {
       }
     });
 
-    expect(wrapper.text()).toContain('Auto Virality');
+    expect(wrapper.text()).toContain('Virality');
     expect(wrapper.text()).not.toContain('Podcast Blak-Blakan V2 (Deep & Raw)');
   });
 
@@ -859,7 +859,7 @@ describe('PipelineProgressStepper Component', () => {
 
     expect(wrapper.text()).toContain('Template Two');
     expect(wrapper.text()).not.toContain('Template One');
-    expect(wrapper.text()).not.toContain('Auto Virality');
+    expect(wrapper.text()).not.toContain('Virality');
   });
 
   it('displays the Smart Preset selected in ReanalyzeModal during cached reanalysis even when promptFile is present', () => {

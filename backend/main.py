@@ -339,6 +339,7 @@ class AddPromptRequest(BaseModel):
     prompt: str
     numHooks: Optional[int] = 10
     autoHooks: Optional[bool] = False
+    folderId: str
 
 class EditPromptRequest(BaseModel):
     id: str
@@ -347,6 +348,20 @@ class EditPromptRequest(BaseModel):
     prompt: str
     numHooks: Optional[int] = 10
     autoHooks: Optional[bool] = False
+    folderId: Optional[str] = None
+
+class MovePromptRequest(BaseModel):
+    folderId: str
+
+class CreatePromptFolderRequest(BaseModel):
+    name: str
+
+class RenamePromptFolderRequest(BaseModel):
+    name: str
+
+class DeletePromptFolderRequest(BaseModel):
+    moveToFolderId: Optional[str] = None
+    deletePrompts: bool = False
 
 class CoverScreenshotRequest(BaseModel):
     job_id: str
@@ -436,53 +451,123 @@ def acknowledge_self_update(request: Request):
 
 @app.get("/api/prompts")
 def list_prompts():
-    """List all available prompt JSON files in prompts folder"""
+    """Return canonical read-only presets, custom folders, and custom prompt templates."""
     prompts = prompt_repository.list_prompts()
-    return {"prompts": [p.to_dict() for p in prompts]}
+    folders = prompt_repository.list_folders()
+    presets = prompt_repository.list_presets()
+    return {
+        "presets": presets,
+        "folders": [f.to_dict() for f in folders],
+        "prompts": [p.to_dict() for p in prompts],
+    }
 
 @app.post("/api/prompts/add")
 def add_prompt(req: AddPromptRequest):
-    """Append a new prompt template to prompt.json"""
+    """Add a new custom prompt template inside a custom folder."""
     try:
-        prompt_repository.add_prompt(
+        created = prompt_repository.add_prompt(
             name=req.promptName,
             description=req.description or "",
             prompt=req.prompt,
             num_hooks=req.numHooks or 10,
-            auto_hooks=req.autoHooks or False
+            auto_hooks=req.autoHooks or False,
+            folder_id=req.folderId,
         )
-        return {"status": "ok"}
+        return {"status": "ok", "id": created.id, "prompt": created.to_dict()}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.put("/api/prompts/edit")
 def edit_prompt(req: EditPromptRequest):
-    """Edit an existing prompt template"""
+    """Edit an existing custom prompt template."""
     try:
-        prompt_repository.edit_prompt(
+        updated = prompt_repository.edit_prompt(
             id=req.id,
             name=req.promptName,
             description=req.description or "",
             prompt=req.prompt,
             num_hooks=req.numHooks or 10,
-            auto_hooks=req.autoHooks or False
+            auto_hooks=req.autoHooks or False,
+            folder_id=req.folderId,
         )
-        return {"status": "ok"}
-    except (ValueError, FileNotFoundError, IndexError) as e:
-        raise HTTPException(status_code=400 if isinstance(e, ValueError) else 404, detail=str(e))
+        return {"status": "ok", "prompt": updated.to_dict()}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except (KeyError, FileNotFoundError, IndexError) as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.patch("/api/prompts/{id}/move")
+def move_prompt(id: str, req: MovePromptRequest):
+    """Move an existing custom prompt template to another custom folder."""
+    try:
+        moved = prompt_repository.move_prompt(id=id, folder_id=req.folderId)
+        return {"status": "ok", "prompt": moved.to_dict()}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @app.delete("/api/prompts/{id}")
 def delete_prompt(id: str):
-    """Delete an existing prompt template by its unique ID"""
+    """Delete an existing custom prompt template by its unique ID."""
     try:
         prompt_repository.delete_prompt(id)
         return {"status": "ok"}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except (ValueError, FileNotFoundError, IndexError, KeyError) as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/prompt-folders")
+def create_prompt_folder(req: CreatePromptFolderRequest):
+    """Create a new custom prompt folder."""
+    try:
+        folder = prompt_repository.create_folder(req.name)
+        return {"status": "ok", "folder": folder.to_dict()}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/api/prompt-folders/{folder_id}")
+def rename_prompt_folder(folder_id: str, req: RenamePromptFolderRequest):
+    """Rename an existing custom prompt folder."""
+    try:
+        folder = prompt_repository.rename_folder(folder_id, req.name)
+        return {"status": "ok", "folder": folder.to_dict()}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.delete("/api/prompt-folders/{folder_id}")
+def delete_prompt_folder(
+    folder_id: str, req: Optional[DeletePromptFolderRequest] = None
+):
+    """Delete a custom prompt folder, moving or deleting contained prompts when non-empty."""
+    try:
+        result = prompt_repository.delete_folder(
+            folder_id,
+            move_to_folder_id=req.moveToFolderId if req else None,
+            delete_prompts=bool(req.deletePrompts) if req else False,
+        )
+        return {"status": "ok", **result}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @app.post("/api/analyze-url")
