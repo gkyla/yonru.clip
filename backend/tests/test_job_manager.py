@@ -526,3 +526,179 @@ def test_init_stages_and_update_stage_are_pure_in_memory_and_clamp_timestamps(tm
     assert stage0["duration_seconds"] == 4.2 or stage0["duration_seconds"] == 4.3
     assert final_job["updated_at"] == 1004.25
 
+
+def test_job_store_strips_transient_storyboards_without_mutating_caller(tmp_path):
+    store_dir = tmp_path / "jobs"
+    store_dir.mkdir()
+    legacy_path = store_dir / "legacy_sb.json"
+    legacy_path.write_text(
+        json.dumps({
+            "job_id": "legacy_sb",
+            "status": "ready",
+            "video_info": {
+                "video_id": "leg12345678",
+                "title": "Legacy",
+                "heatmap": [{"start_time": 0, "end_time": 10, "value": 0.8}],
+                "storyboards": [{"width": 160, "height": 90, "fragments": []}],
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    store = JSONFileJobStore(str(store_dir))
+    legacy_loaded = store.get_job("legacy_sb")
+    assert legacy_loaded is not None
+    assert "storyboards" not in legacy_loaded["video_info"]
+    assert legacy_loaded["video_info"]["heatmap"] == [{"start_time": 0, "end_time": 10, "value": 0.8}]
+
+    caller_info = {
+        "video_id": "vid12345678",
+        "title": "Sample",
+        "folder_name": "Sample_vid12345678",
+        "heatmap": [{"start_time": 5, "end_time": 15, "value": 0.9}],
+        "storyboards": [{"width": 320, "height": 180, "fragments": [{"url": "https://i.ytimg.com/sb.jpg"}]}],
+    }
+
+    store.create_job("j_create", {"status": "ready", "video_info": caller_info})
+    assert "storyboards" in caller_info
+    created_mem = store.get_job("j_create")
+    assert created_mem is not None
+    assert "storyboards" not in created_mem["video_info"]
+    assert created_mem["video_info"]["heatmap"] == caller_info["heatmap"]
+    created_disk = json.loads((store_dir / "j_create.json").read_text(encoding="utf-8"))
+    assert "storyboards" not in created_disk["video_info"]
+    assert created_disk["video_info"]["heatmap"] == caller_info["heatmap"]
+
+    store.update_job("j_update", status="ready", video_info=caller_info)
+    assert "storyboards" in caller_info
+    updated_disk = json.loads((store_dir / "j_update.json").read_text(encoding="utf-8"))
+    assert "storyboards" not in updated_disk["video_info"]
+    assert updated_disk["video_info"]["title"] == "Sample"
+
+    store["j_setitem"] = {"status": "ready", "video_info": caller_info}
+    assert "storyboards" in caller_info
+    setitem_disk = json.loads((store_dir / "j_setitem.json").read_text(encoding="utf-8"))
+    assert "storyboards" not in setitem_disk["video_info"]
+
+    mem_store = InMemoryJobStore()
+    mem_store.create_job("m1", {"status": "ready", "video_info": caller_info})
+    assert "storyboards" in caller_info
+    mem_loaded = mem_store.get_job("m1")
+    assert mem_loaded is not None
+    assert "storyboards" not in mem_loaded["video_info"]
+    assert mem_loaded["video_info"]["heatmap"] == caller_info["heatmap"]
+
+
+def test_get_job_status_and_is_job_cancelled_avoid_deepcopy():
+    store = InMemoryJobStore()
+    store.create_job("ready_job", {"status": "  READY  ", "hooks": [{"id": "h1"}]})
+    store.create_job("cancelled_job", {"status": "Cancelled"})
+    store.create_job("empty_status_job", {"status": ""})
+
+    with patch("core.job_store.copy.deepcopy", side_effect=AssertionError("deepcopy must not be called")):
+        assert store.get_job_status("ready_job") == "ready"
+        assert store.get_job_status("cancelled_job") == "cancelled"
+        assert store.get_job_status("empty_status_job") == ""
+        assert store.get_job_status("missing_job") is None
+        assert store.is_job_cancelled("ready_job") is False
+        assert store.is_job_cancelled("cancelled_job") is True
+        assert store.is_job_cancelled("empty_status_job") is False
+        assert store.is_job_cancelled("missing_job") is False
+
+
+def test_update_hook_thumbnails_stays_in_memory_until_finish(tmp_path):
+    store_dir = tmp_path / "jobs"
+    store = JSONFileJobStore(str(store_dir))
+    store.create_job(
+        "thumb_job",
+        {
+            "status": "ready",
+            "thumbnail_upgrade_pending": True,
+            "hooks": [
+                {"start": 0.0, "end": 10.0, "thumbnail_url": "/assets/sources/s/thumb_0.jpg"},
+                {"start": 10.0, "end": 20.0, "thumbnail_url": ""},
+                {"start": 20.0, "end": 30.0, "thumbnail_url": "/assets/sources/s/thumb_20.jpg"},
+            ],
+        },
+    )
+    store.create_job(
+        "cancelled_thumb_job",
+        {
+            "status": "cancelled",
+            "thumbnail_upgrade_pending": True,
+            "hooks": [{"start": 0.0, "end": 10.0, "thumbnail_url": ""}],
+        },
+    )
+    store.create_job(
+        "error_thumb_job",
+        {
+            "status": "error",
+            "thumbnail_upgrade_pending": True,
+            "hooks": [{"start": 0.0, "end": 10.0, "thumbnail_url": ""}],
+        },
+    )
+
+    persist_calls = []
+    orig_persist = store._persist_job
+
+    def counting_persist(job_id, data):
+        persist_calls.append(job_id)
+        return orig_persist(job_id, data)
+
+    with patch.object(store, "_persist_job", side_effect=counting_persist):
+        # overwrite_existing=False keeps existing non-empty URL and only fills missing URL
+        assert store.update_hook_thumbnails(
+            "thumb_job",
+            {
+                (0.0, 10.0): "/assets/sources/s/thumb_0.jpg?v=999",
+                (10.0, 20.0): "/assets/sources/s/thumb_10.jpg?v=1",
+            },
+            overwrite_existing=False,
+        ) is True
+        assert store.update_hook_thumbnails(
+            "thumb_job",
+            {(0.0, 10.0): "/assets/sources/s/thumb_0.jpg?v=2"},
+            overwrite_existing=True,
+        ) is True
+        assert store.update_hook_thumbnails(
+            "thumb_job",
+            {(20.0, 30.0): "/assets/sources/s/thumb_20.jpg?v=3"},
+            overwrite_existing=True,
+        ) is True
+        assert store.update_hook_thumbnails(
+            "cancelled_thumb_job",
+            {(0.0, 10.0): "/assets/sources/s/thumb_0.jpg?v=1"},
+            overwrite_existing=True,
+        ) is False
+        assert store.update_hook_thumbnails(
+            "error_thumb_job",
+            {(0.0, 10.0): "/assets/sources/s/thumb_0.jpg?v=1"},
+            overwrite_existing=True,
+        ) is False
+
+        # Live memory state shows updated URLs while 0 disk writes happened
+        live = store.get_job("thumb_job")
+        assert live is not None
+        assert [h["thumbnail_url"] for h in live["hooks"]] == [
+            "/assets/sources/s/thumb_0.jpg?v=2",
+            "/assets/sources/s/thumb_10.jpg?v=1",
+            "/assets/sources/s/thumb_20.jpg?v=3",
+        ]
+        assert live["thumbnail_upgrade_pending"] is True
+        assert persist_calls == []
+
+        assert store.finish_thumbnail_upgrade("cancelled_thumb_job") is False
+        assert store.finish_thumbnail_upgrade("error_thumb_job") is False
+        assert store.finish_thumbnail_upgrade("thumb_job") is True
+        assert persist_calls == ["thumb_job"]
+
+    reloaded = JSONFileJobStore(str(store_dir))
+    persisted = reloaded.get_job("thumb_job")
+    assert persisted is not None
+    assert persisted["thumbnail_upgrade_pending"] is False
+    assert [h["thumbnail_url"] for h in persisted["hooks"]] == [
+        "/assets/sources/s/thumb_0.jpg?v=2",
+        "/assets/sources/s/thumb_10.jpg?v=1",
+        "/assets/sources/s/thumb_20.jpg?v=3",
+    ]
+

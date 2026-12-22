@@ -2164,3 +2164,66 @@ def test_create_clip_from_streams_raises_on_missing_video_and_cleans_temp_audio(
         assert not os.path.exists(os.path.join(clips_dir, "VidMissing", "0_10_Missing_Hook", "video.mp4"))
 
 
+def test_list_clips_for_source_scans_only_target_and_isolates_cache():
+    """list_clips_for_source scans only the requested folder, rejects traversal, and keeps sibling cache intact."""
+    import shutil
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        src_a_c1 = os.path.join(clips_dir, "SourceA_aaaaaaaaaaa", "10_20_Older")
+        src_a_c2 = os.path.join(clips_dir, "SourceA_aaaaaaaaaaa", "30_40_Newer")
+        src_b_c1 = os.path.join(clips_dir, "SourceB_bbbbbbbbbbb", "custom_sibling")
+        for d, mtime in ((src_a_c1, 1000.0), (src_a_c2, 2000.0), (src_b_c1, 1500.0)):
+            os.makedirs(d, exist_ok=True)
+            vp = os.path.join(d, "video.mp4")
+            with open(vp, "wb") as f:
+                f.write(b"video-data")
+            os.utime(vp, (mtime, mtime))
+            with open(os.path.join(d, "thumbnail.jpg"), "wb") as f:
+                f.write(b"jpg")
+
+        adapter = FakeMediaAdapter(default_duration=12.5)
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=adapter),
+        )
+
+        # Missing source returns []
+        assert store.list_clips_for_source("Missing_ccccccccccc") == []
+
+        # Traversal and invalid names raise ValueError
+        for bad in ("../etc", "a/b", "a\\b", "..", ".", "CON", ""):
+            with pytest.raises(ValueError):
+                store.list_clips_for_source(bad)
+
+        # Scans only SourceA folder, sorted by mtime desc
+        scanned_paths = []
+        real_scandir = os.scandir
+
+        def spy_scandir(path="."):
+            scanned_paths.append(os.path.realpath(str(path)))
+            return real_scandir(path)
+
+        with patch("core.clip_session_store.os.scandir", side_effect=spy_scandir):
+            clips_a = store.list_clips_for_source("SourceA_aaaaaaaaaaa")
+
+        assert [c["clip_id"] for c in clips_a] == ["30_40_Newer", "10_20_Older"]
+        assert scanned_paths == [os.path.realpath(os.path.join(clips_dir, "SourceA_aaaaaaaaaaa"))]
+
+        # Cache isolation: populate both A and B, delete A's clip, list A -> B stays cached with 0 re-probes
+        all_clips = store.list_all_clips()
+        assert len(all_clips) == 3
+        assert len([c for c in adapter.calls if c[0] == "ffprobe_info"]) == 1
+        adapter.calls.clear()
+
+        shutil.rmtree(src_a_c2)
+        clips_a_after = store.list_clips_for_source("SourceA_aaaaaaaaaaa")
+        assert [c["clip_id"] for c in clips_a_after] == ["10_20_Older"]
+
+        remaining = store.list_all_clips()
+        assert sorted(c["clip_id"] for c in remaining) == ["10_20_Older", "custom_sibling"]
+        assert [c for c in adapter.calls if c[0] == "ffprobe_info"] == []
+
+

@@ -985,6 +985,91 @@ def test_extract_frames_from_stream_rejects_invalid_urls_without_running_ffmpeg(
     assert adapter.calls == []
 
 
+@pytest.mark.parametrize(
+    "error_message",
+    ["HTTP error 403 Forbidden", "HTTP error 410 Gone"],
+)
+def test_extract_frames_from_stream_aborts_queued_tasks_on_first_auth_error(
+    tmp_path, error_message
+):
+    requests = [(float(idx * 10), str(tmp_path / f"thumb_{idx}.jpg")) for idx in range(8)]
+    completed = []
+    lock = threading.Lock()
+    call_count = [0]
+    second_started = threading.Event()
+    first_failed = threading.Event()
+
+    def fake_ffmpeg(args):
+        import time
+
+        out_path = args[-1]
+        with lock:
+            call_count[0] += 1
+            idx = call_count[0]
+        if idx == 1:
+            second_started.wait(timeout=2.0)
+            first_failed.set()
+            raise RuntimeError(error_message)
+        if idx == 2:
+            second_started.set()
+            first_failed.wait(timeout=2.0)
+            time.sleep(0.05)
+            with open(out_path, "wb") as f:
+                f.write(b"ok-before-abort")
+            return
+        with open(out_path, "wb") as f:
+            f.write(b"should-not-run")
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=fake_ffmpeg)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+
+    with pytest.raises(StreamAuthError, match="403|410"):
+        transcoder.extract_frames_from_stream(
+            "https://rr1.googlevideo.com/videoplayback",
+            requests,
+            max_workers=2,
+            abort_on_auth_error=True,
+            on_frame_complete=lambda path, ok: completed.append((path, ok)),
+        )
+
+    assert call_count[0] <= 2
+    assert list(tmp_path.glob("*.tmp.jpg")) == []
+    assert all(ok is True for _, ok in completed)
+
+
+def test_extract_frames_from_stream_continues_all_tasks_when_abort_disabled(tmp_path):
+    requests = [(float(idx * 10), str(tmp_path / f"thumb_{idx}.jpg")) for idx in range(4)]
+    lock = threading.Lock()
+    call_count = [0]
+
+    def fake_ffmpeg(args):
+        out_path = args[-1]
+        with lock:
+            call_count[0] += 1
+            idx = call_count[0]
+        if idx == 1:
+            raise RuntimeError("HTTP error 403 Forbidden")
+        with open(out_path, "wb") as f:
+            f.write(b"frame")
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=fake_ffmpeg)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+
+    results = transcoder.extract_frames_from_stream(
+        "https://rr1.googlevideo.com/videoplayback",
+        requests,
+        max_workers=2,
+        abort_on_auth_error=False,
+    )
+
+    assert call_count[0] == 4
+    assert sum(1 for ok in results.values() if ok) == 3
+    assert sum(1 for ok in results.values() if not ok) == 1
+    assert list(tmp_path.glob("*.tmp.jpg")) == []
+
+
 
 
 
