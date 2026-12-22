@@ -1631,6 +1631,78 @@ def test_on_demand_fetch_cancels_without_retrying_or_falling_back_when_job_cance
     assert coordinator.jobs[job_id]["status"] == "cancelled"
 
 
+def test_fetch_stream_backed_clip_cancel_polling_avoids_deepcopy(mock_dependencies, tmp_path):
+    """Stream-backed clip cancel polling checks status without deep-copying the job dict."""
+    from core.youtube_errors import YouTubeDownloadCancelledError
+
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "Poll_cc123456789"
+    clips_dir.mkdir()
+    source_dir.mkdir(parents=True)
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["asset_repository"].transcoder = MediaTranscoder(adapter=FakeMediaAdapter())
+    mock_dependencies["youtube_client"].resolve_clip_streams.return_value = {
+        "video_id": "cc123456789",
+        "video": {"url": "https://rr1.googlevideo.com/v", "headers": {}},
+        "audio": None,
+        "muxed": True,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=MagicMock(),
+    )
+
+    job_id = "job_zero_copy_poll"
+    coordinator.jobs.create_job(job_id, {
+        "status": "fetching",
+        "folder_name": "Poll_cc123456789",
+        "url": "https://youtube.com/watch?v=cc123456789",
+        "hooks": [{"start": 0.0, "end": 10.0, "theme": "Big Hook"}],
+    })
+
+    deepcopy_count = [0]
+    real_deepcopy = __import__("copy").deepcopy
+
+    def counting_deepcopy(obj, memo=None):
+        deepcopy_count[0] += 1
+        return real_deepcopy(obj, memo)
+
+    def fake_stream_create(*_args, cancel_event=None, progress_callback=None, **_kwargs):
+        if progress_callback is not None:
+            progress_callback(10.0)
+        assert coordinator.jobs.cancel_source_jobs("Poll_cc123456789") == 1
+        if cancel_event is not None:
+            assert cancel_event.wait(timeout=1.5)
+        raise RuntimeError("cancelled")
+
+    with (
+        patch("core.job_store.copy.deepcopy", side_effect=counting_deepcopy),
+        patch.object(coordinator.clip_session_store, "create_clip_from_streams", side_effect=fake_stream_create),
+    ):
+        with pytest.raises(YouTubeDownloadCancelledError):
+            coordinator._fetch_stream_backed_clip(
+                job_id,
+                "https://youtube.com/watch?v=cc123456789",
+                "Poll_cc123456789",
+                10.0,
+                20.0,
+                "Hook",
+                source_dir=str(source_dir),
+            )
+
+    assert deepcopy_count[0] == 0
+
+
 def test_load_ready_clip_reads_transcript_once_via_session_store(mock_dependencies, tmp_path):
     """load_ready_clip reads transcript.json only once through get_clip_session and derives quote in memory."""
     import builtins
@@ -3927,6 +3999,187 @@ def test_run_full_analysis_marks_ready_with_storyboard_then_upgrades_to_720p(moc
     reloaded = engine.load_cached_hooks(video_info)
     assert reloaded is not None
     assert reloaded[0]["thumbnail_url"] == upgraded_url
+
+
+def test_background_hd_upgrade_persists_job_json_once_and_streams_live_updates(mock_dependencies, tmp_path):
+    """Per-hook 720p thumbnail upgrades stay live in memory and persist job.json once at completion."""
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.job_store import JSONFileJobStore
+
+    jobs_dir = tmp_path / "jobs"
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    source_dir = sources_dir / "Batch_vid"
+    clips_dir.mkdir()
+    source_dir.mkdir(parents=True)
+
+    hooks = [
+        {"start": 10.0, "end": 25.0, "theme": "Hook 1", "thumbnail_url": "/assets/sources/Batch_vid/thumb_10.jpg"},
+        {"start": 30.0, "end": 45.0, "theme": "Hook 2", "thumbnail_url": "/assets/sources/Batch_vid/thumb_30.jpg"},
+        {"start": 50.0, "end": 65.0, "theme": "Hook 3", "thumbnail_url": "/assets/sources/Batch_vid/thumb_50.jpg"},
+    ]
+    for h in hooks:
+        _write_test_jpeg(source_dir / f"thumb_{int(h['start'])}.jpg", 320, 180)
+    (source_dir / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+
+    def write_720p(args):
+        _write_test_jpeg(args[-1], 1280, 720)
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=write_720p)
+    adapter.simulate_output_creation = False
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].source_dir = str(sources_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+    mock_dependencies["youtube_client"].resolve_thumbnail_stream.return_value = {
+        "video_id": "bat12345678",
+        "video": {
+            "url": "https://rr1.googlevideo.com/v720",
+            "headers": {"User-Agent": "TestUA"},
+            "width": 1280,
+            "height": 720,
+        },
+        "audio": None,
+        "muxed": False,
+    }
+
+    store = JSONFileJobStore(str(jobs_dir))
+    engine = HookDiscoveryEngine(genai_client=MockGenAIClient("[]"), media_transcoder=transcoder)
+    coordinator = ClipWorkflowCoordinator(
+        job_store=store,
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=engine,
+    )
+
+    video_info = {
+        "video_id": "bat12345678",
+        "folder_path": str(source_dir),
+        "folder_name": "Batch_vid",
+        "file_path": None,
+        "duration": 120.0,
+        "width": 1920,
+        "height": 1080,
+    }
+    job_id = "job_batch_thumb"
+    store.create_job(job_id, {
+        "status": "ready",
+        "url": "https://youtube.com/watch?v=bat12345678",
+        "video_info": video_info,
+        "hooks": hooks,
+        "thumbnail_upgrade_pending": True,
+    })
+
+    persist_calls = []
+    mid_observations = []
+    orig_persist = store._persist_job
+    orig_upgrade = engine.upgrade_hook_thumbnails
+
+    def counting_persist(jid, data):
+        persist_calls.append(jid)
+        return orig_persist(jid, data)
+
+    def wrapped_upgrade(*args, on_hook_upgraded=None, **kwargs):
+        def spy_hook_upgraded(span, versioned_url):
+            if on_hook_upgraded is not None:
+                on_hook_upgraded(span, versioned_url)
+            summary = coordinator.get_job_summary(job_id)
+            mid_observations.append((
+                span,
+                versioned_url,
+                summary["thumbnail_upgrade_pending"],
+                list(persist_calls),
+                [h["thumbnail_url"] for h in summary["hooks"]],
+            ))
+
+        return orig_upgrade(*args, on_hook_upgraded=spy_hook_upgraded, **kwargs)
+
+    with (
+        patch.object(store, "_persist_job", side_effect=counting_persist),
+        patch.object(engine, "upgrade_hook_thumbnails", side_effect=wrapped_upgrade),
+    ):
+        coordinator._backfill_cached_hook_thumbnails(
+            job_id,
+            video_info,
+            hooks,
+            run_missing_backfill=False,
+            run_hd_upgrade=True,
+            video_key="bat12345678",
+            resolved_url="https://youtube.com/watch?v=bat12345678",
+        )
+
+    assert len(mid_observations) == 3
+    for _span, versioned_url, pending, writes_so_far, live_urls in mid_observations:
+        assert pending is True
+        assert writes_so_far == []
+        assert versioned_url in live_urls
+
+    assert persist_calls == [job_id]
+
+    reloaded_store = JSONFileJobStore(str(jobs_dir))
+    persisted_job = reloaded_store.get_job(job_id)
+    assert persisted_job is not None
+    assert persisted_job["thumbnail_upgrade_pending"] is False
+    assert all("?v=" in h["thumbnail_url"] for h in persisted_job["hooks"])
+
+    persisted_hooks = engine.load_cached_hooks(video_info)
+    assert persisted_hooks is not None
+    assert [h["thumbnail_url"] for h in persisted_hooks] == [h["thumbnail_url"] for h in persisted_job["hooks"]]
+
+
+def test_find_ready_clip_hook_spans_scans_only_target_source_folder(mock_dependencies, tmp_path):
+    """_find_ready_clip_hook_spans uses list_clips_for_source and never scans sibling source folders."""
+    from core.clip_session_store import ClipSessionStore
+
+    clips_dir = tmp_path / "clips"
+    target_clip_dir = clips_dir / "Target_vid12345678" / "10_25_Target"
+    sibling_clip_dir = clips_dir / "Sibling_other123456" / "10_25_Sibling"
+    target_clip_dir.mkdir(parents=True)
+    sibling_clip_dir.mkdir(parents=True)
+    (target_clip_dir / "video.mp4").write_bytes(b"clip")
+    _write_test_jpeg(target_clip_dir / "thumbnail.jpg", 1280, 720)
+    (sibling_clip_dir / "video.mp4").write_bytes(b"clip")
+    _write_test_jpeg(sibling_clip_dir / "thumbnail.jpg", 1280, 720)
+
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(tmp_path),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        clip_session_store=store,
+    )
+
+    scanned_paths = []
+    real_scandir = os.scandir
+
+    def spy_scandir(path="."):
+        scanned_paths.append(os.path.realpath(str(path)))
+        return real_scandir(path)
+
+    hooks = [
+        {"start": 10.0, "end": 25.0, "theme": "Target"},
+        {"start": 40.0, "end": 55.0, "theme": "Unrendered"},
+    ]
+    with (
+        patch.object(store, "list_all_clips", side_effect=AssertionError("must not call list_all_clips")),
+        patch("core.clip_session_store.os.scandir", side_effect=spy_scandir),
+    ):
+        spans = coordinator._find_ready_clip_hook_spans("Target_vid12345678", hooks)
+
+    assert spans == {(10.0, 25.0)}
+    assert scanned_paths == [os.path.realpath(str(clips_dir / "Target_vid12345678"))]
 
 
 def test_replay_cached_analysis_upgrades_low_res_skips_hd_and_ready_clips(mock_dependencies, tmp_path):

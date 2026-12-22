@@ -135,6 +135,18 @@ class ClipSessionStore:
         self._manifest_refs: Dict[str, Tuple[Tuple[int, int], FrozenSet[Tuple[MediaKind, str]]]] = {}
         self._asset_to_manifests: Dict[Tuple[MediaKind, str], Set[str]] = {}
 
+    @staticmethod
+    def _validate_path_segment(segment: str, error_context: str) -> None:
+        if "/" in segment or "\\" in segment or "\0" in segment:
+            raise ValueError(f"Path traversal detected: {error_context}")
+        if segment.strip() in {".", ".."} or ".." in segment:
+            raise ValueError(f"Path traversal detected: {error_context}")
+        if os.path.isabs(segment):
+            raise ValueError(f"Path traversal detected: {error_context}")
+        reserved_pattern = r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$'
+        if re.match(reserved_pattern, segment, re.IGNORECASE):
+            raise ValueError(f"Path traversal detected: {error_context}")
+
     def resolve_clip_dir(self, folder_name: str, clip_id: str) -> str:
 
         """
@@ -144,22 +156,9 @@ class ClipSessionStore:
         if not folder_name or not clip_id:
             raise ValueError("Folder name and clip ID must not be empty")
 
-        # Disallow slashes, backslashes, null bytes, parent dir tokens, or Windows device names
-        if "/" in folder_name or "\\" in folder_name or "\0" in folder_name:
-            raise ValueError(f"Path traversal detected: {folder_name}/{clip_id}")
-        if "/" in clip_id or "\\" in clip_id or "\0" in clip_id:
-            raise ValueError(f"Path traversal detected: {folder_name}/{clip_id}")
-        if folder_name.strip() in {".", ".."} or clip_id.strip() in {".", ".."}:
-            raise ValueError(f"Path traversal detected: {folder_name}/{clip_id}")
-        if ".." in folder_name or ".." in clip_id:
-            raise ValueError(f"Path traversal detected: {folder_name}/{clip_id}")
-        if os.path.isabs(folder_name) or os.path.isabs(clip_id):
-            raise ValueError(f"Path traversal detected: {folder_name}/{clip_id}")
-
-        # Check Windows reserved device names
-        reserved_pattern = r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$'
-        if re.match(reserved_pattern, folder_name, re.IGNORECASE) or re.match(reserved_pattern, clip_id, re.IGNORECASE):
-            raise ValueError(f"Path traversal detected: {folder_name}/{clip_id}")
+        error_context = f"{folder_name}/{clip_id}"
+        self._validate_path_segment(folder_name, error_context)
+        self._validate_path_segment(clip_id, error_context)
 
         base = os.path.realpath(self.clips_dir)
         target = os.path.realpath(os.path.join(self.clips_dir, folder_name, clip_id))
@@ -1388,6 +1387,165 @@ class ClipSessionStore:
             meta_cache[parent_name] = result
         return result
 
+    def _resolve_source_clips_dir(self, folder_name: str) -> str:
+        """Validate folder_name against path traversal and return its clips directory."""
+        if not isinstance(folder_name, str) or not folder_name:
+            raise ValueError("Folder name must not be empty")
+        self._validate_path_segment(folder_name, folder_name)
+
+        base = os.path.realpath(self.clips_dir)
+        target = os.path.realpath(os.path.join(self.clips_dir, folder_name))
+        try:
+            common = os.path.commonpath([base, target])
+        except ValueError:
+            raise ValueError(f"Path traversal detected: {folder_name}")
+        if common != base or target == base:
+            raise ValueError(f"Path traversal detected: {folder_name}")
+
+        return os.path.join(self.clips_dir, folder_name)
+
+    def _scan_source_clips(
+        self,
+        parent_name: str,
+        parent_path: str,
+        call_meta_cache: Dict[str, Tuple[str, Optional[str]]],
+        seen_keys: Set[Tuple[str, str]],
+        new_entries: Dict[Tuple[str, str], Tuple[Tuple[Any, ...], Dict[str, Any]]],
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Scan one source folder under clips_dir read-only; return None on scandir OSError."""
+        try:
+            clip_entries = list(os.scandir(parent_path))
+        except OSError:
+            return None
+
+        title, channel = self._resolve_parent_metadata(parent_name, call_meta_cache)
+        folder_results: List[Dict[str, Any]] = []
+
+        for clip_entry in clip_entries:
+            if not clip_entry.is_dir():
+                continue
+            clip_id = clip_entry.name
+            video_path = os.path.join(clip_entry.path, "video.mp4")
+            try:
+                video_stat = os.stat(video_path)
+            except OSError:
+                continue
+
+            mtime = video_stat.st_mtime
+            has_thumb = os.path.exists(os.path.join(clip_entry.path, "thumbnail.jpg"))
+            has_poster = (not has_thumb) and os.path.exists(os.path.join(clip_entry.path, "poster.jpg"))
+            has_cover = os.path.exists(os.path.join(clip_entry.path, "cover.jpg"))
+
+            fingerprint = (
+                video_stat.st_mtime_ns,
+                video_stat.st_size,
+                has_thumb,
+                has_poster,
+                has_cover,
+                title,
+                channel,
+            )
+            cache_key = (parent_name, clip_id)
+            seen_keys.add(cache_key)
+
+            cached_entry: Optional[Dict[str, Any]] = None
+            with self._index_lock:
+                cached = self._ready_clip_cache.get(cache_key)
+                if cached is not None and cached[0] == fingerprint:
+                    cached_entry = cached[1]
+
+            if cached_entry is not None:
+                folder_results.append(dict(cached_entry))
+                continue
+
+            start_time, end_time, theme, has_valid_bounds = self._parse_clip_id_metadata(clip_id)
+            if has_valid_bounds:
+                duration = round(end_time - start_time, 3)
+            else:
+                try:
+                    duration = self.get_clip_media_specs(
+                        parent_name, clip_id, persist=False
+                    ).duration
+                except (FileNotFoundError, ValueError):
+                    duration = 0.0
+
+            thumbnail_url = (
+                f"/assets/clips/{parent_name}/{clip_id}/thumbnail.jpg"
+                if has_thumb
+                else (
+                    f"/assets/clips/{parent_name}/{clip_id}/poster.jpg"
+                    if has_poster
+                    else None
+                )
+            )
+            cover_url = (
+                f"/assets/clips/{parent_name}/{clip_id}/cover.jpg"
+                if has_cover
+                else None
+            )
+
+            entry: Dict[str, Any] = {
+                "clip_id": clip_id,
+                "folder_name": parent_name,
+                "title": title,
+                "channel": channel,
+                "theme": theme,
+                "start_time": start_time,
+                "end_time": end_time,
+                "duration": duration,
+                "mtime": mtime,
+                "asset_url": f"/assets/clips/{parent_name}/{clip_id}/video.mp4",
+                "thumbnail_url": thumbnail_url,
+                "poster_url": thumbnail_url,
+                "cover_url": cover_url,
+            }
+            new_entries[cache_key] = (fingerprint, entry)
+            folder_results.append(dict(entry))
+
+        return folder_results
+
+    def list_clips_for_source(self, folder_name: str) -> List[Dict[str, Any]]:
+        """Scan only one source folder read-only and return its mtime-cached ready clips."""
+        source_clips_dir = self._resolve_source_clips_dir(folder_name)
+        with self._index_lock:
+            start_epoch = self._cache_epoch
+
+        if not os.path.isdir(source_clips_dir):
+            with self._index_lock:
+                if self._cache_epoch == start_epoch:
+                    stale_keys = [k for k in self._ready_clip_cache if k[0] == folder_name]
+                    for key in stale_keys:
+                        self._ready_clip_cache.pop(key, None)
+                    self._parent_meta_cache.pop(folder_name, None)
+            return []
+
+        call_meta_cache: Dict[str, Tuple[str, Optional[str]]] = {}
+        seen_keys: Set[Tuple[str, str]] = set()
+        new_entries: Dict[Tuple[str, str], Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
+
+        folder_results = self._scan_source_clips(
+            folder_name,
+            source_clips_dir,
+            call_meta_cache,
+            seen_keys,
+            new_entries,
+        )
+        if folder_results is None:
+            return []
+
+        with self._index_lock:
+            if self._cache_epoch == start_epoch:
+                self._ready_clip_cache.update(new_entries)
+                stale_keys = [
+                    k for k in self._ready_clip_cache
+                    if k[0] == folder_name and k not in seen_keys
+                ]
+                for key in stale_keys:
+                    self._ready_clip_cache.pop(key, None)
+
+        folder_results.sort(key=lambda x: x["mtime"], reverse=True)
+        return folder_results
+
     def list_all_clips(self) -> List[Dict[str, Any]]:
         """Scans the clips directory read-only and returns mtime-cached metadata for all ready clips."""
         with self._index_lock:
@@ -1416,93 +1574,15 @@ class ClipSessionStore:
                 continue
             parent_name = video_entry.name
             seen_parents.add(parent_name)
-            try:
-                clip_entries = list(os.scandir(video_entry.path))
-            except OSError:
-                continue
-
-            title, channel = self._resolve_parent_metadata(parent_name, call_meta_cache)
-
-            for clip_entry in clip_entries:
-                if not clip_entry.is_dir():
-                    continue
-                clip_id = clip_entry.name
-                video_path = os.path.join(clip_entry.path, "video.mp4")
-                try:
-                    video_stat = os.stat(video_path)
-                except OSError:
-                    continue
-
-                mtime = video_stat.st_mtime
-                has_thumb = os.path.exists(os.path.join(clip_entry.path, "thumbnail.jpg"))
-                has_poster = (not has_thumb) and os.path.exists(os.path.join(clip_entry.path, "poster.jpg"))
-                has_cover = os.path.exists(os.path.join(clip_entry.path, "cover.jpg"))
-
-                fingerprint = (
-                    video_stat.st_mtime_ns,
-                    video_stat.st_size,
-                    has_thumb,
-                    has_poster,
-                    has_cover,
-                    title,
-                    channel,
-                )
-                cache_key = (parent_name, clip_id)
-                seen_keys.add(cache_key)
-
-                cached_entry: Optional[Dict[str, Any]] = None
-                with self._index_lock:
-                    cached = self._ready_clip_cache.get(cache_key)
-                    if cached is not None and cached[0] == fingerprint:
-                        cached_entry = cached[1]
-
-                if cached_entry is not None:
-                    results.append(dict(cached_entry))
-                    continue
-
-                start_time, end_time, theme, has_valid_bounds = self._parse_clip_id_metadata(clip_id)
-                if has_valid_bounds:
-                    duration = round(end_time - start_time, 3)
-                else:
-                    try:
-                        duration = self.get_clip_media_specs(
-                            parent_name, clip_id, persist=False
-                        ).duration
-                    except (FileNotFoundError, ValueError):
-                        duration = 0.0
-
-                thumbnail_url = (
-                    f"/assets/clips/{parent_name}/{clip_id}/thumbnail.jpg"
-                    if has_thumb
-                    else (
-                        f"/assets/clips/{parent_name}/{clip_id}/poster.jpg"
-                        if has_poster
-                        else None
-                    )
-                )
-                cover_url = (
-                    f"/assets/clips/{parent_name}/{clip_id}/cover.jpg"
-                    if has_cover
-                    else None
-                )
-
-                entry: Dict[str, Any] = {
-                    "clip_id": clip_id,
-                    "folder_name": parent_name,
-                    "title": title,
-                    "channel": channel,
-                    "theme": theme,
-                    "start_time": start_time,
-                    "end_time": end_time,
-                    "duration": duration,
-                    "mtime": mtime,
-                    "asset_url": f"/assets/clips/{parent_name}/{clip_id}/video.mp4",
-                    "thumbnail_url": thumbnail_url,
-                    "poster_url": thumbnail_url,
-                    "cover_url": cover_url,
-                }
-                new_entries[cache_key] = (fingerprint, entry)
-                results.append(dict(entry))
+            folder_results = self._scan_source_clips(
+                parent_name,
+                video_entry.path,
+                call_meta_cache,
+                seen_keys,
+                new_entries,
+            )
+            if folder_results is not None:
+                results.extend(folder_results)
 
         with self._index_lock:
             if self._cache_epoch == start_epoch:

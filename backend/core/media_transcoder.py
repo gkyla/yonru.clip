@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 import base64
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 import math
 import os
 import re
@@ -1650,8 +1650,12 @@ class MediaTranscoder:
                 except Exception as exc:
                     print(f"[media_transcoder] Stream frame progress callback error: {exc}")
 
+        abort_event = threading.Event()
+
         def _extract_one(task: Tuple[float, str, str]) -> Tuple[str, bool]:
             clamped_ts, abs_out_path, _ = task
+            if abort_on_auth_error and abort_event.is_set():
+                return abs_out_path, False
             # Sibling temp name must keep .jpg suffix so FFmpeg infers image2 JPEG output.
             tmp_path = f"{abs_out_path}.{uuid.uuid4().hex[:8]}.tmp.jpg"
             cmd = self._build_stream_extract_frame_cmd(
@@ -1669,6 +1673,7 @@ class MediaTranscoder:
                 return abs_out_path, True
             except Exception as exc:
                 if abort_on_auth_error and is_stream_auth_error(exc):
+                    abort_event.set()
                     raise StreamAuthError(str(exc)) from exc
                 print(f"[media_transcoder] Failed to extract stream frame at {clamped_ts}s: {exc}")
                 return abs_out_path, False
@@ -1696,14 +1701,22 @@ class MediaTranscoder:
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = [executor.submit(_extract_one, task) for task in tasks]
                 for fut in as_completed(futures):
+                    if fut.cancelled():
+                        continue
                     try:
                         abs_out_path, ok = fut.result()
+                    except CancelledError:
+                        continue
                     except StreamAuthError as exc:
                         if auth_error is None:
                             auth_error = exc
+                        abort_event.set()
+                        for pending_fut in futures:
+                            pending_fut.cancel()
                         continue
                     abs_results[abs_out_path] = ok
-                    _notify_caller_keys(abs_out_path, ok)
+                    if ok or not abort_event.is_set():
+                        _notify_caller_keys(abs_out_path, ok)
 
         if auth_error is not None:
             raise auth_error

@@ -13,6 +13,7 @@ from core.clip_session_store import ClipSessionStore, CANONICAL_DEFAULT_STYLE_SE
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
 from core.gemini_models import DEFAULT_GEMINI_MODEL, normalize_gemini_model
 from core.hook_discovery_engine import HookDiscoveryOptions
+from core.job_store import JobStore
 from core.youtube_client import AbstractYouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError, YouTubeDownloadError
 
@@ -568,11 +569,18 @@ class ClipWorkflowCoordinator:
         """Return rounded (start, end) hook spans that already have a rendered 1080p Clip Thumbnail."""
         if not folder_name or not hooks:
             return set()
-        list_fn = getattr(self.clip_session_store, "list_all_clips", None)
-        if not callable(list_fn):
-            return set()
         try:
-            clips = list_fn()
+            if isinstance(self.clip_session_store, ClipSessionStore):
+                clips = self.clip_session_store.list_clips_for_source(folder_name)
+            else:
+                list_for_source = getattr(self.clip_session_store, "list_clips_for_source", None)
+                if callable(list_for_source):
+                    clips = list_for_source(folder_name)
+                else:
+                    list_fn = getattr(self.clip_session_store, "list_all_clips", None)
+                    if not callable(list_fn):
+                        return set()
+                    clips = list_fn()
         except Exception:
             return set()
         if not isinstance(clips, list):
@@ -674,14 +682,21 @@ class ClipWorkflowCoordinator:
         fallback_hooks: List[Dict[str, Any]],
         *,
         overwrite_existing: bool,
-    ) -> None:
-        """Atomically merge hook thumbnail_url updates into JobStore when the job is still active."""
+    ) -> bool:
+        """Merge hook thumbnail_url updates into JobStore when the job is still active."""
         if not thumb_by_span:
-            return
+            return False
         with self._thumb_upgrade_lock:
+            if isinstance(self.jobs, JobStore):
+                return self.jobs.update_hook_thumbnails(
+                    job_id,
+                    thumb_by_span,
+                    fallback_hooks=fallback_hooks,
+                    overwrite_existing=overwrite_existing,
+                )
             job = self.jobs.get_job(job_id)
             if not job or job.get("status") in ("error", "cancelled"):
-                return
+                return False
             existing_hooks = job.get("hooks")
             source_hooks = (
                 existing_hooks
@@ -701,6 +716,7 @@ class ClipWorkflowCoordinator:
                 updated_hooks.append(copied)
             if changed:
                 self.jobs.update_job(job_id, hooks=updated_hooks)
+            return changed
 
     def _backfill_cached_hook_thumbnails(
         self,
@@ -715,10 +731,16 @@ class ClipWorkflowCoordinator:
         ready_spans: Optional[Set[Tuple[float, float]]] = None,
     ) -> None:
         """Extract missing hook thumbnails and/or upgrade to 720p keyframes in the background."""
+        has_unpersisted_updates = False
         try:
-            job = self.jobs.get_job(job_id)
-            if not job or job.get("status") in ("error", "cancelled"):
-                return
+            if isinstance(self.jobs, JobStore):
+                status = self.jobs.get_job_status(job_id)
+                if status is None or status in ("error", "cancelled"):
+                    return
+            else:
+                job = self.jobs.get_job(job_id)
+                if not job or job.get("status") in ("error", "cancelled"):
+                    return
 
             active_hooks = [dict(h) for h in hooks]
             if run_missing_backfill:
@@ -732,12 +754,13 @@ class ClipWorkflowCoordinator:
                     span = self._parse_span_bounds(item.get("start"), item.get("end"))
                     if url and span is not None:
                         thumb_by_span[span] = str(url)
-                self._apply_hook_thumbnail_updates(
+                if self._apply_hook_thumbnail_updates(
                     job_id,
                     thumb_by_span,
                     backfilled,
                     overwrite_existing=False,
-                )
+                ):
+                    has_unpersisted_updates = True
 
             if run_hd_upgrade and resolved_url:
                 resolve_fn = getattr(self.youtube_client, "resolve_thumbnail_stream", None)
@@ -766,11 +789,17 @@ class ClipWorkflowCoordinator:
                 with self._thumb_upgrade_lock:
                     self._thumb_upgrade_in_flight.discard(video_key)
                     self._thumb_upgrade_attempted_videos.add(video_key)
-            if run_hd_upgrade:
+            if run_hd_upgrade or has_unpersisted_updates:
                 try:
-                    current_job = self.jobs.get_job(job_id)
-                    if current_job and current_job.get("status") not in ("error", "cancelled"):
-                        self.jobs.update_job(job_id, thumbnail_upgrade_pending=False)
+                    if isinstance(self.jobs, JobStore):
+                        self.jobs.finish_thumbnail_upgrade(
+                            job_id,
+                            clear_pending=run_hd_upgrade,
+                        )
+                    elif run_hd_upgrade:
+                        current_job = self.jobs.get_job(job_id)
+                        if current_job and current_job.get("status") not in ("error", "cancelled"):
+                            self.jobs.update_job(job_id, thumbnail_upgrade_pending=False)
                 except Exception:
                     pass
 
@@ -2089,6 +2118,8 @@ class ClipWorkflowCoordinator:
             self.jobs.update_job(job_id, status="error", error=str(e), error_detail=None)
 
     def _is_job_cancelled(self, job_id: str) -> bool:
+        if isinstance(self.jobs, JobStore):
+            return self.jobs.is_job_cancelled(job_id)
         job = self.jobs.get_job(job_id) or {}
         return str(job.get("status") or "").strip().lower() == "cancelled"
 

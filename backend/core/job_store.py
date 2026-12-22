@@ -33,11 +33,43 @@ ACTIVE_CLIP_JOB_STATUSES: frozenset[str] = frozenset({
 
 DEFAULT_MAX_AGE_SECONDS: float = 7 * 24 * 60 * 60
 DEFAULT_MAX_COMPLETED_JOBS: int = 100
+TRANSIENT_VIDEO_INFO_KEYS: frozenset[str] = frozenset({"storyboards"})
 _UNSET: Any = object()
+
+
+def _strip_transient_video_info(video_info: Any) -> Any:
+    if not isinstance(video_info, dict):
+        return video_info
+    if not any(key in video_info for key in TRANSIENT_VIDEO_INFO_KEYS):
+        return video_info
+    return {
+        key: value
+        for key, value in video_info.items()
+        if key not in TRANSIENT_VIDEO_INFO_KEYS
+    }
+
+
+def _clone_job_fields(fields: dict) -> dict:
+    cloned: Dict[str, Any] = {}
+    for key, value in fields.items():
+        if key == "video_info" and isinstance(value, dict):
+            cloned[key] = copy.deepcopy(_strip_transient_video_info(value))
+        else:
+            cloned[key] = copy.deepcopy(value)
+    return cloned
 
 
 def _normalized_status(job: dict) -> str:
     return str(job.get("status") or "").strip().lower()
+
+
+def _parse_hook_span(raw_start: Any, raw_end: Any) -> Optional[Tuple[float, float]]:
+    if raw_start is None or raw_end is None or isinstance(raw_start, bool) or isinstance(raw_end, bool):
+        return None
+    try:
+        return (round(float(raw_start), 2), round(float(raw_end), 2))
+    except (TypeError, ValueError):
+        return None
 
 
 def _extract_video_id_from_folder(folder_name: str) -> Optional[str]:
@@ -177,7 +209,7 @@ class JobStore(ABC):
         with self.lock:
             now = float(self._clock())
             data = self._default_job_skeleton(job_id, now)
-            payload = copy.deepcopy(initial_data)
+            payload = _clone_job_fields(initial_data)
             data.update(payload)
             data["job_id"] = job_id
             if not isinstance(data.get("created_at"), (int, float)) or isinstance(data.get("created_at"), bool):
@@ -194,6 +226,18 @@ class JobStore(ABC):
             job = self._jobs.get(job_id)
             return copy.deepcopy(job) if job is not None else None
 
+    def get_job_status(self, job_id: str) -> Optional[str]:
+        """Return normalized status string for a job without copying the job dict."""
+        with self.lock:
+            job = self._jobs.get(job_id)
+            if not isinstance(job, dict):
+                return None
+            return _normalized_status(job)
+
+    def is_job_cancelled(self, job_id: str) -> bool:
+        """Return True when the job exists and has status 'cancelled' without copying."""
+        return self.get_job_status(job_id) == "cancelled"
+
     def update_job(self, job_id: str, **kwargs: Any) -> dict:
         """Atomically update specific keys of a job and persist only that job."""
         self._validate_job_id(job_id)
@@ -204,7 +248,7 @@ class JobStore(ABC):
                 data = self._default_job_skeleton(job_id, now)
             else:
                 data = existing
-            data.update(copy.deepcopy(kwargs))
+            data.update(_clone_job_fields(kwargs))
             data["job_id"] = job_id
             if not isinstance(data.get("created_at"), (int, float)) or isinstance(data.get("created_at"), bool):
                 data["created_at"] = now
@@ -309,6 +353,68 @@ class JobStore(ABC):
 
             job["updated_at"] = now
 
+    def update_hook_thumbnails(
+        self,
+        job_id: str,
+        thumb_by_span: Dict[Tuple[float, float], str],
+        *,
+        fallback_hooks: Optional[List[Dict[str, Any]]] = None,
+        overwrite_existing: bool = True,
+    ) -> bool:
+        """Merge hook thumbnail_url updates onto a live job in memory until finish_thumbnail_upgrade."""
+        if not thumb_by_span:
+            return False
+        self._validate_job_id(job_id)
+        with self.lock:
+            job = self._jobs.get(job_id)
+            if not isinstance(job, dict) or _normalized_status(job) in ("error", "cancelled"):
+                return False
+            existing_hooks = job.get("hooks")
+            source_hooks = (
+                existing_hooks
+                if isinstance(existing_hooks, list) and existing_hooks
+                else (fallback_hooks or [])
+            )
+            if not source_hooks:
+                return False
+            updated_hooks: List[Dict[str, Any]] = []
+            changed = False
+            for item in source_hooks:
+                if not isinstance(item, dict):
+                    updated_hooks.append(item)
+                    continue
+                copied = dict(item)
+                span = _parse_hook_span(copied.get("start"), copied.get("end"))
+                new_url = thumb_by_span.get(span) if span is not None else None
+                if new_url and (overwrite_existing or not copied.get("thumbnail_url")):
+                    if copied.get("thumbnail_url") != new_url:
+                        copied["thumbnail_url"] = new_url
+                        changed = True
+                updated_hooks.append(copied)
+            if not changed:
+                return False
+            job["hooks"] = updated_hooks
+            job["updated_at"] = float(self._clock())
+            return True
+
+    def finish_thumbnail_upgrade(
+        self,
+        job_id: str,
+        *,
+        clear_pending: bool = True,
+    ) -> bool:
+        """Finish a background thumbnail upgrade batch and persist job.json once."""
+        self._validate_job_id(job_id)
+        with self.lock:
+            job = self._jobs.get(job_id)
+            if not isinstance(job, dict) or _normalized_status(job) in ("error", "cancelled"):
+                return False
+            if clear_pending:
+                job["thumbnail_upgrade_pending"] = False
+            job["updated_at"] = float(self._clock())
+            self._persist_job(job_id, job)
+            return True
+
     def delete_job(self, job_id: str) -> None:
         """Delete a single job from memory and storage thread-safely."""
         with self.lock:
@@ -411,7 +517,7 @@ class JobStore(ABC):
         with self.lock:
             now = float(self._clock())
             existing = self._jobs.get(key)
-            data = copy.deepcopy(value)
+            data = _clone_job_fields(value)
             data.setdefault("job_id", key)
             if existing and isinstance(existing.get("created_at"), (int, float)) and "created_at" not in data:
                 data["created_at"] = existing["created_at"]
@@ -554,6 +660,11 @@ class JSONFileJobStore(JobStore):
             if not isinstance(data, dict):
                 continue
 
+            vinfo = data.get("video_info")
+            if isinstance(vinfo, dict):
+                for key in TRANSIENT_VIDEO_INFO_KEYS:
+                    vinfo.pop(key, None)
+
             data.setdefault("job_id", job_id)
             has_created = isinstance(data.get("created_at"), (int, float)) and not isinstance(data.get("created_at"), bool)
             has_updated = isinstance(data.get("updated_at"), (int, float)) and not isinstance(data.get("updated_at"), bool)
@@ -583,6 +694,10 @@ class JSONFileJobStore(JobStore):
     def _persist_job(self, job_id: str, data: dict) -> None:
         """Atomically write a single job file to disk."""
         target_path = self._resolve_job_path(job_id)
+        payload = data
+        vinfo = data.get("video_info")
+        if isinstance(vinfo, dict) and any(key in vinfo for key in TRANSIENT_VIDEO_INFO_KEYS):
+            payload = {**data, "video_info": _strip_transient_video_info(vinfo)}
         os.makedirs(self.dir_path, exist_ok=True)
         tmp_path: Optional[str] = None
         try:
@@ -595,7 +710,7 @@ class JSONFileJobStore(JobStore):
                 delete=False,
             ) as tmp_file:
                 tmp_path = tmp_file.name
-                json.dump(data, tmp_file)
+                json.dump(payload, tmp_file)
                 tmp_file.flush()
             os.replace(tmp_path, target_path)
         except Exception as e:
