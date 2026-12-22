@@ -8,6 +8,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import zip_longest
 from typing import Any, AsyncIterator, Callable, Dict, Generator, Iterator, List, Optional, Set, Tuple, TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
 
@@ -51,6 +52,7 @@ ALLOWED_UPSTREAM_HOST_SUFFIXES = (
 MAX_UPSTREAM_REDIRECTS = 3
 VIDEO_CHUNK_LIMIT_BYTES = 2 * 1024 * 1024
 AUDIO_CHUNK_LIMIT_BYTES = 512 * 1024
+DEFAULT_PREFETCH_MAX_WORKERS = 4
 _STREAM_DONE = object()
 
 
@@ -97,13 +99,29 @@ class _AsyncSafeGeneratorReader:
             return _STREAM_DONE
         return value
 
-    def close(self) -> None:
+    def _prepare_close(self) -> bool:
         self._cancel_event.set()
         with self._lock:
             if self._closed or self._active:
-                return
+                return False
             self._closed = True
-        self._it.close()
+        return True
+
+    def close(self) -> None:
+        if self._prepare_close():
+            self._it.close()
+
+    async def aclose(self) -> None:
+        if self._prepare_close():
+            await asyncio.shield(asyncio.to_thread(self._it.close))
+
+
+@dataclass(frozen=True)
+class _PrefetchTask:
+    identity: StreamIdentity
+    fetcher: Callable[[int, int], bytes]
+    start: int
+    end: int
 
 
 @dataclass(frozen=True)
@@ -180,9 +198,11 @@ class StreamProxyService:
         *,
         cache: Optional[PreviewStreamCache] = None,
         sync_http_client: Optional[httpx.Client] = None,
+        prefetch_max_workers: int = DEFAULT_PREFETCH_MAX_WORKERS,
     ) -> None:
         self.youtube_client = youtube_client
         self.cache = cache
+        self._prefetch_max_workers = max(1, int(prefetch_max_workers))
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, read=30.0),
@@ -598,6 +618,8 @@ class StreamProxyService:
         for attempt in range(2):
             identity = self._build_identity(video_id, track, current_spec)
             if not identity.is_cacheable or identity.filesize is None:
+                if attempt > 0:
+                    await asyncio.to_thread(self.cache.ensure_identity, identity)
                 return await self._proxy_track_passthrough(
                     video_id,
                     track,
@@ -607,11 +629,16 @@ class StreamProxyService:
                     max_chunk=max_chunk,
                 )
 
-            start, end, status_code = _parse_client_range(
-                range_header,
-                filesize=identity.filesize,
-                max_chunk_bytes=max_chunk,
-            )
+            try:
+                start, end, status_code = _parse_client_range(
+                    range_header,
+                    filesize=identity.filesize,
+                    max_chunk_bytes=max_chunk,
+                )
+            except HTTPException:
+                if attempt > 0:
+                    await asyncio.to_thread(self.cache.ensure_identity, identity)
+                raise
             content_type = str(
                 current_spec.get("mime_type") or ("video/mp4" if track == "video" else "audio/mp4")
             )
@@ -641,20 +668,21 @@ class StreamProxyService:
             try:
                 first_chunk = await asyncio.to_thread(reader.next_chunk)
             except _StreamIdentityChangedError as changed:
-                reader.close()
-                assert self.cache is not None
-                self.cache.ensure_identity(
-                    self._build_identity(video_id, track, changed.new_spec)
-                )
+                await reader.aclose()
                 if attempt == 0:
                     current_spec = changed.new_spec
                     continue
+                assert self.cache is not None
+                await asyncio.to_thread(
+                    self.cache.ensure_identity,
+                    self._build_identity(video_id, track, changed.new_spec),
+                )
                 raise HTTPException(status_code=502, detail="Stream format kept changing during refresh") from changed
             except CacheMismatchError as exc:
-                reader.close()
+                await reader.aclose()
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
             except BaseException:
-                reader.close()
+                await reader.aclose()
                 raise
 
             async def _cached_body() -> AsyncIterator[bytes]:
@@ -669,7 +697,7 @@ class StreamProxyService:
                         assert isinstance(chunk, bytes)
                         yield chunk
                 finally:
-                    reader.close()
+                    await reader.aclose()
 
             return StreamingResponse(
                 _cached_body(),
@@ -829,6 +857,7 @@ class StreamProxyService:
                 if not streams.get("muxed") and isinstance(streams.get("audio"), dict):
                     tracks.append(("audio", streams["audio"]))
 
+                per_track_tasks: List[List[_PrefetchTask]] = []
                 for track_name, spec in tracks:
                     if cancel_event.is_set():
                         return
@@ -846,25 +875,61 @@ class StreamProxyService:
                         continue
                     active_spec = [spec]
                     fetcher = self._make_chunk_fetcher(vid, track_name, identity, active_spec)
-                    for r_start, r_end in ranges:
-                        if cancel_event.is_set():
+                    per_track_tasks.append([_PrefetchTask(identity, fetcher, r_start, r_end) for r_start, r_end in ranges])
+
+                tasks: List[_PrefetchTask] = [
+                    item
+                    for row in zip_longest(*per_track_tasks)
+                    for item in row
+                    if item is not None
+                ]
+                if not tasks or cancel_event.is_set():
+                    return
+
+                task_iter = iter(tasks)
+                task_lock = threading.Lock()
+                worker_count = min(self._prefetch_max_workers, len(tasks))
+
+                def _run_chunk_worker() -> None:
+                    while not cancel_event.is_set():
+                        with task_lock:
+                            if cancel_event.is_set():
+                                return
+                            task = next(task_iter, None)
+                        if task is None:
                             return
                         try:
                             for _ in cache.iter_range(
-                                identity,
-                                r_start,
-                                r_end,
-                                fetch_chunk=fetcher,
+                                task.identity,
+                                task.start,
+                                task.end,
+                                fetch_chunk=task.fetcher,
                                 cancel_event=cancel_event,
                             ):
                                 if cancel_event.is_set():
                                     return
                         except _StreamIdentityChangedError:
                             # Stop prefetching stale identity; next open/seek re-resolves cleanly.
+                            cancel_event.set()
                             return
                         except Exception:
                             # Prefetch is best-effort; playback or Edit retries missing chunks on demand.
                             continue
+
+                extra_threads: List[threading.Thread] = []
+                try:
+                    for idx in range(worker_count - 1):
+                        extra = threading.Thread(
+                            target=_run_chunk_worker,
+                            name=f"stream-prefetch-{vid}-{idx + 1}",
+                            daemon=True,
+                        )
+                        extra.start()
+                        extra_threads.append(extra)
+                    _run_chunk_worker()
+                finally:
+                    for extra in extra_threads:
+                        extra.join()
             except Exception:
                 return
             finally:
