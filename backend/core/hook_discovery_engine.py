@@ -39,6 +39,7 @@ from core.gemini_models import (
 )
 from core.prompt_repository import FilePromptRepository, PromptRepository
 from core.modular_prompt_builder import ModularCompositePromptBuilder
+from core.media_library import probe_static_image_file
 from core.media_transcoder import FrameExtractionRequest, MediaTranscoder, StreamAuthError
 from core.storyboard_extractor import StoryboardExtractor
 
@@ -67,10 +68,7 @@ def is_thumbnail_hd(path: str, min_long_edge: int = HD_THUMBNAIL_MIN_LONG_EDGE) 
     if not path or not os.path.exists(path):
         return False
     try:
-        from PIL import Image
-
-        with Image.open(path) as img:
-            width, height = img.size
+        width, height, _ = probe_static_image_file(path)
         return max(int(width), int(height)) >= min_long_edge
     except Exception:
         return False

@@ -174,3 +174,67 @@ def test_main_lifespan_exit_does_not_load_mediapipe_when_face_tracker_unused():
         ("mediapipe", "cv2"),
     )
     assert loaded == []
+
+
+def test_storyboard_extractor_extract_frames_avoids_cv2_and_numpy(tmp_path):
+    loaded_on_import = _import_and_probe_modules(
+        "from core.storyboard_extractor import StoryboardExtractor",
+        ("PIL", "cv2", "numpy"),
+    )
+    assert loaded_on_import == []
+
+    out_path = str(tmp_path / "thumb.jpg")
+    loaded_on_extract = _import_and_probe_modules(
+        "\n".join(
+            [
+                "import io",
+                "from PIL import Image",
+                "from core.storyboard_extractor import StoryboardExtractor",
+                "buf = io.BytesIO()",
+                "Image.new('RGB', (160, 90), (20, 180, 90)).save(buf, format='JPEG', quality=95)",
+                "raw = buf.getvalue()",
+                "storyboards = [{'format_id': 'sb0', 'width': 80, 'height': 45, 'rows': 2, 'columns': 2, 'fps': 0.5, 'fragments': [{'url': 'https://i.ytimg.com/sb/s0.jpg', 'duration': 8.0}]}]",
+                f"out_path = {out_path!r}",
+                "res = StoryboardExtractor(fetch_bytes=lambda _u: raw).extract_frames(storyboards, [(1.0, out_path)])",
+                "assert res == {out_path: True}",
+                "with Image.open(out_path) as cropped:",
+                "    assert cropped.size == (80, 45)",
+            ]
+        ),
+        ("cv2", "numpy"),
+    )
+    assert loaded_on_extract == []
+
+
+def test_is_thumbnail_hd_uses_stdlib_without_pil_or_cv2(tmp_path):
+    import struct
+
+    def _minimal_jpeg(width: int, height: int) -> bytes:
+        sof0_payload = struct.pack(">BHHBBBB", 8, height, width, 1, 1, 0x11, 0)
+        return b"\xff\xd8\xff\xc0" + struct.pack(">H", len(sof0_payload) + 2) + sof0_payload + b"\xff\xd9"
+
+    sd_path = tmp_path / "sd.jpg"
+    hd_path = tmp_path / "hd.jpg"
+    portrait_hd_path = tmp_path / "portrait_hd.jpg"
+    corrupt_path = tmp_path / "corrupt.jpg"
+    missing_path = tmp_path / "missing.jpg"
+
+    sd_path.write_bytes(_minimal_jpeg(320, 180))
+    hd_path.write_bytes(_minimal_jpeg(1280, 720))
+    portrait_hd_path.write_bytes(_minimal_jpeg(360, 640))
+    corrupt_path.write_bytes(b"not-a-jpeg")
+
+    loaded = _import_and_probe_modules(
+        "\n".join(
+            [
+                "from core.hook_discovery_engine import is_thumbnail_hd",
+                f"assert is_thumbnail_hd({str(sd_path)!r}) is False",
+                f"assert is_thumbnail_hd({str(hd_path)!r}) is True",
+                f"assert is_thumbnail_hd({str(portrait_hd_path)!r}) is True",
+                f"assert is_thumbnail_hd({str(corrupt_path)!r}) is False",
+                f"assert is_thumbnail_hd({str(missing_path)!r}) is False",
+            ]
+        ),
+        ("PIL", "PIL.Image", "cv2", "numpy"),
+    )
+    assert loaded == []

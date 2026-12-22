@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+import io
 import ipaddress
 import math
 import os
@@ -11,7 +12,7 @@ import uuid
 import httpx
 
 if TYPE_CHECKING:
-    import numpy as np
+    from PIL import Image
 
 
 @dataclass(frozen=True)
@@ -76,19 +77,30 @@ def _validate_storyboard_url(url: str) -> str:
     return url
 
 
-def _default_fetch_bytes(url: str) -> bytes:
+def _fetch_bytes_with_client(client: httpx.Client, url: str) -> bytes:
     current_url = _validate_storyboard_url(url)
-    with httpx.Client(timeout=10.0, follow_redirects=False) as client:
-        for _ in range(_MAX_STORYBOARD_REDIRECTS + 1):
-            response = client.get(current_url)
-            if response.status_code not in (301, 302, 303, 307, 308):
-                response.raise_for_status()
-                return response.content
-            location = response.headers.get("location")
-            if not location:
-                raise ValueError("Storyboard redirect missing Location header")
-            current_url = _validate_storyboard_url(urljoin(current_url, location))
+    for _ in range(_MAX_STORYBOARD_REDIRECTS + 1):
+        response = client.get(current_url)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            response.raise_for_status()
+            return response.content
+        location = response.headers.get("location")
+        if not location:
+            raise ValueError("Storyboard redirect missing Location header")
+        current_url = _validate_storyboard_url(urljoin(current_url, location))
     raise ValueError("Too many storyboard redirects")
+
+
+def _create_storyboard_http_client() -> httpx.Client:
+    return httpx.Client(timeout=10.0, follow_redirects=False)
+
+
+def _default_fetch_bytes(url: str) -> bytes:
+    with _create_storyboard_http_client() as client:
+        return _fetch_bytes_with_client(client, url)
+
+
+_ORIGINAL_DEFAULT_FETCH_BYTES = _default_fetch_bytes
 
 
 class StoryboardExtractor:
@@ -208,24 +220,32 @@ class StoryboardExtractor:
         if not pending or (cancel_event is not None and cancel_event.is_set()):
             return sheets
 
-        def _fetch_one(target_url: str) -> Tuple[str, Optional[bytes]]:
-            if cancel_event is not None and cancel_event.is_set():
-                return target_url, None
-            try:
-                return target_url, self._fetch_bytes(target_url)
-            except Exception as exc:
-                print(f"[storyboard] Failed to download sprite sheet {target_url}: {exc}")
-                return target_url, None
-
         workers = min(4, len(pending))
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(_fetch_one, url) for url in pending]
-            for fut in as_completed(futures):
+
+        def _run_batch(fetch_fn: Callable[[str], bytes]) -> None:
+            def _fetch_one(target_url: str) -> Tuple[str, Optional[bytes]]:
                 if cancel_event is not None and cancel_event.is_set():
-                    break
-                sheet_url, data = fut.result()
-                if data:
-                    sheets[sheet_url] = data
+                    return target_url, None
+                try:
+                    return target_url, fetch_fn(target_url)
+                except Exception as exc:
+                    print(f"[storyboard] Failed to download sprite sheet {target_url}: {exc}")
+                    return target_url, None
+
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [executor.submit(_fetch_one, url) for url in pending]
+                for fut in as_completed(futures):
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    sheet_url, data = fut.result()
+                    if data:
+                        sheets[sheet_url] = data
+
+        if self._fetch_bytes is _ORIGINAL_DEFAULT_FETCH_BYTES:
+            with _create_storyboard_http_client() as client:
+                _run_batch(lambda target_url: _fetch_bytes_with_client(client, target_url))
+        else:
+            _run_batch(self._fetch_bytes)
 
         return sheets
 
@@ -250,14 +270,25 @@ class StoryboardExtractor:
         return self._download_sheets(urls, cancel_event=cancel_event)
 
     @staticmethod
+    def _decode_sheet_image(raw: bytes) -> Optional["Image.Image"]:
+        from PIL import Image
+
+        try:
+            with Image.open(io.BytesIO(raw)) as opened:
+                opened.load()
+                return opened.convert("RGB")
+        except Exception:
+            return None
+
+    @staticmethod
     def _write_jpeg_atomically(
-        crop: "np.ndarray",
+        crop: "Image.Image",
         output_path: str,
         *,
         base_dir: Optional[str] = None,
     ) -> bool:
-        import cv2
-
+        if crop.width <= 0 or crop.height <= 0:
+            return False
         abs_out = os.path.abspath(output_path)
         out_dir = os.path.dirname(abs_out)
         if os.path.commonpath([out_dir, abs_out]) != out_dir:
@@ -268,15 +299,13 @@ class StoryboardExtractor:
             if os.path.commonpath([real_base, real_out]) != real_base or real_out == real_base:
                 return False
         os.makedirs(out_dir, exist_ok=True)
-        ok, encoded = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
-        if not ok:
-            return False
         tmp_path = os.path.abspath(os.path.join(out_dir, f".thumb_{uuid.uuid4().hex}.tmp"))
         if os.path.commonpath([out_dir, tmp_path]) != out_dir:
             return False
+        rgb_crop = crop if crop.mode == "RGB" else crop.convert("RGB")
         try:
             with open(tmp_path, "wb") as f:
-                f.write(encoded.tobytes())
+                rgb_crop.save(f, format="JPEG", quality=90)
             os.replace(tmp_path, abs_out)
             return True
         except Exception:
@@ -286,6 +315,9 @@ class StoryboardExtractor:
                 except OSError:
                     pass
             return False
+        finally:
+            if rgb_crop is not crop:
+                rgb_crop.close()
 
     def extract_frames(
         self,
@@ -300,9 +332,6 @@ class StoryboardExtractor:
         if not requests:
             return {}
 
-        import cv2
-        import numpy as np
-
         best_spec = self.pick_best_storyboard(storyboards)
         if best_spec is None:
             return {out_path: False for _, out_path in requests}
@@ -313,37 +342,44 @@ class StoryboardExtractor:
         needed_urls = [loc.fragment_url for _, loc in located if loc is not None]
         sheets = self._download_sheets(needed_urls, existing=prefetched_sheets)
 
-        decoded_cache: Dict[str, Optional["np.ndarray"]] = {}
+        decoded_cache: Dict[str, Optional["Image.Image"]] = {}
         results: Dict[str, bool] = {}
         total = len(located)
 
-        for idx, (out_path, loc) in enumerate(located, start=1):
-            success = False
-            if loc is not None and loc.fragment_url in sheets:
-                if loc.fragment_url not in decoded_cache:
-                    arr = np.frombuffer(sheets[loc.fragment_url], dtype=np.uint8)
-                    decoded_cache[loc.fragment_url] = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                img = decoded_cache[loc.fragment_url]
-                if img is not None and img.size > 0:
-                    sheet_h, sheet_w = img.shape[:2]
-                    tile_w = min(loc.tile_width, sheet_w)
-                    tile_h = min(loc.tile_height, sheet_h)
-                    if tile_w > 0 and tile_h > 0:
-                        max_cols = max(1, sheet_w // tile_w)
-                        max_rows = max(1, sheet_h // tile_h)
-                        col = min(loc.col, max_cols - 1)
-                        row = min(loc.row, max_rows - 1)
-                        x0 = col * tile_w
-                        y0 = row * tile_h
-                        crop = img[y0 : y0 + tile_h, x0 : x0 + tile_w]
-                        if crop.size > 0:
-                            success = self._write_jpeg_atomically(crop, out_path, base_dir=base_dir)
+        try:
+            for idx, (out_path, loc) in enumerate(located, start=1):
+                success = False
+                if loc is not None and loc.fragment_url in sheets:
+                    if loc.fragment_url not in decoded_cache:
+                        decoded_cache[loc.fragment_url] = self._decode_sheet_image(sheets[loc.fragment_url])
+                    img = decoded_cache[loc.fragment_url]
+                    if img is not None:
+                        sheet_w, sheet_h = img.size
+                        tile_w = min(loc.tile_width, sheet_w)
+                        tile_h = min(loc.tile_height, sheet_h)
+                        if tile_w > 0 and tile_h > 0:
+                            max_cols = max(1, sheet_w // tile_w)
+                            max_rows = max(1, sheet_h // tile_h)
+                            col = min(loc.col, max_cols - 1)
+                            row = min(loc.row, max_rows - 1)
+                            x0 = col * tile_w
+                            y0 = row * tile_h
+                            crop = img.crop((x0, y0, x0 + tile_w, y0 + tile_h))
+                            try:
+                                if crop.width > 0 and crop.height > 0:
+                                    success = self._write_jpeg_atomically(crop, out_path, base_dir=base_dir)
+                            finally:
+                                crop.close()
 
-            results[out_path] = success
-            if on_frame_complete is not None:
-                try:
-                    on_frame_complete(idx, total)
-                except Exception as exc:
-                    print(f"[storyboard] Frame progress callback error: {exc}")
+                results[out_path] = success
+                if on_frame_complete is not None:
+                    try:
+                        on_frame_complete(idx, total)
+                    except Exception as exc:
+                        print(f"[storyboard] Frame progress callback error: {exc}")
+        finally:
+            for cached_img in decoded_cache.values():
+                if cached_img is not None:
+                    cached_img.close()
 
         return results
