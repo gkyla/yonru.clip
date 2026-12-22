@@ -869,3 +869,337 @@ def test_stream_proxy_strips_cookie_across_redirect_hosts_and_clamps_closed_rang
     finally:
         sync_client.close()
         asyncio.run(async_client.aclose())
+
+
+def test_stream_proxy_identity_refresh_and_reader_close_do_not_block_event_loop(tmp_path):
+    import asyncio
+    import threading
+    from core.preview_stream_cache import PreviewStreamCache, StreamIdentity
+
+    payload_v1 = bytes([i % 251 for i in range(64)])
+    payload_v2 = bytes([255 - (i % 251) for i in range(64)])
+    active_format = ["137"]
+    expire_v1 = [False]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if "fmt=137" in url_str and expire_v1[0]:
+            return httpx.Response(403, content=b"Expired")
+        data = payload_v2 if "fmt=248" in url_str else payload_v1
+        rng = request.headers.get("range", "bytes=0-15")
+        s_str, e_str = rng[6:].split("-", 1)
+        s, e = int(s_str), int(e_str)
+        chunk = data[s : e + 1]
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "video/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {s}-{e}/{len(data)}",
+                "Accept-Ranges": "bytes",
+            },
+            content=chunk,
+        )
+
+    def resolve_fn(_url: str, *, force_refresh: bool = False):
+        if force_refresh:
+            active_format[0] = "248"
+        fmt = active_format[0]
+        return {
+            "video_id": "dQw4w9WgXcQ",
+            "muxed": True,
+            "duration": 10.0,
+            "video": {
+                "url": f"https://rr1.googlevideo.com/video?fmt={fmt}",
+                "format_id": fmt,
+                "headers": {},
+                "mime_type": "video/mp4",
+                "width": 1920,
+                "height": 1080,
+                "filesize": len(payload_v1),
+            },
+            "audio": None,
+        }
+
+    mock_yt = MagicMock()
+    mock_yt.resolve_preview_streams.side_effect = resolve_fn
+    cache = PreviewStreamCache(
+        cache_dir=str(tmp_path / "stream_cache"),
+        video_chunk_bytes=16,
+        audio_chunk_bytes=16,
+    )
+    ensure_calls = []
+    orig_ensure_identity = cache.ensure_identity
+
+    def spy_ensure_identity(identity: StreamIdentity) -> bool:
+        ensure_calls.append((threading.get_ident(), identity))
+        return orig_ensure_identity(identity)
+
+    cache.ensure_identity = spy_ensure_identity  # type: ignore[method-assign]
+    sync_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = StreamProxyService(
+        youtube_client=mock_yt,
+        cache=cache,
+        sync_http_client=sync_client,
+    )
+
+    async def _run_body(response) -> bytes:
+        chunks = []
+        async for chunk in response.body_iterator:
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    async def _run() -> None:
+        from fastapi.responses import StreamingResponse
+
+        loop_thread = threading.get_ident()
+        try:
+            # (a) Populate fmt=137 chunk 0, then trigger 403 -> fmt=248 refresh on chunk 1
+            r1 = await proxy.proxy_track("dQw4w9WgXcQ", "video", "bytes=0-15", method="GET")
+            assert await _run_body(r1) == payload_v1[:16]
+
+            ensure_calls.clear()
+            expire_v1[0] = True
+            r2 = await proxy.proxy_track("dQw4w9WgXcQ", "video", "bytes=16-31", method="GET")
+            assert await _run_body(r2) == payload_v2[16:32]
+
+            assert ensure_calls
+            assert all(tid != loop_thread for tid, _ in ensure_calls)
+            v2_calls = [ident for _, ident in ensure_calls if ident.format_id == "248"]
+            assert len(v2_calls) == 2
+            old_id = StreamIdentity("dQw4w9WgXcQ", "video", "137", len(payload_v1))
+            assert cache.are_ranges_cached(old_id, [(0, 15)]) is False
+
+            # (b) Hold cache._lock while closing a suspended cached response body off-loop
+            from typing import Any
+
+            r3 = await proxy.proxy_track("dQw4w9WgXcQ", "video", "bytes=0-31", method="GET")
+            assert isinstance(r3, StreamingResponse)
+            body_iter: Any = r3.body_iterator
+            first = await body_iter.__anext__()
+            assert first == payload_v2[:16]
+
+            lock_acquired = threading.Event()
+            release_lock = threading.Event()
+
+            def hold_lock() -> None:
+                with cache._lock:
+                    lock_acquired.set()
+                    release_lock.wait(timeout=3.0)
+
+            holder = threading.Thread(target=hold_lock, daemon=True)
+            holder.start()
+            assert await asyncio.to_thread(lock_acquired.wait, 2.0) is True
+
+            close_task = asyncio.create_task(body_iter.aclose())
+            ticks = 0
+            try:
+                for _ in range(5):
+                    await asyncio.sleep(0.015)
+                    ticks += 1
+                    assert not close_task.done()
+                assert ticks == 5
+            finally:
+                release_lock.set()
+                await close_task
+                holder.join(timeout=2.0)
+
+            assert cache.invalidate_track("dQw4w9WgXcQ", "video") is True
+        finally:
+            await proxy.aclose()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        sync_client.close()
+
+
+def test_stream_proxy_concurrent_prefetch_respects_worker_bound_coalescing_and_cancel(tmp_path):
+    import threading
+    import time
+    from core.preview_stream_cache import PreviewStreamCache, StreamIdentity
+
+    video_payload = bytes([i % 251 for i in range(96)])
+    audio_payload = bytes([(i * 3 + 7) % 251 for i in range(96)])
+
+    def make_bundle(vid: str) -> dict:
+        return {
+            "video_id": vid,
+            "muxed": False,
+            "duration": 10.0,
+            "video": {
+                "url": f"https://rr1.googlevideo.com/video?v={vid}",
+                "format_id": "137",
+                "headers": {},
+                "mime_type": "video/mp4",
+                "width": 1920,
+                "height": 1080,
+                "filesize": len(video_payload),
+            },
+            "audio": {
+                "url": f"https://rr1.googlevideo.com/audio?v={vid}",
+                "format_id": "140",
+                "headers": {},
+                "mime_type": "audio/mp4",
+                "filesize": len(audio_payload),
+            },
+        }
+
+    # (a) Video and audio chunk 0 run concurrently under prefetch_max_workers=2
+    state_lock = threading.Lock()
+    active_fetches = [0]
+    max_active_fetches = [0]
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def concurrent_handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        data = audio_payload if "/audio" in url_str else video_payload
+        rng = request.headers.get("range", "bytes=0-15")
+        s_str, e_str = rng[6:].split("-", 1)
+        s, e = int(s_str), int(e_str)
+        with state_lock:
+            active_fetches[0] += 1
+            max_active_fetches[0] = max(max_active_fetches[0], active_fetches[0])
+        try:
+            if s == 0:
+                barrier.wait()
+            time.sleep(0.02)
+            chunk = data[s : e + 1]
+            return httpx.Response(
+                206,
+                headers={
+                    "Content-Type": "video/mp4" if "/video" in url_str else "audio/mp4",
+                    "Content-Length": str(len(chunk)),
+                    "Content-Range": f"bytes {s}-{e}/{len(data)}",
+                    "Accept-Ranges": "bytes",
+                },
+                content=chunk,
+            )
+        finally:
+            with state_lock:
+                active_fetches[0] -= 1
+
+    mock_yt_a = MagicMock()
+    mock_yt_a.resolve_preview_streams.return_value = make_bundle("aaaaaaaaaaa")
+    cache_a = PreviewStreamCache(
+        cache_dir=str(tmp_path / "cache_a"),
+        video_chunk_bytes=16,
+        audio_chunk_bytes=16,
+    )
+    sync_client_a = httpx.Client(transport=httpx.MockTransport(concurrent_handler))
+    proxy_a = StreamProxyService(
+        youtube_client=mock_yt_a,
+        cache=cache_a,
+        sync_http_client=sync_client_a,
+        prefetch_max_workers=2,
+    )
+    try:
+        assert proxy_a.start_prefetch("aaaaaaaaaaa", 0.0, 10.0)["status"] == "started"
+        v_id_a = StreamIdentity("aaaaaaaaaaa", "video", "137", len(video_payload))
+        a_id_a = StreamIdentity("aaaaaaaaaaa", "audio", "140", len(audio_payload))
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if cache_a.are_ranges_cached(v_id_a, [(0, 95)]) and cache_a.are_ranges_cached(a_id_a, [(0, 95)]):
+                break
+            time.sleep(0.02)
+        assert cache_a.are_ranges_cached(v_id_a, [(0, 95)]) is True
+        assert cache_a.are_ranges_cached(a_id_a, [(0, 95)]) is True
+        assert max_active_fetches[0] == 2
+        assert not barrier.broken
+    finally:
+        proxy_a.cancel_all_prefetches()
+        for t in threading.enumerate():
+            if t.name.startswith("stream-prefetch-aaaaaaaaaaa"):
+                t.join(timeout=2.0)
+        sync_client_a.close()
+
+    # (b) Single-flight coalescing + cancel_prefetch skips unstarted chunks
+    fetch_count = [0]
+    fetch_lock = threading.Lock()
+    both_started = threading.Event()
+    release_gate = threading.Event()
+
+    def gated_handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        data = audio_payload if "/audio" in url_str else video_payload
+        rng = request.headers.get("range", "bytes=0-15")
+        s_str, e_str = rng[6:].split("-", 1)
+        s, e = int(s_str), int(e_str)
+        with fetch_lock:
+            fetch_count[0] += 1
+            if fetch_count[0] == 2:
+                both_started.set()
+        release_gate.wait(timeout=3.0)
+        chunk = data[s : e + 1]
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "video/mp4" if "/video" in url_str else "audio/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {s}-{e}/{len(data)}",
+                "Accept-Ranges": "bytes",
+            },
+            content=chunk,
+        )
+
+    mock_yt_b = MagicMock()
+    mock_yt_b.resolve_preview_streams.return_value = make_bundle("bbbbbbbbbbb")
+    cache_b = PreviewStreamCache(
+        cache_dir=str(tmp_path / "cache_b"),
+        video_chunk_bytes=16,
+        audio_chunk_bytes=16,
+    )
+    sync_client_b = httpx.Client(transport=httpx.MockTransport(gated_handler))
+    proxy_b = StreamProxyService(
+        youtube_client=mock_yt_b,
+        cache=cache_b,
+        sync_http_client=sync_client_b,
+        prefetch_max_workers=2,
+    )
+    try:
+        assert proxy_b.start_prefetch("bbbbbbbbbbb", 0.0, 10.0)["status"] == "started"
+        assert both_started.wait(timeout=2.0) is True
+
+        v_id_b = StreamIdentity("bbbbbbbbbbb", "video", "137", len(video_payload))
+        a_id_b = StreamIdentity("bbbbbbbbbbb", "audio", "140", len(audio_payload))
+        reader_result = []
+        reader_errors = []
+
+        def coalesced_reader() -> None:
+            try:
+                data = cache_b.read_range(
+                    v_id_b,
+                    0,
+                    15,
+                    fetch_chunk=lambda _s, _e: (_ for _ in ()).throw(AssertionError("unexpected duplicate fetch")),
+                )
+                reader_result.append(data)
+            except BaseException as exc:
+                reader_errors.append(exc)
+
+        reader_thread = threading.Thread(target=coalesced_reader, daemon=True)
+        reader_thread.start()
+        time.sleep(0.05)
+
+        assert proxy_b.cancel_prefetch("bbbbbbbbbbb")["status"] == "cancelled"
+        release_gate.set()
+
+        reader_thread.join(timeout=2.0)
+        for t in threading.enumerate():
+            if t.name.startswith("stream-prefetch-bbbbbbbbbbb"):
+                t.join(timeout=2.0)
+
+        assert not reader_errors
+        assert reader_result == [video_payload[:16]]
+        assert fetch_count[0] == 2
+        assert cache_b.are_ranges_cached(v_id_b, [(0, 15)]) is True
+        assert cache_b.are_ranges_cached(a_id_b, [(0, 15)]) is True
+        assert cache_b.are_ranges_cached(v_id_b, [(16, 31)]) is False
+        assert cache_b.are_ranges_cached(a_id_b, [(16, 31)]) is False
+    finally:
+        release_gate.set()
+        proxy_b.cancel_all_prefetches()
+        for t in threading.enumerate():
+            if t.name.startswith("stream-prefetch-bbbbbbbbbbb"):
+                t.join(timeout=2.0)
+        sync_client_b.close()

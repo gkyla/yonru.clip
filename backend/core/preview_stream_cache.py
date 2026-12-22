@@ -18,8 +18,11 @@ DEFAULT_AUDIO_CHUNK_BYTES = 512 * 1024   # 512 KiB
 DEFAULT_MAX_CACHE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 DEFAULT_MAX_AGE_SECONDS = 7 * 24 * 3600.0         # 7 days
 DEFAULT_MAX_PREFETCH_WINDOW_BYTES = 64 * 1024 * 1024  # 64 MiB per track
+DEFAULT_META_FLUSH_INTERVAL_SECONDS = 30.0
+_CHUNK_FILENAME_RE = re.compile(r"^chunk_(\d+)\.bin$")
 
 ChunkFetcher = Callable[[int, int], bytes]
+CacheEntryKey = Tuple[str, str, str]
 
 
 class CacheMismatchError(RuntimeError):
@@ -59,16 +62,21 @@ class StreamIdentity:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     @property
-    def entry_key(self) -> Tuple[str, str, str]:
+    def entry_key(self) -> CacheEntryKey:
         return (self.video_id, self.track, self.key_hash)
 
 
-@dataclass(frozen=True)
-class _CacheEntryInfo:
-    key: Tuple[str, str, str]
+@dataclass
+class _IndexedEntry:
+    key: CacheEntryKey
     path: str
-    last_accessed: float
     size: int
+    last_accessed: float
+    identity: Optional[StreamIdentity]
+    chunk_bytes: Optional[int]
+    meta_persisted_at: Optional[float]
+    meta_size: int
+    chunk_sizes: Dict[int, int]
 
 
 class _InflightChunk:
@@ -153,9 +161,14 @@ class PreviewStreamCache:
         self._clock = clock or time.time
 
         self._lock = threading.RLock()
-        self._inflight: Dict[Tuple[Tuple[str, str, str], int], _InflightChunk] = {}
-        self._pins: Dict[Tuple[str, str, str], int] = {}
+        self._inflight: Dict[Tuple[CacheEntryKey, int], _InflightChunk] = {}
+        self._pins: Dict[CacheEntryKey, int] = {}
         self._delete_gen: Dict[str, int] = {}
+        self._index_loaded: bool = False
+        self._entries: Dict[CacheEntryKey, _IndexedEntry] = {}
+        self._track_entries: Dict[Tuple[str, str], Set[CacheEntryKey]] = {}
+        self._video_entries: Dict[str, Set[CacheEntryKey]] = {}
+        self._total_bytes: int = 0
 
     def chunk_size_for(self, track: str) -> int:
         return self.video_chunk_bytes if track == "video" else self.audio_chunk_bytes
@@ -189,10 +202,10 @@ class PreviewStreamCache:
             return 0
         return min(chunk_size, filesize - start)
 
-    def _safe_rmtree(self, path: str) -> int:
+    def _safe_rmtree(self, path: str, *, known_size: Optional[int] = None) -> int:
         if not self._is_within_root(path) or not os.path.exists(path):
             return 0
-        reclaimed = self._dir_size(path)
+        reclaimed = known_size if known_size is not None else self._dir_size(path)
         shutil.rmtree(path, ignore_errors=True)
         return reclaimed
 
@@ -249,6 +262,170 @@ class PreviewStreamCache:
             and meta.get("chunk_bytes") == self.chunk_size_for(identity.track)
         )
 
+    def _entry_matches_identity(self, entry: _IndexedEntry, identity: StreamIdentity) -> bool:
+        return (
+            entry.identity is not None
+            and entry.key == identity.entry_key
+            and entry.identity.normalized_format_id == identity.normalized_format_id
+            and entry.identity.filesize == identity.filesize
+            and entry.chunk_bytes == self.chunk_size_for(identity.track)
+        )
+
+    def _reset_index_locked(self) -> None:
+        self._entries.clear()
+        self._track_entries.clear()
+        self._video_entries.clear()
+        self._total_bytes = 0
+
+    def _adjust_entry_size_locked(self, entry: _IndexedEntry, delta: int) -> None:
+        entry.size = max(0, entry.size + delta)
+        self._total_bytes = max(0, self._total_bytes + delta)
+
+    def _add_index_entry_locked(self, entry: _IndexedEntry) -> None:
+        if entry.key in self._entries:
+            self._remove_index_entry_locked(entry.key)
+        self._entries[entry.key] = entry
+        vid, track, _key_hash = entry.key
+        self._track_entries.setdefault((vid, track), set()).add(entry.key)
+        self._video_entries.setdefault(vid, set()).add(entry.key)
+        self._total_bytes += entry.size
+
+    def _remove_index_entry_locked(self, entry_key: CacheEntryKey) -> Optional[_IndexedEntry]:
+        entry = self._entries.pop(entry_key, None)
+        if entry is None:
+            return None
+        self._total_bytes = max(0, self._total_bytes - entry.size)
+        vid, track, _key_hash = entry_key
+        track_set = self._track_entries.get((vid, track))
+        if track_set is not None:
+            track_set.discard(entry_key)
+            if not track_set:
+                self._track_entries.pop((vid, track), None)
+        video_set = self._video_entries.get(vid)
+        if video_set is not None:
+            video_set.discard(entry_key)
+            if not video_set:
+                self._video_entries.pop(vid, None)
+        return entry
+
+    def _update_entry_meta_size_locked(
+        self,
+        entry: _IndexedEntry,
+        meta_size: int,
+        *,
+        persisted_at: float,
+    ) -> None:
+        delta = meta_size - entry.meta_size
+        entry.meta_size = meta_size
+        self._adjust_entry_size_locked(entry, delta)
+        entry.meta_persisted_at = persisted_at
+
+    def _scan_entry_dir(self, key: CacheEntryKey, entry_path: str) -> _IndexedEntry:
+        meta_path = self._meta_path(entry_path)
+        meta = (
+            self._read_meta(entry_path)
+            if (not os.path.islink(meta_path) and self._is_within_root(meta_path))
+            else None
+        )
+        identity: Optional[StreamIdentity] = None
+        chunk_bytes: Optional[int] = None
+        last_accessed = 0.0
+        meta_persisted_at: Optional[float] = None
+
+        if meta is not None:
+            raw_last_accessed = meta.get("last_accessed")
+            try:
+                last_accessed = float(raw_last_accessed or 0.0)
+            except (TypeError, ValueError):
+                last_accessed = 0.0
+            meta_persisted_at = last_accessed
+
+            raw_fmt = meta.get("format_id")
+            raw_size = meta.get("filesize")
+            raw_chunk_bytes = meta.get("chunk_bytes")
+            if isinstance(raw_chunk_bytes, int) and not isinstance(raw_chunk_bytes, bool):
+                chunk_bytes = raw_chunk_bytes
+            candidate = StreamIdentity(
+                video_id=key[0],
+                track=key[1],
+                format_id=raw_fmt if isinstance(raw_fmt, str) else None,
+                filesize=raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) else None,
+            )
+            if (
+                candidate.is_cacheable
+                and candidate.key_hash == key[2]
+                and meta.get("video_id") == key[0]
+                and meta.get("track") == key[1]
+            ):
+                identity = candidate
+
+        total_size = 0
+        meta_size = 0
+        chunk_sizes: Dict[int, int] = {}
+        for root, _dirs, files in os.walk(entry_path):
+            for fname in files:
+                fpath = os.path.join(root, fname)
+                if os.path.islink(fpath) or not self._is_within_root(fpath):
+                    continue
+                try:
+                    fsize = os.path.getsize(fpath)
+                except OSError:
+                    continue
+                total_size += fsize
+                if root == entry_path:
+                    if fname == "meta.json":
+                        meta_size = fsize
+                    else:
+                        match = _CHUNK_FILENAME_RE.match(fname)
+                        if match:
+                            chunk_sizes[int(match.group(1))] = fsize
+
+        return _IndexedEntry(
+            key=key,
+            path=entry_path,
+            size=total_size,
+            last_accessed=last_accessed,
+            identity=identity,
+            chunk_bytes=chunk_bytes,
+            meta_persisted_at=meta_persisted_at,
+            meta_size=meta_size,
+            chunk_sizes=chunk_sizes,
+        )
+
+    def _rebuild_index_locked(
+        self,
+        *,
+        dirty_last_accessed: Optional[Dict[CacheEntryKey, float]] = None,
+    ) -> None:
+        self._reset_index_locked()
+        if os.path.isdir(self.cache_dir):
+            for vid_entry in os.scandir(self.cache_dir):
+                if not vid_entry.is_dir(follow_symlinks=False) or not self._is_within_root(vid_entry.path):
+                    continue
+                for track_entry in os.scandir(vid_entry.path):
+                    if not track_entry.is_dir(follow_symlinks=False) or not self._is_within_root(track_entry.path):
+                        continue
+                    for key_entry in os.scandir(track_entry.path):
+                        if not key_entry.is_dir(follow_symlinks=False) or not self._is_within_root(key_entry.path):
+                            continue
+                        key = (vid_entry.name, track_entry.name, key_entry.name)
+                        indexed = self._scan_entry_dir(key, key_entry.path)
+                        if (
+                            dirty_last_accessed is not None
+                            and indexed.key in dirty_last_accessed
+                            and indexed.identity is not None
+                        ):
+                            indexed.last_accessed = max(
+                                indexed.last_accessed,
+                                dirty_last_accessed[indexed.key],
+                            )
+                        self._add_index_entry_locked(indexed)
+        self._index_loaded = True
+
+    def _ensure_index_loaded_locked(self) -> None:
+        if not self._index_loaded:
+            self._rebuild_index_locked()
+
     def _write_meta(
         self,
         entry_dir: str,
@@ -256,7 +433,7 @@ class PreviewStreamCache:
         *,
         last_accessed: float,
         create_dir: bool = True,
-    ) -> None:
+    ) -> Optional[int]:
         payload = {
             "video_id": identity.video_id,
             "track": identity.track,
@@ -265,11 +442,13 @@ class PreviewStreamCache:
             "chunk_bytes": self.chunk_size_for(identity.track),
             "last_accessed": float(last_accessed),
         }
-        self._atomic_write_bytes(
+        raw = json.dumps(payload).encode("utf-8")
+        written = self._atomic_write_bytes(
             self._meta_path(entry_dir),
-            json.dumps(payload).encode("utf-8"),
+            raw,
             create_dir=create_dir,
         )
+        return len(raw) if written else None
 
     def _touch_meta(
         self,
@@ -283,20 +462,32 @@ class PreviewStreamCache:
                 and self._delete_gen.get(identity.video_id, 0) != expected_delete_gen
             ):
                 return
-            entry_dir = self._entry_dir(identity)
-            if os.path.isdir(entry_dir):
-                self._write_meta(
-                    entry_dir,
+            self._ensure_index_loaded_locked()
+            entry = self._entries.get(identity.entry_key)
+            if entry is None:
+                return
+            now = float(self._clock())
+            entry.last_accessed = now
+            if (
+                entry.meta_persisted_at is not None
+                and (now - entry.meta_persisted_at) < DEFAULT_META_FLUSH_INTERVAL_SECONDS
+            ):
+                return
+            if os.path.isdir(entry.path):
+                written_size = self._write_meta(
+                    entry.path,
                     identity,
-                    last_accessed=self._clock(),
+                    last_accessed=now,
                     create_dir=False,
                 )
+                if written_size is not None:
+                    self._update_entry_meta_size_locked(entry, written_size, persisted_at=now)
 
-    def _pin(self, entry_key: Tuple[str, str, str]) -> None:
+    def _pin(self, entry_key: CacheEntryKey) -> None:
         with self._lock:
             self._pins[entry_key] = self._pins.get(entry_key, 0) + 1
 
-    def _unpin(self, entry_key: Tuple[str, str, str]) -> None:
+    def _unpin(self, entry_key: CacheEntryKey) -> None:
         with self._lock:
             next_val = self._pins.get(entry_key, 1) - 1
             if next_val <= 0:
@@ -331,23 +522,29 @@ class PreviewStreamCache:
             return False
         if identity.track not in VALID_TRACKS:
             return False
-        track_dir = self._track_dir(identity.video_id, identity.track)
-        if not os.path.isdir(track_dir):
-            return False
 
         invalidated = False
         keep_hash = identity.key_hash if identity.is_cacheable else None
         with self._lock:
-            for entry in list(os.scandir(track_dir)):
-                if not entry.is_dir():
+            self._ensure_index_loaded_locked()
+            existing_keys = self._track_entries.get((identity.video_id, identity.track))
+            if not existing_keys:
+                return False
+            if identity.is_cacheable and len(existing_keys) == 1:
+                only_entry = self._entries.get(next(iter(existing_keys)))
+                if only_entry is not None and self._entry_matches_identity(only_entry, identity):
+                    return False
+            for entry_key in list(existing_keys):
+                entry = self._entries.get(entry_key)
+                if entry is None:
                     continue
-                if keep_hash is not None and entry.name == keep_hash:
-                    if self._meta_matches(self._read_meta(entry.path), identity):
+                if keep_hash is not None and entry_key[2] == keep_hash:
+                    if self._entry_matches_identity(entry, identity):
                         continue
-                entry_key = (identity.video_id, identity.track, entry.name)
                 if self._pins.get(entry_key, 0) > 0:
                     continue
-                if self._safe_rmtree(entry.path) > 0 or not os.path.exists(entry.path):
+                if self._safe_rmtree(entry.path, known_size=entry.size) > 0 or not os.path.exists(entry.path):
+                    self._remove_index_entry_locked(entry_key)
                     invalidated = True
         return invalidated
 
@@ -399,10 +596,44 @@ class PreviewStreamCache:
         with self._lock:
             if self._delete_gen.get(identity.video_id, 0) != expected_delete_gen:
                 return
+            self._ensure_index_loaded_locked()
             entry_dir = self._entry_dir(identity)
             self._atomic_write_bytes(self._chunk_path(entry_dir, chunk_idx), data)
-            self._write_meta(entry_dir, identity, last_accessed=self._clock())
-        self._enforce_lru_cap(protected_key=identity.entry_key)
+            now = float(self._clock())
+            entry_key = identity.entry_key
+            entry = self._entries.get(entry_key)
+            if entry is None:
+                entry = _IndexedEntry(
+                    key=entry_key,
+                    path=entry_dir,
+                    size=len(data),
+                    last_accessed=now,
+                    identity=None,
+                    chunk_bytes=None,
+                    meta_persisted_at=None,
+                    meta_size=0,
+                    chunk_sizes={chunk_idx: len(data)},
+                )
+                self._add_index_entry_locked(entry)
+            else:
+                old_chunk_size = entry.chunk_sizes.get(chunk_idx, 0)
+                entry.chunk_sizes[chunk_idx] = len(data)
+                self._adjust_entry_size_locked(entry, len(data) - old_chunk_size)
+                entry.last_accessed = now
+
+            should_write_meta = (
+                entry.meta_persisted_at is None
+                or entry.meta_size == 0
+                or not self._entry_matches_identity(entry, identity)
+                or (now - entry.meta_persisted_at) >= DEFAULT_META_FLUSH_INTERVAL_SECONDS
+            )
+            if should_write_meta:
+                written_size = self._write_meta(entry_dir, identity, last_accessed=now)
+                if written_size is not None:
+                    entry.identity = identity
+                    entry.chunk_bytes = chunk_size
+                    self._update_entry_meta_size_locked(entry, written_size, persisted_at=now)
+            self._enforce_lru_cap_locked(protected_key=entry_key)
 
     def _get_or_fetch_chunk(
         self,
@@ -524,49 +755,24 @@ class PreviewStreamCache:
             )
         )
 
-    def _list_entries(self) -> List[_CacheEntryInfo]:
-        entries: List[_CacheEntryInfo] = []
-        if not os.path.isdir(self.cache_dir):
-            return entries
-        for vid_entry in os.scandir(self.cache_dir):
-            if not vid_entry.is_dir():
-                continue
-            for track_entry in os.scandir(vid_entry.path):
-                if not track_entry.is_dir():
-                    continue
-                for key_entry in os.scandir(track_entry.path):
-                    if not key_entry.is_dir():
-                        continue
-                    meta = self._read_meta(key_entry.path)
-                    last_accessed = float(meta.get("last_accessed") or 0.0) if meta else 0.0
-                    size = self._dir_size(key_entry.path)
-                    entries.append(
-                        _CacheEntryInfo(
-                            key=(vid_entry.name, track_entry.name, key_entry.name),
-                            path=key_entry.path,
-                            last_accessed=last_accessed,
-                            size=size,
-                        )
-                    )
-        return entries
-
-    def _enforce_lru_cap(self, *, protected_key: Optional[Tuple[str, str, str]] = None) -> int:
+    def _enforce_lru_cap_locked(
+        self,
+        *,
+        protected_key: Optional[CacheEntryKey] = None,
+    ) -> int:
+        if self._total_bytes <= self.max_bytes:
+            return 0
         reclaimed = 0
-        with self._lock:
-            entries = self._list_entries()
-            total = sum(entry.size for entry in entries)
-            if total <= self.max_bytes:
-                return 0
-            entries.sort(key=lambda entry: entry.last_accessed)
-            for entry in entries:
-                if total <= self.max_bytes:
-                    break
-                if entry.key == protected_key or self._pins.get(entry.key, 0) > 0:
-                    continue
-                deleted = self._safe_rmtree(entry.path)
-                reclaimed += deleted
-                total -= max(deleted, entry.size)
-                self._prune_empty_parents(entry.path)
+        entries = sorted(self._entries.values(), key=lambda entry: entry.last_accessed)
+        for entry in entries:
+            if self._total_bytes <= self.max_bytes:
+                break
+            if entry.key == protected_key or self._pins.get(entry.key, 0) > 0:
+                continue
+            deleted = self._safe_rmtree(entry.path, known_size=entry.size)
+            reclaimed += deleted
+            self._remove_index_entry_locked(entry.key)
+            self._prune_empty_parents(entry.path)
         return reclaimed
 
     def _prune_empty_parents(self, entry_path: str) -> None:
@@ -585,6 +791,9 @@ class PreviewStreamCache:
             return 0
         with self._lock:
             self._delete_gen[video_id] = self._delete_gen.get(video_id, 0) + 1
+            if self._index_loaded:
+                for entry_key in list(self._video_entries.get(video_id, ())):
+                    self._remove_index_entry_locked(entry_key)
             return self._safe_rmtree(self._video_dir(video_id))
 
     def prune_stale_and_orphans(
@@ -592,14 +801,25 @@ class PreviewStreamCache:
         *,
         valid_video_ids: Optional[Set[str]] = None,
     ) -> Dict[str, int]:
-        if not os.path.isdir(self.cache_dir):
-            return {"deleted_entries": 0, "deleted_bytes": 0}
-
         now = self._clock()
         deleted_entries = 0
         deleted_bytes = 0
 
         with self._lock:
+            if not os.path.isdir(self.cache_dir):
+                self._reset_index_locked()
+                self._index_loaded = True
+                return {"deleted_entries": 0, "deleted_bytes": 0}
+
+            dirty_last_accessed: Optional[Dict[CacheEntryKey, float]] = None
+            if self._index_loaded:
+                dirty_last_accessed = {
+                    key: entry.last_accessed
+                    for key, entry in self._entries.items()
+                    if entry.meta_persisted_at is None
+                    or entry.last_accessed > entry.meta_persisted_at
+                }
+
             pinned_video_ids = {key[0] for key, count in self._pins.items() if count > 0}
             # 1. Remove any stray .tmp files anywhere inside unpinned cache_dir folders
             for root, _dirs, files in os.walk(self.cache_dir):
@@ -636,18 +856,23 @@ class PreviewStreamCache:
                     deleted_entries += 1
                     continue
 
-            # 3. Remove corrupted or expired entries
-            for entry in self._list_entries():
+            # 3. Rebuild index from disk and remove corrupted or expired entries
+            self._rebuild_index_locked(dirty_last_accessed=dirty_last_accessed)
+            for entry in list(self._entries.values()):
                 if self._pins.get(entry.key, 0) > 0:
                     continue
-                meta = self._read_meta(entry.path)
-                is_expired = meta is None or (now - entry.last_accessed) > self.max_age_seconds
+                is_expired = (
+                    entry.identity is None
+                    or entry.meta_persisted_at is None
+                    or (now - entry.last_accessed) > self.max_age_seconds
+                )
                 if is_expired:
-                    deleted_bytes += self._safe_rmtree(entry.path)
+                    deleted_bytes += self._safe_rmtree(entry.path, known_size=entry.size)
+                    self._remove_index_entry_locked(entry.key)
                     deleted_entries += 1
                     self._prune_empty_parents(entry.path)
 
             # 4. Enforce global LRU size cap
-            deleted_bytes += self._enforce_lru_cap()
+            deleted_bytes += self._enforce_lru_cap_locked()
 
         return {"deleted_entries": deleted_entries, "deleted_bytes": deleted_bytes}
