@@ -11,6 +11,12 @@ import {
 } from 'vue';
 import type { StreamPreviewInfo } from '../types/clipper';
 import { resolveApiBase } from '../utils/apiBase';
+import {
+  CATALOG_TTLS,
+  type WorkspaceCatalogCache,
+  buildStreamInfoCacheKey,
+  getWorkspaceCatalogCache
+} from '../utils/workspaceCatalogCache';
 
 export type StreamPlayerMode = 'idle' | 'local' | 'dash' | 'muxed';
 
@@ -23,13 +29,18 @@ export interface SeekOptions {
   resume?: boolean;
 }
 
+export interface OpenHookOptions {
+  localVideoUrl?: string | null;
+}
+
+export interface UpdateBoundsOptions {
+  clampCurrentTime?: boolean;
+}
+
 export interface UseStreamedHookPlayerOptions {
-  videoId: MaybeRefOrGetter<string | null | undefined>;
-  localVideoUrl: MaybeRefOrGetter<string | null | undefined>;
-  effectiveStart: MaybeRefOrGetter<number>;
-  hookEnd: MaybeRefOrGetter<number>;
   apiBase?: MaybeRefOrGetter<string>;
   fetcher?: StreamInfoFetcher;
+  catalogCache?: WorkspaceCatalogCache;
   videoEl: Ref<HTMLVideoElement | null>;
   audioEl: Ref<HTMLAudioElement | null>;
   fullscreenEl?: Ref<HTMLElement | null>;
@@ -140,6 +151,13 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   const initialVol = readStoredVolume();
   const initialMuted = readStoredMuted();
 
+  const isOpen = ref(false);
+  const activeVideoId = ref<string | null>(null);
+  const activeLocalVideoUrl = ref<string | null>(null);
+  const hookStartRef = ref(0);
+  const hookEndRef = ref(0);
+  const catalogCache = options.catalogCache ?? getWorkspaceCatalogCache();
+
   const streamMode = ref<StreamPlayerMode>('idle');
   const streamInfo = ref<StreamPreviewInfo | null>(null);
   const elementDuration = ref(0);
@@ -148,9 +166,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   const isLoadingStream = ref(false);
   const isBuffering = ref(false);
   const isPlaying = ref(false);
-  const currentAbsoluteTime = ref(
-    Math.max(0, Number(toValue(options.effectiveStart)) || 0)
-  );
+  const currentAbsoluteTime = ref(0);
   const volume = ref(initialVol);
   const lastUnmutedVolume = ref(initialVol > 0 ? initialVol : 0.8);
   const isMuted = ref(initialMuted);
@@ -158,10 +174,10 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   const error = ref<string | null>(null);
 
   const safeStart: ComputedRef<number> = computed(() =>
-    Math.max(0, Number(toValue(options.effectiveStart)) || 0)
+    Math.max(0, Number(hookStartRef.value) || 0)
   );
   const safeEnd: ComputedRef<number> = computed(() => {
-    const raw = Number(toValue(options.hookEnd));
+    const raw = Number(hookEndRef.value);
     return Number.isFinite(raw) && raw > safeStart.value
       ? raw
       : safeStart.value;
@@ -188,6 +204,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
 
   let resolveSeq = 0;
   let activeAbortController: AbortController | null = null;
+  let inFlightInfoVideoId: string | null = null;
   let wantsPlay = false;
   let backgroundVideoSuspended = false;
   let videoCatchupActive = false;
@@ -1103,6 +1120,38 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     }
   }
 
+  function invalidateStreamInfoCache(vid?: string | null): void {
+    const normalized = (vid ?? activeVideoId.value ?? '').trim();
+    if (!normalized) return;
+    catalogCache.invalidate(buildStreamInfoCacheKey(normalized));
+  }
+
+  function invalidateActiveStreamInfo(): void {
+    if (!activeLocalVideoUrl.value && activeVideoId.value) {
+      invalidateStreamInfoCache(activeVideoId.value);
+    }
+  }
+
+  function abortActiveInfoRequest(): void {
+    const abortedVid = inFlightInfoVideoId;
+    inFlightInfoVideoId = null;
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+      if (abortedVid) {
+        invalidateStreamInfoCache(abortedVid);
+      }
+    }
+  }
+
+  function applyBounds(start: number, end: number): void {
+    const nextStart = Math.max(0, Number(start) || 0);
+    const rawEnd = Number(end);
+    hookStartRef.value = nextStart;
+    hookEndRef.value =
+      Number.isFinite(rawEnd) && rawEnd > nextStart ? rawEnd : nextStart;
+  }
+
   function onMediaError(): void {
     clearPendingSeekResume();
     clearVideoCatchup();
@@ -1114,6 +1163,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     resetMediaPlaybackRate(options.audioEl.value);
     options.videoEl.value?.pause?.();
     options.audioEl.value?.pause?.();
+    invalidateActiveStreamInfo();
     error.value = 'Stream playback failed. Retry loading the stream.';
   }
 
@@ -1258,7 +1308,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   function requestPrefetch(start: number, end: number): void {
     clearPrefetchTimer();
     if (!toValue(options.enablePrefetch) || !isStreamed.value) return;
-    const vid = (toValue(options.videoId) || '').trim();
+    const vid = (activeVideoId.value || '').trim();
     if (
       !vid ||
       !Number.isFinite(start) ||
@@ -1298,7 +1348,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     ) {
       return;
     }
-    const vid = (toValue(options.videoId) || '').trim();
+    const vid = (activeVideoId.value || '').trim();
     if (!vid || safeEnd.value <= safeStart.value) return;
     const start = safeStart.value;
     const end = safeEnd.value;
@@ -1317,11 +1367,50 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     }, PREFETCH_SETTLE_DELAY_MS);
   }
 
-  async function resolveSource(): Promise<void> {
-    if (isDisposed) return;
+  function applyResolvedStreamInfo(
+    info: StreamPreviewInfo,
+    base: string,
+    prevVideoSrc: string | null,
+    prevAudioSrc: string | null
+  ): void {
+    const resolvedVideo = prefixBaseUrl(base, info.video_url);
+    const resolvedAudio =
+      info.mode === 'dash' && info.audio_url
+        ? prefixBaseUrl(base, info.audio_url)
+        : null;
+
+    streamInfo.value = info;
+    streamMode.value = resolvedAudio ? 'dash' : 'muxed';
+    videoSrc.value = resolvedVideo;
+    audioSrc.value = resolvedAudio;
+    if (
+      resolvedVideo &&
+      prevVideoSrc === resolvedVideo &&
+      options.videoEl.value
+    ) {
+      options.videoEl.value.src = resolvedVideo;
+      options.videoEl.value.load?.();
+    }
+    if (
+      resolvedAudio &&
+      prevAudioSrc === resolvedAudio &&
+      options.audioEl.value
+    ) {
+      options.audioEl.value.src = resolvedAudio;
+      options.audioEl.value.load?.();
+    }
+    currentAbsoluteTime.value = safeStart.value;
+    isLoadingStream.value = false;
+    applyMediaVolume();
+  }
+
+  async function resolveSource(resolveOpts?: {
+    forceRefresh?: boolean;
+  }): Promise<void> {
+    if (isDisposed || !isOpen.value) return;
+    const forceRefresh = resolveOpts?.forceRefresh === true;
     const seq = ++resolveSeq;
-    activeAbortController?.abort();
-    activeAbortController = null;
+    abortActiveInfoRequest();
     cancelPrefetch();
 
     const prevVideoSrc = videoSrc.value;
@@ -1335,7 +1424,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     hasAppliedInitialSeek = false;
     error.value = null;
 
-    const localUrl = (toValue(options.localVideoUrl) || '').trim();
+    const localUrl = (activeLocalVideoUrl.value || '').trim();
     if (localUrl) {
       streamInfo.value = null;
       streamMode.value = 'local';
@@ -1351,7 +1440,7 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       return;
     }
 
-    const vid = (toValue(options.videoId) || '').trim();
+    const vid = (activeVideoId.value || '').trim();
     if (!vid) {
       streamInfo.value = null;
       streamMode.value = 'idle';
@@ -1361,60 +1450,62 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
       return;
     }
 
+    const cacheKey = buildStreamInfoCacheKey(vid);
+    const base = resolveBase();
+
+    if (!forceRefresh) {
+      const cached = catalogCache.peek<StreamPreviewInfo>(
+        cacheKey,
+        CATALOG_TTLS.streamInfo
+      );
+      if (cached?.video_url) {
+        applyResolvedStreamInfo(cached, base, prevVideoSrc, prevAudioSrc);
+        return;
+      }
+    }
+
     const controller = new AbortController();
     activeAbortController = controller;
+    inFlightInfoVideoId = vid;
     isLoadingStream.value = true;
 
     const fetchFn = options.fetcher ?? defaultStreamFetcher;
-    const base = resolveBase();
 
     try {
-      const info = await fetchFn<StreamPreviewInfo>(
-        `${base}/api/stream/${encodeURIComponent(vid)}/info`,
-        { signal: controller.signal }
+      const result = await catalogCache.loadWithMeta<StreamPreviewInfo>(
+        cacheKey,
+        async () => {
+          const info = await fetchFn<StreamPreviewInfo>(
+            `${base}/api/stream/${encodeURIComponent(vid)}/info`,
+            { signal: controller.signal }
+          );
+          if (!info || !info.video_url) {
+            throw new Error('Preview stream unavailable for this video');
+          }
+          return info;
+        },
+        {
+          ttlMs: CATALOG_TTLS.streamInfo,
+          force: forceRefresh
+        }
       );
       if (seq !== resolveSeq || controller.signal.aborted || isDisposed) {
         return;
       }
-      if (!info || !info.video_url) {
-        throw new Error('Preview stream unavailable for this video');
-      }
-
-      const resolvedVideo = prefixBaseUrl(base, info.video_url);
-      const resolvedAudio =
-        info.mode === 'dash' && info.audio_url
-          ? prefixBaseUrl(base, info.audio_url)
-          : null;
-
-      streamInfo.value = info;
-      streamMode.value = resolvedAudio ? 'dash' : 'muxed';
-      videoSrc.value = resolvedVideo;
-      audioSrc.value = resolvedAudio;
       if (
-        resolvedVideo &&
-        prevVideoSrc === resolvedVideo &&
-        options.videoEl.value
+        result.stale &&
+        !catalogCache.hasFresh(cacheKey, CATALOG_TTLS.streamInfo)
       ) {
-        options.videoEl.value.src = resolvedVideo;
-        options.videoEl.value.load?.();
+        isLoadingStream.value = false;
+        return;
       }
-      if (
-        resolvedAudio &&
-        prevAudioSrc === resolvedAudio &&
-        options.audioEl.value
-      ) {
-        options.audioEl.value.src = resolvedAudio;
-        options.audioEl.value.load?.();
-      }
-      currentAbsoluteTime.value = safeStart.value;
-      isLoadingStream.value = false;
-      applyMediaVolume();
+      applyResolvedStreamInfo(result.value, base, prevVideoSrc, prevAudioSrc);
     } catch (err: unknown) {
       if (
         seq !== resolveSeq ||
         controller.signal.aborted ||
         isDisposed ||
-        (err instanceof Error && err.name === 'AbortError')
+        isAbortError(err)
       ) {
         return;
       }
@@ -1427,30 +1518,103 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
         err instanceof Error
           ? err.message
           : 'Failed to resolve YouTube stream preview.';
+    } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+        inFlightInfoVideoId = null;
+      }
     }
   }
 
-  watch(
-    [() => toValue(options.videoId), () => toValue(options.localVideoUrl)],
-    () => {
-      void resolveSource();
-    },
-    { immediate: true }
-  );
+  async function openHook(
+    videoId: string | null | undefined,
+    start: number,
+    end: number,
+    openOpts?: OpenHookOptions
+  ): Promise<void> {
+    if (isDisposed) return;
+    const normalizedVid = (videoId ?? '').trim() || null;
+    const normalizedLocalUrl = (openOpts?.localVideoUrl ?? '').trim() || null;
+    if (!normalizedLocalUrl && !normalizedVid) {
+      close();
+      return;
+    }
 
-  watch(
-    [safeStart, safeEnd],
-    () => {
-      if (toValue(options.isScrubbing) || toValue(options.isAdjustingBounds)) {
-        return;
+    const sameLocalSource =
+      isOpen.value &&
+      Boolean(normalizedLocalUrl) &&
+      activeLocalVideoUrl.value === normalizedLocalUrl &&
+      streamMode.value === 'local' &&
+      videoSrc.value === normalizedLocalUrl &&
+      !error.value;
+    const isSameStreamedVideo =
+      isOpen.value &&
+      !normalizedLocalUrl &&
+      !activeLocalVideoUrl.value &&
+      Boolean(normalizedVid) &&
+      activeVideoId.value === normalizedVid;
+    const sameStreamedSourceReady =
+      isSameStreamedVideo &&
+      isStreamed.value &&
+      Boolean(videoSrc.value) &&
+      !error.value;
+    const sameStreamedSourceLoading =
+      isSameStreamedVideo &&
+      isLoadingStream.value &&
+      activeAbortController !== null;
+
+    applyBounds(start, end);
+
+    if (sameStreamedSourceLoading) {
+      cancelPrefetch();
+      currentAbsoluteTime.value = safeStart.value;
+      return;
+    }
+
+    if (sameLocalSource || sameStreamedSourceReady) {
+      cancelPrefetch();
+      const shouldResume = Boolean(
+        toValue(options.autoplay) || wantsPlay || isPlaying.value
+      );
+      if (hasAppliedInitialSeek) {
+        seekAbsolute(safeStart.value, { resume: shouldResume });
+        if (isStreamed.value && isPlaying.value) {
+          scheduleSettledPrefetch();
+        }
+      } else {
+        seekAbsolute(safeStart.value);
+        if (shouldResume) {
+          wantsPlay = true;
+        }
       }
-      const clamped = clampAbsoluteTime(currentAbsoluteTime.value);
-      if (Math.abs(clamped - currentAbsoluteTime.value) > 0.05) {
-        seekAbsolute(clamped);
-      }
-    },
-    { flush: 'post' }
-  );
+      return;
+    }
+
+    isOpen.value = true;
+    activeVideoId.value = normalizedVid;
+    activeLocalVideoUrl.value = normalizedLocalUrl;
+    await resolveSource();
+  }
+
+  function updateBounds(
+    start: number,
+    end: number,
+    updateOpts?: UpdateBoundsOptions
+  ): void {
+    applyBounds(start, end);
+    if (
+      updateOpts?.clampCurrentTime === false ||
+      !isOpen.value ||
+      toValue(options.isScrubbing) ||
+      toValue(options.isAdjustingBounds)
+    ) {
+      return;
+    }
+    const clamped = clampAbsoluteTime(currentAbsoluteTime.value);
+    if (Math.abs(clamped - currentAbsoluteTime.value) > 0.05) {
+      seekAbsolute(clamped);
+    }
+  }
 
   watch([isPlaying, isStreamed], ([playing, streamed]) => {
     if (!streamed) {
@@ -1463,13 +1627,29 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
   });
 
   function retryStream(): void {
-    void resolveSource();
+    if (!isOpen.value) return;
+    invalidateActiveStreamInfo();
+    void resolveSource({ forceRefresh: true });
   }
 
-  function teardown(): void {
+  function close(): void {
+    if (
+      !isOpen.value &&
+      streamMode.value === 'idle' &&
+      !activeAbortController &&
+      !videoSrc.value &&
+      !audioSrc.value &&
+      !isLoadingStream.value &&
+      !error.value &&
+      !activePrefetchVideoId
+    ) {
+      return;
+    }
+    isOpen.value = false;
+    activeVideoId.value = null;
+    activeLocalVideoUrl.value = null;
     resolveSeq += 1;
-    activeAbortController?.abort();
-    activeAbortController = null;
+    abortActiveInfoRequest();
     cancelPrefetch();
     resetPlaybackState();
     isLoadingStream.value = false;
@@ -1481,11 +1661,13 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     audioSrc.value = null;
     streamMode.value = 'idle';
     streamInfo.value = null;
+    error.value = null;
+    hasAppliedInitialSeek = false;
   }
 
   onScopeDispose(() => {
     isDisposed = true;
-    teardown();
+    close();
     detachVideoListeners(attachedVideoEl);
     detachAudioListeners(attachedAudioEl);
     if (typeof document !== 'undefined') {
@@ -1511,6 +1693,9 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     isMuted,
     isFullscreen,
     error,
+    openHook,
+    updateBounds,
+    close,
     play,
     pause,
     togglePlay,
@@ -1520,7 +1705,6 @@ export function useStreamedHookPlayer(options: UseStreamedHookPlayerOptions) {
     toggleMute,
     toggleFullscreen,
     retryStream,
-    teardown,
     requestPrefetch,
     cancelPrefetch,
     applyMediaVolume,

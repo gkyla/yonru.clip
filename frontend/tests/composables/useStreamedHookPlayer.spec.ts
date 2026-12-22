@@ -4,6 +4,11 @@ import {
   useStreamedHookPlayer,
   type StreamInfoFetcher
 } from '../../app/composables/useStreamedHookPlayer';
+import {
+  CATALOG_TTLS,
+  WorkspaceCatalogCache,
+  buildStreamInfoCacheKey
+} from '../../app/utils/workspaceCatalogCache';
 import type { StreamPreviewInfo } from '../../app/types/clipper';
 
 function createFakeMediaElement<T extends 'video' | 'audio'>(tag: T) {
@@ -98,10 +103,6 @@ async function createStartedDashPlayer(options?: {
 
   const player = scope.run(() =>
     useStreamedHookPlayer({
-      videoId: 'abc12345678',
-      localVideoUrl: null,
-      effectiveStart: options?.effectiveStart ?? 10,
-      hookEnd: options?.hookEnd ?? 40,
       apiBase: 'http://localhost:8000',
       fetcher,
       videoEl,
@@ -110,6 +111,12 @@ async function createStartedDashPlayer(options?: {
       onLoop: options?.onLoop
     })
   )!;
+
+  void player.openHook(
+    'abc12345678',
+    options?.effectiveStart ?? 10,
+    options?.hookEnd ?? 40
+  );
 
   await vi.waitFor(() => {
     expect(player.streamMode.value).toBe('dash');
@@ -147,10 +154,6 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'vid-local-1',
-        localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4',
-        effectiveStart: 10,
-        hookEnd: 40,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
@@ -158,6 +161,9 @@ describe('useStreamedHookPlayer', () => {
       })
     )!;
 
+    await player.openHook('vid-local-1', 10, 40, {
+      localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4'
+    });
     await nextTick();
 
     expect(fetcher).not.toHaveBeenCalled();
@@ -194,16 +200,14 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'abc12345678',
-        localVideoUrl: null,
-        effectiveStart: 18,
-        hookEnd: 48,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
     )!;
+
+    void player.openHook('abc12345678', 18, 48);
 
     await vi.waitFor(() => {
       expect(player.streamMode.value).toBe('dash');
@@ -278,16 +282,14 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'mux12345678',
-        localVideoUrl: null,
-        effectiveStart: 5,
-        hookEnd: 25,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
     )!;
+
+    void player.openHook('mux12345678', 5, 25);
 
     await vi.waitFor(() => {
       expect(player.streamMode.value).toBe('muxed');
@@ -304,7 +306,6 @@ describe('useStreamedHookPlayer', () => {
 
   it('aborts in-flight stream info request when videoId changes or scope disposes', async () => {
     const scope = effectScope();
-    const videoId = ref<string | null>('vid-first');
     const fakeVideo = createFakeMediaElement('video');
     const videoEl = ref<HTMLVideoElement | null>(fakeVideo.el);
     const audioEl = ref<HTMLAudioElement | null>(null);
@@ -317,23 +318,20 @@ describe('useStreamedHookPlayer', () => {
         return new Promise(() => {});
       });
 
-    scope.run(() =>
+    const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId,
-        localVideoUrl: null,
-        effectiveStart: 0,
-        hookEnd: 20,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
-    );
+    )!;
 
+    void player.openHook('vid-first', 0, 20);
     expect(signals).toHaveLength(1);
     expect(signals[0]!.aborted).toBe(false);
 
-    videoId.value = 'vid-second';
+    void player.openHook('vid-second', 0, 20);
     await nextTick();
     expect(signals[0]!.aborted).toBe(true);
     expect(signals).toHaveLength(2);
@@ -362,16 +360,14 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'retry-vid',
-        localVideoUrl: null,
-        effectiveStart: 0,
-        hookEnd: 20,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
     )!;
+
+    void player.openHook('retry-vid', 0, 20);
 
     await vi.waitFor(() => {
       expect(player.error.value).toBe('YouTube 403 forbidden');
@@ -398,14 +394,12 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: null,
-        localVideoUrl: '/local.mp4',
-        effectiveStart: 0,
-        hookEnd: 30,
         videoEl,
         audioEl
       })
     )!;
+
+    await player.openHook(null, 0, 30, { localVideoUrl: '/local.mp4' });
 
     expect(player.volume.value).toBe(0.6);
     expect(player.isMuted.value).toBe(false);
@@ -453,16 +447,14 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'abc12345678',
-        localVideoUrl: null,
-        effectiveStart: 18,
-        hookEnd: 48,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
     )!;
+
+    void player.openHook('abc12345678', 18, 48);
 
     await vi.waitFor(() => {
       expect(player.streamMode.value).toBe('dash');
@@ -507,16 +499,14 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'abc12345678',
-        localVideoUrl: null,
-        effectiveStart: 18,
-        hookEnd: 48,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
     )!;
+
+    void player.openHook('abc12345678', 18, 48);
 
     await vi.waitFor(() => {
       expect(player.streamMode.value).toBe('dash');
@@ -584,10 +574,6 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'abc12345678',
-        localVideoUrl: null,
-        effectiveStart: 18,
-        hookEnd: 48,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
@@ -595,6 +581,8 @@ describe('useStreamedHookPlayer', () => {
         autoplay: false
       })
     )!;
+
+    void player.openHook('abc12345678', 18, 48);
 
     await vi.waitFor(() => {
       expect(player.streamMode.value).toBe('dash');
@@ -640,10 +628,6 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'abc12345678',
-        localVideoUrl: null,
-        effectiveStart: 18,
-        hookEnd: 48,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
@@ -651,6 +635,8 @@ describe('useStreamedHookPlayer', () => {
         autoplay: false
       })
     )!;
+
+    void player.openHook('abc12345678', 18, 48);
 
     await vi.waitFor(() => {
       expect(player.streamMode.value).toBe('dash');
@@ -1375,10 +1361,6 @@ describe('useStreamedHookPlayer', () => {
 
       const player = scope.run(() =>
         useStreamedHookPlayer({
-          videoId: 'dur123',
-          localVideoUrl: null,
-          effectiveStart: 10,
-          hookEnd: 40,
           apiBase: 'http://localhost:8000',
           fetcher,
           videoEl,
@@ -1386,12 +1368,14 @@ describe('useStreamedHookPlayer', () => {
         })
       )!;
 
+      void player.openHook('dur123', 10, 40);
+
       await vi.waitFor(() => {
         expect(player.streamMode.value).toBe('muxed');
       });
       expect(player.mediaDuration.value).toBe(420);
 
-      player.teardown();
+      player.close();
       expect(player.mediaDuration.value).toBe(0);
       scope.stop();
     }
@@ -1407,10 +1391,6 @@ describe('useStreamedHookPlayer', () => {
 
       const player = scope.run(() =>
         useStreamedHookPlayer({
-          videoId: 'vid-local-dur',
-          localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4',
-          effectiveStart: 0,
-          hookEnd: 20,
           apiBase: 'http://localhost:8000',
           fetcher,
           videoEl,
@@ -1418,6 +1398,9 @@ describe('useStreamedHookPlayer', () => {
         })
       )!;
 
+      await player.openHook('vid-local-dur', 0, 20, {
+        localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4'
+      });
       await nextTick();
       expect(player.mediaDuration.value).toBe(0);
 
@@ -1428,7 +1411,7 @@ describe('useStreamedHookPlayer', () => {
       fakeVideo.emit('durationchange');
       expect(player.mediaDuration.value).toBe(600);
 
-      player.teardown();
+      player.close();
       expect(player.mediaDuration.value).toBe(0);
       scope.stop();
     }
@@ -1440,16 +1423,11 @@ describe('useStreamedHookPlayer', () => {
     (fakeVideo.el as unknown as { duration: number }).duration = 120;
     const videoEl = ref<HTMLVideoElement | null>(fakeVideo.el);
     const audioEl = ref<HTMLAudioElement | null>(null);
-    const hookEnd = ref(40);
     const isScrubbing = ref(false);
     const isAdjustingBounds = ref(true);
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'vid-bounds-live',
-        localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4',
-        effectiveStart: 10,
-        hookEnd,
         apiBase: 'http://localhost:8000',
         fetcher: vi.fn(),
         videoEl,
@@ -1459,6 +1437,9 @@ describe('useStreamedHookPlayer', () => {
       })
     )!;
 
+    await player.openHook('vid-bounds-live', 10, 40, {
+      localVideoUrl: 'http://localhost:8000/assets/sources/f1/full.mp4'
+    });
     await nextTick();
     fakeVideo.emit('loadedmetadata');
     fakeVideo.el.currentTime = 22;
@@ -1466,7 +1447,7 @@ describe('useStreamedHookPlayer', () => {
     expect(player.currentAbsoluteTime.value).toBe(22);
 
     // Adjusting bounds: playhead keeps advancing past shortened hookEnd with zero seeks
-    hookEnd.value = 28;
+    player.updateBounds(10, 28);
     fakeVideo.el.currentTime = 32;
     fakeVideo.emit('timeupdate');
     await nextTick();
@@ -1480,7 +1461,7 @@ describe('useStreamedHookPlayer', () => {
     fakeVideo.emit('timeupdate');
     expect(player.currentAbsoluteTime.value).toBe(32);
 
-    player.teardown();
+    player.close();
     scope.stop();
   });
 
@@ -1509,14 +1490,9 @@ describe('useStreamedHookPlayer', () => {
 
     const fakeVideo = createFakeMediaElement('video');
     const fakeAudio = createFakeMediaElement('audio');
-    const videoId = ref<string | null>('prefVid1234');
     const scope = effectScope();
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId,
-        localVideoUrl: null,
-        effectiveStart: 12,
-        hookEnd: 42,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl: ref(fakeVideo.el),
@@ -1524,6 +1500,8 @@ describe('useStreamedHookPlayer', () => {
         enablePrefetch: true
       })
     )!;
+
+    void player.openHook('prefVid1234', 12, 42);
 
     await Promise.resolve();
     await Promise.resolve();
@@ -1545,8 +1523,8 @@ describe('useStreamedHookPlayer', () => {
       }
     ]);
 
-    // Teardown cancels active prefetch via DELETE
-    player.teardown();
+    // Close cancels active prefetch via DELETE
+    player.close();
     expect(
       calls.some(
         c =>
@@ -1565,7 +1543,6 @@ describe('useStreamedHookPlayer', () => {
     const fakeAudio = createFakeMediaElement('audio');
     const videoEl = ref<HTMLVideoElement | null>(fakeVideo.el);
     const audioEl = ref<HTMLAudioElement | null>(fakeAudio.el);
-    const videoId = ref<string | null>('vid-a');
 
     let resolveNext: ((val: StreamPreviewInfo) => void) | null = null;
     const fetcher: StreamInfoFetcher = vi
@@ -1585,16 +1562,14 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId,
-        localVideoUrl: null,
-        effectiveStart: 0,
-        hookEnd: 20,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
     )!;
+
+    void player.openHook('vid-a', 0, 20);
 
     await vi.waitFor(() => {
       expect(player.videoSrc.value).toBe(
@@ -1664,16 +1639,14 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'err-vid',
-        localVideoUrl: null,
-        effectiveStart: 0,
-        hookEnd: 20,
         apiBase: 'http://localhost:8000',
         fetcher,
         videoEl,
         audioEl
       })
     )!;
+
+    void player.openHook('err-vid', 0, 20);
 
     await vi.waitFor(() => {
       expect(player.videoSrc.value).toContain('/api/stream/err-vid/video');
@@ -1737,10 +1710,6 @@ describe('useStreamedHookPlayer', () => {
 
     const player = scope.run(() =>
       useStreamedHookPlayer({
-        videoId: 'abort-vid',
-        localVideoUrl: null,
-        effectiveStart: 0,
-        hookEnd: 20,
         apiBase: 'http://localhost:8000',
         enablePrefetch: true,
         fetcher,
@@ -1748,6 +1717,8 @@ describe('useStreamedHookPlayer', () => {
         audioEl
       })
     )!;
+
+    void player.openHook('abort-vid', 0, 20);
 
     await vi.waitFor(() => {
       expect(player.isStreamed.value).toBe(true);
@@ -1761,6 +1732,283 @@ describe('useStreamedHookPlayer', () => {
     expect(deleteCalled).toBe(true);
     expect(postSignal?.aborted).toBe(true);
     expect(abortedBeforeDelete).toBe(true);
+    scope.stop();
+  });
+
+  it('closes idempotently with zero extra /info fetches and reuses cached info across close and reopen until TTL expires', async () => {
+    let nowMs = 10_000;
+    const catalogCache = new WorkspaceCatalogCache({ now: () => nowMs });
+    const fakeVideo = createFakeMediaElement('video');
+    const fakeAudio = createFakeMediaElement('audio');
+    const fetcher: StreamInfoFetcher = vi.fn().mockResolvedValue({
+      video_id: 'cache-vid-1',
+      mode: 'dash',
+      video_url: '/api/stream/cache-vid-1/video',
+      audio_url: '/api/stream/cache-vid-1/audio'
+    } satisfies StreamPreviewInfo);
+
+    const scope = effectScope();
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        apiBase: 'http://localhost:8000',
+        fetcher,
+        catalogCache,
+        videoEl: ref(fakeVideo.el),
+        audioEl: ref(fakeAudio.el)
+      })
+    )!;
+
+    await player.openHook('cache-vid-1', 10, 40);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(player.streamMode.value).toBe('dash');
+
+    vi.mocked(fakeVideo.el.removeAttribute).mockClear();
+    vi.mocked(fakeVideo.el.load).mockClear();
+
+    player.close();
+    expect(player.streamMode.value).toBe('idle');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fakeVideo.el.removeAttribute).toHaveBeenCalledTimes(1);
+    expect(fakeVideo.el.load).toHaveBeenCalledTimes(1);
+
+    // Calling close() again is an idempotent no-op
+    player.close();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fakeVideo.el.removeAttribute).toHaveBeenCalledTimes(1);
+    expect(fakeVideo.el.load).toHaveBeenCalledTimes(1);
+
+    // Reopen Hook 2 on same videoId inside TTL: cache hit, zero extra /info calls
+    await player.openHook('cache-vid-1', 80, 110);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(player.streamMode.value).toBe('dash');
+    expect(player.currentAbsoluteTime.value).toBe(80);
+    expect(player.hookDuration.value).toBe(30);
+
+    // Advance past TTL and reopen: fetches fresh /info
+    player.close();
+    nowMs += CATALOG_TTLS.streamInfo + 1;
+    await player.openHook('cache-vid-1', 120, 150);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    scope.stop();
+  });
+
+  it('keeps buffered media elements intact, seeks immediately, and refreshes prefetch when switching hooks on the same videoId', async () => {
+    vi.useFakeTimers();
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetcherImpl = vi.fn((url: string, opts?: Record<string, unknown>) => {
+      const method = String(opts?.method ?? 'GET');
+      calls.push({ url, method, body: opts?.body });
+      if (url.endsWith('/info')) {
+        return Promise.resolve({
+          video_id: 'same-vid-1',
+          mode: 'dash',
+          video_url: '/api/stream/same-vid-1/video',
+          audio_url: '/api/stream/same-vid-1/audio'
+        } satisfies StreamPreviewInfo);
+      }
+      return Promise.resolve({ status: 'ok' });
+    });
+    const fetcher: StreamInfoFetcher = async <T>(
+      url: string,
+      opts?: Record<string, unknown>
+    ): Promise<T> => (await fetcherImpl(url, opts)) as T;
+
+    const fakeVideo = createFakeMediaElement('video');
+    const fakeAudio = createFakeMediaElement('audio');
+    const scope = effectScope();
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        apiBase: 'http://localhost:8000',
+        fetcher,
+        catalogCache: new WorkspaceCatalogCache(),
+        enablePrefetch: true,
+        autoplay: false,
+        videoEl: ref(fakeVideo.el),
+        audioEl: ref(fakeAudio.el)
+      })
+    )!;
+
+    await player.openHook('same-vid-1', 10, 40);
+    fakeVideo.emit('loadedmetadata');
+    await player.play();
+    vi.advanceTimersByTime(1250);
+    expect(
+      calls.filter(c => c.url.endsWith('/prefetch') && c.method === 'POST')
+    ).toEqual([
+      {
+        url: 'http://localhost:8000/api/stream/same-vid-1/prefetch',
+        method: 'POST',
+        body: { start: 10, end: 40 }
+      }
+    ]);
+
+    vi.mocked(fakeVideo.el.removeAttribute).mockClear();
+    vi.mocked(fakeVideo.el.load).mockClear();
+    vi.mocked(fakeAudio.el.removeAttribute).mockClear();
+    vi.mocked(fakeAudio.el.load).mockClear();
+
+    await player.openHook('same-vid-1', 80, 110);
+
+    // Same videoId stays buffered: zero media reset, zero extra /info fetches
+    expect(calls.filter(c => c.url.endsWith('/info'))).toHaveLength(1);
+    expect(fakeVideo.el.removeAttribute).not.toHaveBeenCalled();
+    expect(fakeVideo.el.load).not.toHaveBeenCalled();
+    expect(fakeAudio.el.removeAttribute).not.toHaveBeenCalled();
+    expect(fakeAudio.el.load).not.toHaveBeenCalled();
+    expect(fakeVideo.el.currentTime).toBe(80);
+    expect(fakeAudio.el.currentTime).toBe(80);
+    expect(player.currentAbsoluteTime.value).toBe(80);
+    expect(player.hookDuration.value).toBe(30);
+    expect(player.relativeTime.value).toBe(0);
+
+    // Hook 1 prefetch cancelled and Hook 2 prefetch scheduled after settle delay
+    expect(
+      calls.some(c => c.url.endsWith('/prefetch') && c.method === 'DELETE')
+    ).toBe(true);
+    vi.advanceTimersByTime(1250);
+    expect(
+      calls.filter(c => c.url.endsWith('/prefetch') && c.method === 'POST')
+    ).toHaveLength(2);
+    expect(
+      calls.filter(c => c.url.endsWith('/prefetch') && c.method === 'POST')[1]
+        ?.body
+    ).toEqual({ start: 80, end: 110 });
+
+    scope.stop();
+    vi.useRealTimers();
+  });
+
+  it('invalidates cached streamInfo on media error and on retryStream()', async () => {
+    const catalogCache = new WorkspaceCatalogCache();
+    const fakeVideo = createFakeMediaElement('video');
+    const fakeAudio = createFakeMediaElement('audio');
+    const fetcher: StreamInfoFetcher = vi.fn().mockResolvedValue({
+      video_id: 'inv-vid',
+      mode: 'dash',
+      video_url: '/api/stream/inv-vid/video',
+      audio_url: '/api/stream/inv-vid/audio'
+    } satisfies StreamPreviewInfo);
+
+    const scope = effectScope();
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        apiBase: 'http://localhost:8000',
+        fetcher,
+        catalogCache,
+        videoEl: ref(fakeVideo.el),
+        audioEl: ref(fakeAudio.el)
+      })
+    )!;
+
+    await player.openHook('inv-vid', 0, 20);
+    expect(
+      catalogCache.hasFresh(
+        buildStreamInfoCacheKey('inv-vid'),
+        CATALOG_TTLS.streamInfo
+      )
+    ).toBe(true);
+
+    fakeVideo.emit('error');
+    expect(
+      catalogCache.hasFresh(
+        buildStreamInfoCacheKey('inv-vid'),
+        CATALOG_TTLS.streamInfo
+      )
+    ).toBe(false);
+
+    // Closing and reopening refetches /info fresh
+    player.close();
+    await player.openHook('inv-vid', 0, 20);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(
+      catalogCache.hasFresh(
+        buildStreamInfoCacheKey('inv-vid'),
+        CATALOG_TTLS.streamInfo
+      )
+    ).toBe(true);
+
+    // retryStream() invalidates cache and forces a fresh /info fetch
+    player.retryStream();
+    await vi.waitFor(() => {
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    });
+
+    scope.stop();
+  });
+
+  it('evicts aborted in-flight /info cache entry so reopening the same videoId fetches cleanly', async () => {
+    const catalogCache = new WorkspaceCatalogCache();
+    const fakeVideo = createFakeMediaElement('video');
+    let firstSignal: AbortSignal | undefined;
+    const fetcher: StreamInfoFetcher = vi
+      .fn()
+      .mockImplementationOnce(
+        (_url: string, opts?: Record<string, unknown>) => {
+          firstSignal = opts?.signal as AbortSignal | undefined;
+          return new Promise(() => {});
+        }
+      )
+      .mockResolvedValueOnce({
+        video_id: 'abort-reopen',
+        mode: 'muxed',
+        video_url: '/api/stream/abort-reopen/muxed',
+        audio_url: null
+      } satisfies StreamPreviewInfo);
+
+    const scope = effectScope();
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        apiBase: 'http://localhost:8000',
+        fetcher,
+        catalogCache,
+        videoEl: ref(fakeVideo.el),
+        audioEl: ref(null)
+      })
+    )!;
+
+    void player.openHook('abort-reopen', 5, 25);
+    expect(firstSignal?.aborted).toBe(false);
+    player.close();
+    expect(firstSignal?.aborted).toBe(true);
+
+    await player.openHook('abort-reopen', 5, 25);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(player.streamMode.value).toBe('muxed');
+    scope.stop();
+  });
+
+  it('clamps currentAbsoluteTime on updateBounds unless clampCurrentTime is false or adjusting bounds', async () => {
+    const fakeVideo = createFakeMediaElement('video');
+    const isAdjustingBounds = ref(false);
+    const scope = effectScope();
+    const player = scope.run(() =>
+      useStreamedHookPlayer({
+        apiBase: 'http://localhost:8000',
+        fetcher: vi.fn(),
+        videoEl: ref(fakeVideo.el),
+        audioEl: ref(null),
+        isAdjustingBounds
+      })
+    )!;
+
+    await player.openHook('bounds-vid', 10, 40, {
+      localVideoUrl: 'http://localhost:8000/local.mp4'
+    });
+    fakeVideo.el.currentTime = 35;
+    fakeVideo.emit('timeupdate');
+    expect(player.currentAbsoluteTime.value).toBe(35);
+
+    player.updateBounds(10, 30, { clampCurrentTime: false });
+    expect(player.hookDuration.value).toBe(20);
+    expect(player.currentAbsoluteTime.value).toBe(35);
+
+    player.updateBounds(10, 28);
+    expect(player.currentAbsoluteTime.value).toBe(28);
+    expect(fakeVideo.el.currentTime).toBe(28);
+
+    isAdjustingBounds.value = true;
+    player.updateBounds(10, 20);
+    expect(player.currentAbsoluteTime.value).toBe(28);
     scope.stop();
   });
 });

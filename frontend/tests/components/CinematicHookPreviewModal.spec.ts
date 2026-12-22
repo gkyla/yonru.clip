@@ -2,8 +2,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import CinematicHookPreviewModal from '../../app/components/home/CinematicHookPreviewModal.vue';
-import { ref } from 'vue';
-import type { Hook } from '../../app/types/clipper';
+import { defineComponent, h, nextTick, ref } from 'vue';
+import type { CachedVideo, Hook } from '../../app/types/clipper';
+import { useCachedLibrary } from '../../app/composables/useCachedLibrary';
 
 const mockState = {
   savedHooks: ref<Hook[]>([
@@ -1440,6 +1441,338 @@ describe('CinematicHookPreviewModal Component', () => {
     );
     await wrapper.vm.$nextTick();
     expect(reqFs).not.toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it('triggers zero extra /info fetches on close and hits cache when reopening another hook on the same videoId', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'cacheVid1';
+
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith('/info')) {
+        return Promise.resolve({
+          video_id: 'cacheVid1',
+          mode: 'dash',
+          video_url: '/api/stream/cacheVid1/video',
+          audio_url: '/api/stream/cacheVid1/audio',
+          duration: 300
+        });
+      }
+      return Promise.resolve({ status: 'ok' });
+    });
+    vi.stubGlobal('$fetch', fetchMock);
+
+    const hook1: Hook = { ...sampleHook, start: 12, end: 40, theme: 'Hook 1' };
+    const hook2: Hook = { ...sampleHook, start: 82, end: 112, theme: 'Hook 2' };
+    const infoCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/info'));
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: hook1,
+        videoId: 'cacheVid1',
+        hasLocalVideo: false
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(infoCalls()).toHaveLength(1);
+      expect(wrapper.find('[data-testid="modal-audio-element"]').exists()).toBe(
+        true
+      );
+    });
+
+    await wrapper.setProps({ modelValue: false });
+    await wrapper.setProps({ hook: null });
+    expect(infoCalls()).toHaveLength(1);
+
+    await wrapper.setProps({ modelValue: true, hook: hook2 });
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-audio-element"]').exists()).toBe(
+        true
+      );
+      expect(
+        wrapper.find('[data-testid="player-time-display"]').text()
+      ).toContain('00:00 / 00:32');
+    });
+    const reopenedVideoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    installMockMediaElement(reopenedVideoEl, 10);
+    reopenedVideoEl.dispatchEvent(new Event('loadedmetadata'));
+    expect(reopenedVideoEl.currentTime).toBe(80);
+    expect(infoCalls()).toHaveLength(1);
+
+    wrapper.unmount();
+  });
+
+  it('keeps buffered media elements and seeks immediately when switching hooks on the same open videoId', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'switchVid1';
+
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith('/info')) {
+        return Promise.resolve({
+          video_id: 'switchVid1',
+          mode: 'dash',
+          video_url: '/api/stream/switchVid1/video',
+          audio_url: '/api/stream/switchVid1/audio',
+          duration: 300
+        });
+      }
+      return Promise.resolve({ status: 'ok' });
+    });
+    vi.stubGlobal('$fetch', fetchMock);
+
+    const hook1: Hook = { ...sampleHook, start: 12, end: 40, theme: 'Hook 1' };
+    const hook2: Hook = { ...sampleHook, start: 82, end: 112, theme: 'Hook 2' };
+    const infoCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/info'));
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: hook1,
+        videoId: 'switchVid1',
+        hasLocalVideo: false,
+        posterUrl: 'https://example.com/poster.jpg'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-audio-element"]').exists()).toBe(
+        true
+      );
+    });
+
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    const audioEl = wrapper.find('[data-testid="modal-audio-element"]')
+      .element as HTMLAudioElement;
+    installMockMediaElement(videoEl, 10);
+    installMockMediaElement(audioEl, 10);
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await wrapper
+      .find('[data-testid="modal-video-element"]')
+      .trigger('loadeddata');
+    expect(wrapper.find('[data-testid="modal-video-poster"]').exists()).toBe(
+      false
+    );
+
+    const vidLoadSpy = vi.spyOn(videoEl, 'load').mockImplementation(() => {});
+    const vidRemoveSpy = vi.spyOn(videoEl, 'removeAttribute');
+    const audLoadSpy = vi.spyOn(audioEl, 'load').mockImplementation(() => {});
+    const audRemoveSpy = vi.spyOn(audioEl, 'removeAttribute');
+
+    await wrapper.setProps({ hook: hook2 });
+    await nextTick();
+
+    expect(infoCalls()).toHaveLength(1);
+    expect(vidLoadSpy).not.toHaveBeenCalled();
+    expect(vidRemoveSpy).not.toHaveBeenCalledWith('src');
+    expect(audLoadSpy).not.toHaveBeenCalled();
+    expect(audRemoveSpy).not.toHaveBeenCalledWith('src');
+    expect(videoEl.currentTime).toBe(80);
+    expect(audioEl.currentTime).toBe(80);
+    expect(
+      wrapper.find('[data-testid="player-time-display"]').text()
+    ).toContain('00:00 / 00:32');
+    expect(wrapper.find('[data-testid="modal-video-poster"]').exists()).toBe(
+      false
+    );
+
+    wrapper.unmount();
+  });
+
+  it('invalidates cached /info on stream error, retry click, and cached source deletion', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'invModalVid';
+
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith('/info')) {
+        return Promise.resolve({
+          video_id: 'invModalVid',
+          mode: 'dash',
+          video_url: '/api/stream/invModalVid/video',
+          audio_url: '/api/stream/invModalVid/audio',
+          duration: 300
+        });
+      }
+      return Promise.resolve({ status: 'ok' });
+    });
+    vi.stubGlobal('$fetch', fetchMock);
+    const infoCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/info'));
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: { ...sampleHook, start: 12, end: 40 },
+        videoId: 'invModalVid',
+        hasLocalVideo: false
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(infoCalls()).toHaveLength(1);
+    });
+
+    // Stream error invalidates cache; clicking Retry refetches /info
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    videoEl.dispatchEvent(new Event('error'));
+    await vi.waitFor(() => {
+      expect(
+        wrapper.find('[data-testid="modal-retry-stream-btn"]').exists()
+      ).toBe(true);
+    });
+    await wrapper
+      .find('[data-testid="modal-retry-stream-btn"]')
+      .trigger('click');
+    await vi.waitFor(() => {
+      expect(infoCalls()).toHaveLength(2);
+    });
+
+    // Deleting source via invalidateCachedVideoSource invalidates cached /info
+    await wrapper.setProps({ modelValue: false });
+    const library = useCachedLibrary();
+    library.cachedVideos.value = [
+      {
+        folder_name: 'folder-del',
+        video_id: 'invModalVid',
+        title: 'Deleted Source'
+      } as CachedVideo
+    ];
+    library.invalidateCachedVideoSource('folder-del');
+
+    await wrapper.setProps({ modelValue: true });
+    await vi.waitFor(() => {
+      expect(infoCalls()).toHaveLength(3);
+    });
+
+    wrapper.unmount();
+  });
+
+  it('does not re-render modal root on timeupdate while playback deck and timing slider playheads update live', async () => {
+    mockState.videoUrl.value = null;
+    mockState.hasLocalVideo.value = false;
+    mockState.videoId.value = 'tickIsoVid';
+    mockState.videoDuration.value = 300;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/info')) {
+          return Promise.resolve({
+            video_id: 'tickIsoVid',
+            mode: 'dash',
+            video_url: '/api/stream/tickIsoVid/video',
+            audio_url: '/api/stream/tickIsoVid/audio',
+            duration: 300
+          });
+        }
+        return Promise.resolve({ status: 'ok' });
+      })
+    );
+
+    const onModalTemplateRender = vi.fn();
+    const TransitionSpy = defineComponent({
+      name: 'Transition',
+      setup(_props, { slots }) {
+        return () => {
+          onModalTemplateRender();
+          return h('div', slots.default?.());
+        };
+      }
+    });
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: { ...sampleHook, start: 12, end: 40 },
+        videoId: 'tickIsoVid',
+        hasLocalVideo: false,
+        showAdjustDuration: true
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          transition: TransitionSpy
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="modal-audio-element"]').exists()).toBe(
+        true
+      );
+    });
+
+    const videoEl = wrapper.find('[data-testid="modal-video-element"]')
+      .element as HTMLVideoElement;
+    const vidCtl = installMockMediaElement(videoEl, 10);
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    await nextTick();
+    await nextTick();
+
+    expect(onModalTemplateRender.mock.calls.length).toBeGreaterThan(0);
+    onModalTemplateRender.mockClear();
+
+    for (const [absTime, expectedDeck] of [
+      [15, '00:05 / 00:30'],
+      [20, '00:10 / 00:30'],
+      [25, '00:15 / 00:30']
+    ] as const) {
+      vidCtl.setTimeDirect(absTime);
+      videoEl.dispatchEvent(new Event('timeupdate'));
+      await nextTick();
+      expect(
+        wrapper.find('[data-testid="player-time-display"]').text()
+      ).toContain(expectedDeck);
+    }
+
+    expect(onModalTemplateRender).toHaveBeenCalledTimes(0);
+    expect(
+      wrapper.find('[data-test="macro-playhead"]').attributes('style')
+    ).toContain('left: 8.33333');
+    expect(
+      wrapper.find('[data-test="micro-playhead"]').attributes('style')
+    ).toContain('left: 35.7142');
+
+    // Sanity check: real modal state change DOES trigger modal update
+    const transcriptBtn = wrapper
+      .findAll('button')
+      .find(btn => btn.text().includes('Transcript Quote'));
+    expect(transcriptBtn).toBeDefined();
+    await transcriptBtn!.trigger('click');
+    await nextTick();
+    expect(wrapper.text()).toContain('Spoken Dialog');
+    expect(onModalTemplateRender.mock.calls.length).toBeGreaterThanOrEqual(1);
 
     wrapper.unmount();
   });

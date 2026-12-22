@@ -5,6 +5,7 @@ import {
   WorkspaceCatalogCache,
   buildCachedVideosCacheKey,
   buildSavedHooksCacheKey,
+  buildStreamInfoCacheKey,
   getWorkspaceCatalogCache,
   resetWorkspaceCatalogCache,
   type CachedVideosCachePayload,
@@ -48,7 +49,8 @@ describe('workspaceCatalogCache', () => {
         prompts: 'prompts',
         systemHealth: 'systemHealth',
         cachedVideosPrefix: 'cachedVideos:',
-        savedHooksPrefix: 'savedHooks:'
+        savedHooksPrefix: 'savedHooks:',
+        streamInfoPrefix: 'streamInfo:'
       });
 
       expect(CATALOG_TTLS).toEqual({
@@ -58,11 +60,12 @@ describe('workspaceCatalogCache', () => {
         imageLibrary: 60_000,
         prompts: 60_000,
         savedHooks: 30_000,
-        systemHealth: 30_000
+        systemHealth: 30_000,
+        streamInfo: 120_000
       });
     });
 
-    it('builds normalized cachedVideos and savedHooks keys', () => {
+    it('builds normalized cachedVideos, savedHooks, and streamInfo keys', () => {
       expect(
         buildCachedVideosCacheKey({
           page: 2,
@@ -83,6 +86,7 @@ describe('workspaceCatalogCache', () => {
       ).toBe('cachedVideos:p=1&l=12&s=title&o=asc&q=');
 
       expect(buildSavedHooksCacheKey('folder-42')).toBe('savedHooks:folder-42');
+      expect(buildStreamInfoCacheKey('  abc123  ')).toBe('streamInfo:abc123');
     });
   });
 

@@ -1,5 +1,6 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { nextTick, ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import TwoTierTimingSlider from '../../app/components/home/TwoTierTimingSlider.vue';
 
@@ -713,5 +714,35 @@ describe('TwoTierTimingSlider Component', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reactively positions macro and micro playheads from currentTimeSource without currentTime prop', async () => {
+    const timeRef = ref(25);
+    const wrapper = mount(TwoTierTimingSlider, {
+      props: {
+        start: 10,
+        end: 40,
+        videoDuration: 300,
+        currentTimeSource: () => timeRef.value
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' }
+        }
+      }
+    });
+
+    const macroPlayhead = wrapper.find('[data-test="macro-playhead"]');
+    const microPlayhead = wrapper.find('[data-test="micro-playhead"]');
+    expect(macroPlayhead.exists()).toBe(true);
+    expect(microPlayhead.exists()).toBe(true);
+    expect(macroPlayhead.attributes('style')).toContain('left: 8.33333');
+    expect(microPlayhead.attributes('style')).toContain('left: 35.7142');
+
+    timeRef.value = 35;
+    await nextTick();
+
+    expect(macroPlayhead.attributes('style')).toContain('left: 11.6666');
+    expect(microPlayhead.attributes('style')).toContain('left: 50%');
   });
 });
