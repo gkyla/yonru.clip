@@ -1690,6 +1690,279 @@ def test_resolve_thumbnail_stream_falls_back_to_muxed_when_no_dash_video():
     assert "muxed720" in bundle["video"]["url"]
 
 
+def test_concurrent_thumbnail_and_preview_streams_single_flight_and_cleans_locks():
+    url = "https://www.youtube.com/watch?v=sflt1234567"
+    expire_ts = 1_900_000_000
+    entered = threading.Event()
+    release = threading.Event()
+    count_lock = threading.Lock()
+    extract_count = 0
+
+    def extract_fn(_opts, _target_url, _dl, _proc):
+        nonlocal extract_count
+        with count_lock:
+            extract_count += 1
+            call_num = extract_count
+        if call_num == 1:
+            entered.set()
+            assert release.wait(timeout=3.0)
+        return {
+            "id": "sflt1234567",
+            "title": "Single Flight Video",
+            "duration": 180,
+            "http_headers": {"User-Agent": "TestUA/1.0"},
+            "formats": [
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "tbr": 4200,
+                    "url": f"https://rr1.googlevideo.com/v1080?expire={expire_ts}&c={call_num}",
+                },
+                {
+                    "format_id": "136",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 1800,
+                    "url": f"https://rr1.googlevideo.com/v720?expire={expire_ts}&c={call_num}",
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "url": f"https://rr1.googlevideo.com/a140?expire={expire_ts}&c={call_num}",
+                },
+            ],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn)
+    client = YouTubeClient(clock=lambda: 1_899_999_000.0)
+    results = {}
+    errors = []
+
+    def run_thumb():
+        try:
+            results["thumb"] = client.resolve_thumbnail_stream(url)
+        except Exception as exc:
+            errors.append(exc)
+
+    def run_preview():
+        try:
+            results["preview"] = client.resolve_preview_streams(url)
+        except Exception as exc:
+            errors.append(exc)
+
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        t1 = threading.Thread(target=run_thumb)
+        t2 = threading.Thread(target=run_preview)
+        t1.start()
+        assert entered.wait(timeout=3.0)
+        t2.start()
+        time.sleep(0.05)
+        release.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+    assert not t1.is_alive() and not t2.is_alive()
+    assert errors == []
+    assert extract_count == 1
+    assert results["thumb"]["muxed"] is False
+    assert results["thumb"]["audio"] is None
+    assert results["thumb"]["video"]["height"] == 720
+    assert results["preview"]["video"]["height"] == 1080
+    assert results["preview"]["audio"] is not None
+    assert client._stream_locks == {}
+
+
+def test_single_flight_locks_do_not_block_distinct_video_ids():
+    url_a = "https://www.youtube.com/watch?v=vidA1234567"
+    url_b = "https://www.youtube.com/watch?v=vidB1234567"
+    expire_ts = 1_900_000_000
+    barrier = threading.Barrier(2, timeout=3.0)
+    count_lock = threading.Lock()
+    extract_count = 0
+
+    def extract_fn(_opts, target_url, _dl, _proc):
+        nonlocal extract_count
+        with count_lock:
+            extract_count += 1
+        barrier.wait()
+        vid = "vidA1234567" if "vidA1234567" in target_url else "vidB1234567"
+        return {
+            "id": vid,
+            "duration": 120,
+            "formats": [
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "url": f"https://rr1.googlevideo.com/{vid}_1080?expire={expire_ts}",
+                },
+                {
+                    "format_id": "136",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "width": 1280,
+                    "height": 720,
+                    "url": f"https://rr1.googlevideo.com/{vid}_720?expire={expire_ts}",
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "url": f"https://rr1.googlevideo.com/{vid}_a140?expire={expire_ts}",
+                },
+            ],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(extract_fn=extract_fn)
+    client = YouTubeClient(clock=lambda: 1_899_999_000.0)
+    errors = []
+
+    def run_call(fn, target_url):
+        try:
+            fn(target_url)
+        except Exception as exc:
+            errors.append(exc)
+
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        t1 = threading.Thread(target=run_call, args=(client.resolve_thumbnail_stream, url_a))
+        t2 = threading.Thread(target=run_call, args=(client.resolve_preview_streams, url_b))
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+    assert not t1.is_alive() and not t2.is_alive()
+    assert errors == []
+    assert extract_count == 2
+    assert client._stream_locks == {}
+
+
+def test_raw_info_cache_prunes_bulky_fields_and_skips_deepcopy_for_readonly_formatters(tmp_path):
+    import copy
+
+    url = "https://www.youtube.com/watch?v=prne1234567"
+    raw_source = {
+        "id": "prne1234567",
+        "title": "Pruned Video",
+        "channel": "Clean Channel",
+        "duration": 240,
+        "thumbnail": "https://i.ytimg.com/vi/prne1234567/hqdefault.jpg",
+        "automatic_captions": {"en": [{"url": "https://example.invalid/auto"}]},
+        "subtitles": {"en": [{"url": "https://example.invalid/sub"}]},
+        "comments": [{"text": "huge comment list"}],
+        "heatmap": [{"start_time": 0.0, "end_time": 1.0, "value": 0.5}],
+        "formats": [
+            {
+                "format_id": "sb0",
+                "ext": "mhtml",
+                "format_note": "storyboard",
+                "width": 160,
+                "height": 90,
+                "rows": 5,
+                "columns": 5,
+                "fps": 0.5,
+                "fragments": [{"url": "https://i.ytimg.com/sb/sb0_0.jpg", "duration": 240.0}],
+            },
+            {
+                "format_id": "137",
+                "ext": "mp4",
+                "vcodec": "avc1.640028",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "fps": 30,
+                "url": "https://rr1.googlevideo.com/v1080",
+            },
+        ],
+    }
+    seen_process_keys = []
+
+    def process_fn(_opts, ie_result, download):
+        seen_process_keys.append((download, set(ie_result.keys())))
+        ie_result["title"] = "MUTATED"
+        ie_result["formats"].clear()
+        return {
+            "id": "prne1234567",
+            "title": "Pruned Video",
+            "channel": "Clean Channel",
+            "duration": 240,
+        }
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=lambda _opts, _u, _dl, _proc: raw_source,
+        process_fn=process_fn,
+    )
+    client = YouTubeClient()
+    deepcopy_calls = 0
+    real_deepcopy = copy.deepcopy
+
+    def counting_deepcopy(obj, memo=None):
+        nonlocal deepcopy_calls
+        deepcopy_calls += 1
+        return real_deepcopy(obj) if memo is None else real_deepcopy(obj, memo)
+
+    with (
+        patch("core.youtube_client._create_youtube_dl", fake_ydl),
+        patch("core.youtube_client.copy.deepcopy", side_effect=counting_deepcopy),
+    ):
+        client.get_video_info_fast(url)
+
+        for bulky_key in ("automatic_captions", "subtitles", "comments", "heatmap"):
+            assert bulky_key in raw_source
+        assert len(client._info_cache) == 1
+        cached_payload = next(iter(client._info_cache.values()))[1]
+        for bulky_key in ("automatic_captions", "subtitles", "comments", "heatmap"):
+            assert bulky_key not in cached_payload
+
+        deepcopy_calls = 0
+        fast_hit = client.get_video_info_fast(url)
+        assert deepcopy_calls == 0
+        assert fast_hit["title"] == "Pruned Video"
+
+        deepcopy_calls = 0
+        meta_hit = client.get_video_metadata(url)
+        assert deepcopy_calls == 0
+        assert meta_hit["title"] == "Pruned Video"
+        assert len(meta_hit["storyboards"]) == 1
+
+        deepcopy_calls = 0
+        validated = client.validate_download_format(url, quality="1080p")
+        assert deepcopy_calls == 1
+        assert validated is not None and validated["title"] == "Pruned Video"
+
+        client.download_video(url, str(tmp_path), quality="1080p")
+
+        # Mutating ie_result inside process_ie_result (validate + download) must not corrupt cache.
+        assert client.get_video_info_fast(url)["title"] == "Pruned Video"
+        assert len(client.get_video_metadata(url)["storyboards"]) == 1
+        assert len(seen_process_keys) == 2
+        for _, keys in seen_process_keys:
+            for bulky_key in ("automatic_captions", "subtitles", "comments", "heatmap"):
+                assert bulky_key not in keys
+
+
 
 
 

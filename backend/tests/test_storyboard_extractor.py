@@ -1,9 +1,9 @@
+import io
 import os
 import sys
 import threading
 
-import cv2
-import numpy as np
+from PIL import Image
 import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -12,14 +12,13 @@ from core.storyboard_extractor import StoryboardExtractor
 
 
 def _encode_grid_sheet(tile_w: int, tile_h: int, cols: int, rows: int, colors_by_cell: dict) -> bytes:
-    canvas = np.zeros((tile_h * rows, tile_w * cols, 3), dtype=np.uint8)
-    for (r, c), bgr in colors_by_cell.items():
-        y0, y1 = r * tile_h, (r + 1) * tile_h
-        x0, x1 = c * tile_w, (c + 1) * tile_w
-        canvas[y0:y1, x0:x1] = bgr
-    ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-    assert ok
-    return buf.tobytes()
+    canvas = Image.new("RGB", (tile_w * cols, tile_h * rows), (0, 0, 0))
+    for (r, c), rgb in colors_by_cell.items():
+        tile = Image.new("RGB", (tile_w, tile_h), rgb)
+        canvas.paste(tile, (c * tile_w, r * tile_h))
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=95)
+    return buf.getvalue()
 
 
 def test_storyboard_extractor_slices_multiple_hooks_and_deduplicates_sheet_downloads(tmp_path):
@@ -30,10 +29,10 @@ def test_storyboard_extractor_slices_multiple_hooks_and_deduplicates_sheet_downl
         cols,
         rows,
         {
-            (0, 0): (20, 20, 220),   # t in [0, 5)
-            (0, 1): (20, 220, 20),   # t in [5, 10)
-            (1, 0): (220, 20, 20),   # t in [10, 15)
-            (1, 1): (20, 220, 220),  # t in [15, 20)
+            (0, 0): (220, 20, 20),   # t in [0, 5) red
+            (0, 1): (20, 220, 20),   # t in [5, 10) green
+            (1, 0): (20, 20, 220),   # t in [10, 15) blue
+            (1, 1): (220, 220, 20),  # t in [15, 20) yellow
         },
     )
     # Partial second sheet (only 1 row of 2 columns)
@@ -43,8 +42,8 @@ def test_storyboard_extractor_slices_multiple_hooks_and_deduplicates_sheet_downl
         cols,
         1,
         {
-            (0, 0): (220, 20, 220),  # t in [20, 25)
-            (0, 1): (220, 220, 20),  # t in [25, 30)
+            (0, 0): (220, 20, 220),  # t in [20, 25) magenta
+            (0, 1): (20, 220, 220),  # t in [25, 30) cyan
         },
     )
 
@@ -98,16 +97,18 @@ def test_storyboard_extractor_slices_multiple_hooks_and_deduplicates_sheet_downl
     assert sorted(fetch_calls) == ["https://sb.invalid/hi_0.jpg", "https://sb.invalid/hi_1.jpg"]
     assert progress_events[-1] == (3, 3)
 
-    img_a = cv2.imread(out_a)
-    img_b = cv2.imread(out_b)
-    img_c = cv2.imread(out_c)
-    assert img_a is not None and img_a.shape[:2] == (tile_h, tile_w)
-    assert img_b is not None and img_b.shape[:2] == (tile_h, tile_w)
-    assert img_c is not None and img_c.shape[:2] == (tile_h, tile_w)
-    # Center pixel BGR checks (JPEG tolerant)
-    assert img_a[22, 40][1] > 180 and img_a[22, 40][2] < 60
-    assert img_b[22, 40][1] > 180 and img_b[22, 40][2] > 180
-    assert img_c[22, 40][0] > 180 and img_c[22, 40][1] > 180
+    with Image.open(out_a) as img_a, Image.open(out_b) as img_b, Image.open(out_c) as img_c:
+        assert img_a.size == (tile_w, tile_h)
+        assert img_b.size == (tile_w, tile_h)
+        assert img_c.size == (tile_w, tile_h)
+        px_a = img_a.getpixel((40, 22))
+        px_b = img_b.getpixel((40, 22))
+        px_c = img_c.getpixel((40, 22))
+        assert isinstance(px_a, tuple) and isinstance(px_b, tuple) and isinstance(px_c, tuple)
+        # Center pixel RGB checks (JPEG tolerant)
+        assert px_a[1] > 180 and px_a[0] < 60
+        assert px_b[0] > 180 and px_b[1] > 180
+        assert px_c[1] > 180 and px_c[2] > 180
 
 
 def test_storyboard_extractor_prefetch_uses_cache_and_handles_missing_boards(tmp_path):
@@ -183,7 +184,7 @@ def test_write_jpeg_atomically_blocks_path_escape_outside_base_dir(tmp_path):
     base_dir = tmp_path / "source"
     base_dir.mkdir()
     outside = tmp_path / "escape.jpg"
-    crop = np.full((16, 16, 3), 100, dtype=np.uint8)
+    crop = Image.new("RGB", (16, 16), (100, 100, 100))
 
     ok = StoryboardExtractor._write_jpeg_atomically(crop, str(outside), base_dir=str(base_dir))
     assert ok is False
@@ -192,3 +193,119 @@ def test_write_jpeg_atomically_blocks_path_escape_outside_base_dir(tmp_path):
     inside = base_dir / "thumb_1.jpg"
     assert StoryboardExtractor._write_jpeg_atomically(crop, str(inside), base_dir=str(base_dir)) is True
     assert inside.exists()
+
+
+def test_download_sheets_reuses_single_pooled_httpx_client_per_batch(monkeypatch, tmp_path):
+    import httpx
+
+    init_lock = threading.Lock()
+    init_count = 0
+    seen_urls = []
+    real_client = httpx.Client
+    sheet_jpeg_0 = _encode_grid_sheet(64, 36, 2, 1, {(0, 0): (220, 20, 20), (0, 1): (20, 220, 20)})
+    sheet_jpeg_1 = _encode_grid_sheet(64, 36, 2, 1, {(0, 0): (20, 20, 220), (0, 1): (220, 220, 20)})
+
+    class CountingClient(real_client):
+        def __init__(self, *args, **kwargs):
+            nonlocal init_count
+            with init_lock:
+                init_count += 1
+            super().__init__(*args, **kwargs)
+
+    def fake_send(self, request, **kwargs):
+        target = str(request.url)
+        seen_urls.append(target)
+        if target.endswith("/s0.jpg"):
+            return httpx.Response(200, content=b"sheet0", request=request)
+        if target.endswith("/s1.jpg"):
+            return httpx.Response(302, headers={"location": "https://i9.ytimg.com/sb/s1_real.jpg"}, request=request)
+        if target.endswith("/s1_real.jpg"):
+            return httpx.Response(200, content=b"sheet1", request=request)
+        if target.endswith("/s2.jpg"):
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"}, request=request)
+        if target.endswith("/s3.jpg"):
+            return httpx.Response(200, content=b"sheet3", request=request)
+        if target.endswith("/e0.jpg"):
+            return httpx.Response(200, content=sheet_jpeg_0, request=request)
+        if target.endswith("/e1.jpg"):
+            return httpx.Response(200, content=sheet_jpeg_1, request=request)
+        return httpx.Response(404, request=request)
+
+    monkeypatch.setattr(httpx, "Client", CountingClient)
+    monkeypatch.setattr(CountingClient, "send", fake_send)
+
+    spec = {
+        "fragments": [
+            {"url": "https://i.ytimg.com/sb/s0.jpg", "duration": 10.0},
+            {"url": "https://i.ytimg.com/sb/s1.jpg", "duration": 10.0},
+            {"url": "https://i.ytimg.com/sb/s2.jpg", "duration": 10.0},
+            {"url": "https://i.ytimg.com/sb/s3.jpg", "duration": 10.0},
+        ]
+    }
+    sheets = StoryboardExtractor().prefetch_sheets(spec)
+    assert init_count == 1
+    assert sheets == {
+        "https://i.ytimg.com/sb/s0.jpg": b"sheet0",
+        "https://i.ytimg.com/sb/s1.jpg": b"sheet1",
+        "https://i.ytimg.com/sb/s3.jpg": b"sheet3",
+    }
+    assert "https://i9.ytimg.com/sb/s1_real.jpg" in seen_urls
+    assert "http://127.0.0.1/secret" not in seen_urls
+
+    init_count = 0
+    extract_boards = [
+        {
+            "format_id": "sb0",
+            "width": 64,
+            "height": 36,
+            "rows": 1,
+            "columns": 2,
+            "fps": 0.5,
+            "fragments": [
+                {"url": "https://i.ytimg.com/sb/e0.jpg", "duration": 4.0},
+                {"url": "https://i.ytimg.com/sb/e1.jpg", "duration": 4.0},
+            ],
+        }
+    ]
+    out_0 = str(tmp_path / "e0.jpg")
+    out_1 = str(tmp_path / "e1.jpg")
+    extract_res = StoryboardExtractor().extract_frames(extract_boards, [(1.0, out_0), (5.0, out_1)])
+    assert init_count == 1
+    assert extract_res == {out_0: True, out_1: True}
+    assert os.path.exists(out_0) and os.path.exists(out_1)
+
+    init_count = 0
+    custom_sheets = StoryboardExtractor(fetch_bytes=lambda _u: b"custom").prefetch_sheets(spec)
+    assert init_count == 0
+    assert len(custom_sheets) == 4
+
+
+def test_storyboard_extractor_handles_corrupt_bytes_and_rgba_png_sheets(tmp_path):
+    tile_w, tile_h = 64, 36
+    rgba_buf = io.BytesIO()
+    Image.new("RGBA", (tile_w * 2, tile_h * 2), (20, 180, 220, 128)).save(rgba_buf, format="PNG")
+    rgba_png = rgba_buf.getvalue()
+
+    storyboards = [
+        {
+            "format_id": "sb0",
+            "width": tile_w,
+            "height": tile_h,
+            "rows": 2,
+            "columns": 2,
+            "fps": 0.5,
+            "fragments": [{"url": "https://sb.invalid/sheet.png", "duration": 8.0}],
+        }
+    ]
+
+    bad_out = str(tmp_path / "bad.jpg")
+    bad_extractor = StoryboardExtractor(fetch_bytes=lambda _u: b"not-an-image")
+    assert bad_extractor.extract_frames(storyboards, [(1.0, bad_out)]) == {bad_out: False}
+    assert not os.path.exists(bad_out)
+
+    rgba_out = str(tmp_path / "rgba.jpg")
+    rgba_extractor = StoryboardExtractor(fetch_bytes=lambda _u: rgba_png)
+    assert rgba_extractor.extract_frames(storyboards, [(1.0, rgba_out)]) == {rgba_out: True}
+    with Image.open(rgba_out) as img:
+        assert img.mode == "RGB"
+        assert img.size == (tile_w, tile_h)

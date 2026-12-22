@@ -8,7 +8,7 @@ import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, TypeVar
 from urllib.parse import parse_qs, urlparse
 
 from core.storyboard_extractor import parse_positive_float, parse_positive_int
@@ -66,6 +66,25 @@ def _should_retry_cookieless(exc: Exception) -> bool:
 CookieToken = Optional[Tuple[str, int, int]]
 CacheKey = Tuple[str, CookieToken]
 _CacheValueT = TypeVar("_CacheValueT")
+_PRUNED_RAW_INFO_FIELDS: Tuple[str, ...] = (
+    "automatic_captions",
+    "subtitles",
+    "comments",
+    "heatmap",
+)
+
+
+class _RefCountedLock:
+    __slots__ = ("lock", "waiters")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.waiters = 0
+
+
+class _RawExtractionResult(NamedTuple):
+    info: Dict[str, Any]
+    is_single_video: bool
 
 
 def _disable_cookie_save(ydl: Any) -> Any:
@@ -286,7 +305,7 @@ class YouTubeClient(AbstractYouTubeClient):
         self._extract_error_cache: OrderedDict[CacheKey, Tuple[float, Exception]] = OrderedDict()
         self._stream_cache: OrderedDict[Tuple[str, str, CookieToken], Dict[str, Any]] = OrderedDict()
         self._stream_locks_guard = threading.Lock()
-        self._stream_locks: Dict[str, threading.Lock] = {}
+        self._stream_locks: Dict[str, _RefCountedLock] = {}
 
     def _resolve_cookiefile(self) -> Optional[str]:
         return self.cookie_path if self.cookie_path and os.path.exists(self.cookie_path) else None
@@ -322,27 +341,38 @@ class YouTubeClient(AbstractYouTubeClient):
         parsed = float(value)
         return parsed if math.isfinite(parsed) and parsed > 0.0 else None
 
-    def _store_cached_ie_result(self, key: CacheKey, ie_result: Dict[str, Any]) -> None:
-        """Cache a deep copy of raw yt-dlp extraction data because process_ie_result mutates dicts in place."""
-        snapshot = copy.deepcopy(ie_result)
-        now = self._clock()
-        with self._info_cache_lock:
-            self._extract_error_cache.pop(key, None)
-            self._put_bounded_lru(self._info_cache, key, (now, snapshot))
+    @staticmethod
+    def _prune_raw_ie_result(ie_result: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop bulky unused fields and snapshot raw yt-dlp data before caching."""
+        trimmed = {k: v for k, v in ie_result.items() if k not in _PRUNED_RAW_INFO_FIELDS}
+        return copy.deepcopy(trimmed)
 
     def _cache_ie_result_for_url(
         self,
         url: str,
         cookiefile: Optional[str],
         ie_result: Dict[str, Any],
-    ) -> None:
+    ) -> Dict[str, Any]:
         primary_key = self._cache_key(url, cookiefile)
-        self._store_cached_ie_result(primary_key, ie_result)
-        resolved_id = ie_result.get("id")
+        snapshot = self._prune_raw_ie_result(ie_result)
+        keys = [primary_key]
+        resolved_id = snapshot.get("id")
         if isinstance(resolved_id, str) and resolved_id and resolved_id != primary_key[0]:
-            self._store_cached_ie_result((resolved_id, primary_key[1]), ie_result)
+            keys.append((resolved_id, primary_key[1]))
+        now = self._clock()
+        with self._info_cache_lock:
+            for key in keys:
+                self._extract_error_cache.pop(key, None)
+                self._put_bounded_lru(self._info_cache, key, (now, snapshot))
+        return snapshot
 
-    def _get_cached_ie_result(self, url: str, cookiefile: Optional[str]) -> Optional[Dict[str, Any]]:
+    def _get_cached_ie_result(
+        self,
+        url: str,
+        cookiefile: Optional[str],
+        *,
+        copy_result: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         key = self._cache_key(url, cookiefile)
         with self._info_cache_lock:
             cached = self._info_cache.get(key)
@@ -353,7 +383,7 @@ class YouTubeClient(AbstractYouTubeClient):
                 self._info_cache.pop(key, None)
                 return None
             self._info_cache.move_to_end(key)
-            return copy.deepcopy(raw_ie)
+            return copy.deepcopy(raw_ie) if copy_result else raw_ie
 
     def _evict_cached_ie_result(self, url: str, cookiefile: Optional[str]) -> None:
         key = self._cache_key(url, cookiefile)
@@ -550,21 +580,49 @@ class YouTubeClient(AbstractYouTubeClient):
             "storyboards": self._extract_storyboards(info),
         }
 
-    def _extract_raw_info_dict(self, url: str, *, allow_cookieless_retry: bool = True) -> Dict[str, Any]:
-        """Extract or reuse cached raw yt-dlp info dictionary with optional cookieless fallback."""
-        configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
-        cached_ie = self._get_cached_ie_result(url, active_cookiefile)
-        if cached_ie is not None:
-            return cached_ie
-
-        last_err: Optional[Exception] = None
-        opts: Any = {
+    @staticmethod
+    def _raw_extract_ydl_opts(
+        cookiefile: Optional[str],
+        *,
+        format_spec: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        opts: Dict[str, Any] = {
             'quiet': True,
             'no_warnings': True,
             'noplaylist': True,
-            'cookiefile': active_cookiefile,
+            'cookiefile': cookiefile,
         }
-        try:
+        if format_spec is not None:
+            opts['format'] = format_spec
+        return opts
+
+    def _extract_raw_info_single_flight(
+        self,
+        url: str,
+        *,
+        cookiefile: Optional[str],
+        format_spec: Optional[str] = None,
+        force_refresh: bool = False,
+        require_formats: bool = False,
+        record_empty_formats_error: bool = False,
+    ) -> _RawExtractionResult:
+        """Extract raw yt-dlp info once per video_id across concurrent callers."""
+        if not force_refresh:
+            cached_ie = self._get_cached_ie_result(url, cookiefile)
+            if cached_ie is not None:
+                return _RawExtractionResult(info=cached_ie, is_single_video=True)
+
+        video_key = self.extract_video_id(url) or url
+        with self._acquire_video_lock(video_key):
+            if force_refresh:
+                self._evict_cached_ie_result(url, cookiefile)
+                self._pop_extract_error(url, cookiefile)
+            else:
+                cached_ie = self._get_cached_ie_result(url, cookiefile)
+                if cached_ie is not None:
+                    return _RawExtractionResult(info=cached_ie, is_single_video=True)
+
+            opts: Any = self._raw_extract_ydl_opts(cookiefile, format_spec=format_spec)
             with _open_youtube_dl(opts) as ydl:
                 ydl_any: Any = ydl
                 raw_info: Any = ydl_any.extract_info(url, download=False, process=False)
@@ -573,10 +631,25 @@ class YouTubeClient(AbstractYouTubeClient):
                 if raw_info.get("_type") in (None, "video"):
                     formats = raw_info.get("formats")
                     if isinstance(formats, list) and len(formats) > 0:
-                        self._cache_ie_result_for_url(url, active_cookiefile, raw_info)
-                    return raw_info
+                        snapshot = self._cache_ie_result_for_url(url, cookiefile, raw_info)
+                        return _RawExtractionResult(info=snapshot, is_single_video=True)
+                    if require_formats:
+                        raise RuntimeError("No video formats found!")
+                    if record_empty_formats_error:
+                        self._record_extract_error(url, cookiefile, RuntimeError("No video formats found!"))
+                    return _RawExtractionResult(info=raw_info, is_single_video=True)
                 resolved = ydl_any.process_ie_result(raw_info, download=False)
-                return resolved if isinstance(resolved, dict) else {}
+                return _RawExtractionResult(
+                    info=resolved if isinstance(resolved, dict) else {},
+                    is_single_video=False,
+                )
+
+    def _extract_raw_info_dict(self, url: str, *, allow_cookieless_retry: bool = True) -> Dict[str, Any]:
+        """Extract or reuse cached raw yt-dlp info dictionary with optional cookieless fallback."""
+        configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
+        last_err: Optional[Exception] = None
+        try:
+            return self._extract_raw_info_single_flight(url, cookiefile=active_cookiefile).info
         except Exception as exc:
             last_err = exc
 
@@ -588,29 +661,19 @@ class YouTubeClient(AbstractYouTubeClient):
         ):
             self._evict_cached_ie_result(url, None)
             self._pop_extract_error(url, None)
-            retry_opts: Any = {
-                'quiet': True,
-                'no_warnings': True,
-                'noplaylist': True,
-                'cookiefile': None,
-            }
             try:
-                with _open_youtube_dl(retry_opts) as ydl_retry:
-                    ydl_retry_any: Any = ydl_retry
-                    raw_retry: Any = ydl_retry_any.extract_info(url, download=False, process=False)
-                    if not isinstance(raw_retry, dict):
-                        raise RuntimeError("No video formats found!")
-                    if raw_retry.get("_type") in (None, "video"):
-                        formats = raw_retry.get("formats")
-                        if isinstance(formats, list) and len(formats) > 0:
-                            self._cache_ie_result_for_url(url, None, raw_retry)
-                    resolved_id = raw_retry.get("id")
-                    self._set_cookieless_override(
-                        url,
-                        configured_cookiefile,
-                        resolved_id=resolved_id if isinstance(resolved_id, str) else None,
-                    )
-                    return raw_retry
+                raw_retry = self._extract_raw_info_single_flight(
+                    url,
+                    cookiefile=None,
+                    force_refresh=True,
+                ).info
+                resolved_id = raw_retry.get("id")
+                self._set_cookieless_override(
+                    url,
+                    configured_cookiefile,
+                    resolved_id=resolved_id if isinstance(resolved_id, str) else None,
+                )
+                return raw_retry
             except Exception as retry_err:
                 last_err = retry_err
 
@@ -629,13 +692,22 @@ class YouTubeClient(AbstractYouTubeClient):
             print(f"[youtube-client] Metadata Extraction Error: {e}")
             return self._format_rich_video_metadata(url, self._empty_video_info(url))
 
-    def _get_stream_lock(self, key: str) -> threading.Lock:
+    @contextmanager
+    def _acquire_video_lock(self, video_key: str) -> Iterator[None]:
         with self._stream_locks_guard:
-            lock = self._stream_locks.get(key)
-            if lock is None:
-                lock = threading.Lock()
-                self._stream_locks[key] = lock
-            return lock
+            entry = self._stream_locks.get(video_key)
+            if entry is None:
+                entry = _RefCountedLock()
+                self._stream_locks[video_key] = entry
+            entry.waiters += 1
+        try:
+            with entry.lock:
+                yield
+        finally:
+            with self._stream_locks_guard:
+                entry.waiters -= 1
+                if entry.waiters <= 0 and self._stream_locks.get(video_key) is entry:
+                    self._stream_locks.pop(video_key, None)
 
     @staticmethod
     def _is_direct_http_format(fmt: Dict[str, Any]) -> bool:
@@ -884,6 +956,17 @@ class YouTubeClient(AbstractYouTubeClient):
 
         raise RuntimeError("Requested format is not available")
 
+    def _get_cached_stream(self, stream_key: Tuple[str, str, CookieToken]) -> Optional[Dict[str, Any]]:
+        with self._info_cache_lock:
+            cached_stream = self._stream_cache.get(stream_key)
+            if cached_stream is None:
+                return None
+            if self._clock() < float(cached_stream.get("expires_at") or 0.0):
+                self._stream_cache.move_to_end(stream_key)
+                return copy.deepcopy(cached_stream)
+            self._stream_cache.pop(stream_key, None)
+            return None
+
     def _resolve_streams_for_profile(
         self,
         url: str,
@@ -895,8 +978,14 @@ class YouTubeClient(AbstractYouTubeClient):
         force_refresh: bool = False,
     ) -> dict:
         video_id = self.extract_video_id(url) or url
-        lock = self._get_stream_lock(f"{video_id}:{profile}")
-        with lock:
+        if not force_refresh:
+            _, fast_cookiefile = self._resolve_cookie_pair(url)
+            fast_stream_key = (video_id, profile, self._cookie_cache_token(fast_cookiefile))
+            cached_stream = self._get_cached_stream(fast_stream_key)
+            if cached_stream is not None:
+                return cached_stream
+
+        with self._acquire_video_lock(video_id):
             configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
             cookie_token = self._cookie_cache_token(active_cookiefile)
             stream_key = (video_id, profile, cookie_token)
@@ -907,13 +996,9 @@ class YouTubeClient(AbstractYouTubeClient):
                 self._evict_cached_ie_result(url, active_cookiefile)
                 self._pop_extract_error(url, active_cookiefile)
             else:
-                with self._info_cache_lock:
-                    cached_stream = self._stream_cache.get(stream_key)
-                    if cached_stream is not None:
-                        if self._clock() < float(cached_stream.get("expires_at") or 0.0):
-                            self._stream_cache.move_to_end(stream_key)
-                            return copy.deepcopy(cached_stream)
-                        self._stream_cache.pop(stream_key, None)
+                cached_stream = self._get_cached_stream(stream_key)
+                if cached_stream is not None:
+                    return cached_stream
 
             last_err: Optional[Exception] = None
             resolved: Optional[Dict[str, Any]] = None
@@ -935,6 +1020,7 @@ class YouTubeClient(AbstractYouTubeClient):
                         url,
                         format_spec=format_spec,
                         cookiefile=active_cookiefile,
+                        force_refresh=force_refresh,
                     )
                 except Exception as primary_err:
                     last_err = primary_err
@@ -949,9 +1035,11 @@ class YouTubeClient(AbstractYouTubeClient):
                     )
                     resolved_cookie_token = self._cookie_cache_token(active_cookiefile)
                     final_key = (bundle.get("video_id") or video_id, profile, resolved_cookie_token)
+                    cached_bundle = copy.deepcopy(bundle)
                     with self._info_cache_lock:
-                        self._stream_cache[stream_key] = copy.deepcopy(bundle)
-                        self._stream_cache[final_key] = copy.deepcopy(bundle)
+                        self._stream_cache[stream_key] = cached_bundle
+                        if final_key != stream_key:
+                            self._stream_cache[final_key] = cached_bundle
                         self._stream_cache.move_to_end(final_key)
                         while len(self._stream_cache) > self._info_cache_max_entries:
                             self._stream_cache.popitem(last=False)
@@ -967,6 +1055,7 @@ class YouTubeClient(AbstractYouTubeClient):
                         url,
                         format_spec=format_spec,
                         cookiefile=None,
+                        force_refresh=True,
                     )
                     bundle = self._select_stream_bundle(
                         resolved_no_cookies,
@@ -1037,51 +1126,17 @@ class YouTubeClient(AbstractYouTubeClient):
     def get_video_info_fast(self, url: str) -> dict:
         """Get video title, ID, channel, and duration without downloading, caching raw extraction for download reuse."""
         _, cookiefile = self._resolve_cookie_pair(url)
-        cached_ie = self._get_cached_ie_result(url, cookiefile)
-        if cached_ie is not None:
-            return self._format_video_info(url, cached_ie)
-
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'noplaylist': True,
-            'cookiefile': cookiefile,
-        }
-        opts: Any = ydl_opts
-        with _open_youtube_dl(opts) as ydl:
-            ydl_any: Any = ydl
-            try:
-                raw_info: Any = ydl_any.extract_info(url, download=False, process=False)
-                if not isinstance(raw_info, dict):
-                    self._record_extract_error(url, cookiefile, RuntimeError("No video formats found!"))
-                    return self._empty_video_info(url)
-
-                if raw_info.get("_type") in (None, "video"):
-                    info: Dict[str, Any] = raw_info
-                    formats = raw_info.get("formats")
-                    if isinstance(formats, list) and len(formats) > 0:
-                        self._cache_ie_result_for_url(url, cookiefile, info)
-                    else:
-                        self._record_extract_error(url, cookiefile, RuntimeError("No video formats found!"))
-                else:
-                    resolved = ydl_any.process_ie_result(raw_info, download=False)
-                    info = resolved if isinstance(resolved, dict) else {}
-
-                return self._format_video_info(url, info)
-            except Exception as e:
-                print(f"[youtube-client] Info Extraction Error: {e}")
-                self._record_extract_error(url, cookiefile, e)
-                return self._empty_video_info(url)
-
-    @staticmethod
-    def _validation_ydl_opts(format_spec: str, cookiefile: Optional[str]) -> Dict[str, Any]:
-        return {
-            'quiet': True,
-            'no_warnings': True,
-            'noplaylist': True,
-            'format': format_spec,
-            'cookiefile': cookiefile,
-        }
+        try:
+            info = self._extract_raw_info_single_flight(
+                url,
+                cookiefile=cookiefile,
+                record_empty_formats_error=True,
+            ).info
+            return self._format_video_info(url, info)
+        except Exception as e:
+            print(f"[youtube-client] Info Extraction Error: {e}")
+            self._record_extract_error(url, cookiefile, e)
+            return self._empty_video_info(url)
 
     @staticmethod
     def _resolve_raw_info(ydl: Any, raw_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -1095,7 +1150,7 @@ class YouTubeClient(AbstractYouTubeClient):
         format_spec: str,
         cookiefile: Optional[str],
     ) -> Dict[str, Any]:
-        opts: Any = self._validation_ydl_opts(format_spec, cookiefile)
+        opts: Any = self._raw_extract_ydl_opts(cookiefile, format_spec=format_spec)
         with _open_youtube_dl(opts) as ydl:
             return self._resolve_raw_info(ydl, ie_result)
 
@@ -1105,24 +1160,28 @@ class YouTubeClient(AbstractYouTubeClient):
         *,
         format_spec: str,
         cookiefile: Optional[str],
+        force_refresh: bool = False,
     ) -> Dict[str, Any]:
-        opts: Any = self._validation_ydl_opts(format_spec, cookiefile)
-        with _open_youtube_dl(opts) as ydl:
-            ydl_any: Any = ydl
-            raw_info: Any = ydl_any.extract_info(url, download=False, process=False)
-            if not isinstance(raw_info, dict):
-                raise RuntimeError("No video formats found!")
-
-            is_single_video = raw_info.get("_type") in (None, "video")
-            if is_single_video:
-                formats = raw_info.get("formats")
-                if not isinstance(formats, list) or len(formats) == 0:
-                    raise RuntimeError("No video formats found!")
-
-            resolved = self._resolve_raw_info(ydl_any, raw_info)
-            if is_single_video:
-                self._cache_ie_result_for_url(url, cookiefile, raw_info)
-            return resolved
+        video_key = self.extract_video_id(url) or url
+        with self._acquire_video_lock(video_key):
+            extraction = self._extract_raw_info_single_flight(
+                url,
+                cookiefile=cookiefile,
+                format_spec=format_spec,
+                force_refresh=force_refresh,
+                require_formats=True,
+            )
+            if not extraction.is_single_video:
+                return extraction.info
+            try:
+                return self._validate_cached_ie_result(
+                    extraction.info,
+                    format_spec=format_spec,
+                    cookiefile=cookiefile,
+                )
+            except Exception:
+                self._evict_cached_ie_result(url, cookiefile)
+                raise
 
     def validate_download_format(self, url: str, quality: str = "1080p") -> Optional[dict]:
         """Validate that a downloadable video format exists before starting parallel work."""
@@ -1168,6 +1227,7 @@ class YouTubeClient(AbstractYouTubeClient):
                     url,
                     format_spec=format_spec,
                     cookiefile=None,
+                    force_refresh=True,
                 )
                 resolved_id = resolved.get("id")
                 self._set_cookieless_override(
@@ -1365,7 +1425,7 @@ class YouTubeClient(AbstractYouTubeClient):
         format_spec = _format_spec_for_quality(quality)
 
         configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
-        cached_ie = self._get_cached_ie_result(url, active_cookiefile)
+        cached_ie = self._get_cached_ie_result(url, active_cookiefile, copy_result=True)
         ydl_opts, stream_state = self._build_download_opts(
             format_spec=format_spec,
             target_dir=target_dir,

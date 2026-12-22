@@ -1,6 +1,6 @@
 // @vitest-environment nuxt
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils';
 import { computed, nextTick, ref } from 'vue';
 import HomeSettings from '../../app/components/HomeSettings.vue';
 import { HOOK_DISCOVERY_MODELS } from '../../app/utils/hookDiscoveryModels';
@@ -90,10 +90,12 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
 }));
 
 describe('HomeSettings Component', () => {
+  enableAutoUnmount(afterEach);
   let mockEnvConfig = 'key_1, key_2';
 
-  beforeEach(() => {
+  beforeEach(async () => {
     localStorage.clear();
+    await useRouter().replace({ query: {} });
     useState<number>('whisperModelSyncVersion', () => 0).value = 0;
     mockEnvConfig = 'key_1, key_2';
     mockSettingsScrollTarget.value = null;
