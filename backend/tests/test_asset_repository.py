@@ -6,7 +6,7 @@ import json
 # Dynamic path resolution to root of backend
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from core.asset_repository import AssetRepository, AssetStore
+from core.asset_repository import AssetRepository, AssetStore, MockAssetStore
 from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
 from core.youtube_client import YouTubeClient
 
@@ -988,6 +988,287 @@ class TestAssetRepository(unittest.TestCase):
 
         listed = self.repo.list_cached_videos(page=1, limit=10)
         self.assertEqual(listed["videos"][0]["last_analyzed_at"], 1700001234.0)
+
+    def test_prune_preview_file_skips_realpath_when_preview_absent(self):
+        from unittest.mock import patch
+
+        folder_name = "[Test] Fast_Path_fast1234567"
+        folder_path = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(folder_path, exist_ok=True)
+        with open(os.path.join(folder_path, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "fast1234567",
+                    "title": "Fast Path Video",
+                    "channel": "Test",
+                    "added_at": 1700000000.0,
+                    "duration": 60.0,
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30.0,
+                },
+                mf,
+            )
+
+        real_realpath = os.path.realpath
+        realpath_calls = 0
+
+        def counting_realpath(path):
+            nonlocal realpath_calls
+            realpath_calls += 1
+            return real_realpath(path)
+
+        with patch("core.asset_repository.os.path.realpath", side_effect=counting_realpath):
+            listed = self.repo.list_cached_videos(page=1, limit=10)
+            pruned = self.repo.prune_legacy_previews()
+
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(pruned["deleted_files"], 0)
+        self.assertEqual(realpath_calls, 0)
+
+        # ADR-0045 scan-time pruning must still remove preview.mp4 when present
+        preview_path = os.path.join(folder_path, "preview.mp4")
+        with open(preview_path, "wb") as pf:
+            pf.write(b"legacy-preview")
+
+        with patch("core.asset_repository.os.path.realpath", side_effect=counting_realpath):
+            self.repo.list_cached_videos(page=1, limit=10)
+
+        self.assertFalse(os.path.exists(preview_path))
+        self.assertGreater(realpath_calls, 0)
+
+    def test_list_cached_video_ids_runs_zero_ffprobe_and_skips_empty_folders(self):
+        sources_root = os.path.join(self.output_dir, "sources")
+        local_dir = os.path.join(sources_root, "[Ch] Local_Only_loc12345678")
+        meta_dir = os.path.join(sources_root, "[Ch] Meta_Only_met12345678")
+        empty_dir = os.path.join(sources_root, "[Ch] Empty_Dir_emp12345678")
+        non_source_dir = os.path.join(sources_root, "not_a_source_dir")
+        os.makedirs(local_dir, exist_ok=True)
+        os.makedirs(meta_dir, exist_ok=True)
+        os.makedirs(empty_dir, exist_ok=True)
+        os.makedirs(non_source_dir, exist_ok=True)
+
+        with open(os.path.join(local_dir, "full.mp4"), "wb") as lf:
+            lf.write(b"raw-video")
+        with open(os.path.join(meta_dir, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump({"video_id": "met12345678", "title": "Meta Only"}, mf)
+
+        cold_adapter = FakeMediaAdapter()
+        cold_transcoder = MediaTranscoder(adapter=cold_adapter)
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=self.mock_client,
+            media_transcoder=cold_transcoder,
+        )
+
+        ids = cold_repo.list_cached_video_ids()
+        self.assertEqual(ids, {"loc12345678", "met12345678"})
+        self.assertEqual([c for c in cold_adapter.calls if c[0] == "ffprobe_info"], [])
+
+    def test_main_lifespan_startup_prune_uses_list_cached_video_ids(self):
+        import threading
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        import main
+
+        done_event = threading.Event()
+        captured_ids = None
+
+        def capture_prune(valid_video_ids=None):
+            nonlocal captured_ids
+            captured_ids = valid_video_ids
+            done_event.set()
+
+        mock_store = MockAssetStore(
+            cached_videos=[
+                {"video_id": "vid12345678"},
+                {"video_id": "vid87654321"},
+            ]
+        )
+
+        mock_stream_proxy = MagicMock()
+        mock_stream_proxy.prune_cache.side_effect = capture_prune
+        mock_stream_proxy.aclose = AsyncMock()
+
+        with patch.object(main, "asset_repository", mock_store), patch.object(
+            main, "stream_proxy", mock_stream_proxy
+        ), patch.object(main, "render_engine", MagicMock()), patch.object(
+            main, "speech_transcriber", MagicMock()
+        ), patch.object(main, "face_tracker", MagicMock()):
+            with TestClient(main.app):
+                self.assertTrue(done_event.wait(timeout=3.0))
+
+        self.assertEqual(captured_ids, {"vid12345678", "vid87654321"})
+        self.assertIn(("list_cached_video_ids",), mock_store.calls)
+        self.assertFalse(any(c[0] == "list_cached_videos" for c in mock_store.calls))
+
+    def test_warm_get_cached_video_avoids_scandir_and_recovers_on_rename_or_delete(self):
+        from unittest.mock import patch
+
+        url = "https://youtube.com/watch?v=abc12345678"
+        original_folder = "[Test Channel] Original_Title_abc12345678"
+        renamed_folder = "[Test Channel] Renamed_Title_abc12345678"
+        original_path = os.path.join(self.output_dir, "sources", original_folder)
+        renamed_path = os.path.join(self.output_dir, "sources", renamed_folder)
+        os.makedirs(original_path, exist_ok=True)
+        meta_path = os.path.join(original_path, "metadata.json")
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "abc12345678",
+                    "title": "Original Title",
+                    "channel": "Test Channel",
+                    "added_at": 1700000000.0,
+                    "duration": 60.0,
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30.0,
+                },
+                mf,
+            )
+
+        # Warm the secondary video_id -> folder_name index
+        first = self.repo.get_cached_video(url)
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertEqual(first["title"], "Original Title")
+
+        real_scandir = os.scandir
+        scandir_count = 0
+
+        def counting_scandir(path="."):
+            nonlocal scandir_count
+            scandir_count += 1
+            return real_scandir(path)
+
+        with patch("core.asset_repository.os.scandir", side_effect=counting_scandir):
+            warm = self.repo.get_cached_video(url)
+            self.assertIsNotNone(warm)
+            assert warm is not None
+            self.assertEqual(warm["title"], "Original Title")
+            self.assertEqual(scandir_count, 0)
+
+            # Updating metadata.json refreshes via stat without directory scan
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                json.dump(
+                    {
+                        "video_id": "abc12345678",
+                        "title": "Updated Longer Title",
+                        "channel": "Test Channel",
+                        "added_at": 1700000000.0,
+                        "duration": 60.0,
+                        "width": 1280,
+                        "height": 720,
+                        "fps": 30.0,
+                    },
+                    mf,
+                )
+            refreshed = self.repo.get_cached_video(url)
+            self.assertIsNotNone(refreshed)
+            assert refreshed is not None
+            self.assertEqual(refreshed["title"], "Updated Longer Title")
+            self.assertEqual(scandir_count, 0)
+
+            # External folder rename falls back to scandir once, then re-indexes
+            os.rename(original_path, renamed_path)
+            recovered = self.repo.get_cached_video(url)
+            self.assertIsNotNone(recovered)
+            assert recovered is not None
+            self.assertEqual(recovered["folder_name"], renamed_folder)
+            self.assertEqual(scandir_count, 1)
+
+            warm_after_rename = self.repo.get_cached_video(url)
+            self.assertIsNotNone(warm_after_rename)
+            assert warm_after_rename is not None
+            self.assertEqual(warm_after_rename["folder_name"], renamed_folder)
+            self.assertEqual(scandir_count, 1)
+
+        # Deleting removes the folder and evicts the secondary index entry
+        self.assertEqual(self.repo.delete_cached_video(renamed_folder), 1)
+        self.assertIsNone(self.repo.get_cached_video(url))
+
+    def test_hook_writes_are_atomic_and_reject_traversal(self):
+        from unittest.mock import patch
+
+        folder_name = "[Test] Atomic_Hooks_atm12345678"
+        folder_path = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(folder_path, exist_ok=True)
+        hooks_path = os.path.join(folder_path, "hooks.json")
+        initial_hooks = [{"start": 1.0, "end": 5.0, "title": "Init"}]
+        with open(hooks_path, "w", encoding="utf-8") as hf:
+            json.dump(initial_hooks, hf)
+
+        real_replace = os.replace
+        replaced_targets = []
+
+        def spy_replace(src, dst):
+            replaced_targets.append(os.path.basename(dst))
+            return real_replace(src, dst)
+
+        with patch("core.asset_repository.os.replace", side_effect=spy_replace):
+            updated = self.repo.update_source_hooks(
+                folder_name, [{"start": 2.0, "end": 8.0, "title": "Updated"}]
+            )
+            self.assertTrue(updated)
+            saved = self.repo.add_saved_hook(
+                folder_name, {"start": 2.0, "end": 8.0, "text": "Saved"}
+            )
+            hook_id = saved[0]["_id"]
+            cleared = self.repo.delete_saved_hook(folder_name, hook_id)
+            self.assertEqual(cleared, [])
+
+        self.assertEqual(replaced_targets, ["hooks.json", "saved_hooks.json", "saved_hooks.json"])
+        self.assertEqual([n for n in os.listdir(folder_path) if n.endswith(".tmp")], [])
+
+        # Failure mid-write leaves original hooks.json intact and cleans up temp file
+        before_fail = json.loads(open(hooks_path, "r", encoding="utf-8").read())
+        with patch("core.asset_repository.json.dump", side_effect=RuntimeError("disk full")):
+            with self.assertRaises(RuntimeError):
+                self.repo.update_source_hooks(
+                    folder_name, [{"start": 9.0, "end": 12.0, "title": "Corrupt"}]
+                )
+        after_fail = json.loads(open(hooks_path, "r", encoding="utf-8").read())
+        self.assertEqual(after_fail, before_fail)
+        self.assertEqual([n for n in os.listdir(folder_path) if n.endswith(".tmp")], [])
+
+        # Traversal rejected across all hook operations
+        for bad_folder in ("../escape", "bad/folder", ".."):
+            with self.assertRaises(ValueError):
+                self.repo.update_source_hooks(bad_folder, [])
+            with self.assertRaises(ValueError):
+                self.repo.get_saved_hooks(bad_folder)
+            with self.assertRaises(ValueError):
+                self.repo.add_saved_hook(bad_folder, {"start": 0.0, "end": 1.0})
+            with self.assertRaises(ValueError):
+                self.repo.delete_saved_hook(bad_folder, "id-1")
+
+        # Cross-folder symlink inside source_dir must be rejected
+        sibling_name = "[Test] Sibling_Hooks_sib12345678"
+        sibling_path = os.path.join(self.output_dir, "sources", sibling_name)
+        os.makedirs(sibling_path, exist_ok=True)
+        sibling_hooks = os.path.join(sibling_path, "hooks.json")
+        with open(sibling_hooks, "w", encoding="utf-8") as sf:
+            json.dump([{"start": 0.0, "end": 1.0, "title": "Sibling"}], sf)
+        cross_folder = "[Test] Cross_Link_crs12345678"
+        cross_path = os.path.join(self.output_dir, "sources", cross_folder)
+        os.makedirs(cross_path, exist_ok=True)
+        os.symlink(sibling_hooks, os.path.join(cross_path, "hooks.json"))
+        with self.assertRaises(ValueError):
+            self.repo.update_source_hooks(cross_folder, [])
+
+        # Intra-folder symlink pointing to another file inside the same folder must be rejected
+        intra_folder = "[Test] Intra_Link_int12345678"
+        intra_path = os.path.join(self.output_dir, "sources", intra_folder)
+        os.makedirs(intra_path, exist_ok=True)
+        intra_meta = os.path.join(intra_path, "metadata.json")
+        original_meta = {"video_id": "int12345678", "title": "Keep Me"}
+        with open(intra_meta, "w", encoding="utf-8") as mf:
+            json.dump(original_meta, mf)
+        os.symlink(intra_meta, os.path.join(intra_path, "hooks.json"))
+        with self.assertRaises(ValueError):
+            self.repo.update_source_hooks(intra_folder, [])
+        with open(intra_meta, "r", encoding="utf-8") as mf:
+            self.assertEqual(json.load(mf), original_meta)
 
 
 

@@ -530,3 +530,161 @@ def test_get_prompt_and_format_prompt():
         assert repo.format_prompt("non_existent_id", {}) is None
     finally:
         shutil.rmtree(temp_dir)
+
+
+def test_in_memory_prompt_repository_list_catalog():
+    """Verify InMemoryPromptRepository.list_catalog returns presets, sorted folders, and prompts."""
+    repo = InMemoryPromptRepository(
+        initial_prompts=[
+            PromptDTO(
+                id="p-1",
+                name="Sample",
+                description="Desc",
+                prompt="Body",
+                num_hooks=6,
+                auto_hooks=True,
+                folder_id="f-b",
+            )
+        ],
+        initial_folders=[
+            PromptFolderDTO(id="f-b", name="Zeta"),
+            PromptFolderDTO(id="f-a", name="Alpha"),
+        ],
+    )
+    catalog = repo.list_catalog()
+    assert len(catalog["presets"]) == 5
+    assert [f["name"] for f in catalog["folders"]] == ["Alpha", "Zeta"]
+    assert [p["id"] for p in catalog["prompts"]] == ["p-1"]
+    assert catalog["prompts"][0]["folderId"] == "f-b"
+
+
+def test_file_prompt_repository_stat_cache_hits_and_detects_external_updates(tmp_path, monkeypatch):
+    """Verify stat+inode caching avoids repeat JSON loads, isolates mutations, and catches atomic swaps."""
+    store = tmp_path / "prompt.json"
+    store.write_text(
+        json.dumps(
+            {
+                "version": PROMPT_STORE_VERSION,
+                "folders": [{"id": "f-1", "name": "General"}],
+                "prompts": [
+                    {
+                        "id": "p-1",
+                        "promptName": "AlphaOne",
+                        "description": "Initial",
+                        "prompt": "Find bold hooks.",
+                        "numHooks": 10,
+                        "autoHooks": False,
+                        "folderId": "f-1",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    repo = FilePromptRepository(str(tmp_path))
+    load_calls = 0
+    original_load = json.load
+
+    def counting_load(*args, **kwargs):
+        nonlocal load_calls
+        load_calls += 1
+        return original_load(*args, **kwargs)
+
+    monkeypatch.setattr(json, "load", counting_load)
+
+    first = repo.list_catalog()
+    repo.list_folders()
+    repo.list_prompts()
+    second = repo.list_catalog()
+    assert load_calls == 1
+    assert first == second
+
+    # Mutating returned snapshot must not corrupt cached state
+    first["folders"][0]["name"] = "CORRUPTED"
+    first["prompts"][0]["name"] = "CORRUPTED"
+    after_mutation = repo.list_catalog()
+    assert after_mutation["folders"][0]["name"] == "General"
+    assert after_mutation["prompts"][0]["name"] == "AlphaOne"
+    assert load_calls == 1
+
+    # Post-write cache is refreshed directly without re-reading disk
+    created = repo.add_prompt(
+        name="BetaTwo",
+        description="Added",
+        prompt="Another prompt.",
+        folder_id="f-1",
+    )
+    after_write = repo.list_catalog()
+    assert {p["id"] for p in after_write["prompts"]} == {"p-1", created.id}
+    assert load_calls == 1
+
+    # External equal-byte-length atomic replace must invalidate via inode/mtime fingerprint
+    payload_text = json.dumps(
+        {
+            "version": PROMPT_STORE_VERSION,
+            "folders": [{"id": "f-1", "name": "General"}],
+            "prompts": [
+                {
+                    "id": "p-1",
+                    "promptName": "GammaOne",
+                    "description": "Initial",
+                    "prompt": "Find bold hooks.",
+                    "numHooks": 10,
+                    "autoHooks": False,
+                    "folderId": "f-1",
+                }
+            ],
+        }
+    )
+    assert len("AlphaOne") == len("GammaOne")
+    tmp_swap = tmp_path / ".swap.tmp"
+    tmp_swap.write_text(payload_text, encoding="utf-8")
+    os.replace(tmp_swap, store)
+
+    after_external = repo.list_catalog()
+    assert load_calls == 2
+    assert len(after_external["prompts"]) == 1
+    assert after_external["prompts"][0]["name"] == "GammaOne"
+
+
+def test_file_prompt_repository_concurrent_reads_and_writes_are_safe(tmp_path):
+    """Verify RLock serializes concurrent mutations and keeps snapshot reads referentially valid."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo = FilePromptRepository(str(tmp_path))
+    base_folder = repo.create_folder("Base")
+
+    def run_add_prompt(idx: int):
+        return repo.add_prompt(
+            name=f"Prompt {idx}",
+            description=f"Desc {idx}",
+            prompt=f"Body {idx}",
+            folder_id=base_folder.id,
+        )
+
+    def run_create_folder(idx: int):
+        return repo.create_folder(f"Folder {idx}")
+
+    def run_list_catalog(_: int):
+        return repo.list_catalog()
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = []
+        for i in range(12):
+            futures.append(("prompt", executor.submit(run_add_prompt, i)))
+            futures.append(("read", executor.submit(run_list_catalog, i)))
+            futures.append(("read", executor.submit(run_list_catalog, i + 100)))
+            if i < 4:
+                futures.append(("folder", executor.submit(run_create_folder, i)))
+
+        for kind, fut in futures:
+            result = fut.result()
+            if kind == "read":
+                folder_ids = {f["id"] for f in result["folders"]}
+                for p in result["prompts"]:
+                    assert p["folderId"] in folder_ids
+
+    final = repo.list_catalog()
+    assert len(final["folders"]) == 5
+    assert len(final["prompts"]) == 12

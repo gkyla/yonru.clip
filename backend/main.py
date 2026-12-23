@@ -34,13 +34,19 @@ async def lifespan(_app: FastAPI):
             prune_fn()
         valid_ids: Optional[set[str]] = None
         try:
-            listed = asset_repository.list_cached_videos()
-            if isinstance(listed, list):
-                valid_ids = {
-                    str(item["video_id"])
-                    for item in listed
-                    if isinstance(item, dict) and isinstance(item.get("video_id"), str) and item["video_id"]
-                }
+            list_ids_fn = getattr(asset_repository, "list_cached_video_ids", None)
+            if callable(list_ids_fn):
+                ids = list_ids_fn()
+                if isinstance(ids, (set, list, tuple)):
+                    valid_ids = {str(v) for v in ids if isinstance(v, str) and v}
+            else:
+                listed = asset_repository.list_cached_videos()
+                if isinstance(listed, list):
+                    valid_ids = {
+                        str(item["video_id"])
+                        for item in listed
+                        if isinstance(item, dict) and isinstance(item.get("video_id"), str) and item["video_id"]
+                    }
         except Exception as exc:
             print(f"[lifespan] Warning: could not enumerate cached videos for stream cache prune: {exc}")
         stream_proxy.prune_cache(valid_video_ids=valid_ids)
@@ -452,14 +458,7 @@ def acknowledge_self_update(request: Request):
 @app.get("/api/prompts")
 def list_prompts():
     """Return canonical read-only presets, custom folders, and custom prompt templates."""
-    prompts = prompt_repository.list_prompts()
-    folders = prompt_repository.list_folders()
-    presets = prompt_repository.list_presets()
-    return {
-        "presets": presets,
-        "folders": [f.to_dict() for f in folders],
-        "prompts": [p.to_dict() for p in prompts],
-    }
+    return prompt_repository.list_catalog()
 
 @app.post("/api/prompts/add")
 def add_prompt(req: AddPromptRequest):

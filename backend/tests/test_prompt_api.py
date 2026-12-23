@@ -158,3 +158,81 @@ def test_prompts_api_folder_and_prompt_lifecycle(tmp_path, monkeypatch):
     final_listing = client.get("/api/prompts").json()
     assert final_listing["folders"] == []
     assert final_listing["prompts"] == []
+
+
+def test_prompts_api_get_performs_single_locked_cached_load(tmp_path, monkeypatch):
+    import json
+
+    client = _client_with_repo(tmp_path, monkeypatch)
+    folder_id = client.post("/api/prompt-folders", json={"name": "Podcast"}).json()["folder"]["id"]
+    client.post(
+        "/api/prompts/add",
+        json={
+            "promptName": "Hook Finder",
+            "description": "Sharp hooks",
+            "prompt": "Find hooks.",
+            "folderId": folder_id,
+        },
+    )
+
+    cold_repo = FilePromptRepository(str(tmp_path))
+    monkeypatch.setattr(main, "prompt_repository", cold_repo)
+
+    load_calls = 0
+    original_load = json.load
+
+    def counting_load(*args, **kwargs):
+        nonlocal load_calls
+        load_calls += 1
+        return original_load(*args, **kwargs)
+
+    monkeypatch.setattr(json, "load", counting_load)
+
+    first = client.get("/api/prompts")
+    second = client.get("/api/prompts")
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json() == second.json()
+    assert load_calls == 1
+
+
+def test_prompts_api_handles_concurrent_reads_and_writes_safely(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = _client_with_repo(tmp_path, monkeypatch)
+    folder_id = client.post("/api/prompt-folders", json={"name": "Shared"}).json()["folder"]["id"]
+
+    def add_one(idx: int):
+        with TestClient(main.app) as worker_client:
+            res = worker_client.post(
+                "/api/prompts/add",
+                json={
+                    "promptName": f"Concurrent {idx}",
+                    "description": "",
+                    "prompt": f"Body {idx}",
+                    "folderId": folder_id,
+                },
+            )
+            assert res.status_code == 200
+            return res.json()["id"]
+
+    def read_once(_: int):
+        with TestClient(main.app) as worker_client:
+            res = worker_client.get("/api/prompts")
+            assert res.status_code == 200
+            body = res.json()
+            folder_ids = {f["id"] for f in body["folders"]}
+            for p in body["prompts"]:
+                assert p["folderId"] in folder_ids
+            return body
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        write_futs = [executor.submit(add_one, i) for i in range(10)]
+        read_futs = [executor.submit(read_once, i) for i in range(15)]
+        created_ids = {f.result() for f in write_futs}
+        for f in read_futs:
+            f.result()
+
+    final = client.get("/api/prompts").json()
+    assert {p["id"] for p in final["prompts"]} == created_ids
+    assert len(created_ids) == 10

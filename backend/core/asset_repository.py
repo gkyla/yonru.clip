@@ -6,6 +6,7 @@ import json
 import threading
 import uuid
 import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, List, Tuple, Callable
@@ -99,6 +100,10 @@ class AssetStore(ABC):
         """Record the timestamp of the latest successful hook discovery run for a source folder."""
         return None
 
+    def list_cached_video_ids(self) -> set[str]:
+        """Enumerate cached source video IDs without invoking ffprobe."""
+        return set()
+
 
     @abstractmethod
     def list_cached_videos(self, page: Optional[int] = None, limit: int = 6, search: Optional[str] = None, sort_by: str = "date", order: str = "desc") -> Any:
@@ -147,8 +152,37 @@ class AssetRepository(AssetStore):
         self._download_locks = {}
         self._repo_lock = threading.Lock()
         self._index_lock = threading.RLock()
+        self._hooks_lock = threading.RLock()
         self._cache_epoch: int = 0
         self._source_catalog: Dict[str, _SourceCatalogEntry] = {}
+        self._video_id_index: Dict[str, str] = {}
+
+    def _index_catalog_entry_locked(
+        self,
+        entry: _SourceCatalogEntry,
+        fallback_video_id: Optional[str] = None,
+    ) -> None:
+        """Store entry and keep the secondary video_id -> folder_name index consistent."""
+        keep_ids = {entry.video_id}
+        if fallback_video_id:
+            keep_ids.add(fallback_video_id)
+        stale_ids = [
+            vid
+            for vid, fname in self._video_id_index.items()
+            if fname == entry.folder_name and vid not in keep_ids
+        ]
+        for vid in stale_ids:
+            self._video_id_index.pop(vid, None)
+        self._source_catalog[entry.folder_name] = entry
+        for vid in keep_ids:
+            self._video_id_index[vid] = entry.folder_name
+
+    def _evict_catalog_entry_locked(self, folder_name: str) -> None:
+        """Remove a folder and all secondary video_id index entries pointing to it."""
+        self._source_catalog.pop(folder_name, None)
+        stale_ids = [vid for vid, fname in self._video_id_index.items() if fname == folder_name]
+        for vid in stale_ids:
+            self._video_id_index.pop(vid, None)
 
     def invalidate_catalog(self, folder_name: Optional[str] = None) -> None:
         """Invalidate in-memory source catalog for one folder or all folders."""
@@ -156,8 +190,9 @@ class AssetRepository(AssetStore):
             self._cache_epoch += 1
             if folder_name is None:
                 self._source_catalog.clear()
+                self._video_id_index.clear()
             else:
-                self._source_catalog.pop(folder_name, None)
+                self._evict_catalog_entry_locked(folder_name)
 
     def _sanitize_filename(self, title: str) -> str:
         """Sanitize title for folder naming, truncating to 50 chars."""
@@ -175,6 +210,12 @@ class AssetRepository(AssetStore):
         s = re.sub(r'\s+', ' ', s)
         clean = s[:40].strip()
         return clean or "Unknown Channel"
+
+    @staticmethod
+    def _extract_folder_video_id(folder_name: str) -> Optional[str]:
+        if len(folder_name) >= 12 and folder_name[-12] == "_":
+            return folder_name[-11:]
+        return None
 
     @staticmethod
     def _stat_sig(path: str) -> Optional[Tuple[int, int]]:
@@ -244,20 +285,12 @@ class AssetRepository(AssetStore):
     def _write_source_metadata(cls, folder_path: str, payload: Dict[str, Any]) -> Optional[Tuple[int, int]]:
         """Atomically write source metadata.json and return its updated (mtime_ns, size) signature."""
         meta_path = os.path.join(folder_path, "metadata.json")
-        tmp_path = os.path.join(folder_path, f"metadata.json.{uuid.uuid4().hex}.tmp")
         try:
             os.makedirs(folder_path, exist_ok=True)
-            with open(tmp_path, "w", encoding="utf-8") as mf:
-                json.dump(payload, mf, indent=2, ensure_ascii=False)
-            os.replace(tmp_path, meta_path)
+            cls._write_json_atomic(meta_path, payload, indent=2, ensure_ascii=False)
             return cls._stat_sig(meta_path)
         except Exception as exc:
             print(f"[asset_repository] Failed to write metadata.json: {exc}")
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
             return None
 
     @staticmethod
@@ -336,12 +369,16 @@ class AssetRepository(AssetStore):
         abs_folder = os.path.abspath(folder_path)
         if os.path.commonpath([base_src, abs_folder]) != base_src or abs_folder == base_src:
             return 0
+
+        raw_preview_path = os.path.join(folder_path, "preview.mp4")
+        if not os.path.lexists(raw_preview_path):
+            return 0
+
         real_base = os.path.realpath(base_src)
         real_folder = os.path.realpath(abs_folder)
         if os.path.commonpath([real_base, real_folder]) != real_base or real_folder == real_base:
             return 0
 
-        raw_preview_path = os.path.join(folder_path, "preview.mp4")
         preview_path = os.path.abspath(raw_preview_path)
         if (
             os.path.commonpath([abs_folder, preview_path]) != abs_folder
@@ -449,7 +486,7 @@ class AssetRepository(AssetStore):
             for entry in entries:
                 if not entry.is_dir(follow_symlinks=False):
                     continue
-                vid = entry.name[-11:] if len(entry.name) >= 12 and entry.name[-12] == "_" else entry.name
+                vid = self._extract_folder_video_id(entry.name) or entry.name
                 removed_bytes = self._prune_preview_file_in_folder(entry.path, entry.name, vid)
                 if removed_bytes > 0 or (
                     not os.path.exists(os.path.join(entry.path, "preview.mp4"))
@@ -490,7 +527,7 @@ class AssetRepository(AssetStore):
             has_local_video = False
         else:
             with self._index_lock:
-                self._source_catalog.pop(folder_name, None)
+                self._evict_catalog_entry_locked(folder_name)
             return None
 
         has_thumb = os.path.exists(os.path.join(folder_path, "thumb.jpg"))
@@ -500,6 +537,9 @@ class AssetRepository(AssetStore):
         with self._index_lock:
             existing = self._source_catalog.get(folder_name)
             if existing is not None and existing.fingerprint == fp:
+                self._video_id_index[existing.video_id] = folder_name
+                if fallback_video_id and fallback_video_id != existing.video_id:
+                    self._video_id_index[fallback_video_id] = folder_name
                 return existing
 
         raw_meta: Optional[Dict[str, Any]] = None
@@ -556,7 +596,7 @@ class AssetRepository(AssetStore):
             raw_meta=dict(raw_meta) if raw_meta is not None else None,
         )
         with self._index_lock:
-            self._source_catalog[folder_name] = entry
+            self._index_catalog_entry_locked(entry, fallback_video_id=fallback_video_id)
         return entry
 
     def _ensure_entry_specs(self, entry: _SourceCatalogEntry) -> MediaSpecs:
@@ -632,6 +672,21 @@ class AssetRepository(AssetStore):
         video_id = self.client.extract_video_id(url)
         if not video_id or not os.path.exists(self.source_dir):
             return None
+
+        with self._index_lock:
+            indexed_folder = self._video_id_index.get(video_id)
+        if indexed_folder is not None:
+            indexed_path = os.path.join(self.source_dir, indexed_folder)
+            indexed_exists = os.path.isdir(indexed_path)
+            if indexed_exists:
+                catalog_entry = self._get_or_refresh_catalog_entry(indexed_path, indexed_folder, video_id)
+                if catalog_entry is not None:
+                    return self._build_cached_video_info_from_entry(catalog_entry)
+            with self._index_lock:
+                if self._video_id_index.get(video_id) == indexed_folder:
+                    self._video_id_index.pop(video_id, None)
+                if not indexed_exists:
+                    self._evict_catalog_entry_locked(indexed_folder)
 
         with os.scandir(self.source_dir) as entries:
             for entry in entries:
@@ -1035,6 +1090,25 @@ class AssetRepository(AssetStore):
             "has_hooks": entry.has_hooks,
         }
 
+    def list_cached_video_ids(self) -> set[str]:
+        """Enumerate valid cached source video IDs without opening metadata or calling ffprobe."""
+        if not os.path.isdir(self.source_dir):
+            return set()
+        video_ids: set[str] = set()
+        with os.scandir(self.source_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                vid = self._extract_folder_video_id(entry.name)
+                if vid is None:
+                    continue
+                if (
+                    os.path.isfile(os.path.join(entry.path, "full.mp4"))
+                    or os.path.isfile(os.path.join(entry.path, "metadata.json"))
+                ):
+                    video_ids.add(vid)
+        return video_ids
+
     def list_cached_videos(
         self,
         page: Optional[int] = None,
@@ -1051,8 +1125,10 @@ class AssetRepository(AssetStore):
         seen_folders = set()
         with os.scandir(self.source_dir) as entries:
             for entry in entries:
-                if entry.is_dir() and len(entry.name) >= 12 and entry.name[-12] == "_":
-                    video_id = entry.name[-11:]
+                if not entry.is_dir():
+                    continue
+                video_id = self._extract_folder_video_id(entry.name)
+                if video_id is not None:
                     catalog_entry = self._get_or_refresh_catalog_entry(entry.path, entry.name, video_id)
                     if catalog_entry is not None:
                         seen_folders.add(entry.name)
@@ -1061,7 +1137,10 @@ class AssetRepository(AssetStore):
         with self._index_lock:
             stale_folders = [k for k in self._source_catalog if k not in seen_folders]
             for stale_key in stale_folders:
-                del self._source_catalog[stale_key]
+                self._evict_catalog_entry_locked(stale_key)
+            stale_ids = [vid for vid, fname in self._video_id_index.items() if fname not in seen_folders]
+            for vid in stale_ids:
+                self._video_id_index.pop(vid, None)
 
         # If raw list requested without pagination
         if page is None:
@@ -1135,44 +1214,87 @@ class AssetRepository(AssetStore):
 
     # ── Hooks DB/JSON Operations ──────────────────────────────────
 
+    @staticmethod
+    def _write_json_atomic(
+        target_path: str,
+        payload: Any,
+        *,
+        indent: int = 2,
+        ensure_ascii: bool = False,
+    ) -> None:
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=f".{os.path.basename(target_path)}.",
+            suffix=".tmp",
+            dir=os.path.dirname(target_path),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=ensure_ascii, indent=indent)
+            os.replace(tmp_path, target_path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    def _resolve_safe_source_file(self, folder_name: str, filename: str) -> str:
+        if (
+            not folder_name
+            or ".." in folder_name
+            or os.path.sep in folder_name
+            or (os.path.altsep and os.path.altsep in folder_name)
+        ):
+            raise ValueError(f"Path traversal detected: {folder_name}/{filename}")
+        base = os.path.realpath(self.source_dir)
+        real_folder = os.path.realpath(os.path.join(self.source_dir, folder_name))
+        if os.path.commonpath([base, real_folder]) != base or real_folder == base:
+            raise ValueError(f"Path traversal detected: {folder_name}/{filename}")
+        raw_target = os.path.join(real_folder, filename)
+        target = os.path.realpath(raw_target)
+        if (
+            os.path.islink(raw_target)
+            or os.path.commonpath([real_folder, target]) != real_folder
+            or os.path.dirname(target) != real_folder
+            or os.path.basename(target) != filename
+        ):
+            raise ValueError(f"Path traversal detected: {folder_name}/{filename}")
+        return target
+
     def get_saved_hooks(self, folder_name: str) -> list:
-        folder_path = os.path.join(self.source_dir, folder_name)
-        saved_hooks_path = os.path.join(folder_path, "saved_hooks.json")
-        if os.path.exists(saved_hooks_path):
-            with open(saved_hooks_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        return []
+        saved_hooks_path = self._resolve_safe_source_file(folder_name, "saved_hooks.json")
+        with self._hooks_lock:
+            if os.path.exists(saved_hooks_path):
+                with open(saved_hooks_path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            return []
 
     def add_saved_hook(self, folder_name: str, hook: dict) -> list:
-        hooks = self.get_saved_hooks(folder_name)
-        if not any(h.get('start') == hook.get('start') and h.get('end') == hook.get('end') for h in hooks):
-            hook["_id"] = str(uuid.uuid4())
-            hooks.append(hook)
-            folder_path = os.path.join(self.source_dir, folder_name)
-            saved_hooks_path = os.path.join(folder_path, "saved_hooks.json")
-            with open(saved_hooks_path, "w", encoding="utf-8") as f:
-                json.dump(hooks, f, indent=4)
-        return hooks
+        saved_hooks_path = self._resolve_safe_source_file(folder_name, "saved_hooks.json")
+        with self._hooks_lock:
+            hooks = self.get_saved_hooks(folder_name)
+            if not any(h.get('start') == hook.get('start') and h.get('end') == hook.get('end') for h in hooks):
+                hook["_id"] = str(uuid.uuid4())
+                hooks.append(hook)
+                self._write_json_atomic(saved_hooks_path, hooks, indent=4, ensure_ascii=True)
+            return hooks
 
     def delete_saved_hook(self, folder_name: str, hook_id: str) -> list:
-        hooks = self.get_saved_hooks(folder_name)
-        hooks = [h for h in hooks if h.get("_id") != hook_id]
-        folder_path = os.path.join(self.source_dir, folder_name)
-        saved_hooks_path = os.path.join(folder_path, "saved_hooks.json")
-        with open(saved_hooks_path, "w", encoding="utf-8") as f:
-            json.dump(hooks, f, indent=4)
-        return hooks
+        saved_hooks_path = self._resolve_safe_source_file(folder_name, "saved_hooks.json")
+        with self._hooks_lock:
+            hooks = self.get_saved_hooks(folder_name)
+            hooks = [h for h in hooks if h.get("_id") != hook_id]
+            self._write_json_atomic(saved_hooks_path, hooks, indent=4, ensure_ascii=True)
+            return hooks
 
     def update_source_hooks(self, folder_name: str, hooks: list) -> bool:
-        base = os.path.realpath(self.source_dir)
-        hooks_path = os.path.realpath(os.path.join(self.source_dir, folder_name, "hooks.json"))
-        if os.path.commonpath([base, hooks_path]) != base:
-            raise ValueError(f"Path traversal detected: {folder_name}/hooks.json")
-        if not os.path.exists(hooks_path):
-            return False
-        with open(hooks_path, "w", encoding="utf-8") as f:
-            json.dump(hooks, f, ensure_ascii=False, indent=2)
-        return True
+        hooks_path = self._resolve_safe_source_file(folder_name, "hooks.json")
+        with self._hooks_lock:
+            if not os.path.exists(hooks_path):
+                return False
+            self._write_json_atomic(hooks_path, hooks, indent=2, ensure_ascii=False)
+            return True
 
     def mark_video_analyzed(self, folder_name: str, analyzed_at: Optional[float] = None) -> Optional[float]:
         """Persist last_analyzed_at in metadata.json and invalidate the cached source catalog entry."""
@@ -1293,6 +1415,14 @@ class MockAssetStore(AssetStore):
         self.cached_videos.append(mock_source)
         return mock_source
 
+
+    def list_cached_video_ids(self) -> set[str]:
+        self.calls.append(("list_cached_video_ids",))
+        return {
+            str(v["video_id"])
+            for v in self.cached_videos
+            if isinstance(v, dict) and isinstance(v.get("video_id"), str) and v["video_id"]
+        }
 
     def list_cached_videos(self, page: Optional[int] = None, limit: int = 6, search: Optional[str] = None, sort_by: str = "date", order: str = "desc") -> Any:
         self.calls.append(("list_cached_videos", page, limit, search, sort_by, order))
