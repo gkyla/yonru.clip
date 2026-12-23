@@ -11,11 +11,15 @@ export const ANALYSIS_ACTIVE_STATUSES: readonly string[] = [
   'extracting_previews'
 ];
 
-export const PIPELINE_PROCESSING_STATUSES: readonly string[] = [
-  ...ANALYSIS_ACTIVE_STATUSES,
+export const CLIP_PREP_STATUSES: readonly string[] = [
   'fetching',
   'cutting',
   'extracting_video'
+];
+
+export const PIPELINE_PROCESSING_STATUSES: readonly string[] = [
+  ...ANALYSIS_ACTIVE_STATUSES,
+  ...CLIP_PREP_STATUSES
 ];
 
 export function isAnalysisStatus(status: string): boolean {

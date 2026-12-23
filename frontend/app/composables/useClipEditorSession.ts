@@ -214,6 +214,7 @@ export const useClipEditorSession = (
     subtitleStyle?.autoAdaptiveSubtitles ??
     useState<boolean>('autoAdaptiveSubtitles', () => true);
   const isSessionSaving = useState<boolean>('isSessionSaving', () => false);
+  const isPlaying = useState<boolean>('isPlaying', () => false);
 
   const sessionClient = deps.sessionClient ?? new ClipSessionClient(API_BASE);
 
@@ -724,6 +725,8 @@ export const useClipEditorSession = (
   }
 
   async function renderClip(hookIndex = 0, outputName?: string) {
+    isPlaying.value = false;
+
     if (!job.jobId.value) {
       exportState.renderStatus.value = 'error';
       job.jobError.value =
