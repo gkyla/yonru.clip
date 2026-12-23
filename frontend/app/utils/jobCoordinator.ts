@@ -20,6 +20,7 @@ import {
 } from './workspaceCatalogCache';
 import type {
   Hook,
+  HookBoundsPersistencePayload,
   TranscriptSegment,
   SubtitleStyleSettings,
   ThumbnailConfig,
@@ -92,6 +93,8 @@ export interface ClipExtractSpec {
   theme?: string;
   whisperModel?: string;
   initialStatus?: 'fetching' | 'cutting';
+  replaceClipId?: string;
+  hookBoundsUpdate?: HookBoundsPersistencePayload;
 }
 
 export interface HydratedClipBundle {
@@ -114,6 +117,7 @@ export interface HydratedClipBundle {
   activeHook?: Hook | null;
   hooks?: Hook[];
   savedHooks?: Hook[];
+  replacedClipId?: string | null;
 }
 
 export interface VideoMetadataUpdate {
@@ -600,17 +604,36 @@ export class IngestionJobCoordinator {
     callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
 
     try {
+      const requestBody: Record<string, unknown> = {
+        job_id: spec.jobId,
+        start_time: spec.startTime,
+        end_time: spec.endTime,
+        theme: spec.theme,
+        whisper_model: spec.whisperModel || 'base'
+      };
+      if (spec.replaceClipId) {
+        requestBody.replace_clip_id = spec.replaceClipId;
+      }
+      if (spec.hookBoundsUpdate) {
+        const updatePayload: Record<string, unknown> = {
+          previous_start: spec.hookBoundsUpdate.previousStart,
+          previous_end: spec.hookBoundsUpdate.previousEnd,
+          start: spec.hookBoundsUpdate.start,
+          end: spec.hookBoundsUpdate.end,
+          original_start: spec.hookBoundsUpdate.originalStart,
+          original_end: spec.hookBoundsUpdate.originalEnd
+        };
+        if (spec.hookBoundsUpdate.hookId) {
+          updatePayload.hook_id = spec.hookBoundsUpdate.hookId;
+        }
+        requestBody.hook_bounds_update = updatePayload;
+      }
+
       const res = await this.executeFetch<ExtractClipResponse>(
         `${this.apiBase}/api/extract-clip`,
         {
           method: 'POST',
-          body: {
-            job_id: spec.jobId,
-            start_time: spec.startTime,
-            end_time: spec.endTime,
-            theme: spec.theme,
-            whisper_model: spec.whisperModel || 'base'
-          }
+          body: requestBody
         }
       );
 
@@ -856,6 +879,8 @@ export class IngestionJobCoordinator {
                 fps: res.fps,
                 duration: res.clip.duration,
                 hooks: res.hooks,
+                savedHooks: res.saved_hooks,
+                replacedClipId: res.replaced_clip_id ?? null,
                 history: res.history ?? null,
                 clip: res.clip
               }
@@ -1058,6 +1083,7 @@ export class IngestionJobCoordinator {
       duration?: number;
       hooks?: Hook[];
       savedHooks?: Hook[];
+      replacedClipId?: string | null;
       history?: {
         undo_stack?: HistorySnapshot[];
         redo_stack?: HistorySnapshot[];
@@ -1113,6 +1139,7 @@ export class IngestionJobCoordinator {
       assetUrl,
       hooks: meta.hooks || [],
       savedHooks: meta.savedHooks || [],
+      replacedClipId: meta.replacedClipId ?? null,
       activeHook: clipMeta?.theme
         ? {
             theme: clipMeta.theme,

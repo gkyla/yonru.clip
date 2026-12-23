@@ -1626,13 +1626,20 @@ class ClipSessionStore:
             return True
         return False
 
-    def delete_clip_with_job(self, folder_name: str, clip_id: str, job_store: Any = None) -> bool:
+    def delete_clip_with_job(
+        self,
+        folder_name: str,
+        clip_id: str,
+        job_store: Any = None,
+        exclude_job_id: Optional[str] = None,
+    ) -> bool:
         """Delete a specific clip folder and clean up any associated JobStore session."""
         success = self.delete_clip(folder_name, clip_id)
         if success and job_store is not None:
             hash_input = f"{folder_name}_{clip_id}"
             derived_job_id = hashlib.md5(hash_input.encode('utf-8')).hexdigest()[:8]
-            job_store.delete_job(derived_job_id)
+            if derived_job_id != exclude_job_id:
+                job_store.delete_job(derived_job_id)
         return success
 
     def delete_batch(self, clips: List[Dict[str, str]], job_store: Any = None) -> List[Dict[str, Any]]:

@@ -1776,4 +1776,277 @@ describe('CinematicHookPreviewModal Component', () => {
 
     wrapper.unmount();
   });
+
+  it('keeps Start/End edits as a local draft, discards on close, and aligns fractional bounds to floor/ceil', async () => {
+    const originalHook: Hook = {
+      start: 10.4,
+      end: 25.3,
+      theme: 'Fractional Draft Hook',
+      virality_score: 90
+    };
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: originalHook,
+        videoUrl: 'http://localhost:8000/assets/sources/test_folder/full.mp4'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    // floor(10.4 - 2) = 8 -> 00:08, ceil(25.3) = 26 -> 00:26 (must NOT round 25.3 down to 25)
+    expect(wrapper.text()).toContain('00:08 - 00:26');
+
+    const adjustBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Adjust Start - End'));
+    await adjustBtn!.trigger('click');
+
+    const inputs = wrapper.findAll('input[type="text"]');
+    await inputs[0]!.trigger('keydown.up');
+    await inputs[1]!.trigger('keydown.up');
+
+    // Original parent hook object must stay unmutated
+    expect(originalHook.start).toBe(10.4);
+    expect(originalHook.end).toBe(25.3);
+    expect(originalHook.originalStart).toBeUndefined();
+    expect(originalHook.originalEnd).toBeUndefined();
+
+    // Closing modal discards draft
+    const closeBtn = wrapper.find('button[aria-label="Close modal"]');
+    await closeBtn.trigger('click');
+    expect(wrapper.emitted('update:modelValue')?.pop()).toEqual([false]);
+    expect(wrapper.emitted('openInEditor')).toBeUndefined();
+    expect(originalHook.start).toBe(10.4);
+    expect(originalHook.end).toBe(25.3);
+
+    wrapper.unmount();
+  });
+
+  it('requires inline footer confirmation before replacing a Ready Clip, handles 2s-earlier shift, and reverts CTA when restored', async () => {
+    const readyHook: Hook = {
+      start: 10,
+      end: 40,
+      theme: 'Ready Hook',
+      virality_score: 94
+    };
+    const readyClip = {
+      folder_name: 'test_folder',
+      clip_id: '8_40_Ready_Hook',
+      theme: 'Ready Hook'
+    };
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        hook: readyHook,
+        videoId: 'streamVid1',
+        hasLocalVideo: false,
+        readyClips: [readyClip],
+        folderName: 'test_folder'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    // Unchanged Ready Hook keeps normal Go to Editor CTA
+    expect(wrapper.text()).toContain('Go to Editor');
+    expect(wrapper.text()).toContain('Opens Subtitle Editor');
+    expect(wrapper.find('[data-testid="modal-replace-confirm"]').exists()).toBe(
+      false
+    );
+
+    // Move Start 2s earlier (from 00:08 to 00:06) -> legacy 0s collision edge case!
+    const adjustBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Adjust Start - End'));
+    await adjustBtn!.trigger('click');
+    const startInput = wrapper.findAll('input[type="text"]')[0]!;
+    await startInput.trigger('keydown.down');
+    await startInput.trigger('keydown.down');
+
+    expect(wrapper.text()).toContain('Re-fetch & Open Editor');
+    expect(wrapper.text()).toContain('Replaces existing Ready Clip');
+
+    // Moving back to 00:08 restores normal CTA
+    await startInput.trigger('keydown.up');
+    await startInput.trigger('keydown.up');
+    expect(wrapper.text()).toContain('Go to Editor');
+    expect(wrapper.text()).not.toContain('Re-fetch & Open Editor');
+
+    // Move Start 2s earlier again and click CTA -> shows inline confirmation without closing or emitting
+    await startInput.trigger('keydown.down');
+    await startInput.trigger('keydown.down');
+    const refetchBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Re-fetch & Open Editor'));
+    await refetchBtn!.trigger('click');
+
+    expect(wrapper.find('[data-testid="modal-replace-confirm"]').exists()).toBe(
+      true
+    );
+    expect(wrapper.emitted('openInEditor')).toBeUndefined();
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+
+    // Pressing Escape dismisses confirmation first, keeps modal open and draft intact
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await nextTick();
+    expect(wrapper.find('[data-testid="modal-replace-confirm"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+    expect((wrapper.vm as unknown as ModalVm).startInputStr).toBe('00:06');
+
+    // Trigger confirmation again and click Cancel -> keeps draft intact
+    await wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Re-fetch & Open Editor'))!
+      .trigger('click');
+    const cancelBtn = wrapper
+      .find('[data-testid="modal-replace-confirm"]')
+      .findAll('button')
+      .find(b => b.text().includes('Cancel'));
+    await cancelBtn!.trigger('click');
+    expect(wrapper.find('[data-testid="modal-replace-confirm"]').exists()).toBe(
+      false
+    );
+    expect((wrapper.vm as unknown as ModalVm).startInputStr).toBe('00:06');
+
+    // Confirm replacement -> emits adjusted hook + replaceClipId + hookBoundsUpdate and closes modal
+    await wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Re-fetch & Open Editor'))!
+      .trigger('click');
+    const confirmBtn = wrapper
+      .find('[data-testid="modal-replace-confirm"]')
+      .findAll('button')
+      .find(b => b.text().includes('Replace & Open Editor'));
+    await confirmBtn!.trigger('click');
+
+    expect(wrapper.emitted('openInEditor')).toHaveLength(1);
+    const [emittedHook, emittedOptions] = wrapper.emitted('openInEditor')![0]!;
+    expect(emittedHook).toMatchObject({
+      start: 8,
+      end: 40,
+      originalStart: 10,
+      originalEnd: 40,
+      theme: 'Ready Hook'
+    });
+    expect(emittedOptions).toEqual({
+      replaceClipId: '8_40_Ready_Hook',
+      hookBoundsUpdate: {
+        previousStart: 10,
+        previousEnd: 40,
+        start: 8,
+        end: 40,
+        originalStart: 10,
+        originalEnd: 40
+      }
+    });
+    expect(wrapper.emitted('update:modelValue')?.pop()).toEqual([false]);
+
+    wrapper.unmount();
+  });
+
+  it('shows Re-cut & Open Editor for legacy local Ready Hook and skips confirmation for non-Ready adjusted Hook', async () => {
+    const localHook: Hook = {
+      start: 10,
+      end: 40,
+      originalStart: 8,
+      originalEnd: 35,
+      theme: 'Local Ready Hook'
+    };
+    const localWrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: localHook,
+        hasLocalVideo: true,
+        videoUrl: 'http://localhost:8000/assets/sources/test_folder/full.mp4',
+        readyClips: [
+          {
+            folder_name: 'test_folder',
+            clip_id: '8_40_Local_Ready_Hook'
+          }
+        ],
+        folderName: 'test_folder'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    const adjustBtn = localWrapper
+      .findAll('button')
+      .find(b => b.text().includes('Adjust Start - End'));
+    await adjustBtn!.trigger('click');
+    // Reset to Default is immediately visible for previously persisted adjusted hooks
+    expect(localWrapper.text()).toContain('Reset to Default');
+
+    const endInput = localWrapper.findAll('input[type="text"]')[1]!;
+    await endInput.trigger('keydown.up');
+    expect(localWrapper.text()).toContain('Re-cut & Open Editor');
+    localWrapper.unmount();
+
+    // Non-Ready Hook adjusted skips confirmation and emits hookBoundsUpdate directly
+    const nonReadyWrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: { start: 60, end: 80, theme: 'Unrendered Hook' },
+        hasLocalVideo: false,
+        videoId: 'vid-unrendered',
+        readyClips: [],
+        folderName: 'test_folder'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: true
+        }
+      }
+    });
+
+    await nonReadyWrapper
+      .findAll('button')
+      .find(b => b.text().includes('Adjust Start - End'))!
+      .trigger('click');
+    await nonReadyWrapper
+      .findAll('input[type="text"]')[1]!
+      .trigger('keydown.up');
+    expect(nonReadyWrapper.text()).toContain('Go to Editor');
+    await nonReadyWrapper
+      .findAll('button')
+      .find(b => b.text().includes('Go to Editor'))!
+      .trigger('click');
+
+    expect(nonReadyWrapper.emitted('openInEditor')).toHaveLength(1);
+    const [nrHook, nrOpts] = nonReadyWrapper.emitted('openInEditor')![0]!;
+    expect(nrHook).toMatchObject({ start: 60, end: 81 });
+    expect(nrOpts).toEqual({
+      hookBoundsUpdate: {
+        previousStart: 60,
+        previousEnd: 80,
+        start: 60,
+        end: 81,
+        originalStart: 60,
+        originalEnd: 80
+      }
+    });
+    nonReadyWrapper.unmount();
+  });
 });

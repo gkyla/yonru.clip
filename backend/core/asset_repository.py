@@ -125,6 +125,22 @@ class AssetStore(ABC):
     def delete_saved_hook(self, folder_name: str, hook_id: str) -> list:
         pass
 
+    def update_hook_bounds(
+        self,
+        folder_name: str,
+        *,
+        previous_start: float,
+        previous_end: float,
+        new_start: float,
+        new_end: float,
+        original_start: Optional[float] = None,
+        original_end: Optional[float] = None,
+        theme: Optional[str] = None,
+        hook_id: Optional[str] = None,
+    ) -> Dict[str, Optional[List[dict]]]:
+        """Update persisted hook bounds across hooks.json and saved_hooks.json."""
+        return {"hooks": None, "saved_hooks": None}
+
 
 class AssetRepository(AssetStore):
     def __init__(
@@ -1296,6 +1312,169 @@ class AssetRepository(AssetStore):
             self._write_json_atomic(hooks_path, hooks, indent=2, ensure_ascii=False)
             return True
 
+    @staticmethod
+    def _normalize_hook_theme(theme: Optional[str]) -> str:
+        raw = (theme or "").lower()
+        cleaned = re.sub(r"[^\w\s-]", "", raw)
+        return re.sub(r"\s+", " ", cleaned).strip()
+
+    @staticmethod
+    def _as_numeric_bound(value: Any) -> Optional[float]:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        return num if math.isfinite(num) else None
+
+    @classmethod
+    def _apply_bounds_update_to_list(
+        cls,
+        entries: Any,
+        *,
+        previous_start: float,
+        previous_end: float,
+        new_start: float,
+        new_end: float,
+        original_start: Optional[float] = None,
+        original_end: Optional[float] = None,
+        theme: Optional[str] = None,
+        hook_id: Optional[str] = None,
+    ) -> Tuple[Optional[List[dict]], bool]:
+        if not isinstance(entries, list):
+            return None, False
+
+        target_index: Optional[int] = None
+        if hook_id:
+            for idx, entry in enumerate(entries):
+                if isinstance(entry, dict) and (entry.get("_id") == hook_id or entry.get("id") == hook_id):
+                    target_index = idx
+                    break
+
+        if target_index is None:
+            normalized_theme = cls._normalize_hook_theme(theme)
+            candidates: List[Tuple[int, float, int]] = []
+            for idx, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    continue
+                e_start = cls._as_numeric_bound(entry.get("start"))
+                e_end = cls._as_numeric_bound(entry.get("end"))
+                if e_start is None or e_end is None:
+                    continue
+                d_start = abs(e_start - previous_start)
+                d_end = abs(e_end - previous_end)
+                if d_start < 0.1 and d_end < 0.1:
+                    entry_theme = cls._normalize_hook_theme(entry.get("theme"))
+                    theme_rank = 0 if (normalized_theme and entry_theme == normalized_theme) else 1
+                    candidates.append((theme_rank, d_start + d_end, idx))
+            if candidates:
+                candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+                target_index = candidates[0][2]
+
+        if target_index is None:
+            return None, False
+
+        updated_entries = list(entries)
+        target = dict(updated_entries[target_index])
+        existing_orig_start = cls._as_numeric_bound(target.get("originalStart"))
+        existing_orig_end = cls._as_numeric_bound(target.get("originalEnd"))
+        current_start = cls._as_numeric_bound(target.get("start"))
+        current_end = cls._as_numeric_bound(target.get("end"))
+
+        target["originalStart"] = (
+            existing_orig_start
+            if existing_orig_start is not None
+            else float(original_start if original_start is not None else (current_start if current_start is not None else previous_start))
+        )
+        target["originalEnd"] = (
+            existing_orig_end
+            if existing_orig_end is not None
+            else float(original_end if original_end is not None else (current_end if current_end is not None else previous_end))
+        )
+        target["start"] = float(new_start)
+        target["end"] = float(new_end)
+        new_duration = round(max(0.0, float(new_end) - float(new_start)), 3)
+        if "duration" in target:
+            target["duration"] = new_duration
+        if "duration_seconds" in target:
+            target["duration_seconds"] = new_duration
+
+        updated_entries[target_index] = target
+        return updated_entries, True
+
+    def update_hook_bounds(
+        self,
+        folder_name: str,
+        *,
+        previous_start: float,
+        previous_end: float,
+        new_start: float,
+        new_end: float,
+        original_start: Optional[float] = None,
+        original_end: Optional[float] = None,
+        theme: Optional[str] = None,
+        hook_id: Optional[str] = None,
+    ) -> Dict[str, Optional[List[dict]]]:
+        hooks_path = self._resolve_safe_source_file(folder_name, "hooks.json")
+        saved_hooks_path = self._resolve_safe_source_file(folder_name, "saved_hooks.json")
+        updated_hooks: Optional[List[dict]] = None
+        updated_saved_hooks: Optional[List[dict]] = None
+
+        with self._hooks_lock:
+            previous_hooks_bytes: Optional[bytes] = None
+            if os.path.exists(hooks_path):
+                with open(hooks_path, "rb") as raw_f:
+                    previous_hooks_bytes = raw_f.read()
+                hooks_data = json.loads(previous_hooks_bytes.decode("utf-8"))
+                next_hooks, changed = self._apply_bounds_update_to_list(
+                    hooks_data,
+                    previous_start=previous_start,
+                    previous_end=previous_end,
+                    new_start=new_start,
+                    new_end=new_end,
+                    original_start=original_start,
+                    original_end=original_end,
+                    theme=theme,
+                    hook_id=hook_id,
+                )
+                if changed and next_hooks is not None:
+                    self._write_json_atomic(hooks_path, next_hooks, indent=2, ensure_ascii=False)
+                    updated_hooks = next_hooks
+
+            if os.path.exists(saved_hooks_path):
+                with open(saved_hooks_path, "r", encoding="utf-8") as f:
+                    saved_data = json.load(f)
+                next_saved, saved_changed = self._apply_bounds_update_to_list(
+                    saved_data,
+                    previous_start=previous_start,
+                    previous_end=previous_end,
+                    new_start=new_start,
+                    new_end=new_end,
+                    original_start=original_start,
+                    original_end=original_end,
+                    theme=theme,
+                    hook_id=hook_id,
+                )
+                if saved_changed and next_saved is not None:
+                    try:
+                        self._write_json_atomic(saved_hooks_path, next_saved, indent=4, ensure_ascii=True)
+                    except Exception:
+                        if updated_hooks is not None and previous_hooks_bytes is not None:
+                            try:
+                                self._write_json_atomic(
+                                    hooks_path,
+                                    json.loads(previous_hooks_bytes.decode("utf-8")),
+                                    indent=2,
+                                    ensure_ascii=False,
+                                )
+                            except Exception as rollback_exc:
+                                print(f"[hooks] Failed to roll back hooks.json after saved_hooks write error: {rollback_exc}")
+                        raise
+                    updated_saved_hooks = next_saved
+
+        return {"hooks": updated_hooks, "saved_hooks": updated_saved_hooks}
+
     def mark_video_analyzed(self, folder_name: str, analyzed_at: Optional[float] = None) -> Optional[float]:
         """Persist last_analyzed_at in metadata.json and invalidate the cached source catalog entry."""
         src_path = self._resolve_safe_source_folder(folder_name)
@@ -1450,4 +1629,36 @@ class MockAssetStore(AssetStore):
         if folder_name in self.saved_hooks:
             self.saved_hooks[folder_name] = [h for h in self.saved_hooks[folder_name] if h.get("_id") != hook_id]
         return self.saved_hooks.get(folder_name, [])
+
+    def update_hook_bounds(
+        self,
+        folder_name: str,
+        *,
+        previous_start: float,
+        previous_end: float,
+        new_start: float,
+        new_end: float,
+        original_start: Optional[float] = None,
+        original_end: Optional[float] = None,
+        theme: Optional[str] = None,
+        hook_id: Optional[str] = None,
+    ) -> Dict[str, Optional[List[dict]]]:
+        self.calls.append(("update_hook_bounds", folder_name, previous_start, previous_end, new_start, new_end, hook_id))
+        updated_saved: Optional[List[dict]] = None
+        if folder_name in self.saved_hooks:
+            next_saved, changed = AssetRepository._apply_bounds_update_to_list(
+                self.saved_hooks[folder_name],
+                previous_start=previous_start,
+                previous_end=previous_end,
+                new_start=new_start,
+                new_end=new_end,
+                original_start=original_start,
+                original_end=original_end,
+                theme=theme,
+                hook_id=hook_id,
+            )
+            if changed and next_saved is not None:
+                self.saved_hooks[folder_name] = next_saved
+                updated_saved = next_saved
+        return {"hooks": None, "saved_hooks": updated_saved}
 

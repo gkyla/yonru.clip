@@ -2393,6 +2393,86 @@ def test_load_cached_hooks_preserves_hooks_when_duration_is_zero_or_none(tmp_pat
         assert [h["theme"] for h in result] == ["Hook One", "Hook Two"]
 
 
+def test_load_cached_hooks_preserves_creator_adjusted_short_and_long_bounds(tmp_path, fake_transcoder):
+    video_dir = tmp_path / "video_adjusted_bounds"
+    video_dir.mkdir()
+    cached_hooks = [
+        {
+            "start": 2620.0,
+            "end": 2629.0,
+            "duration": 9.0,
+            "duration_seconds": 131.35,
+            "originalStart": 2574.25,
+            "originalEnd": 2705.6,
+            "theme": "Short Edited 11s Effective",
+        },
+        {
+            "start": 2620.0,
+            "end": 2620.0,
+            "duration": 0.0,
+            "originalStart": 2610.0,
+            "originalEnd": 2640.0,
+            "theme": "Very Short 2s Effective",
+        },
+        {
+            "start": 2620.0,
+            "end": 2619.0,
+            "duration": 0.0,
+            "originalStart": 2610.0,
+            "originalEnd": 2640.0,
+            "theme": "Very Short 1s Effective",
+        },
+        {
+            "start": 100.0,
+            "end": 310.0,
+            "duration": 210.0,
+            "originalStart": 100.0,
+            "originalEnd": 160.0,
+            "theme": "Long Edited 210s",
+        },
+        {
+            "start": 3595.0,
+            "end": 3604.0,
+            "theme": "Clamped To Video End",
+        },
+        {"start": 20.0, "end": 15.0, "theme": "Inverted Invalid"},
+        {"start": -5.0, "end": 20.0, "theme": "Negative Start"},
+        {"start": 4000.0, "end": 4020.0, "theme": "Past Video End"},
+    ]
+    (video_dir / "hooks.json").write_text(json.dumps(cached_hooks), encoding="utf-8")
+
+    engine = HookDiscoveryEngine(media_transcoder=fake_transcoder)
+    result = engine.load_cached_hooks(
+        {
+            "folder_path": str(video_dir),
+            "folder_name": "video_adjusted_bounds",
+            "duration": 3600.0,
+        }
+    )
+    assert result is not None
+    by_theme = {h["theme"]: h for h in result}
+    assert set(by_theme.keys()) == {
+        "Short Edited 11s Effective",
+        "Very Short 2s Effective",
+        "Very Short 1s Effective",
+        "Long Edited 210s",
+        "Clamped To Video End",
+    }
+    assert by_theme["Short Edited 11s Effective"]["start"] == 2620.0
+    assert by_theme["Short Edited 11s Effective"]["end"] == 2629.0
+    assert by_theme["Short Edited 11s Effective"]["duration"] == 9.0
+    assert by_theme["Short Edited 11s Effective"]["duration_seconds"] == 9.0
+    assert by_theme["Very Short 2s Effective"]["start"] == 2620.0
+    assert by_theme["Very Short 2s Effective"]["end"] == 2620.0
+    assert by_theme["Very Short 1s Effective"]["start"] == 2620.0
+    assert by_theme["Very Short 1s Effective"]["end"] == 2619.0
+    assert by_theme["Long Edited 210s"]["start"] == 100.0
+    assert by_theme["Long Edited 210s"]["end"] == 310.0
+    assert by_theme["Long Edited 210s"]["duration"] == 210.0
+    assert by_theme["Long Edited 210s"]["duration_seconds"] == 210.0
+    assert by_theme["Clamped To Video End"]["end"] == 3600.0
+
+
 
 
 

@@ -4560,6 +4560,371 @@ def test_run_full_analysis_marks_video_analyzed_only_when_saving_non_empty_hooks
     mock_dependencies["asset_repository"].mark_video_analyzed.assert_not_called()
 
 
+def test_find_ready_clip_hook_spans_uses_strict_exact_cut_bounds(mock_dependencies, tmp_path):
+    """_find_ready_clip_hook_spans matches exact 2s/0s derived cut bounds and rejects fuzzy drift or overlap."""
+    from core.clip_session_store import ClipSessionStore
+
+    clips_dir = tmp_path / "clips"
+    folder = "Strict_vid12345678"
+    for cid in [
+        "48_80_Buffered_Exact",   # matches 50.0..80.0 (2s buffer)
+        "8_26_Fractional_Exact",  # matches 10.4..25.3 (floor(8.4)=8, ceil(25.3)=26)
+        "100_125_Legacy_Zero",    # matches 100.0..125.0 (legacy 0s buffer)
+        "141_160_One_Sec_Drift",  # must NOT match 142.0..160.0 (1s start drift vs 140/142)
+        "202_220_Overlap_Only",   # must NOT match 200.0..220.0 (90% overlap)
+    ]:
+        cdir = clips_dir / folder / cid
+        cdir.mkdir(parents=True)
+        (cdir / "video.mp4").write_bytes(b"clip")
+        _write_test_jpeg(cdir / "thumbnail.jpg", 1280, 720)
+
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(tmp_path),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        clip_session_store=store,
+    )
+
+    hooks = [
+        {"start": 50.0, "end": 80.0, "theme": "Buffered"},
+        {"start": 10.4, "end": 25.3, "theme": "Fractional"},
+        {"start": 100.0, "end": 125.0, "theme": "LegacyZero"},
+        {"start": 142.0, "end": 160.0, "theme": "Drift"},
+        {"start": 200.0, "end": 220.0, "theme": "Overlap"},
+    ]
+    spans = coordinator._find_ready_clip_hook_spans(folder, hooks)
+    assert spans == {(50.0, 80.0), (10.4, 25.3), (100.0, 125.0)}
+
+
+def test_replay_cached_analysis_preserves_short_edited_hook_and_matches_ready_clip(mock_dependencies, tmp_path):
+    """replay_cached_analysis keeps creator-trimmed <15s hooks intact and _find_ready_clip_hook_spans matches 11s and 2s clips."""
+    from core.clip_session_store import ClipSessionStore
+
+    clips_dir = tmp_path / "clips"
+    sources_dir = tmp_path / "sources"
+    folder = "Edited_vid12345678"
+    source_dir = sources_dir / folder
+    source_dir.mkdir(parents=True)
+    for cid in ["2618_2629_Debat_26_Jam", "2618_2620_Very_Short"]:
+        cdir = clips_dir / folder / cid
+        cdir.mkdir(parents=True)
+        (cdir / "video.mp4").write_bytes(b"clip")
+        _write_test_jpeg(cdir / "thumbnail.jpg", 1280, 720)
+
+    hooks_data = [
+        {
+            "start": 2620.0,
+            "end": 2629.0,
+            "duration": 9.0,
+            "originalStart": 2574.25,
+            "originalEnd": 2705.6,
+            "theme": "Debat 26 Jam",
+        },
+        {
+            "start": 2620.0,
+            "end": 2620.0,
+            "duration": 0.0,
+            "originalStart": 2610.0,
+            "originalEnd": 2640.0,
+            "theme": "Very Short",
+        },
+    ]
+    (source_dir / "hooks.json").write_text(json.dumps(hooks_data), encoding="utf-8")
+
+    mock_dependencies["asset_repository"].get_cached_video.return_value = {
+        "video_id": "vid12345678",
+        "title": "Edited Test Video",
+        "duration": 3600.0,
+        "file_path": None,
+        "folder_path": str(source_dir),
+        "folder_name": folder,
+        "hd_ready": True,
+        "fps": 30.0,
+    }
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(tmp_path),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        clip_session_store=store,
+    )
+
+    res = coordinator.replay_cached_analysis(video_id="vid12345678", force=False)
+    assert res["status"] == "ready"
+    by_theme = {h["theme"]: h for h in res["hooks"]}
+    assert by_theme["Debat 26 Jam"]["start"] == 2620.0
+    assert by_theme["Debat 26 Jam"]["end"] == 2629.0
+    assert by_theme["Very Short"]["start"] == 2620.0
+    assert by_theme["Very Short"]["end"] == 2620.0
+
+    spans = coordinator._find_ready_clip_hook_spans(folder, res["hooks"])
+    assert spans == {(2620.0, 2629.0), (2620.0, 2620.0)}
+
+
+def test_recut_ready_clip_replaces_atomically_after_success_and_preserves_active_job(mock_dependencies, tmp_path):
+    """Replacing a Ready Clip updates hooks/saved_hooks, starts fresh, deletes old clip only after success, and keeps active job_id."""
+    import hashlib
+    from core.asset_repository import AssetRepository
+    from core.clip_session_store import ClipSessionStore
+
+    folder = "Recut_vid12345678"
+    old_clip_id = "8_25_Main_Hook"
+    new_clip_id = "10_28_Main_Hook"
+    sources_dir = tmp_path / "sources" / folder
+    clips_dir = tmp_path / "clips"
+    sources_dir.mkdir(parents=True)
+    old_clip_dir = clips_dir / folder / old_clip_id
+    old_clip_dir.mkdir(parents=True)
+
+    full_mp4 = sources_dir / "full.mp4"
+    full_mp4.write_bytes(b"full-video")
+    hooks_path = sources_dir / "hooks.json"
+    saved_path = sources_dir / "saved_hooks.json"
+    hooks_path.write_text(json.dumps([{"start": 10.0, "end": 25.0, "duration": 15.0, "theme": "Main Hook"}]), encoding="utf-8")
+    saved_path.write_text(json.dumps([{"_id": "s-1", "start": 10.0, "end": 25.0, "duration": 15.0, "theme": "Main Hook"}]), encoding="utf-8")
+
+    (old_clip_dir / "video.mp4").write_bytes(b"old-clip")
+    (old_clip_dir / "transcript.json").write_text(json.dumps([{"start": 0.0, "duration": 1.0, "text": "Old"}]), encoding="utf-8")
+    (old_clip_dir / "style_settings.json").write_text(json.dumps({"fontSize": 99}), encoding="utf-8")
+    (old_clip_dir / "cover_config.json").write_text(json.dumps({"enabled": True, "textOverlays": [{"id": "t1"}]}), encoding="utf-8")
+
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(tmp_path),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+    )
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=mock_dependencies["youtube_client"])
+    job_id = hashlib.md5(f"{folder}_{old_clip_id}".encode("utf-8")).hexdigest()[:8]
+    mock_dependencies["job_store"].create_job(job_id, {
+        "status": "ready",
+        "full_video_path": str(full_mp4),
+        "video_info": {"video_id": "vid12345678", "folder_name": folder, "folder_path": str(sources_dir), "file_path": str(full_mp4), "fps": 30.0},
+    })
+    mock_dependencies["speech_transcriber"].transcribe.return_value = [{"start": 0.0, "duration": 1.0, "text": "New"}]
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=repo,
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        clip_session_store=store,
+    )
+
+    bounds_update = {
+        "previous_start": 10.0,
+        "previous_end": 25.0,
+        "start": 12.0,
+        "end": 28.0,
+        "original_start": 10.0,
+        "original_end": 25.0,
+        "hook_id": "s-1",
+    }
+    coordinator.run_local_cut(
+        job_id,
+        10.0,
+        28.0,
+        theme="Main Hook",
+        replace_clip_id=old_clip_id,
+        hook_bounds_update=bounds_update,
+    )
+
+    assert not old_clip_dir.exists()
+    new_clip_dir = clips_dir / folder / new_clip_id
+    assert new_clip_dir.exists()
+    new_style = json.loads((new_clip_dir / "style_settings.json").read_text(encoding="utf-8"))
+    assert new_style.get("fontSize") != 99
+    if (new_clip_dir / "cover_config.json").exists():
+        new_cover = json.loads((new_clip_dir / "cover_config.json").read_text(encoding="utf-8"))
+        assert new_cover.get("enabled") is not True
+        assert not new_cover.get("textOverlays")
+
+    hooks_saved = json.loads(hooks_path.read_text(encoding="utf-8"))
+    saved_saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert hooks_saved[0]["start"] == 12.0
+    assert hooks_saved[0]["end"] == 28.0
+    assert hooks_saved[0]["originalStart"] == 10.0
+    assert hooks_saved[0]["originalEnd"] == 25.0
+    assert saved_saved[0]["start"] == 12.0
+    assert saved_saved[0]["end"] == 28.0
+    assert saved_saved[0]["originalStart"] == 10.0
+    assert saved_saved[0]["originalEnd"] == 25.0
+
+    # Active job_id MUST survive even though its id matched md5(f"{folder}_{old_clip_id}")[:8]
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["status"] == "ready"
+    assert summary["replaced_clip_id"] == old_clip_id
+    assert summary["saved_hooks"][0]["start"] == 12.0
+    assert summary["hooks"][0]["start"] == 12.0
+
+
+def test_recut_ready_clip_preserves_old_clip_and_hooks_on_failure_and_cancellation(mock_dependencies, tmp_path):
+    """If extraction or crop fails or job is cancelled, old Ready Clip and persisted hook bounds remain untouched."""
+    from core.asset_repository import AssetRepository
+    from core.clip_session_store import ClipSessionStore
+
+    folder = "FailRecut_vid123456"
+    old_clip_id = "8_25_Main_Hook"
+    sources_dir = tmp_path / "sources" / folder
+    clips_dir = tmp_path / "clips"
+    sources_dir.mkdir(parents=True)
+    old_clip_dir = clips_dir / folder / old_clip_id
+    old_clip_dir.mkdir(parents=True)
+    full_mp4 = sources_dir / "full.mp4"
+    full_mp4.write_bytes(b"full-video")
+    original_hooks = [{"start": 10.0, "end": 25.0, "theme": "Main Hook"}]
+    (sources_dir / "hooks.json").write_text(json.dumps(original_hooks), encoding="utf-8")
+    (old_clip_dir / "video.mp4").write_bytes(b"old-clip")
+
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(tmp_path),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+    )
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=mock_dependencies["youtube_client"])
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=repo,
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        clip_session_store=store,
+    )
+
+    bounds_update = {
+        "previous_start": 10.0,
+        "previous_end": 25.0,
+        "start": 12.0,
+        "end": 28.0,
+        "original_start": 10.0,
+        "original_end": 25.0,
+    }
+
+    # Case 1: cut returns None / failure
+    mock_dependencies["job_store"].create_job("job-fail", {
+        "status": "cutting",
+        "full_video_path": str(full_mp4),
+        "video_info": {"video_id": "vid123456", "folder_name": folder, "folder_path": str(sources_dir), "file_path": str(full_mp4), "fps": 30.0},
+    })
+    with patch.object(store, "create_clip", return_value=None):
+        coordinator.run_local_cut("job-fail", 10.0, 28.0, theme="Main Hook", replace_clip_id=old_clip_id, hook_bounds_update=bounds_update)
+    assert mock_dependencies["job_store"].get_job("job-fail")["status"] == "error"
+    assert old_clip_dir.exists()
+    assert json.loads((sources_dir / "hooks.json").read_text(encoding="utf-8")) == original_hooks
+
+    # Case 2: crop map fails after cut
+    mock_dependencies["job_store"].create_job("job-crop-fail", {
+        "status": "cutting",
+        "full_video_path": str(full_mp4),
+        "video_info": {"video_id": "vid123456", "folder_name": folder, "folder_path": str(sources_dir), "file_path": str(full_mp4), "fps": 30.0},
+    })
+    with patch.object(store, "ensure_crop_map", side_effect=RuntimeError("crop boom")):
+        coordinator.run_local_cut("job-crop-fail", 10.0, 28.0, theme="Main Hook", replace_clip_id=old_clip_id, hook_bounds_update=bounds_update)
+    assert mock_dependencies["job_store"].get_job("job-crop-fail")["status"] == "error"
+    assert old_clip_dir.exists()
+    assert json.loads((sources_dir / "hooks.json").read_text(encoding="utf-8")) == original_hooks
+
+    # Case 3: cancelled before finalization
+    mock_dependencies["job_store"].create_job("job-cancel", {
+        "status": "cancelled",
+        "full_video_path": str(full_mp4),
+        "video_info": {"video_id": "vid123456", "folder_name": folder, "folder_path": str(sources_dir), "file_path": str(full_mp4), "fps": 30.0},
+    })
+    coordinator.run_local_cut("job-cancel", 10.0, 28.0, theme="Main Hook", replace_clip_id=old_clip_id, hook_bounds_update=bounds_update)
+    assert old_clip_dir.exists()
+    assert json.loads((sources_dir / "hooks.json").read_text(encoding="utf-8")) == original_hooks
+
+
+def test_provision_clip_disk_hit_finalizes_replacement_and_rejects_bad_replace_id(mock_dependencies, tmp_path):
+    """provision_clip disk hit persists bounds and deletes replace_clip_id; traversal replace_clip_id raises ValueError."""
+    from core.asset_repository import AssetRepository
+    from core.clip_session_store import ClipSessionStore
+
+    folder = "DiskHit_vid123456"
+    old_clip_id = "8_25_Main_Hook"
+    target_clip_id = "10_28_Main_Hook"
+    sources_dir = tmp_path / "sources" / folder
+    clips_dir = tmp_path / "clips"
+    sources_dir.mkdir(parents=True)
+    old_dir = clips_dir / folder / old_clip_id
+    target_dir = clips_dir / folder / target_clip_id
+    old_dir.mkdir(parents=True)
+    target_dir.mkdir(parents=True)
+
+    (sources_dir / "hooks.json").write_text(json.dumps([{"start": 10.0, "end": 25.0, "theme": "Main Hook"}]), encoding="utf-8")
+    (old_dir / "video.mp4").write_bytes(b"old")
+    (target_dir / "video.mp4").write_bytes(b"target")
+    (target_dir / "transcript.json").write_text(json.dumps([{"start": 0.0, "duration": 1.0, "text": "Hi"}]), encoding="utf-8")
+
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(tmp_path),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter()),
+    )
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=mock_dependencies["youtube_client"])
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=repo,
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        clip_session_store=store,
+    )
+    mock_dependencies["job_store"].create_job("job-hit", {
+        "status": "ready",
+        "video_info": {"video_id": "vid123456", "folder_name": folder, "folder_path": str(sources_dir), "fps": 30.0},
+    })
+
+    for bad_id in ("../evil", "a/b", "a\\b", ".."):
+        with pytest.raises(ValueError):
+            coordinator.provision_clip("job-hit", 10.0, 28.0, theme="Main Hook", replace_clip_id=bad_id)
+
+    bounds_update = {
+        "previous_start": 10.0,
+        "previous_end": 25.0,
+        "start": 12.0,
+        "end": 28.0,
+        "original_start": 10.0,
+        "original_end": 25.0,
+    }
+    resp = coordinator.provision_clip(
+        "job-hit",
+        10.0,
+        28.0,
+        theme="Main Hook",
+        replace_clip_id=old_clip_id,
+        hook_bounds_update=bounds_update,
+    )
+    assert resp["status"] == "ready"
+    assert not old_dir.exists()
+    assert target_dir.exists()
+    hooks_saved = json.loads((sources_dir / "hooks.json").read_text(encoding="utf-8"))
+    assert hooks_saved[0]["start"] == 12.0
+    assert hooks_saved[0]["end"] == 28.0
+    assert hooks_saved[0]["originalStart"] == 10.0
+    summary = coordinator.get_job_summary("job-hit")
+    assert summary["replaced_clip_id"] == old_clip_id
+
+
+
 
 
 

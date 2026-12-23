@@ -221,12 +221,23 @@ class AnalyzeRequest(BaseModel):
     min_duration: Optional[int] = 30
     max_duration: Optional[int] = 180
 
+class HookBoundsUpdate(BaseModel):
+    previous_start: float
+    previous_end: float
+    start: float
+    end: float
+    original_start: Optional[float] = None
+    original_end: Optional[float] = None
+    hook_id: Optional[str] = None
+
 class ExtractRequest(BaseModel):
     job_id: str
     start_time: float
     end_time: float
     theme: Optional[str] = None
     whisper_model: Optional[str] = None
+    replace_clip_id: Optional[str] = None
+    hook_bounds_update: Optional[HookBoundsUpdate] = None
 
 class RenderRequest(BaseModel):
     job_id: str
@@ -592,15 +603,20 @@ def extract_clip(req: ExtractRequest, background_tasks: BackgroundTasks):
     """Phase 2: Cut segment from cached full video (no re-download)"""
     if jobs.get_job(req.job_id) is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    
-    return workflow_coordinator.provision_clip(
-        job_id=req.job_id,
-        start_time=req.start_time,
-        end_time=req.end_time,
-        theme=req.theme,
-        whisper_model=req.whisper_model or system_repository.get_whisper_model(),
-        background_tasks=background_tasks
-    )
+
+    try:
+        return workflow_coordinator.provision_clip(
+            job_id=req.job_id,
+            start_time=req.start_time,
+            end_time=req.end_time,
+            theme=req.theme,
+            whisper_model=req.whisper_model or system_repository.get_whisper_model(),
+            background_tasks=background_tasks,
+            replace_clip_id=req.replace_clip_id,
+            hook_bounds_update=req.hook_bounds_update.model_dump() if req.hook_bounds_update else None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/api/job/{job_id}")

@@ -8,7 +8,10 @@ import type {
 } from '../types/clipper';
 import { resolveApiBase } from '../utils/apiBase';
 import { openHookInEditor } from '../utils/hookEditorNavigation';
-import type { ClipHookLocation } from '../utils/hookClipMatcher';
+import {
+  deriveHookCutBounds,
+  type ClipHookLocation
+} from '../utils/hookClipMatcher';
 import { isProcessingStatus } from '../utils/pipelineStatus';
 import {
   CATALOG_KEYS,
@@ -692,10 +695,14 @@ function createCommandPaletteState() {
       const hookId = hook.id || `${hook.start}-${hook.end}-${hook.theme}`;
       if (!seenHookIds.has(hookId) && hook.theme) {
         seenHookIds.add(hookId);
+        const buffer = state.startSafetyBuffer?.value ?? 2.0;
+        const cutBounds = deriveHookCutBounds(hook, buffer);
+        const displayStart = cutBounds ? cutBounds.start : hook.start;
+        const displayEnd = cutBounds ? cutBounds.end : hook.end;
         items.push({
           id: `hook-clip-${hookId}`,
           title: hook.theme,
-          subtitle: `${formatTime(hook.start)} - ${formatTime(hook.end)} (${Math.round(hook.end - hook.start)}s) • Score: ${hook.score || 85}%`,
+          subtitle: `${formatTime(displayStart)} - ${formatTime(displayEnd)} (${Math.round(displayEnd - displayStart)}s) • Score: ${hook.score || 85}%`,
           category: 'clips',
           icon: 'lucide:scissors',
           badge: hook.saved ? 'Saved' : 'Hook',

@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import HookResultsGallery from '../../app/components/home/HookResultsGallery.vue';
+import CinematicHookPreviewModal from '../../app/components/home/CinematicHookPreviewModal.vue';
+import type { Hook } from '../../app/types/clipper';
 import { nextTick, ref } from 'vue';
 
 enableAutoUnmount(afterEach);
@@ -213,7 +215,7 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     expect(wrapper.text()).toContain(
       'We built an agent that automates the entire workflow seamlessly.'
     );
-    expect(wrapper.text()).toContain('00:10');
+    expect(wrapper.text()).toContain('00:08');
     expect(wrapper.text()).toContain('00:40');
     expect(wrapper.text()).toContain('Preview Segment');
     expect(wrapper.text()).toContain(
@@ -423,7 +425,10 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     const mouseMoveEvent = new MouseEvent('mousemove', { clientX: 60 });
     window.dispatchEvent(mouseMoveEvent);
 
-    expect(vm.selectedModalHook.end).toBe(60);
+    const modalVm = wrapper.findComponent(CinematicHookPreviewModal)
+      .vm as unknown as { currentHook: Hook };
+    expect(modalVm.currentHook.end).toBe(60);
+    expect(vm.selectedModalHook.end).toBe(40);
     // endInputStr must be synchronized in real time!
     expect(vm.endInputStr).toBe('01:00');
 
@@ -434,7 +439,8 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
 
     // startInputStr must be synchronized in real time!
     expect(vm.startInputStr).toBe('00:20');
-    expect(vm.selectedModalHook.start).toBe(22); // 20 + safetyBuffer 2
+    expect(modalVm.currentHook.start).toBe(22); // 20 + safetyBuffer 2
+    expect(vm.selectedModalHook.start).toBe(10);
     wrapper.unmount();
   });
 
@@ -489,8 +495,10 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     vm.startDrag('end');
     expect(vm.dragInitialEnd).toBe(40);
 
-    // Extend end to 65s
-    vm.selectedModalHook.end = 65;
+    // Extend end to 65s on the modal draft
+    const modalVm = wrapper.findComponent(CinematicHookPreviewModal)
+      .vm as unknown as { currentHook: Hook };
+    modalVm.currentHook.end = 65;
     vm.stopDragging();
 
     // Must preserve Playhead at 22s and keep playing forward without dead preview state
@@ -554,7 +562,9 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     vm.startDrag('end');
     expect(vm.dragInitialEnd).toBe(40);
 
-    vm.selectedModalHook.end = 30;
+    const modalVm = wrapper.findComponent(CinematicHookPreviewModal)
+      .vm as unknown as { currentHook: Hook };
+    modalVm.currentHook.end = 30;
     vm.stopDragging();
 
     expect(currentTime).toBe(22);
@@ -573,7 +583,7 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     mockPlay.mockClear();
 
     vm.startDrag('end');
-    vm.selectedModalHook.end = 20;
+    modalVm.currentHook.end = 20;
     vm.stopDragging();
 
     expect(currentTime).toBe(8);
@@ -690,8 +700,11 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     vm.stepEdgeAutoScroll(1000);
     vm.stepEdgeAutoScroll(1100);
 
-    // End boundary should have advanced smoothly
-    expect(vm.selectedModalHook.end).toBeGreaterThan(69);
+    // End boundary should have advanced smoothly on the modal draft without mutating selectedModalHook
+    const modalVm = wrapper.findComponent(CinematicHookPreviewModal)
+      .vm as unknown as { currentHook: Hook };
+    expect(modalVm.currentHook.end).toBeGreaterThan(69);
+    expect(vm.selectedModalHook.end).toBe(40);
 
     // Move back to middle (clientX = 50)
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }));
@@ -1080,6 +1093,101 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     expect(wrapper.find('img').attributes('src')).toBe(
       'http://localhost:8765/assets/sources/test_folder/thumb_10.jpg?v=1700000456'
     );
+
+    wrapper.unmount();
+  });
+
+  it('forwards optional extract options from preview modal open-in-editor through select-hook', async () => {
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: null,
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false,
+          CinematicHookPreviewModal: {
+            name: 'CinematicHookPreviewModal',
+            props: ['modelValue', 'hook'],
+            template: '<div data-testid="modal-stub"></div>'
+          }
+        }
+      }
+    });
+
+    const modal = wrapper.findComponent({ name: 'CinematicHookPreviewModal' });
+    const hook = defaultHooks[0]!;
+    const opts = {
+      replaceClipId: '8_40_How_AI_Automation_Works',
+      hookBoundsUpdate: {
+        previousStart: 10,
+        previousEnd: 40,
+        start: 8,
+        end: 40,
+        originalStart: 10,
+        originalEnd: 40
+      }
+    };
+
+    modal.vm.$emit('open-in-editor', hook, opts);
+    await nextTick();
+    modal.vm.$emit('open-in-editor', hook);
+    await nextTick();
+
+    const emitted = wrapper.emitted('select-hook');
+    expect(emitted).toHaveLength(2);
+    expect(emitted![0]).toEqual([hook, opts]);
+    expect(emitted![1]).toEqual([hook]);
+
+    wrapper.unmount();
+  });
+
+  it('displays derived cut bounds and duration matching the preview modal and ready clip', async () => {
+    mockState.hooks.value = [
+      {
+        start: 2620,
+        end: 2629,
+        theme: 'Debat 26 Jam Nonstop Lawan Netizen Sampai Masuk Psikolog',
+        transcript_quote: 'Shortened hook quote.',
+        virality_score: 95,
+        virality_reason: 'High emotional engagement.'
+      }
+    ];
+    mockState.startSafetyBuffer.value = 2;
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: null,
+        readyClips: [
+          {
+            folder_name: 'test_folder',
+            clip_id:
+              '2618_2629_Debat_26_Jam_Nonstop_Lawan_Netizen_Sampai_Masuk_Ps',
+            duration: 11
+          }
+        ]
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+
+    const card = wrapper.find('[data-testid="hook-result-card"]');
+    expect(card.text()).toContain('(11s)');
+    expect(card.text()).toContain('43:38');
+    expect(card.text()).toContain('43:49');
+    expect(card.text()).toContain('Ready');
+
+    await card.trigger('click');
+    await nextTick();
+
+    const modalText = wrapper.text();
+    expect(modalText).toContain('43:38 - 43:49');
+    expect(modalText).toContain('(11s)');
 
     wrapper.unmount();
   });

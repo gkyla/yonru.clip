@@ -1270,6 +1270,130 @@ class TestAssetRepository(unittest.TestCase):
         with open(intra_meta, "r", encoding="utf-8") as mf:
             self.assertEqual(json.load(mf), original_meta)
 
+    def test_update_hook_bounds_syncs_hooks_and_saved_hooks_and_preserves_originals(self):
+        folder_name = "[Test] Bounds_Sync_bnd12345678"
+        folder_path = os.path.join(self.output_dir, "sources", folder_name)
+        os.makedirs(folder_path, exist_ok=True)
+        hooks_path = os.path.join(folder_path, "hooks.json")
+        saved_path = os.path.join(folder_path, "saved_hooks.json")
+        meta_path = os.path.join(folder_path, "metadata.json")
+
+        original_analyzed_at = 1700000123.5
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            json.dump({"video_id": "bnd12345678", "title": "Bounds Test", "last_analyzed_at": original_analyzed_at}, mf)
+
+        with open(hooks_path, "w", encoding="utf-8") as hf:
+            json.dump([
+                {"start": 10.0, "end": 25.0, "duration": 15.0, "duration_seconds": 15.0, "theme": "Main Hook"},
+                {"start": 50.0, "end": 70.0, "duration": 20.0, "theme": "Other Hook"},
+            ], hf)
+
+        with open(saved_path, "w", encoding="utf-8") as sf:
+            json.dump([
+                {"_id": "saved-main", "start": 10.0, "end": 25.0, "duration": 15.0, "duration_seconds": 15.0, "theme": "Main Hook"},
+                {"_id": "saved-only", "start": 80.0, "end": 95.0, "duration": 15.0, "theme": "Orphan Saved Hook"},
+            ], sf)
+
+        # First edit sets originalStart/originalEnd and updates both hooks.json and saved_hooks.json
+        res1 = self.repo.update_hook_bounds(
+            folder_name,
+            previous_start=10.0,
+            previous_end=25.0,
+            new_start=12.0,
+            new_end=28.0,
+            theme="Main Hook",
+        )
+        self.assertIsNotNone(res1["hooks"])
+        self.assertIsNotNone(res1["saved_hooks"])
+        hooks_after_1 = json.loads(open(hooks_path, "r", encoding="utf-8").read())
+        saved_after_1 = json.loads(open(saved_path, "r", encoding="utf-8").read())
+        self.assertEqual(hooks_after_1[0]["start"], 12.0)
+        self.assertEqual(hooks_after_1[0]["end"], 28.0)
+        self.assertEqual(hooks_after_1[0]["duration"], 16.0)
+        self.assertEqual(hooks_after_1[0]["duration_seconds"], 16.0)
+        self.assertEqual(hooks_after_1[0]["originalStart"], 10.0)
+        self.assertEqual(hooks_after_1[0]["originalEnd"], 25.0)
+        self.assertEqual(hooks_after_1[1]["start"], 50.0)
+        self.assertEqual(saved_after_1[0]["start"], 12.0)
+        self.assertEqual(saved_after_1[0]["end"], 28.0)
+        self.assertEqual(saved_after_1[0]["duration"], 16.0)
+        self.assertEqual(saved_after_1[0]["duration_seconds"], 16.0)
+        self.assertEqual(saved_after_1[0]["originalStart"], 10.0)
+        self.assertEqual(saved_after_1[0]["originalEnd"], 25.0)
+
+        # Second edit preserves originalStart/originalEnd even if caller passes different originals
+        self.repo.update_hook_bounds(
+            folder_name,
+            previous_start=12.0,
+            previous_end=28.0,
+            new_start=14.0,
+            new_end=30.0,
+            original_start=12.0,
+            original_end=28.0,
+            theme="Main Hook",
+            hook_id="saved-main",
+        )
+        hooks_after_2 = json.loads(open(hooks_path, "r", encoding="utf-8").read())
+        saved_after_2 = json.loads(open(saved_path, "r", encoding="utf-8").read())
+        self.assertEqual(hooks_after_2[0]["start"], 14.0)
+        self.assertEqual(hooks_after_2[0]["end"], 30.0)
+        self.assertEqual(hooks_after_2[0]["originalStart"], 10.0)
+        self.assertEqual(hooks_after_2[0]["originalEnd"], 25.0)
+        self.assertEqual(saved_after_2[0]["start"], 14.0)
+        self.assertEqual(saved_after_2[0]["end"], 30.0)
+        self.assertEqual(saved_after_2[0]["originalStart"], 10.0)
+        self.assertEqual(saved_after_2[0]["originalEnd"], 25.0)
+
+        # Hook existing only in saved_hooks.json updates cleanly without failing
+        res_saved_only = self.repo.update_hook_bounds(
+            folder_name,
+            previous_start=80.0,
+            previous_end=95.0,
+            new_start=82.0,
+            new_end=97.0,
+            hook_id="saved-only",
+        )
+        self.assertIsNone(res_saved_only["hooks"])
+        self.assertIsNotNone(res_saved_only["saved_hooks"])
+        saved_after_3 = json.loads(open(saved_path, "r", encoding="utf-8").read())
+        self.assertEqual(saved_after_3[1]["start"], 82.0)
+        self.assertEqual(saved_after_3[1]["end"], 97.0)
+        self.assertEqual(saved_after_3[1]["originalStart"], 80.0)
+        self.assertEqual(saved_after_3[1]["originalEnd"], 95.0)
+
+        # last_analyzed_at in metadata.json must remain untouched
+        meta_after = json.loads(open(meta_path, "r", encoding="utf-8").read())
+        self.assertEqual(meta_after["last_analyzed_at"], original_analyzed_at)
+
+        # Hook existing only in hooks.json updates when saved_hooks.json does not exist
+        only_gen_folder = "[Test] Only_Gen_gen12345678"
+        only_gen_path = os.path.join(self.output_dir, "sources", only_gen_folder)
+        os.makedirs(only_gen_path, exist_ok=True)
+        with open(os.path.join(only_gen_path, "hooks.json"), "w", encoding="utf-8") as hf:
+            json.dump([{"start": 5.0, "end": 20.0, "theme": "Gen Only"}], hf)
+        res_gen_only = self.repo.update_hook_bounds(
+            only_gen_folder,
+            previous_start=5.0,
+            previous_end=20.0,
+            new_start=6.0,
+            new_end=22.0,
+            theme="Gen Only",
+        )
+        self.assertIsNotNone(res_gen_only["hooks"])
+        self.assertIsNone(res_gen_only["saved_hooks"])
+
+        # Path traversal must raise ValueError
+        for bad_folder in ("../escape", "bad/folder", ".."):
+            with self.assertRaises(ValueError):
+                self.repo.update_hook_bounds(
+                    bad_folder,
+                    previous_start=1.0,
+                    previous_end=2.0,
+                    new_start=2.0,
+                    new_end=3.0,
+                )
+
+
 
 
 
