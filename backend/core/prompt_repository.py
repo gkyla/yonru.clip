@@ -2,6 +2,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
@@ -16,6 +17,9 @@ MAX_FOLDER_NAME_LENGTH = 40
 PROMPT_STORE_VERSION = 2
 MIGRATED_DEFAULT_FOLDER_NAME = "General"
 RESERVED_FOLDER_NAMES: frozenset[str] = frozenset({"presets"})
+
+_StoreFileFingerprint = tuple[str, Optional[int], Optional[int], Optional[int]]
+_StoreFingerprint = tuple[_StoreFileFingerprint, ...]
 
 _RE_RICH_TEXT_HTML_TAG = re.compile(
     r"</?(?:p|div|br|span|strong|b|em|i|u|s|code|pre|ul|ol|li|h[1-6]|blockquote|hr|a|tr|td|th)(?:\s[^>]*)?/?>",
@@ -122,6 +126,14 @@ class PromptRepository(ABC):
             if folder.name.casefold() == folded:
                 raise ValueError("A folder with this name already exists.")
         return trimmed
+
+    def list_catalog(self) -> Dict[str, Any]:
+        """Return canonical presets, sorted custom folders, and custom prompts."""
+        return {
+            "presets": self.list_presets(),
+            "folders": [f.to_dict() for f in self.list_folders()],
+            "prompts": [p.to_dict() for p in self.list_prompts()],
+        }
 
     @abstractmethod
     def list_folders(self) -> List[PromptFolderDTO]:
@@ -245,6 +257,36 @@ class PromptRepository(ABC):
 class FilePromptRepository(PromptRepository):
     def __init__(self, base_dir: str):
         self.base_dir = os.path.abspath(base_dir)
+        self._lock = threading.RLock()
+        self._cache_fingerprint: Optional[_StoreFingerprint] = None
+        self._cached_folders: Optional[List[Dict[str, Any]]] = None
+        self._cached_prompts: Optional[List[Dict[str, Any]]] = None
+
+    def _compute_store_fingerprint(self, files: List[str]) -> _StoreFingerprint:
+        sig: List[_StoreFileFingerprint] = []
+        for filename in files:
+            path_str = os.path.join(self.base_dir, filename)
+            try:
+                st = os.stat(path_str)
+                sig.append((filename, st.st_ino, st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append((filename, None, None, None))
+        return tuple(sig)
+
+    def _clear_cache_locked(self) -> None:
+        self._cache_fingerprint = None
+        self._cached_folders = None
+        self._cached_prompts = None
+
+    def _set_cache_locked(
+        self,
+        fingerprint: _StoreFingerprint,
+        folders: List[Dict[str, Any]],
+        prompts: List[Dict[str, Any]],
+    ) -> None:
+        self._cache_fingerprint = fingerprint
+        self._cached_folders = [dict(f) for f in folders]
+        self._cached_prompts = [dict(p) for p in prompts]
 
     @staticmethod
     def _is_prompt_store_file(filename: str) -> bool:
@@ -354,165 +396,212 @@ class FilePromptRepository(PromptRepository):
         folders: List[Dict[str, Any]],
         prompts: List[Dict[str, Any]],
     ) -> None:
-        os.makedirs(self.base_dir, exist_ok=True)
-        target_path = self._get_file_path("prompt.json")
-        payload = {
-            "version": PROMPT_STORE_VERSION,
-            "folders": folders,
-            "prompts": prompts,
-        }
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=".prompt_store_",
-            suffix=".tmp",
-            dir=self.base_dir,
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=4, ensure_ascii=False)
-            os.replace(tmp_path, target_path)
-        except Exception:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-            raise
+        with self._lock:
+            os.makedirs(self.base_dir, exist_ok=True)
+            target_path = self._get_file_path("prompt.json")
+            payload = {
+                "version": PROMPT_STORE_VERSION,
+                "folders": folders,
+                "prompts": prompts,
+            }
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=".prompt_store_",
+                suffix=".tmp",
+                dir=self.base_dir,
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, indent=4, ensure_ascii=False)
+                os.replace(tmp_path, target_path)
+            except Exception:
+                self._clear_cache_locked()
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+                raise
+            files = self._iter_prompt_files()
+            if files == ["prompt.json"]:
+                self._set_cache_locked(
+                    self._compute_store_fingerprint(files), folders, prompts
+                )
+            else:
+                self._clear_cache_locked()
 
     def _load_store(self) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        files = self._iter_prompt_files()
-        if not files:
-            return [], []
+        with self._lock:
+            files = self._iter_prompt_files()
+            if not files:
+                self._set_cache_locked((), [], [])
+                return [], []
 
-        folders: List[Dict[str, Any]] = []
-        prompts: List[Dict[str, Any]] = []
-        seen_folder_ids: set[str] = set()
-        seen_prompt_ids: set[str] = set()
-        legacy_files_to_remove: List[str] = []
-        needs_write = False
+            fingerprint = self._compute_store_fingerprint(files)
+            if (
+                self._cache_fingerprint == fingerprint
+                and self._cached_folders is not None
+                and self._cached_prompts is not None
+            ):
+                return (
+                    [dict(f) for f in self._cached_folders],
+                    [dict(p) for p in self._cached_prompts],
+                )
 
-        for filename in files:
-            path_str = os.path.join(self.base_dir, filename)
-            try:
-                with open(path_str, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception as e:
-                print(f"[FilePromptRepository] Failed to load {filename}: {e}")
-                continue
+            folders: List[Dict[str, Any]] = []
+            prompts: List[Dict[str, Any]] = []
+            seen_folder_ids: set[str] = set()
+            seen_prompt_ids: set[str] = set()
+            legacy_files_to_remove: List[str] = []
+            needs_write = False
+            had_read_error = False
 
-            is_v2_envelope = (
-                isinstance(data, dict)
-                and data.get("version") == PROMPT_STORE_VERSION
-                and isinstance(data.get("folders"), list)
-                and isinstance(data.get("prompts"), list)
-            )
+            for filename in files:
+                path_str = os.path.join(self.base_dir, filename)
+                try:
+                    with open(path_str, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                except Exception as e:
+                    had_read_error = True
+                    print(f"[FilePromptRepository] Failed to load {filename}: {e}")
+                    continue
 
-            if is_v2_envelope:
-                if filename != "prompt.json":
+                is_v2_envelope = (
+                    isinstance(data, dict)
+                    and data.get("version") == PROMPT_STORE_VERSION
+                    and isinstance(data.get("folders"), list)
+                    and isinstance(data.get("prompts"), list)
+                )
+
+                if is_v2_envelope:
+                    if filename != "prompt.json":
+                        needs_write = True
+                        legacy_files_to_remove.append(path_str)
+                    for raw_folder in data["folders"]:
+                        if not isinstance(raw_folder, dict):
+                            needs_write = True
+                            continue
+                        f_id = raw_folder.get("id")
+                        f_name = raw_folder.get("name")
+                        if not isinstance(f_id, str) or not f_id.strip():
+                            f_id = str(uuid.uuid4())
+                            needs_write = True
+                        if not isinstance(f_name, str) or not f_name.strip():
+                            needs_write = True
+                            continue
+                        trimmed = f_name.strip()
+                        if trimmed != f_name:
+                            needs_write = True
+                        if f_id in seen_folder_ids:
+                            needs_write = True
+                            continue
+                        seen_folder_ids.add(f_id)
+                        folders.append({"id": f_id, "name": trimmed})
+
+                    for idx, raw_prompt in enumerate(data["prompts"]):
+                        if not isinstance(raw_prompt, dict):
+                            needs_write = True
+                            continue
+                        normalized, modified = self._coerce_entry_to_dict(
+                            raw_prompt, f"{filename} - {idx + 1}"
+                        )
+                        if modified:
+                            needs_write = True
+                        if normalized["id"] in seen_prompt_ids:
+                            needs_write = True
+                            continue
+                        seen_prompt_ids.add(normalized["id"])
+                        prompts.append(normalized)
+                else:
+                    # Legacy flat list or single-dict prompt file
                     needs_write = True
-                    legacy_files_to_remove.append(path_str)
-                for raw_folder in data["folders"]:
-                    if not isinstance(raw_folder, dict):
-                        needs_write = True
-                        continue
-                    f_id = raw_folder.get("id")
-                    f_name = raw_folder.get("name")
-                    if not isinstance(f_id, str) or not f_id.strip():
-                        f_id = str(uuid.uuid4())
-                        needs_write = True
-                    if not isinstance(f_name, str) or not f_name.strip():
-                        needs_write = True
-                        continue
-                    trimmed = f_name.strip()
-                    if trimmed != f_name:
-                        needs_write = True
-                    if f_id in seen_folder_ids:
-                        needs_write = True
-                        continue
-                    seen_folder_ids.add(f_id)
-                    folders.append({"id": f_id, "name": trimmed})
+                    if filename != "prompt.json":
+                        legacy_files_to_remove.append(path_str)
+                    raw_items: List[Dict[str, Any]] = []
+                    if isinstance(data, list):
+                        raw_items = [item for item in data if isinstance(item, dict)]
+                    elif isinstance(data, dict):
+                        raw_items = [data]
 
-                for idx, raw_prompt in enumerate(data["prompts"]):
-                    if not isinstance(raw_prompt, dict):
-                        needs_write = True
-                        continue
-                    normalized, modified = self._coerce_entry_to_dict(
-                        raw_prompt, f"{filename} - {idx + 1}"
-                    )
-                    if modified:
-                        needs_write = True
-                    if normalized["id"] in seen_prompt_ids:
-                        needs_write = True
-                        continue
-                    seen_prompt_ids.add(normalized["id"])
-                    prompts.append(normalized)
+                    for idx, item in enumerate(raw_items):
+                        normalized, _ = self._coerce_entry_to_dict(
+                            item, f"{filename} - {idx + 1}" if isinstance(data, list) else filename
+                        )
+                        if normalized["id"] in seen_prompt_ids:
+                            continue
+                        seen_prompt_ids.add(normalized["id"])
+                        prompts.append(normalized)
+
+            # Ensure every prompt belongs to a valid custom folder (migrate/repair orphans into General)
+            valid_folder_ids = {f["id"] for f in folders}
+            general_id: Optional[str] = None
+            for entry in prompts:
+                if not entry.get("folderId") or entry["folderId"] not in valid_folder_ids:
+                    if general_id is None:
+                        general_id, created = self._ensure_general_folder(folders)
+                        if created:
+                            valid_folder_ids.add(general_id)
+                    entry["folderId"] = general_id
+                    needs_write = True
+
+            if needs_write:
+                self._write_store(folders, prompts)
+                base = os.path.realpath(self.base_dir)
+                for legacy_path in legacy_files_to_remove:
+                    resolved = os.path.realpath(legacy_path)
+                    if os.path.commonpath([base, resolved]) == base and os.path.isfile(resolved):
+                        os.remove(resolved)
+                files = self._iter_prompt_files()
+                fingerprint = self._compute_store_fingerprint(files)
+
+            if not had_read_error:
+                self._set_cache_locked(fingerprint, folders, prompts)
             else:
-                # Legacy flat list or single-dict prompt file
-                needs_write = True
-                if filename != "prompt.json":
-                    legacy_files_to_remove.append(path_str)
-                raw_items: List[Dict[str, Any]] = []
-                if isinstance(data, list):
-                    raw_items = [item for item in data if isinstance(item, dict)]
-                elif isinstance(data, dict):
-                    raw_items = [data]
+                self._clear_cache_locked()
 
-                for idx, item in enumerate(raw_items):
-                    normalized, _ = self._coerce_entry_to_dict(
-                        item, f"{filename} - {idx + 1}" if isinstance(data, list) else filename
-                    )
-                    if normalized["id"] in seen_prompt_ids:
-                        continue
-                    seen_prompt_ids.add(normalized["id"])
-                    prompts.append(normalized)
+            return [dict(f) for f in folders], [dict(p) for p in prompts]
 
-        # Ensure every prompt belongs to a valid custom folder (migrate/repair orphans into General)
-        valid_folder_ids = {f["id"] for f in folders}
-        general_id: Optional[str] = None
-        for entry in prompts:
-            if not entry.get("folderId") or entry["folderId"] not in valid_folder_ids:
-                if general_id is None:
-                    general_id, created = self._ensure_general_folder(folders)
-                    if created:
-                        valid_folder_ids.add(general_id)
-                entry["folderId"] = general_id
-                needs_write = True
-
-        if needs_write:
-            self._write_store(folders, prompts)
-            base = os.path.realpath(self.base_dir)
-            for legacy_path in legacy_files_to_remove:
-                resolved = os.path.realpath(legacy_path)
-                if os.path.commonpath([base, resolved]) == base and os.path.isfile(resolved):
-                    os.remove(resolved)
-
-        return folders, prompts
+    def list_catalog(self) -> Dict[str, Any]:
+        """Return presets, sorted folders, and prompts from a single locked store snapshot."""
+        with self._lock:
+            folders, prompts = self._load_store()
+            sorted_folders = _sort_folders([self._folder_dict_to_dto(f) for f in folders])
+            prompt_dtos = [self._entry_to_dto(p) for p in prompts]
+            return {
+                "presets": self.list_presets(),
+                "folders": [f.to_dict() for f in sorted_folders],
+                "prompts": [p.to_dict() for p in prompt_dtos],
+            }
 
     def list_folders(self) -> List[PromptFolderDTO]:
-        folders, _ = self._load_store()
-        return _sort_folders([self._folder_dict_to_dto(f) for f in folders])
+        with self._lock:
+            folders, _ = self._load_store()
+            return _sort_folders([self._folder_dict_to_dto(f) for f in folders])
 
     def get_folder(self, folder_id: str) -> Optional[PromptFolderDTO]:
-        for folder in self.list_folders():
-            if folder.id == folder_id:
-                return folder
-        return None
+        with self._lock:
+            for folder in self.list_folders():
+                if folder.id == folder_id:
+                    return folder
+            return None
 
     def create_folder(self, name: str) -> PromptFolderDTO:
-        folders, prompts = self._load_store()
-        folder_dtos = [self._folder_dict_to_dto(f) for f in folders]
-        trimmed = self.validate_folder_name(name, folder_dtos)
-        new_folder = {"id": str(uuid.uuid4()), "name": trimmed}
-        folders.append(new_folder)
-        self._write_store(folders, prompts)
-        return self._folder_dict_to_dto(new_folder)
+        with self._lock:
+            folders, prompts = self._load_store()
+            folder_dtos = [self._folder_dict_to_dto(f) for f in folders]
+            trimmed = self.validate_folder_name(name, folder_dtos)
+            new_folder = {"id": str(uuid.uuid4()), "name": trimmed}
+            folders.append(new_folder)
+            self._write_store(folders, prompts)
+            return self._folder_dict_to_dto(new_folder)
 
     def rename_folder(self, folder_id: str, name: str) -> PromptFolderDTO:
-        folders, prompts = self._load_store()
-        target = next((f for f in folders if f["id"] == folder_id), None)
-        if target is None:
-            raise KeyError("Folder not found")
-        folder_dtos = [self._folder_dict_to_dto(f) for f in folders]
-        trimmed = self.validate_folder_name(name, folder_dtos, exclude_folder_id=folder_id)
-        target["name"] = trimmed
-        self._write_store(folders, prompts)
-        return self._folder_dict_to_dto(target)
+        with self._lock:
+            folders, prompts = self._load_store()
+            target = next((f for f in folders if f["id"] == folder_id), None)
+            if target is None:
+                raise KeyError("Folder not found")
+            folder_dtos = [self._folder_dict_to_dto(f) for f in folders]
+            trimmed = self.validate_folder_name(name, folder_dtos, exclude_folder_id=folder_id)
+            target["name"] = trimmed
+            self._write_store(folders, prompts)
+            return self._folder_dict_to_dto(target)
 
     def delete_folder(
         self,
@@ -521,69 +610,73 @@ class FilePromptRepository(PromptRepository):
         move_to_folder_id: Optional[str] = None,
         delete_prompts: bool = False,
     ) -> Dict[str, Any]:
-        folders, prompts = self._load_store()
-        target = next((f for f in folders if f["id"] == folder_id), None)
-        if target is None:
-            raise KeyError("Folder not found")
+        with self._lock:
+            folders, prompts = self._load_store()
+            target = next((f for f in folders if f["id"] == folder_id), None)
+            if target is None:
+                raise KeyError("Folder not found")
 
-        contained = [p for p in prompts if p.get("folderId") == folder_id]
-        moved_count = 0
-        deleted_prompt_ids: List[str] = []
+            contained = [p for p in prompts if p.get("folderId") == folder_id]
+            moved_count = 0
+            deleted_prompt_ids: List[str] = []
 
-        if contained:
-            if move_to_folder_id and delete_prompts:
-                raise ValueError("Choose either moving prompts or deleting them, not both.")
-            if not move_to_folder_id and not delete_prompts:
-                raise ValueError(
-                    "Move the prompts to another folder or choose delete_prompts=True before deleting a non-empty folder."
-                )
-            if move_to_folder_id:
-                if move_to_folder_id == folder_id:
-                    raise ValueError("Target folder must be different from the deleted folder.")
-                if not any(f["id"] == move_to_folder_id for f in folders):
-                    raise ValueError("Target folder not found.")
-                for p in contained:
-                    p["folderId"] = move_to_folder_id
-                    moved_count += 1
-            else:
-                deleted_prompt_ids = [p["id"] for p in contained]
-                deleted_set = set(deleted_prompt_ids)
-                prompts = [p for p in prompts if p["id"] not in deleted_set]
+            if contained:
+                if move_to_folder_id and delete_prompts:
+                    raise ValueError("Choose either moving prompts or deleting them, not both.")
+                if not move_to_folder_id and not delete_prompts:
+                    raise ValueError(
+                        "Move the prompts to another folder or choose delete_prompts=True before deleting a non-empty folder."
+                    )
+                if move_to_folder_id:
+                    if move_to_folder_id == folder_id:
+                        raise ValueError("Target folder must be different from the deleted folder.")
+                    if not any(f["id"] == move_to_folder_id for f in folders):
+                        raise ValueError("Target folder not found.")
+                    for p in contained:
+                        p["folderId"] = move_to_folder_id
+                        moved_count += 1
+                else:
+                    deleted_prompt_ids = [p["id"] for p in contained]
+                    deleted_set = set(deleted_prompt_ids)
+                    prompts = [p for p in prompts if p["id"] not in deleted_set]
 
-        folders = [f for f in folders if f["id"] != folder_id]
-        self._write_store(folders, prompts)
-        return {
-            "deletedFolderId": folder_id,
-            "movedCount": moved_count,
-            "deletedPromptIds": deleted_prompt_ids,
-        }
+            folders = [f for f in folders if f["id"] != folder_id]
+            self._write_store(folders, prompts)
+            return {
+                "deletedFolderId": folder_id,
+                "movedCount": moved_count,
+                "deletedPromptIds": deleted_prompt_ids,
+            }
 
     def list_prompts(self) -> List[PromptDTO]:
-        _, prompts = self._load_store()
-        return [self._entry_to_dto(p) for p in prompts]
+        with self._lock:
+            _, prompts = self._load_store()
+            return [self._entry_to_dto(p) for p in prompts]
 
     def get_prompt_text(self, prompt_file: str) -> Optional[str]:
-        _, prompts = self._load_store()
-        for item in prompts:
-            if item.get("id") == prompt_file:
-                return item.get("prompt", "")
+        with self._lock:
+            _, prompts = self._load_store()
+            for item in prompts:
+                if item.get("id") == prompt_file:
+                    return item.get("prompt", "")
 
-        # Legacy index fallback (e.g. "prompt.json::0")
-        if "::" in prompt_file:
-            _, idx_str = prompt_file.split("::", 1)
-            try:
-                idx = int(idx_str)
-            except ValueError:
-                idx = -1
-            if 0 <= idx < len(prompts):
-                return prompts[idx].get("prompt", "")
-        return None
+            # Legacy index fallback (e.g. "prompt.json::0")
+            if "::" in prompt_file:
+                _, idx_str = prompt_file.split("::", 1)
+                try:
+                    idx = int(idx_str)
+                except ValueError:
+                    idx = -1
+                if 0 <= idx < len(prompts):
+                    return prompts[idx].get("prompt", "")
+            return None
 
     def get_prompt(self, id: str) -> Optional[PromptDTO]:
-        for p in self.list_prompts():
-            if p.id == id:
-                return p
-        return None
+        with self._lock:
+            for p in self.list_prompts():
+                if p.id == id:
+                    return p
+            return None
 
     def add_prompt(
         self,
@@ -597,22 +690,23 @@ class FilePromptRepository(PromptRepository):
         self.validate_prompt(
             name=name, prompt=prompt, num_hooks=num_hooks, description=description
         )
-        folders, prompts = self._load_store()
-        if not folder_id or not any(f["id"] == folder_id for f in folders):
-            raise ValueError("Please select a valid custom folder for this prompt.")
-        normalized_desc = normalize_prompt_description(description)
-        entry = {
-            "id": str(uuid.uuid4()),
-            "promptName": name,
-            "description": normalized_desc,
-            "prompt": prompt,
-            "numHooks": num_hooks,
-            "autoHooks": auto_hooks,
-            "folderId": folder_id,
-        }
-        prompts.append(entry)
-        self._write_store(folders, prompts)
-        return self._entry_to_dto(entry)
+        with self._lock:
+            folders, prompts = self._load_store()
+            if not folder_id or not any(f["id"] == folder_id for f in folders):
+                raise ValueError("Please select a valid custom folder for this prompt.")
+            normalized_desc = normalize_prompt_description(description)
+            entry = {
+                "id": str(uuid.uuid4()),
+                "promptName": name,
+                "description": normalized_desc,
+                "prompt": prompt,
+                "numHooks": num_hooks,
+                "autoHooks": auto_hooks,
+                "folderId": folder_id,
+            }
+            prompts.append(entry)
+            self._write_store(folders, prompts)
+            return self._entry_to_dto(entry)
 
     def edit_prompt(
         self,
@@ -628,41 +722,44 @@ class FilePromptRepository(PromptRepository):
         self.validate_prompt(
             name=name, prompt=prompt, num_hooks=num_hooks, description=description
         )
-        folders, prompts = self._load_store()
-        target = next((p for p in prompts if p["id"] == id), None)
-        if target is None:
-            raise KeyError("Prompt not found")
-        if folder_id is not None:
-            if not folder_id or not any(f["id"] == folder_id for f in folders):
-                raise ValueError("Please select a valid custom folder for this prompt.")
-            target["folderId"] = folder_id
-        target["promptName"] = name
-        target["description"] = normalize_prompt_description(description)
-        target["prompt"] = prompt
-        target["numHooks"] = num_hooks
-        target["autoHooks"] = auto_hooks
-        self._write_store(folders, prompts)
-        return self._entry_to_dto(target)
+        with self._lock:
+            folders, prompts = self._load_store()
+            target = next((p for p in prompts if p["id"] == id), None)
+            if target is None:
+                raise KeyError("Prompt not found")
+            if folder_id is not None:
+                if not folder_id or not any(f["id"] == folder_id for f in folders):
+                    raise ValueError("Please select a valid custom folder for this prompt.")
+                target["folderId"] = folder_id
+            target["promptName"] = name
+            target["description"] = normalize_prompt_description(description)
+            target["prompt"] = prompt
+            target["numHooks"] = num_hooks
+            target["autoHooks"] = auto_hooks
+            self._write_store(folders, prompts)
+            return self._entry_to_dto(target)
 
     def move_prompt(self, id: str, folder_id: str) -> PromptDTO:
         self.ensure_not_preset_id(id)
-        folders, prompts = self._load_store()
-        target = next((p for p in prompts if p["id"] == id), None)
-        if target is None:
-            raise KeyError("Prompt not found")
-        if not folder_id or not any(f["id"] == folder_id for f in folders):
-            raise ValueError("Target folder not found.")
-        target["folderId"] = folder_id
-        self._write_store(folders, prompts)
-        return self._entry_to_dto(target)
+        with self._lock:
+            folders, prompts = self._load_store()
+            target = next((p for p in prompts if p["id"] == id), None)
+            if target is None:
+                raise KeyError("Prompt not found")
+            if not folder_id or not any(f["id"] == folder_id for f in folders):
+                raise ValueError("Target folder not found.")
+            target["folderId"] = folder_id
+            self._write_store(folders, prompts)
+            return self._entry_to_dto(target)
 
     def delete_prompt(self, id: str) -> None:
         self.ensure_not_preset_id(id)
-        folders, prompts = self._load_store()
-        remaining = [p for p in prompts if p["id"] != id]
-        if len(remaining) == len(prompts):
-            raise KeyError("Prompt not found")
-        self._write_store(folders, remaining)
+        with self._lock:
+            folders, prompts = self._load_store()
+            remaining = [p for p in prompts if p["id"] != id]
+            if len(remaining) == len(prompts):
+                raise KeyError("Prompt not found")
+            self._write_store(folders, remaining)
 
 
 class InMemoryPromptRepository(PromptRepository):
