@@ -5,7 +5,7 @@ Yonru Clip is an AI-powered short video clipping and re-framing platform that de
 ## Language
 
 **Hook**:
-A high-virality timestamp interval extracted from a source video, containing start and end seconds, a theme title, a virality score, and a **Hook Thumbnail** reference.
+A high-virality timestamp interval extracted from a source video, containing start and end seconds (with creator-adjusted bounds persisted alongside original AI-discovered bounds so Reset to Default works across sessions), a theme title, a virality score, and a **Hook Thumbnail** reference.
 _Avoid_: Segment, cut, highlight
 
 **Hook Thumbnail**:
@@ -17,7 +17,7 @@ The compact interactive card component within the Studio Editor Hooks Panel repr
 _Avoid_: Hook item, clip button, sidebar card, list row
 
 **Ready Clip**:
-A rendered or extracted standalone video clip derived from a Hook that is available in the library and ready for multi-track editing and subtitle customization.
+A rendered or extracted standalone video clip derived from a **Hook** (owned 1:1 and matched strictly by exact derived cut bounds) that is available in the library and ready for multi-track editing and subtitle customization. Re-cutting or re-fetching a Ready Hook with adjusted bounds replaces the previous Ready Clip with a fresh session only after the new clip succeeds.
 _Avoid_: Exported video, snippet, output file
 
 **Ready Clips Library**:
@@ -301,7 +301,7 @@ An interactive media card in the **Hook Results Gallery** presenting a discovere
 _Avoid_: Generated hook card, hook tile, result box
 
 **Cinematic Hook Preview Modal**:
-The focused inspection dialog providing synchronized video playback, start/end timestamp adjustments, transcript excerpts, and the AI Virality Rationale breakdown before opening a clip in the Studio Editor.
+The focused inspection dialog providing synchronized video playback, modal-local draft start/end timestamp adjustments (discarded on close until confirmed to open in the Studio Editor, with inline footer confirmation before replacing an existing **Ready Clip**), transcript excerpts, and the AI Virality Rationale breakdown before opening a clip in the Studio Editor.
 _Avoid_: Video preview popup, hook detail modal, player dialog
 
 **Streamed Hook Preview**:

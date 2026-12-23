@@ -14,6 +14,7 @@ import { isClipSessionHydratedMatch } from '../utils/clipSessionHydration';
 import { resetPipelineTelemetryRefs } from '../utils/pipelineStatus';
 import type {
   Hook,
+  HookExtractOptions,
   JobApiResponse,
   CachedAnalysisOptions,
   LastAnalysisRequest,
@@ -47,7 +48,7 @@ export interface ClipperStateBridge {
     options?: CachedAnalysisOptions
   ) => Promise<void>;
   retryLastAnalysis: () => Promise<void>;
-  extractClip: (hook: Hook) => Promise<void>;
+  extractClip: (hook: Hook, options?: HookExtractOptions) => Promise<void>;
   startPolling: (phase?: PollingPhase) => void;
   stopPolling: () => void;
   refreshJobStatus?: () => Promise<JobApiResponse | null>;
@@ -331,9 +332,11 @@ function createWorkspaceShell() {
     return editorState.retryLastAnalysis();
   }
 
-  async function extractClip(hook: Hook) {
+  async function extractClip(hook: Hook, options?: HookExtractOptions) {
     const editorState = await loadEditorState();
-    return editorState.extractClip(hook);
+    return options !== undefined
+      ? editorState.extractClip(hook, options)
+      : editorState.extractClip(hook);
   }
 
   function startPolling(phase?: PollingPhase) {

@@ -343,5 +343,47 @@ def test_clip_session_endpoints_exclude_media_specs_sidecar(client_with_temp_sto
     assert not os.path.exists(os.path.join(other_clip_dir, "media_specs.json"))
 
 
+def test_extract_clip_rejects_traversal_replace_clip_id_and_forwards_bounds_update(client_with_temp_storage, monkeypatch):
+    """POST /api/extract-clip maps invalid replace_clip_id to HTTP 400 and forwards hook_bounds_update cleanly."""
+    from unittest.mock import MagicMock
+
+    client, _, _ = client_with_temp_storage
+    monkeypatch.setattr(main.jobs, "get_job", lambda jid: {"job_id": jid, "status": "ready"} if jid == "job-ok" else None)
+
+    mock_provision = MagicMock(return_value={"job_id": "job-ok", "status": "fetching"})
+    monkeypatch.setattr(main.workflow_coordinator, "provision_clip", mock_provision)
+
+    res = client.post("/api/extract-clip", json={
+        "job_id": "job-ok",
+        "start_time": 10.0,
+        "end_time": 28.0,
+        "theme": "Main Hook",
+        "replace_clip_id": "8_25_Main_Hook",
+        "hook_bounds_update": {
+            "previous_start": 10.0,
+            "previous_end": 25.0,
+            "start": 12.0,
+            "end": 28.0,
+            "original_start": 10.0,
+            "original_end": 25.0,
+            "hook_id": "s-1",
+        },
+    })
+    assert res.status_code == 200
+    assert mock_provision.call_args.kwargs["replace_clip_id"] == "8_25_Main_Hook"
+    assert mock_provision.call_args.kwargs["hook_bounds_update"]["start"] == 12.0
+    assert mock_provision.call_args.kwargs["hook_bounds_update"]["hook_id"] == "s-1"
+
+    mock_provision.side_effect = ValueError("Path traversal detected: ../evil")
+    bad_res = client.post("/api/extract-clip", json={
+        "job_id": "job-ok",
+        "start_time": 10.0,
+        "end_time": 28.0,
+        "replace_clip_id": "../evil",
+    })
+    assert bad_res.status_code == 400
+
+
+
 
 

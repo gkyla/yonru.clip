@@ -561,19 +561,81 @@
             </div>
 
             <div class="mt-8 pt-6 border-t border-surface-border/50">
-              <button
-                type="button"
-                class="w-full py-4 bg-accent-500 hover:bg-accent-400 text-black font-bold uppercase tracking-wider rounded-xl transition-colors active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
-                @click="handleGoToEditor"
+              <div
+                v-if="isConfirmingReplace"
+                data-testid="modal-replace-confirm"
+                role="group"
+                aria-labelledby="replace-clip-confirm-title"
+                class="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-3"
               >
-                <Icon name="ri:scissors-cut-fill" class="text-xl" />
-                Go to Editor
-              </button>
-              <p
-                class="text-center text-[10px] text-slate-500 mt-4 uppercase tracking-widest font-bold"
-              >
-                Opens Subtitle Editor
-              </p>
+                <div class="flex items-start gap-2.5">
+                  <Icon
+                    name="ri:alert-line"
+                    class="text-lg text-amber-300 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div class="space-y-1 min-w-0">
+                    <p
+                      id="replace-clip-confirm-title"
+                      class="text-sm font-bold text-amber-200 leading-snug"
+                    >
+                      Replace existing Ready Clip?
+                    </p>
+                    <p class="text-xs text-slate-200 leading-relaxed">
+                      {{
+                        resolvedHasLocalVideo
+                          ? 'Re-cutting this hook replaces the previous Ready Clip and removes its edits. Your existing clip stays safe until the new one finishes.'
+                          : 'Re-fetching this hook replaces the previous Ready Clip and removes its edits. Your existing clip stays safe until the new one finishes.'
+                      }}
+                    </p>
+                  </div>
+                </div>
+                <div class="flex flex-col sm:flex-row gap-2.5 pt-0.5">
+                  <button
+                    ref="replaceCancelBtnRef"
+                    type="button"
+                    class="flex-1 min-h-[44px] px-4 py-2.5 rounded-lg bg-surface-dark hover:bg-surface-panel border border-surface-border text-slate-100 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
+                    @click="cancelReplaceConfirm"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    class="flex-1 min-h-[44px] px-4 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black text-xs font-bold transition-colors active:scale-[0.98] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
+                    @click="confirmReplaceAndOpenEditor"
+                  >
+                    Replace &amp; Open Editor
+                  </button>
+                </div>
+              </div>
+
+              <template v-else>
+                <button
+                  type="button"
+                  class="w-full min-h-[44px] py-4 bg-accent-500 hover:bg-accent-400 text-black font-bold uppercase tracking-wider rounded-xl transition-colors active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/80"
+                  @click="handleGoToEditor"
+                >
+                  <Icon
+                    :name="
+                      willReplaceReadyClip
+                        ? 'ri:refresh-line'
+                        : 'ri:scissors-cut-fill'
+                    "
+                    class="text-xl"
+                    aria-hidden="true"
+                  />
+                  {{ primaryCtaLabel }}
+                </button>
+                <p
+                  class="text-center text-[10px] text-slate-400 mt-4 uppercase tracking-widest font-bold"
+                >
+                  {{
+                    willReplaceReadyClip
+                      ? 'Replaces existing Ready Clip'
+                      : 'Opens Subtitle Editor'
+                  }}
+                </p>
+              </template>
             </div>
           </div>
         </div>
@@ -583,8 +645,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
-import type { Hook, ReadyClip } from '../../types/clipper';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import type {
+  Hook,
+  HookBoundsPersistencePayload,
+  HookExtractOptions,
+  ReadyClip
+} from '../../types/clipper';
+import {
+  deriveHookCutBounds,
+  findMatchingClip,
+  parseClipCutBounds
+} from '../../utils/hookClipMatcher';
 import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
 import { useStreamedHookPlayer } from '../../composables/useStreamedHookPlayer';
 import TwoTierTimingSlider from './TwoTierTimingSlider.vue';
@@ -617,13 +689,25 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'update:modelValue' | 'update:showAdjustDuration', val: boolean): void;
-  (e: 'openInEditor' | 'saveHook' | 'removeSavedHook', hook: Hook): void;
+  (e: 'openInEditor', hook: Hook, options?: HookExtractOptions): void;
+  (e: 'saveHook' | 'removeSavedHook', hook: Hook): void;
 }>();
 
 const state = useWorkspaceShell();
 const API_BASE = resolveApiBase();
 
-const currentHook = ref<Hook | null>(props.hook);
+function cloneHookDraft(hook: Hook | null): Hook | null {
+  if (!hook) return null;
+  return {
+    ...hook,
+    originalStart: hook.originalStart ?? hook.start,
+    originalEnd: hook.originalEnd ?? hook.end
+  };
+}
+
+const currentHook = ref<Hook | null>(cloneHookDraft(props.hook));
+const isConfirmingReplace = ref(false);
+const replaceCancelBtnRef = ref<HTMLButtonElement | null>(null);
 const stageContainerRef = ref<HTMLElement | null>(null);
 const modalVideoPlayer = ref<HTMLVideoElement | null>(null);
 const modalAudioPlayer = ref<HTMLAudioElement | null>(null);
@@ -675,8 +759,14 @@ function snapToWholeSecond(val: number): number {
   return Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0;
 }
 
+const effectiveCutBounds = computed(() => {
+  if (!currentHook.value) return null;
+  return deriveHookCutBounds(currentHook.value, state.startSafetyBuffer.value);
+});
+
 const effectiveStartSec = computed(() => {
   if (!currentHook.value) return 0;
+  if (effectiveCutBounds.value) return effectiveCutBounds.value.start;
   return snapToWholeSecond(
     currentHook.value.start - state.startSafetyBuffer.value
   );
@@ -684,10 +774,52 @@ const effectiveStartSec = computed(() => {
 
 const effectiveEndSec = computed(() => {
   if (!currentHook.value) return 0;
+  if (effectiveCutBounds.value) return effectiveCutBounds.value.end;
   return Math.max(
     effectiveStartSec.value,
     snapToWholeSecond(currentHook.value.end)
   );
+});
+
+const existingReadyClip = computed<ReadyClip | null>(() => {
+  if (!props.hook) return null;
+  return (
+    findMatchingClip(
+      props.hook,
+      props.readyClips,
+      props.folderName ?? state.folderName.value,
+      state.startSafetyBuffer.value
+    ) ?? null
+  );
+});
+
+const existingReadyClipBounds = computed(() =>
+  parseClipCutBounds(existingReadyClip.value?.clip_id)
+);
+
+const hasDraftTimingChanges = computed(() => {
+  if (!props.hook || !currentHook.value) return false;
+  return (
+    Math.abs(currentHook.value.start - props.hook.start) > 1e-6 ||
+    Math.abs(currentHook.value.end - props.hook.end) > 1e-6
+  );
+});
+
+const willReplaceReadyClip = computed(() => {
+  if (!existingReadyClip.value || !hasDraftTimingChanges.value) return false;
+  const existingBounds = existingReadyClipBounds.value;
+  if (!existingBounds) return true;
+  return (
+    effectiveStartSec.value !== existingBounds.start ||
+    effectiveEndSec.value !== existingBounds.end
+  );
+});
+
+const primaryCtaLabel = computed(() => {
+  if (!willReplaceReadyClip.value) return 'Go to Editor';
+  return resolvedHasLocalVideo.value
+    ? 'Re-cut & Open Editor'
+    : 'Re-fetch & Open Editor';
 });
 
 const resolvedVideoId = computed(() =>
@@ -909,11 +1041,12 @@ function onNativeVolumeChange() {
 }
 
 const isSaved = computed(() => {
-  if (!currentHook.value) return false;
+  const target = props.hook ?? currentHook.value;
+  if (!target) return false;
   return state.savedHooks.value.some(
     (h: Hook) =>
-      Math.abs(h.start - currentHook.value!.start) < 0.1 &&
-      Math.abs(h.end - currentHook.value!.end) < 0.1
+      Math.abs(h.start - target.start) < 0.1 &&
+      Math.abs(h.end - target.end) < 0.1
   );
 });
 
@@ -1163,11 +1296,12 @@ function parseTimeInput(rawStr: string): number | null {
 }
 
 function toggleSaveHook() {
-  if (!currentHook.value) return;
+  const target = props.hook ?? currentHook.value;
+  if (!target) return;
   if (isSaved.value) {
-    emit('removeSavedHook', currentHook.value);
+    emit('removeSavedHook', target);
   } else {
-    emit('saveHook', currentHook.value);
+    emit('saveHook', target);
   }
 }
 
@@ -1284,15 +1418,70 @@ function onTimeInputStep(mode: 'start' | 'end', delta: number) {
   }, TIMING_STEP_DEBOUNCE_MS);
 }
 
+function buildHookBoundsUpdate(): HookBoundsPersistencePayload | null {
+  if (!props.hook || !currentHook.value) return null;
+  const payload: HookBoundsPersistencePayload = {
+    previousStart: props.hook.start,
+    previousEnd: props.hook.end,
+    start: currentHook.value.start,
+    end: currentHook.value.end,
+    originalStart: currentHook.value.originalStart ?? props.hook.start,
+    originalEnd: currentHook.value.originalEnd ?? props.hook.end
+  };
+  const hookId = props.hook._id ?? props.hook.id;
+  if (hookId) {
+    payload.hookId = hookId;
+  }
+  return payload;
+}
+
 function closeModal() {
+  isConfirmingReplace.value = false;
   emit('update:modelValue', false);
 }
 
-function handleGoToEditor() {
-  if (currentHook.value) {
-    emit('openInEditor', currentHook.value);
-    closeModal();
+function cancelReplaceConfirm() {
+  isConfirmingReplace.value = false;
+}
+
+async function handleGoToEditor() {
+  if (!currentHook.value || !props.hook) return;
+
+  if (willReplaceReadyClip.value) {
+    showAdjustDuration.value = false;
+    isConfirmingReplace.value = true;
+    await nextTick();
+    replaceCancelBtnRef.value?.focus();
+    return;
   }
+
+  if (hasDraftTimingChanges.value) {
+    const boundsUpdate = buildHookBoundsUpdate();
+    emit(
+      'openInEditor',
+      { ...currentHook.value },
+      boundsUpdate ? { hookBoundsUpdate: boundsUpdate } : undefined
+    );
+    closeModal();
+    return;
+  }
+
+  emit('openInEditor', props.hook);
+  closeModal();
+}
+
+function confirmReplaceAndOpenEditor() {
+  if (!currentHook.value || !props.hook) return;
+  const boundsUpdate = buildHookBoundsUpdate();
+  emit(
+    'openInEditor',
+    { ...currentHook.value },
+    {
+      replaceClipId: existingReadyClip.value?.clip_id ?? null,
+      hookBoundsUpdate: boundsUpdate
+    }
+  );
+  closeModal();
 }
 
 function handleClickOutsideTiming(e: MouseEvent) {
@@ -1321,14 +1510,22 @@ function handleModalKeydown(e: KeyboardEvent) {
   ) {
     if (e.key === 'Escape') {
       e.preventDefault();
-      closeModal();
+      if (isConfirmingReplace.value) {
+        isConfirmingReplace.value = false;
+      } else {
+        closeModal();
+      }
     }
     return;
   }
 
   if (e.key === 'Escape') {
     e.preventDefault();
-    closeModal();
+    if (isConfirmingReplace.value) {
+      isConfirmingReplace.value = false;
+    } else {
+      closeModal();
+    }
     return;
   }
 
@@ -1392,15 +1589,10 @@ watch(
     const hookChanged = newHook !== lastBoundHook;
     if (hookChanged) {
       lastBoundHook = newHook;
+      isConfirmingReplace.value = false;
       resetTransientInteractionState();
-      currentHook.value = newHook;
-      if (newHook) {
-        if (newHook.originalStart === undefined) {
-          newHook.originalStart = newHook.start;
-        }
-        if (newHook.originalEnd === undefined) {
-          newHook.originalEnd = newHook.end;
-        }
+      currentHook.value = cloneHookDraft(newHook);
+      if (currentHook.value) {
         const nextStart = effectiveStartSec.value;
         const nextEnd = effectiveEndSec.value;
         startInputStr.value = formatTimecode(nextStart);
@@ -1415,6 +1607,8 @@ watch(
 
     if (!isOpen || !newHook) {
       lastOpenedSourceKey = null;
+      lastBoundHook = undefined;
+      isConfirmingReplace.value = false;
       hasVideoFrame.value = false;
       resetTransientInteractionState();
       player.close();
@@ -1455,6 +1649,12 @@ watch(
   },
   { flush: 'post' }
 );
+
+watch(willReplaceReadyClip, val => {
+  if (!val) {
+    isConfirmingReplace.value = false;
+  }
+});
 
 watch(
   showAdjustDuration,

@@ -160,6 +160,7 @@ import type {
   CachedAnalysisOptions,
   CachedVideo,
   Hook,
+  HookExtractOptions,
   HookIntentPreset,
   PipelineStageStatus,
   PipelineStageTelemetry,
@@ -777,7 +778,7 @@ async function loadReadyClip(clip: ReadyClip) {
   }
 }
 
-async function selectHook(hook: Hook) {
+async function selectHook(hook: Hook, extractOptions?: HookExtractOptions) {
   const router = useRouter();
   await openHookInEditor(hook, {
     state: {
@@ -785,7 +786,8 @@ async function selectHook(hook: Hook) {
       readyClips
     },
     router,
-    tab: 'generated',
+    tab: hook.saved || Boolean(hook._id) ? 'saved' : 'generated',
+    extractOptions,
     onOpenReadyClip: loadReadyClip
   });
 }

@@ -491,6 +491,12 @@ class ClipWorkflowCoordinator:
         if job.get("hooks"):
             response["hooks"] = job["hooks"]
 
+        if isinstance(job.get("saved_hooks"), list):
+            response["saved_hooks"] = job["saved_hooks"]
+
+        if isinstance(job.get("replaced_clip_id"), str) and job["replaced_clip_id"]:
+            response["replaced_clip_id"] = job["replaced_clip_id"]
+
         response["thumbnail_upgrade_pending"] = bool(job.get("thumbnail_upgrade_pending", False))
 
         return response
@@ -612,12 +618,20 @@ class ClipWorkflowCoordinator:
             if span is None:
                 continue
             h_start, h_end = span
-            h_dur = h_end - h_start
+            if h_start < 0 or h_end <= 0:
+                continue
+            expected_start_buffered = max(0, math.floor(h_start - 2.0 + 1e-9))
+            expected_start_legacy = max(0, math.floor(h_start + 1e-9))
+            expected_end = math.ceil(h_end - 1e-9)
+            buffered_valid = expected_end > expected_start_buffered
+            legacy_valid = expected_end > expected_start_legacy
+            if not buffered_valid and not legacy_valid:
+                continue
             for c_start, c_end in folder_clips:
-                matches_bounds = abs(c_end - h_end) <= 1.5 and (h_start - 3.5) <= c_start <= (h_start + 1.5)
-                overlap = max(0.0, min(c_end, h_end) - max(c_start, h_start))
-                matches_overlap = h_dur > 0.0 and (overlap / h_dur) >= 0.8
-                if matches_bounds or matches_overlap:
+                if abs(c_end - expected_end) < 1e-6 and (
+                    (buffered_valid and abs(c_start - expected_start_buffered) < 1e-6)
+                    or (legacy_valid and abs(c_start - expected_start_legacy) < 1e-6)
+                ):
                     matched.add(span)
                     break
         return matched
@@ -1169,6 +1183,85 @@ class ClipWorkflowCoordinator:
             max_duration=max_duration,
         )
 
+    @staticmethod
+    def _validate_replace_clip_id(replace_clip_id: Optional[str]) -> Optional[str]:
+        if replace_clip_id is None:
+            return None
+        if (
+            not replace_clip_id
+            or "/" in replace_clip_id
+            or "\\" in replace_clip_id
+            or "\0" in replace_clip_id
+            or replace_clip_id.strip() in {".", ".."}
+            or ".." in replace_clip_id
+            or os.path.isabs(replace_clip_id)
+        ):
+            raise ValueError(f"Path traversal detected: {replace_clip_id}")
+        return replace_clip_id
+
+    def _finalize_clip_replacement_and_hook_bounds(
+        self,
+        job_id: str,
+        folder_name: Optional[str],
+        new_clip_id: Optional[str],
+        *,
+        replace_clip_id: Optional[str] = None,
+        hook_bounds_update: Optional[Dict[str, Any]] = None,
+        theme: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        updated_saved_hooks: Optional[List[dict]] = None
+        deleted_clip_id: Optional[str] = None
+
+        bounds_persisted = True
+        if hook_bounds_update and folder_name and hasattr(self.asset_repository, "update_hook_bounds"):
+            try:
+                updated = self.asset_repository.update_hook_bounds(
+                    folder_name,
+                    previous_start=float(hook_bounds_update["previous_start"]),
+                    previous_end=float(hook_bounds_update["previous_end"]),
+                    new_start=float(hook_bounds_update["start"]),
+                    new_end=float(hook_bounds_update["end"]),
+                    original_start=(
+                        float(hook_bounds_update["original_start"])
+                        if hook_bounds_update.get("original_start") is not None
+                        else None
+                    ),
+                    original_end=(
+                        float(hook_bounds_update["original_end"])
+                        if hook_bounds_update.get("original_end") is not None
+                        else None
+                    ),
+                    theme=theme,
+                    hook_id=hook_bounds_update.get("hook_id"),
+                )
+                if isinstance(updated, dict):
+                    if isinstance(updated.get("hooks"), list):
+                        self.jobs.sync_source_hooks(folder_name, updated["hooks"])
+                    if isinstance(updated.get("saved_hooks"), list):
+                        updated_saved_hooks = updated["saved_hooks"]
+            except ValueError:
+                raise
+            except Exception as exc:
+                bounds_persisted = False
+                print(f"[provision] Failed to persist updated hook bounds for {folder_name}: {exc}")
+
+        if bounds_persisted and replace_clip_id and folder_name and replace_clip_id != new_clip_id:
+            try:
+                deleted = self.clip_session_store.delete_clip_with_job(
+                    folder_name,
+                    replace_clip_id,
+                    job_store=self.jobs,
+                    exclude_job_id=job_id,
+                )
+                if deleted:
+                    deleted_clip_id = replace_clip_id
+            except ValueError:
+                raise
+            except Exception as exc:
+                print(f"[provision] Failed to delete replaced clip {folder_name}/{replace_clip_id}: {exc}")
+
+        return {"saved_hooks": updated_saved_hooks, "replaced_clip_id": deleted_clip_id}
+
     def provision_clip(
         self,
         job_id: str,
@@ -1176,13 +1269,16 @@ class ClipWorkflowCoordinator:
         end_time: float,
         theme: Optional[str] = None,
         whisper_model: str = "base",
-        background_tasks: Any = None
+        background_tasks: Any = None,
+        replace_clip_id: Optional[str] = None,
+        hook_bounds_update: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Idempotent clip provisioning.
         If ready on disk: populates missing artifacts, updates JobStore, returns {"job_id": job_id, "status": "ready"}.
         If not ready: schedules background on-demand fetch/cut & transcribe, returns {"job_id": job_id, "status": "fetching"|"cutting"}.
         """
+        validated_replace_id = self._validate_replace_clip_id(replace_clip_id)
         job = self.jobs.get_job(job_id)
         if not job:
             raise KeyError(f"Job {job_id} not found")
@@ -1209,6 +1305,14 @@ class ClipWorkflowCoordinator:
                     video_path=inspection.video_path,
                     tracker=getattr(self, "face_tracker", None),
                 )
+                finalize_meta = self._finalize_clip_replacement_and_hook_bounds(
+                    job_id,
+                    folder_name,
+                    clip_id,
+                    replace_clip_id=validated_replace_id,
+                    hook_bounds_update=hook_bounds_update,
+                    theme=theme,
+                )
 
                 self.jobs.update_job(
                     job_id,
@@ -1217,6 +1321,8 @@ class ClipWorkflowCoordinator:
                     clip_duration=end_time - start_time,
                     clip_start=start_time,
                     fps=(cached_info or {}).get("fps", 30.0),
+                    replaced_clip_id=finalize_meta["replaced_clip_id"],
+                    saved_hooks=finalize_meta["saved_hooks"],
                     clip={
                         "asset_url": inspection.asset_url or f"/assets/clips/{folder_name}/{clip_id}/video.mp4",
                         "thumbnail_url": f"/assets/clips/{folder_name}/{clip_id}/thumbnail.jpg",
@@ -1250,16 +1356,36 @@ class ClipWorkflowCoordinator:
                 clip_end=None,
                 clip_theme=None,
                 clip_id=resolved_clip_id,
+                replaced_clip_id=None,
+                saved_hooks=None,
                 download_percent=0.0,
                 error=None,
                 error_detail=None,
                 status=initial_status,
             )
 
+            task_kwargs: Dict[str, Any] = {}
+            if validated_replace_id is not None:
+                task_kwargs["replace_clip_id"] = validated_replace_id
+            if hook_bounds_update is not None:
+                task_kwargs["hook_bounds_update"] = hook_bounds_update
+
             if background_tasks is not None:
-                background_tasks.add_task(self.run_local_cut, job_id, start_time, end_time, theme, whisper_model)
+                background_tasks.add_task(
+                    self.run_local_cut,
+                    job_id,
+                    start_time,
+                    end_time,
+                    theme,
+                    whisper_model,
+                    **task_kwargs,
+                )
             else:
-                t = threading.Thread(target=self.run_local_cut, args=(job_id, start_time, end_time, theme, whisper_model))
+                t = threading.Thread(
+                    target=self.run_local_cut,
+                    args=(job_id, start_time, end_time, theme, whisper_model),
+                    kwargs=task_kwargs,
+                )
                 t.daemon = True
                 t.start()
         except Exception:
@@ -2376,8 +2502,18 @@ class ClipWorkflowCoordinator:
             stop_watcher.set()
             watcher_thread.join(timeout=1.0)
 
-    def run_local_cut(self, job_id: str, start_time: float, end_time: float, theme: Optional[str] = None, whisper_model: str = "base"):
+    def run_local_cut(
+        self,
+        job_id: str,
+        start_time: float,
+        end_time: float,
+        theme: Optional[str] = None,
+        whisper_model: str = "base",
+        replace_clip_id: Optional[str] = None,
+        hook_bounds_update: Optional[Dict[str, Any]] = None,
+    ):
         """Background: extract segment (from legacy local full.mp4 or on-demand 1080p stream) and transcribe."""
+        validated_replace_id = self._validate_replace_clip_id(replace_clip_id)
         tracked_clip_ids: Set[str] = set()
         try:
             job = self.jobs.get_job(job_id) or {}
@@ -2515,6 +2651,16 @@ class ClipWorkflowCoordinator:
                         tracker=getattr(self, "face_tracker", None),
                     )
 
+                    if self._is_job_cancelled(job_id):
+                        return
+                    finalize_meta = self._finalize_clip_replacement_and_hook_bounds(
+                        job_id,
+                        resolved_folder,
+                        clip_id,
+                        replace_clip_id=validated_replace_id,
+                        hook_bounds_update=hook_bounds_update,
+                        theme=theme,
+                    )
                     job = self.jobs.get_job(job_id)
                     video_info_dict = self._job_video_info(job)
                     self.jobs.update_job(
@@ -2524,6 +2670,8 @@ class ClipWorkflowCoordinator:
                         clip_duration=clip["duration"],
                         clip_start=start_time,
                         fps=video_info_dict.get("fps", 30.0),
+                        replaced_clip_id=finalize_meta["replaced_clip_id"],
+                        saved_hooks=finalize_meta["saved_hooks"],
                         status="ready",
                     )
                     return
@@ -2614,6 +2762,18 @@ class ClipWorkflowCoordinator:
                 # Store full clip metadata (never overwrite cancelled jobs)
                 if self._is_job_cancelled(job_id):
                     return
+                if validated_replace_id and not audio_missing and not precise_words:
+                    raise RuntimeError(
+                        "Transcription produced no output; existing Ready Clip was preserved."
+                    )
+                finalize_meta = self._finalize_clip_replacement_and_hook_bounds(
+                    job_id,
+                    resolved_folder,
+                    clip_id,
+                    replace_clip_id=validated_replace_id,
+                    hook_bounds_update=hook_bounds_update,
+                    theme=theme,
+                )
                 job = self.jobs.get_job(job_id)
                 video_info_dict = self._job_video_info(job)
                 self.jobs.update_job(
@@ -2623,6 +2783,8 @@ class ClipWorkflowCoordinator:
                     clip_duration=clip["duration"],
                     clip_start=start_time,
                     fps=video_info_dict.get("fps", 30.0),
+                    replaced_clip_id=finalize_meta["replaced_clip_id"],
+                    saved_hooks=finalize_meta["saved_hooks"],
                     status="ready",
                 )
             finally:

@@ -10,7 +10,11 @@ import {
   normalizeTimelineTracks
 } from '../utils/timelineHelpers';
 import { reconcileTracksWithImageLibrary } from '../utils/imageLayerHelpers';
-import { resolveCanonicalActiveHook } from '../utils/hookClipMatcher';
+import {
+  deriveHookCutBounds,
+  hooksHaveSameBounds,
+  resolveCanonicalActiveHook
+} from '../utils/hookClipMatcher';
 import {
   isAnalysisStatus,
   resetPipelineTelemetryRefs,
@@ -25,14 +29,18 @@ import {
 } from '../utils/jobCoordinator';
 import {
   CATALOG_KEYS,
+  CATALOG_TTLS,
+  buildSavedHooksCacheKey,
   getWorkspaceCatalogCache
 } from '../utils/workspaceCatalogCache';
 import type {
   CoverPanelTab,
   CropMapPoint,
   Hook,
+  HookExtractOptions,
   ImageLibraryItem,
   JobApiResponse,
+  LastAccessedClip,
   TranscriptSegment,
   ThumbnailTextOverlay,
   SubtitleStyleSettings,
@@ -104,9 +112,17 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     () => null
   );
   const clipReadyVersion = useState<number>('clipReadyVersion', () => 0);
+  const lastAccessedClip = useState<LastAccessedClip | null>(
+    'lastAccessedClip',
+    () => null
+  );
 
   let readyClipLoadSeq = 0;
   let pendingSwitchClipId: string | null = null;
+  let pendingExtractOptions: {
+    hook: Hook;
+    options: HookExtractOptions;
+  } | null = null;
   let cachedOpenInFlight = false;
 
   function canStartClipSwitch(): boolean {
@@ -650,7 +666,31 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           });
         }
       }
-      getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.readyClips);
+      pendingExtractOptions = null;
+      const cache = getWorkspaceCatalogCache();
+      cache.invalidate(CATALOG_KEYS.readyClips);
+      if (bundle.folderName) {
+        if (bundle.savedHooks && bundle.savedHooks.length > 0) {
+          cache.prime<Hook[]>(
+            buildSavedHooksCacheKey(bundle.folderName),
+            markRaw([...bundle.savedHooks]),
+            CATALOG_TTLS.savedHooks
+          );
+        } else if (bundle.replacedClipId) {
+          cache.invalidate(buildSavedHooksCacheKey(bundle.folderName));
+        }
+      }
+      if (
+        bundle.replacedClipId &&
+        lastAccessedClip.value &&
+        lastAccessedClip.value.folder === bundle.folderName &&
+        lastAccessedClip.value.clip_id === bundle.replacedClipId
+      ) {
+        lastAccessedClip.value = null;
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('yonru_last_clip');
+        }
+      }
       clipReadyVersion.value += 1;
     },
     onSelfHeal: async (selfHealFolder, selfHealClipId) => {
@@ -745,6 +785,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     function commitUrlAnalysisStart() {
       if (committed) return;
       committed = true;
+      pendingExtractOptions = null;
       clearHydratedSession();
       lastAnalysisRequest.value = { type: 'url', url: targetUrl, force };
       isCachedAnalysis.value = false;
@@ -830,6 +871,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     function commitCachedAnalysisStart() {
       if (committed) return;
       committed = true;
+      pendingExtractOptions = null;
       clearHydratedSession();
       lastAnalysisRequest.value = {
         type: 'cached',
@@ -994,8 +1036,25 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     return coordinator.getPollingPhase();
   }
 
-  async function extractClip(hook: Hook) {
+  async function extractClip(hook: Hook, options?: HookExtractOptions) {
     if (!jobId.value) return;
+
+    let resolvedOptions: HookExtractOptions | undefined;
+    if (options !== undefined) {
+      resolvedOptions = options;
+      pendingExtractOptions =
+        options.replaceClipId || options.hookBoundsUpdate
+          ? { hook: { ...hook }, options }
+          : null;
+    } else if (
+      pendingExtractOptions &&
+      hooksHaveSameBounds(pendingExtractOptions.hook, hook) &&
+      pendingExtractOptions.hook.theme === hook.theme
+    ) {
+      resolvedOptions = pendingExtractOptions.options;
+    } else {
+      pendingExtractOptions = null;
+    }
 
     cancelClipSwitch(true);
 
@@ -1020,18 +1079,23 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     jobStatus.value = 'idle';
     lastPollingStopReason.value = null;
 
+    const cutBounds = deriveHookCutBounds(hook, startSafetyBuffer.value);
+    const startTime = cutBounds
+      ? cutBounds.start
+      : Math.max(0, Math.floor(hook.start - startSafetyBuffer.value));
+    const endTime = cutBounds ? cutBounds.end : Math.ceil(hook.end);
+
     try {
       await coordinator.extractClip(
         {
           jobId: jobId.value,
-          startTime: Math.max(
-            0,
-            Math.floor(hook.start - startSafetyBuffer.value)
-          ),
-          endTime: Math.ceil(hook.end),
+          startTime,
+          endTime,
           theme: hook.theme,
           whisperModel: whisperModel.value,
-          initialStatus: hasLocalVideo.value ? 'cutting' : 'fetching'
+          initialStatus: hasLocalVideo.value ? 'cutting' : 'fetching',
+          replaceClipId: resolvedOptions?.replaceClipId ?? undefined,
+          hookBoundsUpdate: resolvedOptions?.hookBoundsUpdate ?? undefined
         },
         createJobCallbacks()
       );

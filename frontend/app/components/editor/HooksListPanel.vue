@@ -189,9 +189,9 @@
           >
             <div class="flex items-center gap-1.5">
               <Icon name="ri:movie-2-line" class="text-[11px] text-slate-500" />
-              <span>{{ state.formatDuration(card.hook.start) }}</span>
+              <span>{{ card.formattedStart }}</span>
               <span class="text-slate-600 font-sans text-[9px]">→</span>
-              <span>{{ state.formatDuration(card.hook.end) }}</span>
+              <span>{{ card.formattedEnd }}</span>
             </div>
 
             <!-- Right Status Slot: Active, Ready Badge, or Select Link -->
@@ -342,9 +342,9 @@
           >
             <div class="flex items-center gap-1.5">
               <Icon name="ri:movie-2-line" class="text-[11px] text-slate-500" />
-              <span>{{ state.formatDuration(card.hook.start) }}</span>
+              <span>{{ card.formattedStart }}</span>
               <span class="text-slate-600 font-sans text-[9px]">→</span>
-              <span>{{ state.formatDuration(card.hook.end) }}</span>
+              <span>{{ card.formattedEnd }}</span>
             </div>
 
             <!-- Right Status Slot: Active, Ready Badge, or Select Link -->
@@ -399,6 +399,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import type { Hook } from '../../types/clipper';
+import { deriveHookCutBounds } from '../../utils/hookClipMatcher';
 
 const props = defineProps<{
   panelTab: 'generated' | 'saved';
@@ -432,11 +433,13 @@ interface StudioHookCardViewModel {
   isActive: boolean;
   isRendered: boolean;
   durationLabel: string;
+  formattedStart: string;
+  formattedEnd: string;
   quotePreview: string;
 }
 
-function formatTotalDuration(hook: { start: number; end: number }): string {
-  const diff = Math.max(0, Math.floor(hook.end - hook.start));
+function formatTotalDuration(start: number, end: number): string {
+  const diff = Math.max(0, Math.floor(end - start));
   const m = Math.floor(diff / 60);
   const s = diff % 60;
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
@@ -451,15 +454,25 @@ function buildStudioHookCards(
   hooksList: Hook[],
   keyMode: 'index' | 'saved'
 ): StudioHookCardViewModel[] {
-  return hooksList.map((hook, idx) => ({
-    hook,
-    key: keyMode === 'saved' ? hook._id || idx : idx,
-    displayIndex: String(idx + 1).padStart(2, '0'),
-    isActive: props.isActiveHook(hook),
-    isRendered: props.isHookRendered(hook),
-    durationLabel: formatTotalDuration(hook),
-    quotePreview: formatQuotePreview(hook.transcript_quote)
-  }));
+  const buffer = state.startSafetyBuffer?.value ?? 2.0;
+  return hooksList.map((hook, idx) => {
+    const cutBounds = deriveHookCutBounds(hook, buffer);
+    const displayStart = cutBounds
+      ? cutBounds.start
+      : Math.max(0, Number(hook.start) - buffer);
+    const displayEnd = cutBounds ? cutBounds.end : Number(hook.end);
+    return {
+      hook,
+      key: keyMode === 'saved' ? hook._id || idx : idx,
+      displayIndex: String(idx + 1).padStart(2, '0'),
+      isActive: props.isActiveHook(hook),
+      isRendered: props.isHookRendered(hook),
+      durationLabel: formatTotalDuration(displayStart, displayEnd),
+      formattedStart: state.formatDuration(displayStart),
+      formattedEnd: state.formatDuration(displayEnd),
+      quotePreview: formatQuotePreview(hook.transcript_quote)
+    };
+  });
 }
 
 const generatedHookCards = computed(() =>

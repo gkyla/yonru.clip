@@ -605,6 +605,8 @@ export interface JobApiResponse {
     transcript_quote?: string;
   };
   hooks?: Hook[];
+  saved_hooks?: Hook[];
+  replaced_clip_id?: string | null;
   thumbnail_upgrade_pending?: boolean;
   history?: {
     undo_stack?: HistorySnapshot[];
@@ -745,6 +747,21 @@ export interface QuickEndTargetOption {
 export interface QuickEndTargetsResult {
   toNext: QuickEndTargetOption;
   toEnd: QuickEndTargetOption;
+}
+
+export interface HookBoundsPersistencePayload {
+  previousStart: number;
+  previousEnd: number;
+  start: number;
+  end: number;
+  originalStart: number;
+  originalEnd: number;
+  hookId?: string;
+}
+
+export interface HookExtractOptions {
+  replaceClipId?: string | null;
+  hookBoundsUpdate?: HookBoundsPersistencePayload | null;
 }
 
 export interface QuickEndTargetParams {

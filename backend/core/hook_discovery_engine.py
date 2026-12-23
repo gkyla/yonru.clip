@@ -561,7 +561,11 @@ class HookDiscoveryEngine:
                 raw_hooks = json.load(f)
             if not isinstance(raw_hooks, list):
                 return None
-            return self.sanitize_hooks(raw_hooks, video_info)
+            return self.sanitize_hooks(
+                raw_hooks,
+                video_info,
+                enforce_duration_bounds=False,
+            )
         except Exception as e:
             print(f"[hook-discovery-engine] Failed to load cached hooks from {cache_path}: {e}")
             return None
@@ -1023,6 +1027,7 @@ class HookDiscoveryEngine:
         min_duration: Optional[float] = None,
         max_duration: Optional[float] = None,
         grouped_segments: Optional[list] = None,
+        enforce_duration_bounds: bool = True,
     ) -> List[Dict[str, Any]]:
         """Pure in-memory boundary clamping, quote re-slicing, and disk thumbnail lookup."""
         resolved_duration = self._resolve_effective_duration(video_info, grouped_segments)
@@ -1050,31 +1055,37 @@ class HookDiscoveryEngine:
                     h_end = video_duration
                     boundaries_changed = True
 
-                if (h_end - h_start) < min_dur:
-                    h_end = min(h_start + min_dur, video_duration) if math.isfinite(video_duration) else (h_start + min_dur)
-                    boundaries_changed = True
+                if enforce_duration_bounds:
+                    if (h_end - h_start) < min_dur:
+                        h_end = min(h_start + min_dur, video_duration) if math.isfinite(video_duration) else (h_start + min_dur)
+                        boundaries_changed = True
 
-                if (h_end - h_start) > max_dur:
-                    snapped_end = None
-                    if grouped_segments:
-                        limit_end = h_start + max_dur
-                        for seg in grouped_segments:
-                            seg_s = self._safe_float(seg.get("start"))
-                            seg_d = self._safe_float(seg.get("duration"))
-                            if seg_s is None:
-                                continue
-                            seg_e = seg_s + max(0.0, seg_d if seg_d is not None else 0.0)
-                            if h_start < seg_e <= limit_end and (snapped_end is None or seg_e > snapped_end):
-                                snapped_end = seg_e
-                    if snapped_end is not None and (snapped_end - h_start) >= min_dur:
-                        h_end = snapped_end
-                    else:
-                        h_end = h_start + max_dur
-                    boundaries_changed = True
+                    if (h_end - h_start) > max_dur:
+                        snapped_end = None
+                        if grouped_segments:
+                            limit_end = h_start + max_dur
+                            for seg in grouped_segments:
+                                seg_s = self._safe_float(seg.get("start"))
+                                seg_d = self._safe_float(seg.get("duration"))
+                                if seg_s is None:
+                                    continue
+                                seg_e = seg_s + max(0.0, seg_d if seg_d is not None else 0.0)
+                                if h_start < seg_e <= limit_end and (snapped_end is None or seg_e > snapped_end):
+                                    snapped_end = seg_e
+                        if snapped_end is not None and (snapped_end - h_start) >= min_dur:
+                            h_end = snapped_end
+                        else:
+                            h_end = h_start + max_dur
+                        boundaries_changed = True
+                else:
+                    effective_start = max(0, math.floor(h_start - 2.0 + 1e-9))
+                    effective_end = math.ceil(h_end - 1e-9)
+                    if h_end <= 0 or effective_end <= effective_start:
+                        continue
 
                 h["start"] = round(h_start, 2)
                 h["end"] = round(h_end, 2)
-                dur = round(h_end - h_start, 2)
+                dur = round(max(0.0, h_end - h_start), 2)
                 h["duration"] = dur
                 h["duration_seconds"] = dur
 

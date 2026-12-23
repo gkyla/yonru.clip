@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  deriveHookCutBounds,
+  parseClipCutBounds,
   findMatchingClip,
   isHookRendered,
   resolveClipHookLocation,
@@ -19,6 +21,85 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
     theme: 'Viral Coding Tips',
     virality_score: 95
   };
+
+  describe('deriveHookCutBounds and parseClipCutBounds', () => {
+    it('derives exact integer cut bounds with floor/ceil and float epsilon', () => {
+      expect(deriveHookCutBounds({ start: 10, end: 25 }, 2.0)).toEqual({
+        start: 8,
+        end: 25
+      });
+      expect(deriveHookCutBounds({ start: 10.4, end: 25.3 }, 2.0)).toEqual({
+        start: 8,
+        end: 26
+      });
+      expect(deriveHookCutBounds({ start: 1, end: 15 }, 2.0)).toEqual({
+        start: 0,
+        end: 15
+      });
+      expect(deriveHookCutBounds({ start: 10.0, end: 25.0 }, 2.0)).toEqual({
+        start: 8,
+        end: 25
+      });
+      expect(deriveHookCutBounds(null, 2.0)).toBeNull();
+      expect(deriveHookCutBounds({ start: NaN, end: 25 }, 2.0)).toBeNull();
+      // Supports 1s/2s effective user-trimmed clips where raw end <= start because of 2s safety buffer
+      expect(deriveHookCutBounds({ start: 2620, end: 2620 }, 2.0)).toEqual({
+        start: 2618,
+        end: 2620
+      });
+      expect(deriveHookCutBounds({ start: 2620, end: 2619 }, 2.0)).toEqual({
+        start: 2618,
+        end: 2619
+      });
+      // Rejects truly inverted or zero-length effective clips
+      expect(deriveHookCutBounds({ start: 20, end: 15 }, 2.0)).toBeNull();
+      expect(deriveHookCutBounds({ start: 10, end: 10 }, 0.0)).toBeNull();
+    });
+
+    it('matches 1s and 2s effective user-trimmed clips while rejecting zero-length clips', () => {
+      const clips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '2618_2620_short_two' },
+        { folder_name: sampleFolder, clip_id: '2618_2619_short_one' },
+        { folder_name: sampleFolder, clip_id: '10_10_degenerate' }
+      ];
+      expect(
+        findMatchingClip(
+          { start: 2620, end: 2620, theme: 'Short Two' },
+          clips,
+          sampleFolder,
+          2.0
+        )?.clip_id
+      ).toBe('2618_2620_short_two');
+      expect(
+        findMatchingClip(
+          { start: 2620, end: 2619, theme: 'Short One' },
+          clips,
+          sampleFolder,
+          2.0
+        )?.clip_id
+      ).toBe('2618_2619_short_one');
+      expect(
+        findMatchingClip(
+          { start: 10, end: 10, theme: 'Degenerate' },
+          clips,
+          sampleFolder,
+          0.0
+        )
+      ).toBeUndefined();
+    });
+
+    it('parses clip cut bounds from clip_id safely', () => {
+      expect(parseClipCutBounds('8_26_viral_hook')).toEqual({
+        start: 8,
+        end: 26
+      });
+      expect(parseClipCutBounds('10_25')).toEqual({ start: 10, end: 25 });
+      expect(parseClipCutBounds('invalid')).toBeNull();
+      expect(parseClipCutBounds('abc_25_hook')).toBeNull();
+      expect(parseClipCutBounds('10_nan_hook')).toBeNull();
+      expect(parseClipCutBounds(null)).toBeNull();
+    });
+  });
 
   describe('findMatchingClip', () => {
     it('returns undefined if hook is null or undefined', () => {
@@ -53,7 +134,7 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       expect(findMatchingClip(baseHook, clips, sampleFolder)).toBeUndefined();
     });
 
-    it('matches clip using custom safetyBuffer interval calculation within 1.5s tolerance', () => {
+    it('matches clip using exact custom safetyBuffer interval calculation', () => {
       // hook: start: 10, end: 25, safetyBuffer: 3.0 -> expectedStart: 7, expectedEnd: 25
       const clips: ReadyClip[] = [
         { folder_name: sampleFolder, clip_id: '7_25_custom_buffer' }
@@ -61,6 +142,29 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       const match = findMatchingClip(baseHook, clips, sampleFolder, 3.0);
       expect(match).toBeDefined();
       expect(match?.clip_id).toBe('7_25_custom_buffer');
+    });
+
+    it('matches clip using exact fractional cut bounds (floor start - buffer, ceil end)', () => {
+      const fractionalHook: Hook = {
+        start: 10.4,
+        end: 25.3,
+        theme: 'Fractional Hook'
+      };
+      const clips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '8_26_fractional_hook' }
+      ];
+      expect(
+        findMatchingClip(fractionalHook, clips, sampleFolder, 2.0)?.clip_id
+      ).toBe('8_26_fractional_hook');
+      // 8_25 does NOT match 10.4..25.3 because ceil(25.3) is 26
+      expect(
+        findMatchingClip(
+          fractionalHook,
+          [{ folder_name: sampleFolder, clip_id: '8_25_fractional_hook' }],
+          sampleFolder,
+          2.0
+        )
+      ).toBeUndefined();
     });
 
     it('matches clip using default 2.0s safetyBuffer interval calculation', () => {
@@ -84,6 +188,25 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       expect(match?.clip_id).toBe('10_25_zero_buffer');
     });
 
+    it('prefers exact safetyBuffer match over legacy 0s buffer and breaks exact ties by theme', () => {
+      const hook: Hook = { start: 8, end: 25, theme: 'Alpha Hook' };
+      const clips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '8_25_alpha_hook' },
+        { folder_name: sampleFolder, clip_id: '6_25_alpha_hook' }
+      ];
+      expect(findMatchingClip(hook, clips, sampleFolder, 2.0)?.clip_id).toBe(
+        '6_25_alpha_hook'
+      );
+
+      const tiedClips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '6_25_other_hook' },
+        { folder_name: sampleFolder, clip_id: '6_25_alpha_hook' }
+      ];
+      expect(
+        findMatchingClip(hook, tiedClips, sampleFolder, 2.0)?.clip_id
+      ).toBe('6_25_alpha_hook');
+    });
+
     it('handles hook starting near 0 where Math.max(0, start - buffer) clamps to 0', () => {
       const nearZeroHook: Hook = { start: 1, end: 15, theme: 'Intro' };
       // buffer 2.0 -> Math.max(0, 1 - 2) = 0
@@ -95,29 +218,24 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       expect(match?.clip_id).toBe('0_15_intro');
     });
 
-    it('matches clip when duration overlap ratio is >= 80%', () => {
-      // hook duration = 25 - 10 = 15s. 80% is 12s.
-      // Clip from 11 to 24 gives overlap 13s (13 / 15 = 86.6%)
-      // Neither interval match fires because abs(11 - 8) = 3 >= 1.5 and abs(11 - 10) = 1, but abs(24 - 25) = 1...
-      // Let's craft clip: cStart: 12, cEnd: 25.
-      // expectedStart(8): abs(12-8) = 4 >= 1.5; expectedStartDefault(8): 4; expectedStartNone(10): abs(12-10) = 2 >= 1.5
-      // Overlap: min(25, 25) - max(12, 10) = 25 - 12 = 13s. Overlap ratio = 13/15 = 86.6% >= 80%
-      const clips: ReadyClip[] = [
-        { folder_name: sampleFolder, clip_id: '12_25_overlap_clip' }
+    it('rejects clips with 1-second drift in start or end bounds', () => {
+      const driftedClips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '9_25_start_drift' },
+        { folder_name: sampleFolder, clip_id: '7_25_start_drift' },
+        { folder_name: sampleFolder, clip_id: '8_26_end_drift' },
+        { folder_name: sampleFolder, clip_id: '8_24_end_drift' }
       ];
-      const match = findMatchingClip(baseHook, clips, sampleFolder);
-      expect(match).toBeDefined();
-      expect(match?.clip_id).toBe('12_25_overlap_clip');
+      expect(
+        findMatchingClip(baseHook, driftedClips, sampleFolder, 2.0)
+      ).toBeUndefined();
     });
 
-    it('rejects clip when overlap ratio is less than 80%', () => {
-      // hook duration = 15s. Clip from 15 to 25 gives overlap 10s (10/15 = 66.6% < 80%)
-      // and interval differences: cStart=15, expected=8/10 (diff >= 5)
+    it('rejects clips that only overlap >= 80% without exact cut bounds', () => {
       const clips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '12_25_overlap_clip' },
         { folder_name: sampleFolder, clip_id: '15_25_insufficient_overlap' }
       ];
-      const match = findMatchingClip(baseHook, clips, sampleFolder);
-      expect(match).toBeUndefined();
+      expect(findMatchingClip(baseHook, clips, sampleFolder)).toBeUndefined();
     });
 
     it('rejects clip when hook duration is zero or negative', () => {
@@ -130,46 +248,25 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       ).toBeUndefined();
     });
 
-    it('matches clip using normalized theme slug when timestamps do not match', () => {
-      // Timestamp far away: cStart: 50, cEnd: 60 (diff > 20s, 0 overlap)
-      // Theme has punctuation, spaces, uppercase
+    it('rejects clips that only match normalized theme slug at different timestamps', () => {
       const clips: ReadyClip[] = [
-        { folder_name: sampleFolder, clip_id: '50_60_viral_coding_tips_clip' }
-      ];
-      const match = findMatchingClip(baseHook, clips, sampleFolder);
-      expect(match).toBeDefined();
-      expect(match?.clip_id).toBe('50_60_viral_coding_tips_clip');
-    });
-
-    it('matches clip when hook theme is substring of clip theme or vice versa', () => {
-      const longHook: Hook = {
-        start: 100,
-        end: 120,
-        theme: 'Advanced TypeScript Masterclass & Architecture'
-      };
-      const clips: ReadyClip[] = [
+        { folder_name: sampleFolder, clip_id: '50_60_viral_coding_tips_clip' },
         {
           folder_name: sampleFolder,
           clip_id: '0_10_advanced_typescript_masterclass'
         }
       ];
-      const match = findMatchingClip(longHook, clips, sampleFolder);
-      expect(match).toBeDefined();
-      expect(match?.clip_id).toBe('0_10_advanced_typescript_masterclass');
-    });
-
-    it('ignores theme matching if clip_id has fewer than 3 parts or themes are empty', () => {
-      const clips: ReadyClip[] = [
-        { folder_name: sampleFolder, clip_id: '50_60' }
-      ];
       expect(findMatchingClip(baseHook, clips, sampleFolder)).toBeUndefined();
-
-      const hookWithoutTheme: Hook = { start: 100, end: 120, theme: '   ' };
-      const clips2: ReadyClip[] = [
-        { folder_name: sampleFolder, clip_id: '50_60_empty_theme' }
-      ];
       expect(
-        findMatchingClip(hookWithoutTheme, clips2, sampleFolder)
+        findMatchingClip(
+          {
+            start: 100,
+            end: 120,
+            theme: 'Advanced TypeScript Masterclass & Architecture'
+          },
+          clips,
+          sampleFolder
+        )
       ).toBeUndefined();
     });
 
@@ -359,7 +456,7 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       expect(emptyMatcher.isActiveHook(baseHook)).toBe(false);
     });
 
-    it('pre-indexes clips for parity with standalone heuristics and exposes isActiveHook', () => {
+    it('pre-indexes clips for strict cut-bounds matching and exposes isActiveHook', () => {
       const matcherClips: ReadyClip[] = [
         { folder_name: 'other-folder', clip_id: '8_25_wrong_folder' },
         { folder_name: sampleFolder, clip_id: 'invalid_id' },
@@ -387,8 +484,8 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
           start: 100,
           end: 120,
           theme: 'Viral Coding Tips!'
-        })?.clip_id
-      ).toBe('50_60_viral_coding_tips_slug');
+        })
+      ).toBeUndefined();
       expect(matcher.isHookRendered(baseHook)).toBe(true);
 
       expect(matcher.isActiveHook(baseHook)).toBe(true);
@@ -407,8 +504,9 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
 
     it('caches default matches per hook while invalidating when hook fields mutate and isolating overrideBuffer', () => {
       const clips: ReadyClip[] = [
-        { folder_name: sampleFolder, clip_id: '10_21_override' },
-        { folder_name: sampleFolder, clip_id: '18_22_default' }
+        { folder_name: sampleFolder, clip_id: '10_22_override' },
+        { folder_name: sampleFolder, clip_id: '18_22_default' },
+        { folder_name: sampleFolder, clip_id: '18_22_fresh_theme_slug' }
       ];
       const matcher = new HookClipMatcher({
         readyClips: clips,
@@ -426,12 +524,18 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       expect(matcher.findMatchingClip(mutableHook)?.clip_id).toBe(
         '18_22_default'
       );
-      // overrideBuffer=10.0 matches 10_21_override (< 80% overlap, out of 2.0s range) without poisoning default cache
+      // overrideBuffer=10.0 matches exact 10_22_override without poisoning default cache
       expect(matcher.findMatchingClip(mutableHook, 10.0)?.clip_id).toBe(
-        '10_21_override'
+        '10_22_override'
       );
       expect(matcher.findMatchingClip(mutableHook)?.clip_id).toBe(
         '18_22_default'
+      );
+
+      // Mutating theme in place invalidates cache and selects exact-bound theme tie-breaker
+      mutableHook.theme = 'Fresh Theme Slug';
+      expect(matcher.findMatchingClip(mutableHook)?.clip_id).toBe(
+        '18_22_fresh_theme_slug'
       );
 
       // Mutating hook timestamps in place invalidates the entry
@@ -439,23 +543,6 @@ describe('HookClipMatcher Domain Engine (TDD)', () => {
       mutableHook.end = 220;
       expect(matcher.findMatchingClip(mutableHook)).toBeUndefined();
       expect(matcher.isHookRendered(mutableHook)).toBe(false);
-
-      // Mutating theme in place recomputes normalized theme lookup
-      clips.push({
-        folder_name: sampleFolder,
-        clip_id: '500_520_fresh_theme_slug'
-      });
-      const freshMatcher = new HookClipMatcher({
-        readyClips: clips,
-        folderName: sampleFolder,
-        safetyBuffer: 2.0,
-        jobStatus: 'ready'
-      });
-      expect(freshMatcher.findMatchingClip(mutableHook)).toBeUndefined();
-      mutableHook.theme = 'Fresh Theme Slug';
-      expect(freshMatcher.findMatchingClip(mutableHook)?.clip_id).toBe(
-        '500_520_fresh_theme_slug'
-      );
     });
 
     it('supports runtimeOverride on isHookRendered without discarding cached clip matches and indexes bounds across rounded integer boundaries', () => {

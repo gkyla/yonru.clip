@@ -2005,4 +2005,164 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       vi.useRealTimers();
     }
   });
+
+  it('forwards replaceClipId/hookBoundsUpdate, updates hooks/savedHooks/lastAccessedClip on ready, and preserves options across retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const extractBodies: Record<string, unknown>[] = [];
+      let failFirstExtract = true;
+
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn((url: string, opts?: { body?: Record<string, unknown> }) => {
+          if (url.includes('/api/extract-clip')) {
+            extractBodies.push(opts?.body ?? {});
+            if (failFirstExtract) {
+              failFirstExtract = false;
+              return Promise.reject(new Error('Network blip'));
+            }
+            return Promise.resolve({ job_id: 'job-recut', status: 'fetching' });
+          }
+          if (url.includes('/api/job/job-recut')) {
+            return Promise.resolve({
+              job_id: 'job-recut',
+              status: 'ready',
+              folder_name: 'folder_recut',
+              replaced_clip_id: '8_40_Ready_Hook',
+              hooks: [
+                {
+                  start: 10.4,
+                  end: 41,
+                  originalStart: 10,
+                  originalEnd: 40,
+                  theme: 'Ready Hook'
+                }
+              ],
+              saved_hooks: [
+                {
+                  _id: 's1',
+                  start: 10.4,
+                  end: 41,
+                  originalStart: 10,
+                  originalEnd: 40,
+                  theme: 'Ready Hook'
+                }
+              ],
+              clip: {
+                asset_url:
+                  '/assets/clips/folder_recut/8_41_Ready_Hook/video.mp4',
+                duration: 33,
+                start: 8,
+                end: 41,
+                theme: 'Ready Hook'
+              }
+            });
+          }
+          if (url.includes('/api/clip-session/folder_recut/8_41_Ready_Hook')) {
+            return Promise.resolve({
+              session: {
+                folder_name: 'folder_recut',
+                clip_id: '8_41_Ready_Hook',
+                transcript: [{ start: 0, duration: 1, text: 'Fresh' }],
+                style_settings: {},
+                timeline: [],
+                history: {},
+                cover_config: null,
+                crop_map: []
+              }
+            });
+          }
+          return Promise.resolve({});
+        })
+      );
+
+      const job = useClipperJob();
+      const jobIdState = useState<string | null>('jobId');
+      const lastClipState = useState<{
+        folder: string;
+        clip_id: string;
+      } | null>('lastAccessedClip', () => null);
+      const savedHooksState = useState<unknown[]>('savedHooks', () => []);
+      const hooksState = useState<unknown[]>('hooks', () => []);
+
+      jobIdState.value = 'job-recut';
+      lastClipState.value = {
+        folder: 'folder_recut',
+        clip_id: '8_40_Ready_Hook'
+      };
+      localStorage.setItem(
+        'yonru_last_clip',
+        JSON.stringify(lastClipState.value)
+      );
+
+      const draftHook = {
+        start: 10.4,
+        end: 41,
+        originalStart: 10,
+        originalEnd: 40,
+        theme: 'Ready Hook'
+      };
+      const extractOpts = {
+        replaceClipId: '8_40_Ready_Hook',
+        hookBoundsUpdate: {
+          previousStart: 10,
+          previousEnd: 40,
+          start: 10.4,
+          end: 41,
+          originalStart: 10,
+          originalEnd: 40,
+          hookId: 's1'
+        }
+      };
+
+      // First attempt fails -> keeps pending options for retry
+      await job.extractClip(draftHook, extractOpts);
+      expect(extractBodies[0]).toMatchObject({
+        job_id: 'job-recut',
+        start_time: 8,
+        end_time: 41,
+        replace_clip_id: '8_40_Ready_Hook',
+        hook_bounds_update: {
+          previous_start: 10,
+          previous_end: 40,
+          start: 10.4,
+          end: 41,
+          original_start: 10,
+          original_end: 40,
+          hook_id: 's1'
+        }
+      });
+
+      // Retry without explicit options re-sends preserved replace_clip_id & hook_bounds_update
+      await job.extractClip(draftHook);
+      expect(extractBodies[1]).toMatchObject({
+        replace_clip_id: '8_40_Ready_Hook',
+        hook_bounds_update: {
+          previous_start: 10,
+          previous_end: 40,
+          start: 10.4,
+          end: 41,
+          original_start: 10,
+          original_end: 40,
+          hook_id: 's1'
+        }
+      });
+
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.waitFor(() => {
+        expect(job.jobStatus.value).toBe('ready');
+      });
+
+      expect(hooksState.value).toMatchObject([{ start: 10.4, end: 41 }]);
+      expect(savedHooksState.value).toMatchObject([
+        { _id: 's1', start: 10.4, end: 41 }
+      ]);
+      expect(lastClipState.value).toBeNull();
+      expect(localStorage.getItem('yonru_last_clip')).toBeNull();
+
+      job.stopPolling();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

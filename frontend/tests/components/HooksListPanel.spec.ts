@@ -288,4 +288,55 @@ describe('HooksListPanel Component', () => {
     expect(activeCards).toHaveLength(1);
     expect(activeCards[0]?.text()).toContain('HOOK 02');
   });
+
+  it('displays derived cut bounds and duration on both Generated and Saved Studio Hook Cards', async () => {
+    const editedHook = {
+      _id: 'saved-edited',
+      start: 2620,
+      end: 2629,
+      theme: 'Debat 26 Jam',
+      transcript_quote: 'Shortened hook quote.',
+      virality_score: 95
+    };
+    mockState.hooks.value = [editedHook];
+    mockState.savedHooks.value = [editedHook];
+    mockState.activeHook.value = editedHook;
+
+    const generatedWrapper = mount(HooksListPanel, {
+      props: {
+        panelTab: 'generated',
+        isCurrentHookSaved: true,
+        isOverlayVisible: false,
+        isHookRendered: () => true,
+        isActiveHook: () => true
+      },
+      global: {
+        stubs: { Icon: true, NuxtIcon: true, ContentAuditPanel: true }
+      }
+    });
+
+    expect(generatedWrapper.text()).toContain('11s');
+    expect(generatedWrapper.text()).toContain('43:38');
+    expect(generatedWrapper.text()).toContain('43:49');
+
+    const savedWrapper = mount(HooksListPanel, {
+      props: {
+        panelTab: 'saved',
+        isCurrentHookSaved: true,
+        isOverlayVisible: false,
+        isHookRendered: () => true,
+        isActiveHook: () => true
+      },
+      global: {
+        stubs: { Icon: true, NuxtIcon: true, ContentAuditPanel: true }
+      }
+    });
+
+    expect(savedWrapper.text()).toContain('11s');
+    expect(savedWrapper.text()).toContain('43:38');
+    expect(savedWrapper.text()).toContain('43:49');
+
+    generatedWrapper.unmount();
+    savedWrapper.unmount();
+  });
 });

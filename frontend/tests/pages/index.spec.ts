@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import index from '../../app/pages/index.vue';
 import HookResultsGallery from '../../app/components/home/HookResultsGallery.vue';
+import CinematicHookPreviewModal from '../../app/components/home/CinematicHookPreviewModal.vue';
 import CachedVideoLibrary from '../../app/components/home/CachedVideoLibrary.vue';
 import PipelineProgressStepper from '../../app/components/home/PipelineProgressStepper.vue';
 import { ref } from 'vue';
@@ -332,24 +333,29 @@ describe('Index Page & Sub-Modules', () => {
     expect(startInput).toBeDefined();
     expect(endInput).toBeDefined();
 
-    // Trigger arrow up on start input
+    const modalVm = wrapper.findComponent(CinematicHookPreviewModal)
+      .vm as unknown as { currentHook: Hook };
+
+    // Trigger arrow up on start input (mutates modal draft only)
     await startInput!.trigger('keydown.up');
-    expect(vm.selectedModalHook.start).toBe(13.0);
+    expect(modalVm.currentHook.start).toBe(13.0);
+    expect(vm.selectedModalHook.start).toBe(12.0);
     expect(vm.startInputStr).toBe('00:11');
 
     // Trigger arrow down on start input
     await startInput!.trigger('keydown.down');
-    expect(vm.selectedModalHook.start).toBe(12.0);
+    expect(modalVm.currentHook.start).toBe(12.0);
     expect(vm.startInputStr).toBe('00:10');
 
     // Trigger arrow up on end input
     await endInput!.trigger('keydown.up');
-    expect(vm.selectedModalHook.end).toBe(21.0);
+    expect(modalVm.currentHook.end).toBe(21.0);
+    expect(vm.selectedModalHook.end).toBe(20.0);
     expect(vm.endInputStr).toBe('00:21');
 
     // Trigger arrow down on end input
     await endInput!.trigger('keydown.down');
-    expect(vm.selectedModalHook.end).toBe(20.0);
+    expect(modalVm.currentHook.end).toBe(20.0);
     expect(vm.endInputStr).toBe('00:20');
   });
 
@@ -1482,6 +1488,96 @@ describe('Index Page & Sub-Modules', () => {
 
       expect(mockState.isNavigatingToEditor.value).toBe(false);
       expect(mockState.showToast).toHaveBeenCalledWith('Cut failed', 'error');
+    });
+
+    it('bypasses loadReadyClip and passes extractOptions when replacing a Ready Clip (even on 2s-earlier legacy-0s collision)', async () => {
+      vi.stubGlobal(
+        '$fetch',
+        vi.fn().mockImplementation(url => {
+          if (String(url).includes('/api/ready-clips')) {
+            return Promise.resolve({
+              clips: [
+                {
+                  folder_name: 'f1',
+                  clip_id: '8_20_Test_Hook',
+                  theme: 'Test Hook'
+                }
+              ]
+            });
+          }
+          return Promise.resolve({});
+        })
+      );
+
+      const wrapper = mount(index, {
+        global: {
+          stubs: {
+            NuxtLayout: { template: '<div><slot /></div>' },
+            NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+            Icon: true,
+            NuxtIcon: true
+          }
+        }
+      });
+      await flushPromises();
+
+      const router = useRouter();
+      const pushSpy = vi.spyOn(router, 'push').mockResolvedValue(undefined);
+
+      try {
+        mockState.folderName.value = 'f1';
+        mockState.jobId.value = 'job-123';
+        mockState.jobStatus.value = 'ready';
+        const originalHook = { start: 10, end: 20, theme: 'Test Hook' } as Hook;
+        mockState.hooks.value = [
+          { start: 0, end: 8, theme: 'Other Hook' } as Hook,
+          originalHook
+        ];
+        // Draft shifted 2s earlier (start: 8 -> legacy 0s matches old 8_20_Test_Hook!)
+        const draftHook = {
+          start: 8,
+          end: 20,
+          originalStart: 10,
+          originalEnd: 20,
+          theme: 'Test Hook'
+        } as Hook;
+        const extractOptions = {
+          replaceClipId: '8_20_Test_Hook',
+          hookBoundsUpdate: {
+            previousStart: 10,
+            previousEnd: 20,
+            start: 8,
+            end: 20,
+            originalStart: 10,
+            originalEnd: 20
+          }
+        };
+
+        const vm = wrapper.vm as unknown as {
+          selectHook: (
+            hook: Hook,
+            options?: typeof extractOptions
+          ) => Promise<void>;
+        };
+        await vm.selectHook(draftHook, extractOptions);
+
+        expect(mockState.loadReadyClipIntoEditor).not.toHaveBeenCalled();
+        expect(mockState.extractClip).toHaveBeenCalledWith(
+          draftHook,
+          extractOptions
+        );
+        expect(pushSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            path: '/editor',
+            query: expect.objectContaining({
+              hook_index: 1,
+              tab: 'generated'
+            })
+          })
+        );
+      } finally {
+        pushSpy.mockRestore();
+      }
     });
   });
 

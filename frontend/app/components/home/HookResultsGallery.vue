@@ -148,11 +148,12 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import type { Hook, ReadyClip } from '../../types/clipper';
+import type { Hook, HookExtractOptions, ReadyClip } from '../../types/clipper';
 import CinematicHookPreviewModal from './CinematicHookPreviewModal.vue';
 import HookResultCard from './HookResultCard.vue';
 import {
   HookClipMatcher,
+  deriveHookCutBounds,
   findHookByBoundsInIndex,
   indexHooksByBounds
 } from '../../utils/hookClipMatcher';
@@ -163,7 +164,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'select-hook', hook: Hook): void;
+  (e: 'select-hook', hook: Hook, options?: HookExtractOptions): void;
   (e: 'back-to-library'): void;
 }>();
 
@@ -255,6 +256,11 @@ const displayedHookCards = computed(() => {
   return displayedHooks.value.map((hook: Hook, index: number) => {
     const matchedClip = matcher.findMatchingClip(hook);
     const clipThumb = matchedClip?.thumbnail_url;
+    const cutBounds = deriveHookCutBounds(hook, buffer);
+    const displayStart = cutBounds
+      ? cutBounds.start
+      : Math.max(0, Number(hook.start) - buffer);
+    const displayEnd = cutBounds ? cutBounds.end : Number(hook.end);
     return {
       hook,
       key: hook._id || hook.id || `${index}-${hook.start}-${hook.end}`,
@@ -263,10 +269,10 @@ const displayedHookCards = computed(() => {
       matchedClipThumbnailUrl:
         clipThumb && !clipThumb.endsWith('/poster.jpg') ? clipThumb : null,
       isSaved: findSavedHookMatch(hook) !== undefined,
-      effectiveStart: Math.max(0, Number(hook.start) - buffer),
-      durationLabel: formatHookDuration(hook.start, hook.end),
-      formattedStart: state.formatDuration(hook.start),
-      formattedEnd: state.formatDuration(hook.end)
+      effectiveStart: displayStart,
+      durationLabel: formatHookDuration(displayStart, displayEnd),
+      formattedStart: state.formatDuration(displayStart),
+      formattedEnd: state.formatDuration(displayEnd)
     };
   });
 });
@@ -293,8 +299,12 @@ async function onModalRemoveSavedHook(hook: Hook) {
   if (existing?._id) await state.deleteSavedHook(existing._id);
 }
 
-function onModalOpenInEditor(hook: Hook) {
-  emit('select-hook', hook);
+function onModalOpenInEditor(hook: Hook, options?: HookExtractOptions) {
+  if (options !== undefined) {
+    emit('select-hook', hook, options);
+  } else {
+    emit('select-hook', hook);
+  }
   selectedModalHook.value = null;
 }
 

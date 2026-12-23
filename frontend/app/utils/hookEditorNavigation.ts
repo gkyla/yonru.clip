@@ -1,12 +1,16 @@
 import type { Ref } from 'vue';
-import type { Hook, ReadyClip } from '../types/clipper';
+import type { Hook, HookExtractOptions, ReadyClip } from '../types/clipper';
 import type { ToastType } from '../composables/useAppNotifier';
 import type {
   EditorRouterLike,
   OpenReadyClipInput,
   OpenReadyClipOptions
 } from '../composables/useClipEditorSession';
-import { findMatchingClip, type ClipHookLocation } from './hookClipMatcher';
+import {
+  findMatchingClip,
+  hooksHaveSameBounds,
+  type ClipHookLocation
+} from './hookClipMatcher';
 import { isProcessingStatus } from './pipelineStatus';
 
 export interface HookEditorNavigationState {
@@ -25,7 +29,7 @@ export interface HookEditorNavigationState {
     router: EditorRouterLike,
     options?: OpenReadyClipOptions
   ) => Promise<boolean>;
-  extractClip: (hook: Hook) => Promise<void>;
+  extractClip: (hook: Hook, options?: HookExtractOptions) => Promise<void>;
   showToast: (message: string, type?: ToastType) => void;
 }
 
@@ -33,6 +37,7 @@ export interface OpenHookInEditorOptions {
   state: HookEditorNavigationState;
   router: EditorRouterLike;
   tab?: ClipHookLocation['tab'];
+  extractOptions?: HookExtractOptions;
   onOpenReadyClip?: (clip: ReadyClip) => Promise<unknown>;
 }
 
@@ -40,18 +45,23 @@ export async function openHookInEditor(
   hook: Hook,
   options: OpenHookInEditorOptions
 ): Promise<boolean> {
-  const { state, router, onOpenReadyClip } = options;
+  const { state, router, extractOptions, onOpenReadyClip } = options;
 
   if (isProcessingStatus(state.jobStatus.value)) {
     return false;
   }
 
-  const matchingClip = findMatchingClip(
-    hook,
-    state.readyClips.value,
-    state.folderName.value,
-    state.startSafetyBuffer?.value ?? 2.0
+  const shouldForceExtract = Boolean(
+    extractOptions?.replaceClipId || extractOptions?.hookBoundsUpdate
   );
+  const matchingClip = shouldForceExtract
+    ? undefined
+    : findMatchingClip(
+        hook,
+        state.readyClips.value,
+        state.folderName.value,
+        state.startSafetyBuffer?.value ?? 2.0
+      );
   if (matchingClip) {
     if (onOpenReadyClip) {
       await onOpenReadyClip(matchingClip);
@@ -78,7 +88,11 @@ export async function openHookInEditor(
   state.activeHook.value = hook;
 
   try {
-    await state.extractClip(hook);
+    if (extractOptions !== undefined) {
+      await state.extractClip(hook, extractOptions);
+    } else {
+      await state.extractClip(hook);
+    }
 
     if (state.jobStatus.value === 'error') {
       throw new Error(state.jobError.value || 'Failed to extract clip.');
@@ -88,7 +102,28 @@ export async function openHookInEditor(
       options.tab ?? (hook.saved ? 'saved' : 'generated');
     const targetList =
       requestedTab === 'saved' ? state.savedHooks.value : state.hooks.value;
-    const hookIndex = targetList.indexOf(hook);
+    let hookIndex = targetList.indexOf(hook);
+    if (hookIndex < 0) {
+      const targetHookId = extractOptions?.hookBoundsUpdate?.hookId;
+      if (targetHookId) {
+        hookIndex = targetList.findIndex(
+          item => item._id === targetHookId || item.id === targetHookId
+        );
+      }
+    }
+    if (hookIndex < 0 && extractOptions?.hookBoundsUpdate) {
+      const prevTarget: Hook = {
+        start: extractOptions.hookBoundsUpdate.previousStart,
+        end: extractOptions.hookBoundsUpdate.previousEnd,
+        theme: hook.theme
+      };
+      hookIndex = targetList.findIndex(item =>
+        hooksHaveSameBounds(item, prevTarget)
+      );
+    }
+    if (hookIndex < 0) {
+      hookIndex = targetList.findIndex(item => hooksHaveSameBounds(item, hook));
+    }
 
     await router.push({
       path: '/editor',

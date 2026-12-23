@@ -31,16 +31,51 @@ interface ScoredHookCandidate {
   matchesTheme: boolean;
 }
 
+export interface HookCutBounds {
+  start: number;
+  end: number;
+}
+
 interface HookMatchContext {
-  hStart: number;
-  hEnd: number;
-  hookDuration: number;
   expectedStart: number;
   expectedStartDefault: number;
   expectedStartNone: number;
   expectedEnd: number;
   rawTheme: string;
   normalizedTheme: string | null;
+}
+
+const CUT_BOUNDS_EPSILON = 1e-9;
+
+export function deriveHookCutBounds(
+  hook: Pick<Hook, 'start' | 'end'> | null | undefined,
+  safetyBuffer: number = 2.0
+): HookCutBounds | null {
+  if (!hook) return null;
+  const hStart = parseNumericBound(hook.start);
+  const hEnd = parseNumericBound(hook.end);
+  if (hStart === null || hEnd === null || hStart < 0 || hEnd <= 0) {
+    return null;
+  }
+  const start = Math.max(
+    0,
+    Math.floor(hStart - safetyBuffer + CUT_BOUNDS_EPSILON)
+  );
+  const end = Math.ceil(hEnd - CUT_BOUNDS_EPSILON);
+  if (end <= start) return null;
+  return { start, end };
+}
+
+export function parseClipCutBounds(
+  clipId: string | null | undefined
+): HookCutBounds | null {
+  if (!clipId) return null;
+  const parts = clipId.split('_');
+  if (parts.length < 2) return null;
+  const start = parseNumericBound(parts[0]);
+  const end = parseNumericBound(parts[1]);
+  if (start === null || end === null) return null;
+  return { start, end };
 }
 
 interface IndexedReadyClip {
@@ -471,50 +506,76 @@ function buildHookMatchContext(
   if (!hook) return null;
   const hStart = parseNumericBound(hook.start);
   const hEnd = parseNumericBound(hook.end);
-  if (hStart === null || hEnd === null) {
+  if (hStart === null || hEnd === null || hStart < 0 || hEnd <= 0) {
+    return null;
+  }
+  const expectedStart = Math.max(
+    0,
+    Math.floor(hStart - safetyBuffer + CUT_BOUNDS_EPSILON)
+  );
+  const expectedStartDefault = Math.max(
+    0,
+    Math.floor(hStart - 2.0 + CUT_BOUNDS_EPSILON)
+  );
+  const expectedStartNone = Math.max(
+    0,
+    Math.floor(hStart + CUT_BOUNDS_EPSILON)
+  );
+  const expectedEnd = Math.ceil(hEnd - CUT_BOUNDS_EPSILON);
+  if (
+    expectedEnd <=
+    Math.min(expectedStart, expectedStartDefault, expectedStartNone)
+  ) {
     return null;
   }
   return {
-    hStart,
-    hEnd,
-    hookDuration: hEnd - hStart,
-    expectedStart: Math.max(0, Math.floor(hStart - safetyBuffer)),
-    expectedStartDefault: Math.max(0, Math.floor(hStart - 2.0)),
-    expectedStartNone: Math.max(0, Math.floor(hStart)),
-    expectedEnd: Math.ceil(hEnd),
+    expectedStart,
+    expectedStartDefault,
+    expectedStartNone,
+    expectedEnd,
     rawTheme: hook.theme || '',
     normalizedTheme: null
   };
 }
 
-function clipMatchesContext(
+interface ClipMatchRank {
+  bufferTier: 0 | 1 | 2;
+  themeRank: 0 | 1;
+}
+
+function scoreClipMatch(
   ctx: HookMatchContext,
   cStart: number,
   cEnd: number,
   getNormalizedClipTheme: () => string
-): boolean {
-  // 1-3. Custom, default (2.0s), or zero safety buffer interval
-  if (Math.abs(cEnd - ctx.expectedEnd) < 1.5) {
-    if (
-      Math.abs(cStart - ctx.expectedStart) < 1.5 ||
-      Math.abs(cStart - ctx.expectedStartDefault) < 1.5 ||
-      Math.abs(cStart - ctx.expectedStartNone) < 1.5
-    ) {
-      return true;
-    }
+): ClipMatchRank | null {
+  if (Math.abs(cEnd - ctx.expectedEnd) >= 1e-6) {
+    return null;
   }
 
-  // 4. Overlap ratio >= 80%
-  if (ctx.hookDuration > 0) {
-    const overlapStart = Math.max(cStart, ctx.hStart);
-    const overlapEnd = Math.min(cEnd, ctx.hEnd);
-    const overlap = overlapEnd - overlapStart;
-    if (overlap > 0 && overlap / ctx.hookDuration >= 0.8) {
-      return true;
-    }
+  let bufferTier: 0 | 1 | 2 | null = null;
+  if (
+    ctx.expectedEnd > ctx.expectedStart &&
+    Math.abs(cStart - ctx.expectedStart) < 1e-6
+  ) {
+    bufferTier = 0;
+  } else if (
+    ctx.expectedEnd > ctx.expectedStartDefault &&
+    Math.abs(cStart - ctx.expectedStartDefault) < 1e-6
+  ) {
+    bufferTier = 1;
+  } else if (
+    ctx.expectedEnd > ctx.expectedStartNone &&
+    Math.abs(cStart - ctx.expectedStartNone) < 1e-6
+  ) {
+    bufferTier = 2;
   }
 
-  // 5. Theme slug matching
+  if (bufferTier === null) {
+    return null;
+  }
+
+  let themeRank: 0 | 1 = 1;
   if (ctx.rawTheme) {
     const cleanClipTheme = getNormalizedClipTheme();
     if (cleanClipTheme) {
@@ -522,12 +583,23 @@ function clipMatchesContext(
         ctx.normalizedTheme = normalizeThemeText(ctx.rawTheme);
       }
       if (themesMatch(ctx.normalizedTheme, cleanClipTheme)) {
-        return true;
+        themeRank = 0;
       }
     }
   }
 
-  return false;
+  return { bufferTier, themeRank };
+}
+
+function isBetterClipRank(
+  candidate: ClipMatchRank,
+  best: ClipMatchRank | null
+): boolean {
+  if (!best) return true;
+  if (candidate.bufferTier !== best.bufferTier) {
+    return candidate.bufferTier < best.bufferTier;
+  }
+  return candidate.themeRank < best.themeRank;
 }
 
 function indexClipsForFolder(
@@ -540,19 +612,17 @@ function indexClipsForFolder(
   const indexed: IndexedReadyClip[] = [];
   for (const clip of readyClips) {
     if (clip.folder_name !== folderName) continue;
+    const bounds = parseClipCutBounds(clip.clip_id);
+    if (!bounds || bounds.end <= bounds.start) continue;
     const parts = clip.clip_id.split('_');
-    if (parts.length < 2) continue;
-    const cStart = parseNumericBound(parts[0]);
-    const cEnd = parseNumericBound(parts[1]);
-    if (cStart === null || cEnd === null) continue;
     const normalizedTheme =
       parts.length >= 3
         ? normalizeThemeText(parts.slice(2).join(' ').replace(/_/g, ' '))
         : '';
     indexed.push({
       clip,
-      start: cStart,
-      end: cEnd,
+      start: bounds.start,
+      end: bounds.end,
       normalizedTheme
     });
   }
@@ -560,12 +630,11 @@ function indexClipsForFolder(
 }
 
 /**
- * Finds the matching ReadyClip for a given Hook based on:
- * 1. Timestamp boundaries matching custom safetyBuffer (tolerance < 1.5s)
- * 2. Timestamp boundaries matching default 2.0s buffer (tolerance < 1.5s)
- * 3. Timestamp boundaries matching zero buffer (tolerance < 1.5s)
- * 4. Overlap ratio >= 80% of hook duration
- * 5. Sanitized theme slug comparison
+ * Finds the matching ReadyClip for a given Hook using strict exact derived cut bounds:
+ * 1. Exact custom safetyBuffer cut bounds (floor(start - buffer), ceil(end))
+ * 2. Exact default 2.0s buffer cut bounds
+ * 3. Exact legacy 0s buffer cut bounds
+ * Ties on identical exact cut bounds are broken by normalized theme match.
  */
 export function findMatchingClip(
   hook: Hook | null | undefined,
@@ -582,20 +651,25 @@ export function findMatchingClip(
     return undefined;
   }
 
-  return readyClips.find(c => {
-    if (c.folder_name !== folderName) return false;
+  let bestClip: ReadyClip | undefined;
+  let bestRank: ClipMatchRank | null = null;
+  for (const c of readyClips) {
+    if (c.folder_name !== folderName) continue;
+    const bounds = parseClipCutBounds(c.clip_id);
+    if (!bounds) continue;
     const parts = c.clip_id.split('_');
-    if (parts.length < 2) return false;
-    const cStart = parseNumericBound(parts[0]);
-    const cEnd = parseNumericBound(parts[1]);
-    if (cStart === null || cEnd === null) return false;
 
-    return clipMatchesContext(ctx, cStart, cEnd, () =>
+    const rank = scoreClipMatch(ctx, bounds.start, bounds.end, () =>
       parts.length >= 3
         ? normalizeThemeText(parts.slice(2).join(' ').replace(/_/g, ' '))
         : ''
     );
-  });
+    if (rank && isBetterClipRank(rank, bestRank)) {
+      bestRank = rank;
+      bestClip = c;
+    }
+  }
+  return bestClip;
 }
 
 /**
@@ -681,19 +755,21 @@ export class HookClipMatcher {
     if (!ctx || this.indexedClips.length === 0) {
       return undefined;
     }
+    let bestClip: ReadyClip | undefined;
+    let bestRank: ClipMatchRank | null = null;
     for (const entry of this.indexedClips) {
-      if (
-        clipMatchesContext(
-          ctx,
-          entry.start,
-          entry.end,
-          () => entry.normalizedTheme
-        )
-      ) {
-        return entry.clip;
+      const rank = scoreClipMatch(
+        ctx,
+        entry.start,
+        entry.end,
+        () => entry.normalizedTheme
+      );
+      if (rank && isBetterClipRank(rank, bestRank)) {
+        bestRank = rank;
+        bestClip = entry.clip;
       }
     }
-    return undefined;
+    return bestClip;
   }
 
   public findMatchingClip(
