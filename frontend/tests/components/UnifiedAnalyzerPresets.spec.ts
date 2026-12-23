@@ -189,6 +189,8 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     await wrapper.vm.$nextTick();
 
     const text = wrapper.text();
+    expect(text).toContain("Yonru's Presets");
+    expect(text).not.toContain('Smart Intent Presets');
     expect(text).toContain('Virality');
     expect(text).toContain('Funny & Relatable');
     expect(text).toContain('Educational & Debunk');
@@ -198,6 +200,14 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     // Groups custom templates under non-empty folder headers and hides empty folders
     expect(text).toContain('Podcast');
     expect(text).not.toContain('Empty Folder');
+
+    const presetChipButton = wrapper.find('button[title="Virality"]');
+    expect(presetChipButton.exists()).toBe(true);
+    const presetChipLabel = presetChipButton.find('span.font-semibold');
+    expect(presetChipLabel.exists()).toBe(true);
+    expect(presetChipLabel.text()).toBe('Virality');
+    expect(presetChipLabel.classes()).toContain('max-w-[128px]');
+    expect(presetChipLabel.classes()).toContain('truncate');
   });
 
   it('switches active preset when user clicks a preset option in dropdown', async () => {

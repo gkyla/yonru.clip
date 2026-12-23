@@ -95,6 +95,7 @@
           <div ref="presetDropdownRef" class="relative">
             <button
               :disabled="isProcessing"
+              :title="currentPresetOption.label"
               class="px-3 py-1.5 rounded-lg border transition-all duration-200 flex items-center gap-2 cursor-pointer disabled:opacity-50"
               :class="[
                 isPresetDropdownOpen
@@ -107,17 +108,19 @@
             >
               <Icon
                 :name="currentPresetOption.icon"
-                class="text-sm"
+                class="text-sm shrink-0"
                 :class="
                   currentPresetOption.isCustom
                     ? 'text-purple-400'
                     : 'text-accent-500'
                 "
               />
-              <span class="font-semibold">{{ currentPresetOption.label }}</span>
+              <span class="font-semibold min-w-0 max-w-[128px] truncate">{{
+                currentPresetOption.label
+              }}</span>
               <Icon
                 name="ri:arrow-down-s-line"
-                class="text-slate-500 text-xs transition-transform duration-200"
+                class="text-slate-500 text-xs shrink-0 transition-transform duration-200"
                 :class="{ 'rotate-180': isPresetDropdownOpen }"
               />
             </button>
@@ -135,7 +138,7 @@
                 v-if="isPresetDropdownOpen"
                 class="absolute top-full mt-2 left-0 w-[520px] bg-[#14171f] border border-surface-border rounded-2xl shadow-2xl p-3 z-50 animate-in fade-in duration-150 grid grid-cols-2 gap-3"
               >
-                <!-- Column 1: Smart Intent Presets -->
+                <!-- Column 1: Yonru's Presets -->
                 <div
                   class="flex flex-col gap-1.5 pr-2 border-r border-surface-border/60"
                 >
@@ -147,7 +150,7 @@
                         name="ri:sparkling-fill"
                         class="text-accent-500 text-xs"
                       />
-                      Smart Intent Presets
+                      Yonru's Presets
                     </span>
                   </div>
                   <div class="flex flex-col gap-1">
