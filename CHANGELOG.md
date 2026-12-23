@@ -2,6 +2,58 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-12-23
+
+### Features
+
+- **Partial Segment Downloads & Previews**:
+  - Replace full 360p `preview.mp4` and full 1080p `full.mp4` downloads with **on-demand `[start, end]` segment downloading**. Fetch only the clips you choose to edit while keeping initial URL analysis at **zero video bytes** (#458)
+  - Stream ad-free **up-to-1080p hook previews** through the FastAPI HTTP `Range` proxy with a bounded **Preview Stream Cache** (**2 GiB LRU**, **7-day TTL**) and live fetch ETA telemetry (#458)
+- **Prompts**:
+  - Add prompt folders, read-only presets, and a plain-text editor (#474)
+  - Replace template tags with short descriptions (#450)
+- **AI**:
+  - Add Gemini Helium as the default Hook Discovery Model (#466)
+  - Add a Thinking Level setting and auto-scaled Gemini timeouts (#464)
+- **Pipeline**: Redesign the progress stepper with ETA telemetry, fail-fast cancellation, and YouTube 403 recovery (#452)
+- **Launcher**:
+  - Add a safe instance handoff, runtime parity, and exporter browser recovery (#442) (#443)
+  - Add a user-friendly setup screen and pinned ready dashboard (#441)
+- **Hooks**: Upgrade hook thumbnails to 720p in the background (#461) (#462)
+- **Home**: Add recent analysis sorting to the cached video library (#471) (#472)
+- **Editor**: Pause playback during render and show dynamic tab titles (#484) (#485)
+- **Settings**: Guide users to the Gemini API Keys section and setup steps (#448)
+
+### Improvements
+
+- **Stream**:
+  - Reuse cached **up-to-1080p** preview bytes during FFmpeg clip extraction (**2× → 1×** stream lookup & download, single-flight range coalescing), avoiding double-downloads of previewed hooks and driving Editor **Fetch** wait toward **zero** (#458)
+  - Cache `/api/stream/{videoId}/info` responses (**120s TTL** in `WorkspaceCatalogCache`) and simplify hook switching with isolated timeupdate reads (#482)
+  - Index the preview stream cache and unblock the stream proxy (#475) (#476)
+- **Repository**: Speed up asset pruning and cache the prompt catalog to avoid repeated disk scans (#483)
+- **YouTube**: Deduplicate raw extraction and remove OpenCV from storyboard processing (#478)
+- **Thumbnails**: Harden background 720p HTTP Range keyframe backfill and `JobStore` live state (#479) (#480)
+- **Home**:
+  - Show last analyzed dates and match the analyzer icon
+  - Cap preset chip width and rename the presets heading
+- **Pipeline**: Move the AI Analysis retry chip to a non-shifting slot with trigger info
+- **Branding**: Adapt the favicon for light and dark mode and tighten symbol padding
+
+### Bug Fixes
+
+- **Hooks**:
+  - Allow re-cutting ready hooks and preserve adjusted bounds (#487)
+  - Keep valid hooks when cached video duration is missing or zero (#470)
+  - Stream Gemini hook discovery with thinking step-down to prevent 504 stalls (#454)
+- **YouTube**:
+  - Deduplicate raw extraction and remove OpenCV from storyboards (#478)
+  - Prevent wasted Gemini calls on format or 403 download failures (#455) (#456)
+- **Launcher**:
+  - Prevent pre-push tests from opening browser tabs (#460)
+  - Skip Bun install scripts and fall back to npm on failure (#439)
+- **Editor**: Guard the `/editor` route and route palette entries cleanly (#468)
+- **Settings**: Allow saving an empty Gemini API keys list (#446)
+
 ## [0.6.0] - 2026-12-12
 
 ### Features
