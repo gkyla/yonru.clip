@@ -924,6 +924,54 @@ describe('useClipEditorSession Composable', () => {
       expect(job.jobError.value).toBe('In-flight autosave failed');
     });
 
+    it('pauses playback synchronously before saveScheduler.flush resolves during renderClip', async () => {
+      let resolvePut!: (value: { status: string }) => void;
+      const mockFetch = vi.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolvePut = resolve;
+          })
+      );
+      vi.stubGlobal('$fetch', mockFetch);
+
+      const isPlaying = useState<boolean>('isPlaying', () => false);
+      isPlaying.value = true;
+
+      const job = useClipperJob();
+      const exportState = useClipperExport();
+      const timeline = useTimelineState();
+      timeline.isSavingLocked.value = false;
+      job.jobId.value = 'job-render-pause';
+      job.jobError.value = null;
+      exportState.renderStatus.value = 'idle';
+      const exportClipSpy = vi
+        .fn<typeof exportState.exportClip>()
+        .mockResolvedValue(undefined);
+
+      const session = useClipEditorSession({
+        job,
+        timeline,
+        exportState: { ...exportState, exportClip: exportClipSpy }
+      });
+      session.folderName.value = 'pauseFolder';
+      session.clipId.value = 'pauseClip';
+      session.fullTranscript.value = [
+        { start: 0, duration: 2, text: 'Dirty before pause' }
+      ];
+      session.bumpTranscriptRevision();
+
+      const renderPromise = session.renderClip(0, 'Paused Export');
+
+      expect(isPlaying.value).toBe(false);
+      expect(exportClipSpy).not.toHaveBeenCalled();
+
+      await nextTick();
+      resolvePut({ status: 'ok' });
+      await renderPromise;
+
+      expect(exportClipSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('bumpTranscriptRevision marks transcript dirty when unlocked and ignores when saving is locked', async () => {
       const mockFetch = vi.fn().mockResolvedValue({ status: 'ok' });
       vi.stubGlobal('$fetch', mockFetch);

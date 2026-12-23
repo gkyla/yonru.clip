@@ -165,6 +165,7 @@
 const route = useRoute();
 const router = useRouter();
 const state = useWorkspaceShell();
+useDocumentTitle();
 
 // Track unique routes visited in this session to show progress bar only on first visit
 const visitedRoutes = ref(new Set<string>());

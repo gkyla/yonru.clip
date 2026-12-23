@@ -399,6 +399,9 @@ onUnmounted(() => {
 });
 
 function prepareRender() {
+  if (state.isPlaying) {
+    state.isPlaying.value = false;
+  }
   if (state.activeHook?.value) {
     renderName.value = state.activeHook.value.theme || '';
   }

@@ -98,6 +98,7 @@ const mockState = {
   }),
   cropMap: ref<any[]>([]),
   currentTime: ref(0),
+  isPlaying: ref(false),
   activeSafeZone,
   safeZoneOpacity,
   safeZoneColor,
@@ -133,6 +134,7 @@ describe('SidebarSettings Component', () => {
     mockState.cropMode.value = 'manual';
     mockState.cropMap.value = [];
     mockState.currentTime.value = 0;
+    mockState.isPlaying.value = false;
     mockState.splitZoomTop.value = 1.0;
     mockState.splitZoomBottom.value = 1.0;
     mockState.splitOffsetXTop.value = 0;
@@ -535,5 +537,30 @@ describe('SidebarSettings Component', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('pauses playback immediately without moving the playhead when RENDER CLIP is clicked', async () => {
+    mockState.isPlaying.value = true;
+    mockState.currentTime.value = 12.5;
+    const wrapper = mount(SidebarSettings, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtIcon: true,
+          BlacklistSettings: true,
+          PresetStudioModal: true
+        }
+      }
+    });
+
+    const renderBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('RENDER CLIP'));
+    expect(renderBtn).toBeDefined();
+    await renderBtn!.trigger('click');
+
+    expect(mockState.isPlaying.value).toBe(false);
+    expect(mockState.currentTime.value).toBe(12.5);
+    expect(mockState.renderClip).not.toHaveBeenCalled();
   });
 });
