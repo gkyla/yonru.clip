@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Bug Fixes
 
 - **Self-update**: Add certifi TLS fallback and match modal design (#488)
+- **Changelog**: Fetch curated titles from release frontmatter for available updates (with `certifi` TLS fallback)
 
 ## [0.7.0] - 2026-12-23
 
