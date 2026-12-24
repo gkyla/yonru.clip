@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-  ARCHIVE_PRESERVED_PATHS,
   buildArchiveManualSteps,
   buildReleaseArchiveUrl,
   useSelfUpdate
@@ -416,18 +415,30 @@ describe('useSelfUpdate Composable', () => {
     expect(updater.preflight.value?.canUpdate).toBe(true);
   });
 
-  it('builds archive release URL and manual steps without em dashes', () => {
+  it('builds archive release URL and path-free manual steps without em dashes', () => {
     expect(buildReleaseArchiveUrl('0.5.0')).toBe(
       'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
     );
     const steps = buildArchiveManualSteps('0.5.0');
     expect(steps.length).toBeGreaterThanOrEqual(4);
-    expect(steps.join(' ')).toContain(
+    const combined = steps.join(' ');
+    expect(combined).toContain(
       'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
     );
+    expect(combined).toContain('clips');
     expect(steps.some(step => step.includes('—'))).toBe(false);
-    expect(ARCHIVE_PRESERVED_PATHS).toContain('backend/.env');
-    expect(ARCHIVE_PRESERVED_PATHS).toContain('backend/temp_assets/');
+    for (const rawPath of [
+      'backend/.env',
+      'cookies.txt',
+      'prompt.json',
+      'temp_assets/',
+      'static/output/',
+      'models/',
+      'venv',
+      'node_modules'
+    ]) {
+      expect(combined).not.toContain(rawPath);
+    }
   });
 
   it('preserves installMode, archiveUrl, and manualSteps and completes archive polling cycle', async () => {

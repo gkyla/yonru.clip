@@ -29,6 +29,7 @@ Supporting Release Archive upgrades requires strict guarantees:
 
 2. **Official Public Release Archive Source & Strict Upgrade Gate**:
    - **Release Archive Workspace** updates fetch official tag archives over HTTPS from `https://github.com/gkyla/yonru.clip/archive/refs/tags/vX.Y.Z.zip` rather than unauthenticated `api.github.com` zipball endpoints (avoiding the 60 req/hr API rate limit).
+   - Both `PlatformArchivePort.check_archive_reachable()` (`backend/core/self_update_service.py`) and `run.py` `_download_release_archive()` try the default OS TLS context first and, strictly on `ssl.SSLCertVerificationError`, retry once with a verified CA bundle (`certifi.where()` in the backend; system `certifi`, workspace `venv_python` `certifi.where()`, or `/etc/ssl/cert.pem` on POSIX in `run.py`). Certificate and hostname verification are never disabled.
    - Pre-flight validates: supervisor presence (`run.py`), strict SemVer upgrade (`target > current`), workspace write permissions, archive URL reachability (HTTPS redirect host allowlist: `github.com`, `codeload.github.com`, `objects.githubusercontent.com`), idle jobs/renders, and an informational confirmation that local settings and media are preserved.
 
 3. **Pure-Stdlib Archive Extraction, Validation & Windows File Locking Resilience (`run.py`)**:
@@ -47,8 +48,9 @@ Supporting Release Archive upgrades requires strict guarantees:
    - Before modifying workspace files, `run.py` copies only the existing files that will be overwritten or removed (plus any prior `archive_manifest.json`) into a temporary snapshot folder under `backend/temp_assets/self_update/backup_<updateId>/` and tracks newly created paths.
    - If validation/download fails before modifying files, `run.py` keeps the workspace untouched and records `state: "failed"` with `rolledBack: false`. If archive application, dependency bootstrap, or `npm run generate` fails after applying files, `run.py` restores the snapshot files, removes newly created files, restores the prior manifest state, records `state: "failed"` and `rolledBack: true` (or preserves the backup snapshot on disk if rollback itself fails), and re-execs with `--no-browser`.
 
-6. **Mode-Aware Changelog & Update Dialog UI**:
-   - `HomeChangelog.vue` and `SelfUpdateDialog.vue` read `installMode`, `archiveUrl`, and `manualSteps` from pre-flight/status responses and switch copy, blocked fallbacks, and recovery instructions cleanly between **"Manual Archive Update Steps"** (direct release ZIP download link + preserved folders list) and **"Manual Git Update Commands"**.
+6. **Minimal, Path-Free Changelog & Update Dialog UI**:
+   - `HomeChangelog.vue` keeps the **Available Update** banner minimal (version heading, `Installed vX.X.X`, **`Update Now`**, and subtle GitHub release link) without an embedded manual-steps disclosure panel.
+   - `SelfUpdateDialog.vue` replaces raw protected path lists and passing technical check rows with a plain two-line summary (**Will be replaced or removed** vs. **Stays safe**), consistently across both **Release Archive Workspaces** and **Git Workspaces**. Failing checks and mode-aware manual fallbacks (direct release ZIP link for `archive` mode, terminal command for `git` mode) appear only inside the dialog when pre-flight blocks or an update fails.
 
 ## Considered Options
 
@@ -60,5 +62,5 @@ Supporting Release Archive upgrades requires strict guarantees:
 ## Consequences
 
 - Both Git-cloned and ZIP-installed Yonru Clip instances support one-click **Self-Update** with dependency syncing, Nuxt production builds, live progress polling, and automatic rollback.
-- Future updates that add new local runtime artifacts or caches inside the repository tree must update `_PROTECTED_*` guards in `run.py` as well as `ARCHIVE_PRESERVED_PATHS` / manual fallback copy in `backend/core/self_update_service.py` and `frontend/app/composables/useSelfUpdate.ts` so archive sync never clobbers runtime state.
+- Future updates that add new local runtime artifacts or caches inside the repository tree must update `_PROTECTED_*` guards in `run.py` as the single internal source of truth; creator-facing UI stays plain and path-free.
 - **Unified Launcher** Archive sync does not create or require a `.git` folder; `Release Archive Workspace` stays archive-based until manually replaced with a `git clone`.

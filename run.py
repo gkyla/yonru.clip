@@ -8,6 +8,7 @@ import sys
 import json
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import threading
@@ -919,19 +920,105 @@ def _validate_archive_url(url: str | None, target_tag: str) -> str:
     return canonical
 
 
+def _is_ssl_cert_verification_error(exc: BaseException) -> bool:
+    """Return True when exc (or URLError.reason) is a TLS certificate verification failure."""
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        return isinstance(exc.reason, ssl.SSLCertVerificationError)
+    return False
+
+
+def _find_workspace_venv_python(repo_root: str, explicit_python: str | None = None) -> str | None:
+    """Return an existing backend virtualenv Python path for probing certifi."""
+    if explicit_python and os.path.isfile(explicit_python):
+        return explicit_python
+    candidates = (
+        os.path.join(repo_root, "backend", "venv", "bin", "python"),
+        os.path.join(repo_root, "backend", "venv", "Scripts", "python.exe"),
+        os.path.join(repo_root, "backend", "venv_win", "Scripts", "python.exe"),
+        os.path.join(repo_root, "backend", ".venv", "bin", "python"),
+        os.path.join(repo_root, "backend", ".venv", "Scripts", "python.exe"),
+    )
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _resolve_archive_ca_bundle(venv_python: str | None = None) -> str | None:
+    """Locate a verified CA bundle without third-party dependencies in run.py."""
+    try:
+        import certifi
+
+        cafile = certifi.where()
+        if isinstance(cafile, str) and os.path.isfile(cafile):
+            return cafile
+    except Exception:
+        pass
+
+    if venv_python and os.path.isfile(venv_python):
+        try:
+            proc = subprocess.run(
+                [venv_python, "-c", "import certifi; print(certifi.where())"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            cafile = (proc.stdout or "").strip()
+            if proc.returncode == 0 and cafile and os.path.isfile(cafile):
+                return cafile
+        except Exception:
+            pass
+
+    if not IS_WIN and os.path.isfile("/etc/ssl/cert.pem"):
+        return "/etc/ssl/cert.pem"
+    return None
+
+
 def _download_release_archive(
     url: str,
     dest_path: str,
     *,
     max_bytes: int = MAX_ARCHIVE_DOWNLOAD_BYTES,
     timeout: float = 60.0,
+    venv_python: str | None = None,
+    ca_bundle_resolver: Callable[[], str | None] | None = None,
 ) -> None:
     """Stream official release ZIP over HTTPS while enforcing host allowlist and size cap."""
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
-    opener = urllib.request.build_opener(_AllowedArchiveRedirectHandler)
     req = urllib.request.Request(url, headers={"User-Agent": "yonru-clip-updater"})
+
+    def _open_with_context(ssl_context: ssl.SSLContext):
+        opener = urllib.request.build_opener(
+            _AllowedArchiveRedirectHandler,
+            urllib.request.HTTPSHandler(context=ssl_context),
+        )
+        return opener.open(req, timeout=timeout)
+
+    try:
+        resp = _open_with_context(ssl.create_default_context())
+    except (urllib.error.URLError, ssl.SSLCertVerificationError) as exc:
+        if not _is_ssl_cert_verification_error(exc):
+            raise
+        ca_context: ssl.SSLContext | None = None
+        try:
+            cafile = (
+                ca_bundle_resolver()
+                if ca_bundle_resolver is not None
+                else _resolve_archive_ca_bundle(venv_python=venv_python)
+            )
+            if isinstance(cafile, str) and os.path.isfile(cafile):
+                ca_context = ssl.create_default_context(cafile=cafile)
+        except Exception:
+            ca_context = None
+        if ca_context is None:
+            raise
+        resp = _open_with_context(ca_context)
+
     total = 0
-    with opener.open(req, timeout=timeout) as resp:
+    with resp:
         final_host = (urlparse(resp.geturl()).hostname or "").lower()
         if final_host not in ALLOWED_ARCHIVE_HOSTS:
             raise RuntimeError(f"Blocked download from untrusted host: {final_host}")
@@ -3026,8 +3113,14 @@ class BootstrappedLauncher:
             # Step 1: Download & verify release archive
             set_step("downloading_archive", f"Downloading release archive {canonical_tag}...")
             os.makedirs(staging_dir, exist_ok=True)
-            downloader = archive_downloader or _download_release_archive
-            downloader(validated_url, zip_path)
+            if archive_downloader is not None:
+                archive_downloader(validated_url, zip_path)
+            else:
+                _download_release_archive(
+                    validated_url,
+                    zip_path,
+                    venv_python=_find_workspace_venv_python(root, self.venv_python),
+                )
             new_files = _extract_and_validate_archive(zip_path, staging_dir, norm_version)
 
             # Step 2: Snapshot only overwritten/removed app files before mutating workspace

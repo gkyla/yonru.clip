@@ -196,17 +196,8 @@ function formatUpdateFailureMessage(payload: SelfUpdateStatusResponse): string {
   );
 }
 
-export const ARCHIVE_PRESERVED_PATHS: readonly string[] = [
-  'backend/.env',
-  'backend/cookies.txt',
-  'backend/prompts/prompt.json',
-  'backend/temp_assets/',
-  'backend/static/output/',
-  'backend/models/',
-  'backend/venv/',
-  'frontend/node_modules/',
-  'shared/remotion/node_modules/'
-];
+export const SAFE_CREATOR_ITEMS =
+  'Your clips, exported videos, cached videos, prompts, settings and API keys, audio and image libraries, and downloaded speech models';
 
 export function buildTagManualCommand(version: string): string {
   const clean = normalizeVersion(version);
@@ -229,8 +220,8 @@ export function buildArchiveManualSteps(version: string): string[] {
   return [
     'Close Yonru Clip completely (press Ctrl+C in the launcher terminal).',
     `Download the official ${tagLabel} ZIP from ${archiveUrl} and extract it to a temporary folder.`,
-    'Copy the extracted files into your Yonru Clip folder while keeping backend/.env, backend/cookies.txt, backend/prompts/prompt.json, backend/temp_assets/, backend/static/output/, backend/models/, and your local venv and node_modules folders intact.',
-    'Run python run.py inside your Yonru Clip folder to refresh dependencies and start Yonru.'
+    `Copy the extracted files into your Yonru Clip folder. ${SAFE_CREATOR_ITEMS} stay safe.`,
+    'Run python run.py inside your Yonru Clip folder to refresh setup and start Yonru.'
   ];
 }
 

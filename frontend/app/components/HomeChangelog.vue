@@ -90,33 +90,17 @@
       v-if="hasAvailableUpdate && latestAvailableRelease"
       data-testid="available-update-banner"
       aria-label="Available Update"
-      class="rounded-2xl bg-accent-500/[0.06] border border-accent-500/30 p-5 flex flex-col gap-4"
+      class="bg-surface-panel border border-accent-500/40 p-5"
     >
       <div
         class="flex flex-col sm:flex-row sm:items-center justify-between gap-3"
       >
-        <div class="flex flex-col gap-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span
-              class="text-[11px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-md bg-accent-500/20 border border-accent-500/40 text-accent-300"
-            >
-              Available Update
-            </span>
-            <h2 class="text-base sm:text-lg font-bold text-white">
-              Yonru Clip v{{ latestAvailableVersion }} is available
-            </h2>
-          </div>
-          <p class="text-xs sm:text-sm text-slate-300">
-            <template v-if="isArchiveMode">
-              Currently running v{{ installedVersion }}. Update automatically
-              from the official GitHub release archive, or follow the manual
-              update steps below.
-            </template>
-            <template v-else>
-              Currently running v{{ installedVersion }}. Update automatically
-              when no renders or active jobs are running, or use the manual Git
-              commands below.
-            </template>
+        <div class="flex flex-col gap-1 min-w-0">
+          <h2 class="text-base sm:text-lg font-bold text-white tracking-tight">
+            Yonru Clip v{{ latestAvailableVersion }} is available
+          </h2>
+          <p class="text-xs sm:text-sm text-slate-400 tabular-nums m-0">
+            Installed v{{ installedVersion }}
           </p>
         </div>
 
@@ -127,7 +111,7 @@
             type="button"
             data-testid="update-now-btn"
             :disabled="isUpdating"
-            class="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-accent-500 hover:bg-accent-400 disabled:opacity-60 disabled:cursor-not-allowed text-black text-xs font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300"
+            class="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[38px] bg-accent-500 hover:bg-accent-400 disabled:opacity-60 disabled:cursor-not-allowed text-black text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300"
             @click="openUpdateDialog"
           >
             <Icon name="lucide:download" class="text-sm" aria-hidden="true" />
@@ -139,7 +123,7 @@
             :href="latestReleaseUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/40 text-accent-300 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+            class="inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-[38px] bg-surface-dark hover:bg-surface-card border border-surface-border hover:border-slate-500 text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
           >
             <span>View v{{ latestAvailableVersion }} on GitHub</span>
             <Icon
@@ -150,137 +134,6 @@
           </a>
         </div>
       </div>
-
-      <!-- Collapsible Tag-Exact Manual Update Disclosure -->
-      <details
-        :open="isManualFallbackOpen"
-        data-testid="manual-update-details"
-        class="rounded-xl bg-[#09090b]/90 border border-white/10 overflow-hidden"
-        @toggle="handleManualToggle"
-      >
-        <summary
-          data-testid="manual-update-summary"
-          class="cursor-pointer select-none px-3.5 py-2.5 min-h-[44px] sm:min-h-[38px] flex items-center justify-between gap-2 text-xs font-medium text-slate-300 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
-        >
-          <span class="flex items-center gap-2">
-            <Icon
-              :name="isArchiveMode ? 'lucide:archive' : 'lucide:terminal'"
-              class="text-sm text-slate-400"
-              aria-hidden="true"
-            />
-            <span>{{
-              isArchiveMode
-                ? 'Manual Archive Update Steps'
-                : 'Manual Git Update Commands'
-            }}</span>
-          </span>
-          <span class="text-[11px] font-mono text-slate-400">
-            {{ isManualFallbackOpen ? 'Hide' : 'Show' }}
-          </span>
-        </summary>
-
-        <div
-          v-if="isArchiveMode"
-          data-testid="manual-archive-disclosure-body"
-          class="flex flex-col gap-3 px-3.5 py-3 border-t border-white/10 text-xs text-slate-300"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2.5">
-            <span class="text-slate-300">
-              Download the release ZIP and update files while keeping your local
-              settings and media intact.
-            </span>
-            <a
-              v-if="safeArchiveUrl"
-              :href="safeArchiveUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="manual-archive-download-link"
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/40 text-accent-300 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
-            >
-              <Icon
-                name="lucide:download"
-                class="text-sm shrink-0"
-                aria-hidden="true"
-              />
-              <span>Download v{{ latestAvailableVersion }} Release ZIP</span>
-              <Icon
-                name="lucide:external-link"
-                class="text-xs shrink-0"
-                aria-hidden="true"
-              />
-            </a>
-          </div>
-
-          <ol
-            class="m-0 pl-5 list-decimal space-y-1.5 text-slate-200 leading-relaxed"
-          >
-            <li v-for="(step, idx) in manualArchiveSteps" :key="idx">
-              {{ step }}
-            </li>
-          </ol>
-
-          <div
-            class="rounded-lg bg-white/[0.03] border border-white/10 px-3 py-2 flex flex-col gap-1.5"
-          >
-            <span class="text-[11px] font-semibold text-emerald-300">
-              Folders and files always preserved:
-            </span>
-            <div class="flex flex-wrap gap-1.5">
-              <code
-                v-for="pathItem in ARCHIVE_PRESERVED_PATHS"
-                :key="pathItem"
-                class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-slate-200"
-              >
-                {{ pathItem }}
-              </code>
-            </div>
-          </div>
-        </div>
-
-        <div
-          v-else
-          class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 border-t border-white/10"
-        >
-          <pre
-            class="m-0 min-w-0 max-w-full overflow-x-auto text-xs sm:text-sm font-mono text-slate-100"
-          ><code id="manual-update-command">{{ manualUpdateCommand }}</code></pre>
-
-          <div class="flex items-center gap-2 shrink-0">
-            <span
-              data-testid="copy-command-status"
-              role="status"
-              aria-live="polite"
-              class="text-xs font-medium transition-opacity duration-150"
-              :class="[
-                copyState === 'failed'
-                  ? 'text-rose-300 opacity-100'
-                  : copyState === 'copied'
-                    ? 'text-emerald-300 opacity-100'
-                    : 'opacity-0 pointer-events-none'
-              ]"
-            >
-              {{ copyStatusMessage }}
-            </span>
-            <button
-              type="button"
-              data-testid="copy-update-command-btn"
-              aria-label="Copy update command"
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 min-w-[44px] sm:min-w-[36px] min-h-[44px] sm:min-h-[36px] rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
-              @click="copyUpdateCommand"
-            >
-              <Icon
-                :name="copyState === 'copied' ? 'lucide:check' : 'lucide:copy'"
-                class="text-sm"
-                :class="
-                  copyState === 'copied' ? 'text-emerald-400' : 'text-slate-300'
-                "
-                aria-hidden="true"
-              />
-              <span>{{ copyState === 'copied' ? 'Copied' : 'Copy' }}</span>
-            </button>
-          </div>
-        </div>
-      </details>
     </section>
 
     <!-- Native Top-Layer Self-Update Dialog -->
@@ -453,12 +306,7 @@ import {
   useChangelogNavigation
 } from '~/composables/useChangelogNavigation';
 import { useAppNotifier } from '~/composables/useAppNotifier';
-import {
-  ARCHIVE_PRESERVED_PATHS,
-  buildTagManualCommand,
-  resolveArchiveFallbackState,
-  useSelfUpdate
-} from '~/composables/useSelfUpdate';
+import { useSelfUpdate } from '~/composables/useSelfUpdate';
 import { sanitizeExternalUrl } from '~/utils/changelogMarkdown';
 
 const {
@@ -517,15 +365,10 @@ function unwrapElement(
 
 const notifier = useAppNotifier();
 
-const copyState = ref<'idle' | 'copied' | 'failed'>('idle');
-const copyStatusMessage = ref<string>('');
-let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
-let lastAnnouncement = '';
 let isUnmounted = false;
 let manualCheckSeq = 0;
 
 const isDialogRequestedOpen = ref<boolean>(false);
-const manualFallbackOverride = ref<boolean | null>(null);
 
 const latestReleaseUrl = computed(() => {
   return (
@@ -534,39 +377,12 @@ const latestReleaseUrl = computed(() => {
   );
 });
 
-const archiveFallback = computed(() => {
-  return resolveArchiveFallbackState(
-    updatePreflight.value,
-    updateStatus.value,
-    latestAvailableVersion.value ?? '',
-    sanitizeExternalUrl
-  );
-});
-
-const isArchiveMode = computed(() => archiveFallback.value.isArchiveMode);
-const safeArchiveUrl = computed(() => archiveFallback.value.archiveUrl);
-const manualArchiveSteps = computed(() => archiveFallback.value.manualSteps);
-
-const manualUpdateCommand = computed(() => {
-  return buildTagManualCommand(latestAvailableVersion.value ?? '');
-});
-
 const activeDialogTargetVersion = computed(() => {
   return (
     updateStatus.value?.targetVersion ||
     updatePreflight.value?.targetVersion ||
     latestAvailableVersion.value ||
     ''
-  );
-});
-
-const isManualFallbackOpen = computed(() => {
-  if (manualFallbackOverride.value !== null) {
-    return manualFallbackOverride.value;
-  }
-  return Boolean(
-    updatePreflight.value &&
-    (!updatePreflight.value.supported || !updatePreflight.value.canUpdate)
   );
 });
 
@@ -602,10 +418,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   isUnmounted = true;
-  if (copyResetTimer) {
-    clearTimeout(copyResetTimer);
-    copyResetTimer = null;
-  }
 });
 
 async function handleCheckForUpdates() {
@@ -622,12 +434,6 @@ async function handleCheckForUpdates() {
     );
   } else if (result.status === 'update_available') {
     notifier.showToast?.(`Update available: v${result.latestVersion}.`, 'info');
-  }
-}
-
-function handleManualToggle(event: Event) {
-  if (event.target instanceof HTMLDetailsElement) {
-    manualFallbackOverride.value = event.target.open;
   }
 }
 
@@ -658,46 +464,6 @@ async function handleConfirmUpdate() {
 async function handleDismissFailure() {
   isDialogRequestedOpen.value = false;
   await dismissFailure();
-}
-
-function reportCopyOutcome(ok: boolean) {
-  if (copyResetTimer) {
-    clearTimeout(copyResetTimer);
-    copyResetTimer = null;
-  }
-
-  let message = ok ? 'Copied' : 'Copy failed';
-  if (message === lastAnnouncement) {
-    message += '\u00A0';
-  }
-  lastAnnouncement = message;
-
-  copyState.value = ok ? 'copied' : 'failed';
-  copyStatusMessage.value = message;
-
-  if (ok) {
-    notifier.showToast?.('Update command copied to clipboard!', 'success');
-  } else {
-    notifier.showToast?.('Could not copy update command.', 'error');
-  }
-
-  copyResetTimer = setTimeout(() => {
-    copyState.value = 'idle';
-    copyStatusMessage.value = '';
-    copyResetTimer = null;
-  }, 2000);
-}
-
-async function copyUpdateCommand() {
-  try {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-      throw new Error('Clipboard API unavailable');
-    }
-    await navigator.clipboard.writeText(manualUpdateCommand.value);
-    reportCopyOutcome(true);
-  } catch {
-    reportCopyOutcome(false);
-  }
 }
 
 function formatDate(dateStr: string): string {

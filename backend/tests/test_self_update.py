@@ -172,6 +172,10 @@ async def test_preflight_ignores_prompt_json_but_blocks_dirty_files_non_main_and
         assert blocked["supported"] is False
         assert blocked["canUpdate"] is False
         assert blocked["dirtyFiles"] == ["backend/main.py"]
+        clean_check = next(c for c in blocked["checks"] if c["id"] == "clean_tree")
+        assert "backend/main.py" not in clean_check["detail"]
+        assert "1 modified app file(s)" in clean_check["detail"]
+        assert "backend/main.py" not in blocked["blockingReason"]
         failed_ids = {c["id"] for c in blocked["checks"] if not c["passed"]}
         assert failed_ids == {"supervisor", "branch", "clean_tree", "target_tag"}
 
@@ -440,6 +444,14 @@ async def test_preflight_archive_mode_passes_when_no_git_dir_and_validates_reach
     assert body["manualCommand"] == ""
     assert len(body["manualSteps"]) >= 4
     assert all("—" not in step for step in body["manualSteps"])
+    manual_text = " ".join(body["manualSteps"])
+    for raw_path in ("backend/.env", "cookies.txt", "prompt.json", "temp_assets/", "static/output/", "models/", "venv", "node_modules"):
+        assert raw_path not in manual_text
+    assert "clips" in manual_text.lower()
+    data_check = next(c for c in body["checks"] if c["id"] == "data_preserved")
+    assert "clips" in data_check["detail"].lower()
+    for raw_path in ("backend/.env", "cookies.txt", "prompt.json", "temp_assets/", "static/output/", "models/", "venv", "node_modules"):
+        assert raw_path not in data_check["detail"]
     assert [c["id"] for c in body["checks"]] == [
         "supervisor",
         "target_version",
@@ -624,3 +636,254 @@ def test_platform_archive_port_detects_mode_and_checks_writability(tmp_path):
     writable_git, git_err = port.check_workspace_writable()
     assert writable_git is False
     assert git_err is not None and ".git" in git_err
+
+
+def test_platform_archive_port_retries_with_verified_ca_bundle_on_ssl_cert_error(tmp_path, monkeypatch):
+    """check_archive_reachable tries default SSL first, then retries with verified CA bundle on cert error."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    from core import self_update_service
+
+    archive_dir = tmp_path / "archive_ssl_ok"
+    archive_dir.mkdir()
+    ca_file = tmp_path / "cacert.pem"
+    ca_file.write_text("dummy-ca", encoding="utf-8")
+
+    created_contexts = []
+    open_calls = []
+
+    class FakeContext:
+        def __init__(self, cafile=None):
+            self.cafile = cafile
+
+    class FakeResponse:
+        status = 200
+
+        def getcode(self):
+            return 200
+
+        def geturl(self):
+            return "https://codeload.github.com/gkyla/yonru.clip/zip/refs/tags/v0.5.0"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def __init__(self, handlers):
+            self.handlers = handlers
+
+        def open(self, req, timeout=None):
+            assert self_update_service._AllowedArchiveRedirectHandler in self.handlers
+            https_handler = next(
+                (h for h in self.handlers if isinstance(h, urllib.request.HTTPSHandler)),
+                None,
+            )
+            ctx = getattr(https_handler, "_context", None) if https_handler else None
+            open_calls.append((req.get_method(), ctx.cafile if ctx else None))
+            if ctx is None or ctx.cafile is None:
+                raise urllib.error.URLError(
+                    ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+                )
+            return FakeResponse()
+
+    def fake_create_default_context(*, cafile=None):
+        ctx = FakeContext(cafile=cafile)
+        created_contexts.append(cafile)
+        return ctx
+
+    monkeypatch.setattr(self_update_service.ssl, "create_default_context", fake_create_default_context)
+    monkeypatch.setattr(
+        self_update_service.urllib.request,
+        "build_opener",
+        lambda *handlers: FakeOpener(handlers),
+    )
+
+    port = PlatformArchivePort(
+        str(archive_dir),
+        ca_bundle_resolver=lambda: str(ca_file),
+    )
+    ok, err = port.check_archive_reachable(
+        "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip"
+    )
+    assert ok is True
+    assert err is None
+    assert created_contexts == [None, str(ca_file)]
+    assert open_calls == [("HEAD", None), ("HEAD", str(ca_file))]
+
+
+def test_platform_archive_port_does_not_retry_non_ssl_error_and_handles_missing_ca_bundle(tmp_path, monkeypatch):
+    """Non-SSL errors do not trigger CA fallback, and missing CA bundle returns SSL error without disabling TLS."""
+    import ssl
+    import urllib.error
+    from core import self_update_service
+
+    archive_dir = tmp_path / "archive_ssl_err"
+    archive_dir.mkdir()
+
+    # 1. Non-SSL URLError must not call ca_bundle_resolver or retry
+    resolver_calls = 0
+
+    def spy_resolver():
+        nonlocal resolver_calls
+        resolver_calls += 1
+        return str(tmp_path / "cacert.pem")
+
+    class ConnRefusedOpener:
+        def __init__(self, handlers):
+            self.calls = 0
+
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError(ConnectionRefusedError("connection refused"))
+
+    monkeypatch.setattr(
+        self_update_service.urllib.request,
+        "build_opener",
+        lambda *handlers: ConnRefusedOpener(handlers),
+    )
+    port = PlatformArchivePort(str(archive_dir), ca_bundle_resolver=spy_resolver)
+    ok, err = port.check_archive_reachable(
+        "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip"
+    )
+    assert ok is False
+    assert err is not None and "connection refused" in err.lower()
+    assert resolver_calls == 0
+
+    # 2. SSL error with no CA bundle returns error cleanly
+    class SslFailOpener:
+        def __init__(self, handlers):
+            pass
+
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError(
+                ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+            )
+
+    monkeypatch.setattr(
+        self_update_service.urllib.request,
+        "build_opener",
+        lambda *handlers: SslFailOpener(handlers),
+    )
+    port_no_ca = PlatformArchivePort(str(archive_dir), ca_bundle_resolver=lambda: None)
+    ok_ssl, err_ssl = port_no_ca.check_archive_reachable(
+        "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip"
+    )
+    assert ok_ssl is False
+    assert err_ssl is not None and "certificate" in err_ssl.lower()
+
+
+def test_platform_archive_port_reuses_fallback_context_when_head_returns_405(tmp_path, monkeypatch):
+    """If HEAD fails TLS once, succeeds with fallback CA, and returns 405, GET reuses the fallback CA context."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    from core import self_update_service
+
+    archive_dir = tmp_path / "archive_ssl_head_405"
+    archive_dir.mkdir()
+    ca_file = tmp_path / "cacert.pem"
+    ca_file.write_text("dummy-ca", encoding="utf-8")
+
+    open_calls = []
+
+    class FakeContext:
+        def __init__(self, cafile=None):
+            self.cafile = cafile
+
+    class FakeResponse:
+        status = 206
+
+        def getcode(self):
+            return 206
+
+        def geturl(self):
+            return "https://codeload.github.com/gkyla/yonru.clip/zip/refs/tags/v0.5.0"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def __init__(self, handlers):
+            self.handlers = handlers
+
+        def open(self, req, timeout=None):
+            assert self_update_service._AllowedArchiveRedirectHandler in self.handlers
+            https_handler = next(
+                (h for h in self.handlers if isinstance(h, urllib.request.HTTPSHandler)),
+                None,
+            )
+            ctx = getattr(https_handler, "_context", None) if https_handler else None
+            ca = ctx.cafile if ctx else None
+            open_calls.append((req.get_method(), ca))
+            if ca is None:
+                raise urllib.error.URLError(
+                    ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+                )
+            if req.get_method() == "HEAD":
+                from email.message import Message
+
+                raise urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", Message(), None)
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        self_update_service.ssl,
+        "create_default_context",
+        lambda cafile=None: FakeContext(cafile=cafile),
+    )
+    monkeypatch.setattr(
+        self_update_service.urllib.request,
+        "build_opener",
+        lambda *handlers: FakeOpener(handlers),
+    )
+
+    port = PlatformArchivePort(str(archive_dir), ca_bundle_resolver=lambda: str(ca_file))
+    ok, err = port.check_archive_reachable(
+        "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip"
+    )
+    assert ok is True
+    assert err is None
+    assert open_calls == [("HEAD", None), ("HEAD", str(ca_file)), ("GET", str(ca_file))]
+
+
+def test_platform_archive_port_handles_direct_ssl_error_and_corrupt_ca_bundle(tmp_path, monkeypatch):
+    """Direct SSLCertVerificationError triggers fallback; corrupt CA bundle returns (False, msg) safely."""
+    import ssl
+    import urllib.request
+    from core import self_update_service
+
+    archive_dir = tmp_path / "archive_ssl_corrupt"
+    archive_dir.mkdir()
+    ca_file = tmp_path / "bad_cacert.pem"
+    ca_file.write_text("not-a-valid-pem", encoding="utf-8")
+
+    class DirectSslOpener:
+        def __init__(self, handlers):
+            self.handlers = handlers
+
+        def open(self, req, timeout=None):
+            raise ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+
+    def fake_create_default_context(*, cafile=None):
+        if cafile is not None:
+            raise ssl.SSLError("invalid CA PEM")
+        return object()
+
+    monkeypatch.setattr(self_update_service.ssl, "create_default_context", fake_create_default_context)
+    monkeypatch.setattr(
+        self_update_service.urllib.request,
+        "build_opener",
+        lambda *handlers: DirectSslOpener(handlers),
+    )
+
+    port = PlatformArchivePort(str(archive_dir), ca_bundle_resolver=lambda: str(ca_file))
+    ok, err = port.check_archive_reachable(
+        "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip"
+    )
+    assert ok is False
+    assert err is not None and "certificate" in err.lower()
