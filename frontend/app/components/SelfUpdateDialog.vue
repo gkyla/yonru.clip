@@ -4,31 +4,37 @@
     data-testid="self-update-dialog"
     aria-labelledby="self-update-dialog-title"
     :closedby="isProgressView ? 'none' : 'closerequest'"
-    class="self-update-dialog bg-surface-panel text-slate-100 border border-white/15 rounded-2xl p-0 w-[calc(100%-2rem)] max-w-lg shadow-2xl m-auto"
+    class="yonru-modal-dialog w-[calc(100%-2rem)] max-w-lg bg-surface-card border border-surface-border text-slate-100 p-0 shadow-2xl m-auto flex-col overflow-hidden"
     @cancel="handleCancel"
     @close="handleNativeClose"
   >
     <div class="p-6 flex flex-col gap-5">
-      <div class="flex items-start justify-between gap-4">
-        <div class="flex flex-col gap-1">
-          <span
-            class="self-start text-[11px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-md bg-accent-500/15 border border-accent-500/35 text-accent-300 font-mono"
-          >
-            v{{ targetVersion }}
-          </span>
+      <!-- Header matching Yonru modal design -->
+      <div class="flex items-start gap-4">
+        <div
+          class="w-11 h-11 shrink-0 border flex items-center justify-center"
+          :class="headerIconClass"
+        >
+          <Icon :name="headerIconName" class="text-xl" aria-hidden="true" />
+        </div>
+
+        <div class="min-w-0 flex-1">
           <h2
             id="self-update-dialog-title"
             class="text-lg font-bold text-white tracking-tight"
           >
             {{ dialogTitle }}
           </h2>
+          <p class="text-xs text-slate-400 mt-1 m-0 tabular-nums">
+            {{ dialogSubtitle }}
+          </p>
         </div>
 
         <button
           v-if="canDismiss"
           type="button"
           aria-label="Close update dialog"
-          class="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+          class="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] bg-surface-dark hover:bg-surface-panel border border-surface-border text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
           @click="emit('close')"
         >
           <Icon name="lucide:x" class="text-base" aria-hidden="true" />
@@ -39,12 +45,14 @@
       <template v-if="isErrorRecoveryView">
         <div
           role="alert"
-          class="rounded-xl bg-rose-500/10 border border-rose-500/35 px-4 py-3 text-xs sm:text-sm text-rose-200 flex flex-col gap-1.5"
+          class="bg-red-500/5 border border-red-500/25 p-3.5 text-xs flex flex-col gap-1.5"
         >
-          <p class="font-semibold text-rose-100 m-0">
+          <p
+            class="font-bold text-red-300 uppercase tracking-wider text-[11px] m-0"
+          >
             {{ recoveryHeading }}
           </p>
-          <p class="m-0 text-rose-200/90 break-words">
+          <p class="m-0 text-slate-300 leading-relaxed break-words">
             {{ updateError || updateStatus?.message }}
           </p>
         </div>
@@ -52,11 +60,11 @@
         <div
           v-if="isArchiveMode"
           data-testid="recovery-archive-fallback"
-          class="flex flex-col gap-2"
+          class="flex flex-col gap-2.5"
         >
-          <p class="text-xs text-slate-300 m-0">
-            Your settings, prompts, clips, and renders were kept intact. You can
-            also update manually using the release archive:
+          <p class="text-xs text-slate-300 m-0 leading-relaxed">
+            {{ SAFE_CREATOR_ITEMS }} stayed safe. You can also update manually
+            using the release ZIP:
           </p>
           <a
             v-if="safeArchiveUrl"
@@ -64,7 +72,7 @@
             target="_blank"
             rel="noopener noreferrer"
             data-testid="recovery-archive-download-link"
-            class="self-start inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/40 text-accent-300 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+            class="self-start inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] bg-surface-dark hover:bg-surface-panel border border-accent-500/40 text-accent-400 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
           >
             <Icon
               name="lucide:download"
@@ -79,33 +87,30 @@
             />
           </a>
           <ol
-            class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 pl-7 pr-3.5 py-2.5 list-decimal space-y-1 text-xs text-slate-200 leading-relaxed"
+            class="m-0 bg-surface-dark border border-surface-border pl-7 pr-3.5 py-3 list-decimal space-y-1.5 text-xs text-slate-300 leading-relaxed"
           >
             <li v-for="(step, idx) in manualArchiveSteps" :key="idx">
               {{ step }}
             </li>
           </ol>
-          <p class="m-0 text-[11px] text-emerald-300/90">
-            Preserved automatically: {{ ARCHIVE_PRESERVED_PATHS.join(', ') }}
-          </p>
         </div>
 
-        <div v-else class="flex flex-col gap-1.5">
-          <p class="text-xs text-slate-400 m-0">
-            Your local prompts were kept intact. You can inspect or run the
-            release update manually:
+        <div v-else class="flex flex-col gap-2">
+          <p class="text-xs text-slate-300 m-0 leading-relaxed">
+            {{ SAFE_CREATOR_ITEMS }} stayed safe. You can run the update
+            manually in your terminal:
           </p>
           <pre
-            class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 px-3.5 py-2.5 overflow-x-auto text-xs font-mono text-slate-200"
+            class="m-0 bg-surface-dark border border-surface-border px-3.5 py-3 overflow-x-auto text-xs font-mono text-slate-200"
           ><code>{{ manualCommand }}</code></pre>
         </div>
 
-        <div class="flex justify-end gap-2.5 pt-1">
+        <div class="flex justify-end gap-3 pt-1">
           <button
             type="button"
             autofocus
             data-testid="dismiss-self-update-btn"
-            class="px-4 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-white text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+            class="px-4 py-2 min-h-[44px] sm:min-h-[40px] bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
             @click="emit('dismissFailure')"
           >
             Dismiss
@@ -117,7 +122,7 @@
       <template v-else-if="isProgressView">
         <div class="flex flex-col gap-3">
           <div
-            class="flex items-center justify-between gap-2 text-xs sm:text-sm text-slate-200"
+            class="flex items-center justify-between gap-2 text-xs text-slate-200"
           >
             <span class="font-medium">
               {{
@@ -126,7 +131,9 @@
                   : updateStatus?.message || 'Preparing update...'
               }}
             </span>
-            <span class="font-mono text-xs text-accent-300 shrink-0">
+            <span
+              class="font-mono text-xs text-accent-400 tabular-nums shrink-0"
+            >
               {{ completedStepsCount }}/{{ totalStepsCount }}
             </span>
           </div>
@@ -134,26 +141,26 @@
           <progress
             :value="completedStepsCount"
             :max="Math.max(1, totalStepsCount)"
-            class="self-update-progress w-full h-2 rounded-full overflow-hidden"
+            class="self-update-progress w-full h-2 overflow-hidden"
           ></progress>
         </div>
 
         <ol
           v-if="updateStatus?.steps?.length"
-          class="flex flex-col gap-2 m-0 p-0 list-none"
+          class="flex flex-col m-0 p-0 list-none border border-surface-border divide-y divide-surface-border bg-surface-dark"
         >
           <li
             v-for="step in updateStatus.steps"
             :key="step.id"
-            class="flex items-center gap-3 px-3 py-2 rounded-xl border text-xs sm:text-sm"
+            class="flex items-center gap-3 px-3.5 py-2.5 text-xs"
             :class="[
               step.status === 'active'
-                ? 'bg-accent-500/10 border-accent-500/40 text-white'
+                ? 'bg-accent-500/10 text-white'
                 : step.status === 'done'
-                  ? 'bg-emerald-500/[0.06] border-emerald-500/25 text-emerald-200'
+                  ? 'text-emerald-300'
                   : step.status === 'failed'
-                    ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
-                    : 'bg-white/[0.02] border-white/5 text-slate-400'
+                    ? 'bg-red-500/10 text-red-200'
+                    : 'text-slate-400'
             ]"
           >
             <Icon
@@ -165,13 +172,13 @@
             <Icon
               v-else-if="step.status === 'active'"
               name="lucide:loader-2"
-              class="text-base text-accent-300 shrink-0 animate-spin motion-reduce:animate-none"
+              class="text-base text-accent-400 shrink-0 animate-spin motion-reduce:animate-none"
               aria-hidden="true"
             />
             <Icon
               v-else-if="step.status === 'failed'"
               name="lucide:x-circle"
-              class="text-base text-rose-400 shrink-0"
+              class="text-base text-red-400 shrink-0"
               aria-hidden="true"
             />
             <span
@@ -185,7 +192,7 @@
           </li>
         </ol>
 
-        <p class="text-xs text-slate-400 m-0">
+        <p class="text-xs text-slate-400 m-0 leading-relaxed">
           Keep this window open while Yonru installs dependencies and restarts.
           The page will reload automatically once v{{ targetVersion }} is
           verified.
@@ -194,75 +201,110 @@
 
       <!-- Pre-Flight Confirmation View -->
       <template v-else>
-        <p class="text-xs sm:text-sm text-slate-300 m-0">
+        <p class="text-xs sm:text-sm text-slate-300 m-0 leading-relaxed">
           Update Yonru Clip from
-          <strong class="text-white font-mono">v{{ installedVersion }}</strong>
+          <strong class="text-white tabular-nums"
+            >v{{ installedVersion }}</strong
+          >
           to
-          <strong class="text-white font-mono">v{{ targetVersion }}</strong
+          <strong class="text-white tabular-nums">v{{ targetVersion }}</strong
           ><template v-if="isArchiveMode">
             using the official GitHub release archive. Yonru will pause briefly
-            while services restart and will keep your local settings, prompts,
-            clips, and renders intact.</template
+            while it restarts.</template
           ><template v-else
-            >. Yonru will pause briefly while services restart and will preserve
-            your local prompts.</template
+            >. Yonru will pause briefly while it restarts.</template
           >
         </p>
 
+        <dl
+          data-testid="update-impact-summary"
+          class="m-0 bg-surface-dark border border-surface-border divide-y divide-surface-border text-xs"
+        >
+          <div class="flex items-start gap-3 p-3.5">
+            <Icon
+              name="lucide:refresh-cw"
+              class="text-base text-amber-400 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div class="min-w-0 flex flex-col gap-1">
+              <dt
+                class="font-bold text-amber-300 uppercase tracking-wider text-[11px]"
+              >
+                Will be replaced or removed
+              </dt>
+              <dd class="m-0 text-slate-300 leading-relaxed">
+                <template v-if="isArchiveMode">
+                  Old Yonru app files (and any direct edits made to Yonru's
+                  code).
+                </template>
+                <template v-else>
+                  Yonru app files updated by the new release (uncommitted edits
+                  block the update instead of being overwritten).
+                </template>
+              </dd>
+            </div>
+          </div>
+
+          <div class="flex items-start gap-3 p-3.5">
+            <Icon
+              name="lucide:shield-check"
+              class="text-base text-emerald-400 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div class="min-w-0 flex flex-col gap-1">
+              <dt
+                class="font-bold text-emerald-300 uppercase tracking-wider text-[11px]"
+              >
+                Stays safe
+              </dt>
+              <dd class="m-0 text-slate-300 leading-relaxed">
+                {{ SAFE_CREATOR_ITEMS }}.
+              </dd>
+            </div>
+          </div>
+        </dl>
+
         <div
           v-if="isCheckingPreflight"
-          class="flex items-center gap-2.5 px-3.5 py-3 rounded-xl bg-white/[0.03] border border-white/10 text-xs text-slate-300"
+          class="flex items-center gap-2.5 p-3.5 bg-surface-dark border border-surface-border text-xs text-slate-300"
         >
           <Icon
             name="lucide:loader-2"
-            class="text-sm text-accent-300 animate-spin motion-reduce:animate-none shrink-0"
+            class="text-sm text-accent-400 animate-spin motion-reduce:animate-none shrink-0"
             aria-hidden="true"
           />
-          <span>Checking workspace, active jobs, and launcher status...</span>
+          <span>Checking update readiness...</span>
         </div>
 
         <div
           v-if="blockMessage"
           role="alert"
-          class="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-200 flex flex-col gap-2"
+          class="bg-red-500/5 border border-red-500/25 p-3.5 text-xs text-red-200 flex flex-col gap-1.5"
         >
-          <p class="m-0">{{ blockMessage }}</p>
-
-          <ul
-            v-if="preflight?.dirtyFiles?.length"
-            data-testid="preflight-dirty-files"
-            class="m-0 pl-4 list-disc font-mono text-[11px] text-rose-100/90 space-y-0.5"
-          >
-            <li v-for="file in displayedDirtyFiles" :key="file">{{ file }}</li>
-            <li v-if="extraDirtyFilesCount > 0">
-              +{{ extraDirtyFilesCount }} more file(s)
-            </li>
-          </ul>
+          <p class="m-0 leading-relaxed">{{ blockMessage }}</p>
+          <p v-if="showDirtyFilesNotice" class="m-0 text-[11px] text-slate-300">
+            {{ preflight?.dirtyFiles.length }} modified app file(s) need to be
+            saved or reverted before updating.
+          </p>
         </div>
 
         <ul
-          v-if="preflight?.checks?.length"
+          v-if="failedChecks.length"
           class="flex flex-col gap-2 m-0 p-0 list-none"
         >
           <li
-            v-for="check in preflight.checks"
+            v-for="check in failedChecks"
             :key="check.id"
-            class="flex items-start gap-2.5 px-3 py-2 rounded-xl border text-xs"
-            :class="[
-              check.passed
-                ? 'bg-emerald-500/[0.06] border-emerald-500/20 text-slate-200'
-                : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
-            ]"
+            class="flex items-start gap-2.5 p-3 border text-xs bg-red-500/5 border-red-500/25 text-red-200"
           >
             <Icon
-              :name="check.passed ? 'lucide:check' : 'lucide:alert-circle'"
-              class="text-sm shrink-0 mt-0.5"
-              :class="check.passed ? 'text-emerald-400' : 'text-rose-400'"
+              name="lucide:alert-circle"
+              class="text-sm shrink-0 mt-0.5 text-red-400"
               aria-hidden="true"
             />
             <div class="flex flex-col gap-0.5">
               <span class="font-medium">{{ check.label }}</span>
-              <span v-if="check.detail" class="text-[11px] text-slate-300/90">
+              <span v-if="check.detail" class="text-[11px] text-slate-300">
                 {{ check.detail }}
               </span>
             </div>
@@ -272,7 +314,7 @@
         <div
           v-if="blockMessage"
           data-testid="modal-manual-fallback"
-          class="flex flex-col gap-2"
+          class="flex flex-col gap-2.5"
         >
           <template v-if="isArchiveMode">
             <p class="text-xs text-slate-300 m-0">
@@ -284,7 +326,7 @@
               target="_blank"
               rel="noopener noreferrer"
               data-testid="modal-archive-download-link"
-              class="self-start inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/40 text-accent-300 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+              class="self-start inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] bg-surface-dark hover:bg-surface-panel border border-accent-500/40 text-accent-400 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
             >
               <Icon
                 name="lucide:download"
@@ -299,32 +341,30 @@
               />
             </a>
             <ol
-              class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 pl-7 pr-3.5 py-2.5 list-decimal space-y-1 text-xs text-slate-200 leading-relaxed"
+              class="m-0 bg-surface-dark border border-surface-border pl-7 pr-3.5 py-3 list-decimal space-y-1.5 text-xs text-slate-300 leading-relaxed"
             >
               <li v-for="(step, idx) in manualArchiveSteps" :key="idx">
                 {{ step }}
               </li>
             </ol>
-            <p class="m-0 text-[11px] text-emerald-300/90">
-              Preserved automatically: {{ ARCHIVE_PRESERVED_PATHS.join(', ') }}
-            </p>
           </template>
           <template v-else>
-            <p class="text-xs text-slate-400 m-0">
+            <p class="text-xs text-slate-300 m-0">
               Manual terminal update fallback:
             </p>
             <pre
-              class="m-0 rounded-xl bg-[#09090b]/90 border border-white/10 px-3.5 py-2.5 overflow-x-auto text-xs font-mono text-slate-200"
+              class="m-0 bg-surface-dark border border-surface-border px-3.5 py-3 overflow-x-auto text-xs font-mono text-slate-200"
             ><code>{{ manualCommand }}</code></pre>
           </template>
         </div>
 
-        <div class="flex flex-wrap justify-end gap-2.5 pt-1">
+        <!-- Action Buttons (Safe action gets autofocus) -->
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-1">
           <button
             type="button"
             autofocus
             data-testid="cancel-self-update-btn"
-            class="px-4 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+            class="px-4 py-2 min-h-[44px] sm:min-h-[40px] bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
             @click="emit('close')"
           >
             Cancel
@@ -333,7 +373,7 @@
             type="button"
             data-testid="confirm-self-update-btn"
             :disabled="!canConfirm"
-            class="px-4 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-accent-500 hover:bg-accent-400 disabled:opacity-45 disabled:cursor-not-allowed text-black text-xs font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300"
+            class="px-4 py-2 min-h-[44px] sm:min-h-[40px] bg-accent-500 hover:bg-accent-400 disabled:opacity-50 disabled:cursor-not-allowed text-black text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300"
             @click="emit('confirm')"
           >
             Confirm Update
@@ -345,17 +385,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
-  ARCHIVE_PRESERVED_PATHS,
+  SAFE_CREATOR_ITEMS,
   buildTagManualCommand,
   resolveArchiveFallbackState,
   type SelfUpdatePreflightResponse,
   type SelfUpdateStatusResponse
 } from '~/composables/useSelfUpdate';
 import { sanitizeExternalUrl } from '~/utils/changelogMarkdown';
-
-const MAX_DIRTY_FILES_DISPLAY = 10;
+import {
+  attachLightDismiss,
+  closeModalDialog,
+  openModalDialog,
+  supportsTopLayerExit
+} from '~/utils/topLayerDialog';
 
 const props = defineProps<{
   open: boolean;
@@ -377,6 +421,7 @@ const emit = defineEmits<{
 }>();
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
+let cleanupLightDismiss: (() => void) | null = null;
 
 const isErrorRecoveryView = computed(() => {
   const s = props.updateStatus?.state;
@@ -407,19 +452,50 @@ const canDismiss = computed(() => {
   return !isProgressView.value && !isErrorRecoveryView.value;
 });
 
+const headerIconName = computed(() => {
+  if (isErrorRecoveryView.value) {
+    return 'lucide:alert-circle';
+  }
+  if (isProgressView.value) {
+    return 'lucide:loader-2';
+  }
+  return 'lucide:download';
+});
+
+const headerIconClass = computed(() => {
+  if (isErrorRecoveryView.value) {
+    return 'bg-red-500/10 border-red-500/30 text-red-400';
+  }
+  if (isProgressView.value) {
+    return 'bg-surface-dark border-accent-500/40 text-accent-400 animate-pulse motion-reduce:animate-none';
+  }
+  return 'bg-surface-dark border-surface-border text-accent-500';
+});
+
 const dialogTitle = computed(() => {
+  const v = props.targetVersion ? ` v${props.targetVersion}` : '';
   if (props.updateStatus?.state === 'failed') {
     return props.updateStatus.rolledBack
-      ? 'Self-Update Rolled Back'
-      : 'Self-Update Failed';
+      ? `Update to${v} Rolled Back`
+      : `Update to${v} Failed`;
   }
   if (isErrorRecoveryView.value) {
     return 'Update Verification Timed Out';
   }
   if (isProgressView.value) {
-    return 'Updating Yonru Clip';
+    return `Updating to${v}`;
   }
-  return 'Update Yonru Clip';
+  return `Update Yonru Clip to${v}`;
+});
+
+const dialogSubtitle = computed(() => {
+  if (isErrorRecoveryView.value) {
+    return 'Review what happened and follow the recovery steps below.';
+  }
+  if (isProgressView.value) {
+    return `Upgrading from v${props.installedVersion} to v${props.targetVersion}.`;
+  }
+  return `Installed v${props.installedVersion}. Confirm before restarting Yonru Clip.`;
 });
 
 const recoveryHeading = computed(() => {
@@ -468,13 +544,15 @@ const blockMessage = computed(() => {
   return null;
 });
 
-const displayedDirtyFiles = computed(() => {
-  return (props.preflight?.dirtyFiles ?? []).slice(0, MAX_DIRTY_FILES_DISPLAY);
+const failedChecks = computed(() => {
+  return (props.preflight?.checks ?? []).filter(check => !check.passed);
 });
 
-const extraDirtyFilesCount = computed(() => {
-  const total = props.preflight?.dirtyFiles?.length ?? 0;
-  return total > MAX_DIRTY_FILES_DISPLAY ? total - MAX_DIRTY_FILES_DISPLAY : 0;
+const showDirtyFilesNotice = computed(() => {
+  return Boolean(
+    props.preflight?.dirtyFiles?.length &&
+    !failedChecks.value.some(check => check.id === 'clean_tree')
+  );
 });
 
 const canConfirm = computed(() => {
@@ -491,80 +569,65 @@ const completedStepsCount = computed(() => {
   return steps.filter(step => step.status === 'done').length;
 });
 
-function syncNativeDialog(isOpen: boolean): void {
-  const dialog = dialogRef.value;
-  if (!dialog) {
-    return;
-  }
-  if (isOpen) {
-    if (!dialog.open) {
-      if (typeof dialog.showModal === 'function') {
-        dialog.showModal();
-      } else {
-        dialog.setAttribute('open', '');
-      }
-    }
-    return;
-  }
-  if (dialog.open) {
-    if (typeof dialog.close === 'function') {
-      dialog.close();
-    } else {
-      dialog.removeAttribute('open');
-    }
-  }
-}
-
 watch(
   () => props.open,
   async isOpen => {
-    await nextTick();
-    syncNativeDialog(isOpen);
+    if (isOpen) {
+      await nextTick();
+      openModalDialog(dialogRef.value);
+      return;
+    }
+    await closeModalDialog(dialogRef.value);
   },
   { immediate: true, flush: 'post' }
 );
+
+onMounted(() => {
+  const dialog = dialogRef.value;
+  if (!dialog) return;
+  cleanupLightDismiss = attachLightDismiss(
+    dialog,
+    () => emit('close'),
+    () => canDismiss.value
+  );
+});
+
+onUnmounted(() => {
+  cleanupLightDismiss?.();
+  cleanupLightDismiss = null;
+});
 
 function handleCancel(event: Event): void {
   if (isProgressView.value || isErrorRecoveryView.value) {
     event.preventDefault();
     return;
   }
+  if (!supportsTopLayerExit()) {
+    event.preventDefault();
+  }
   emit('close');
 }
 
 function handleNativeClose(): void {
-  if (!isProgressView.value && !isErrorRecoveryView.value) {
+  if (props.open && canDismiss.value) {
     emit('close');
   }
 }
 </script>
 
 <style scoped>
-.self-update-dialog:modal {
-  overscroll-behavior: contain;
-}
-
-.self-update-dialog::backdrop {
-  overflow: hidden;
-  overscroll-behavior: contain;
-  background: rgba(6, 6, 10, 0.78);
-  backdrop-filter: blur(4px);
-}
-
 .self-update-progress::-webkit-progress-bar {
-  background-color: rgba(255, 255, 255, 0.08);
-  border-radius: 9999px;
+  background-color: #09090b;
+  border: 1px solid #27272a;
 }
 
 .self-update-progress::-webkit-progress-value {
   background-color: #ffd700;
-  border-radius: 9999px;
   transition: width 200ms ease;
 }
 
 .self-update-progress::-moz-progress-bar {
   background-color: #ffd700;
-  border-radius: 9999px;
 }
 
 @media (prefers-reduced-motion: reduce) {

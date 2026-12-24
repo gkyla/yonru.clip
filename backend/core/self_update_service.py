@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -25,6 +26,10 @@ IGNORED_DIRTY_TRACKED_PATHS = frozenset({
 
 LOCAL_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 DEFAULT_GITHUB_REPO = "gkyla/yonru.clip"
+_SAFE_CREATOR_ITEMS = (
+    "Your clips, exported videos, cached videos, prompts, settings and API keys, "
+    "audio and image libraries, and downloaded speech models"
+)
 ALLOWED_ARCHIVE_HOSTS = frozenset({
     "github.com",
     "codeload.github.com",
@@ -52,12 +57,10 @@ def build_archive_manual_steps(tag_or_version: str) -> List[str]:
         "Close Yonru Clip completely (press Ctrl+C in the launcher terminal).",
         f"Download the official {tag} ZIP from {archive_url} and extract it to a temporary folder.",
         (
-            "Copy the extracted files into your Yonru Clip folder, keeping "
-            "backend/.env, backend/cookies.txt, backend/prompts/prompt.json, "
-            "backend/temp_assets/, backend/static/output/, backend/models/, "
-            "and your local venv and node_modules folders intact."
+            f"Copy the extracted files into your Yonru Clip folder. "
+            f"{_SAFE_CREATOR_ITEMS} stay safe."
         ),
-        "Run python run.py inside your Yonru Clip folder to refresh dependencies and start Yonru.",
+        "Run python run.py inside your Yonru Clip folder to refresh setup and start Yonru.",
     ]
 
 
@@ -299,12 +302,41 @@ class _AllowedArchiveRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _is_ssl_cert_verification_error(exc: BaseException) -> bool:
+    """Return True when exc (or URLError.reason) is a TLS certificate verification failure."""
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        return isinstance(exc.reason, ssl.SSLCertVerificationError)
+    return False
+
+
+def _resolve_backend_ca_bundle() -> Optional[str]:
+    """Return certifi CA bundle path when installed and readable, otherwise None."""
+    try:
+        import certifi
+
+        cafile = certifi.where()
+    except Exception:
+        return None
+    if isinstance(cafile, str) and os.path.isfile(cafile):
+        return cafile
+    return None
+
+
 class PlatformArchivePort(ArchivePort):
     """Production ArchivePort checking filesystem writability and GitHub archive URLs via stdlib."""
 
-    def __init__(self, repo_root: str, *, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        repo_root: str,
+        *,
+        timeout: float = 10.0,
+        ca_bundle_resolver=None,
+    ) -> None:
         self.repo_root = os.path.abspath(repo_root)
         self.timeout = timeout
+        self._ca_bundle_resolver = ca_bundle_resolver or _resolve_backend_ca_bundle
 
     def _probe_dir_writable(self, target_dir: str) -> None:
         resolved = os.path.abspath(target_dir)
@@ -332,13 +364,21 @@ class PlatformArchivePort(ArchivePort):
             return (False, f"Workspace folder is not writable: {exc}")
         return (True, None)
 
+    def _build_archive_opener(self, ssl_context: ssl.SSLContext):
+        return urllib.request.build_opener(
+            _AllowedArchiveRedirectHandler,
+            urllib.request.HTTPSHandler(context=ssl_context),
+        )
+
     def check_archive_reachable(self, archive_url: str) -> Tuple[bool, Optional[str]]:
         parsed = urlparse(archive_url)
         host = (parsed.hostname or "").lower()
         if parsed.scheme != "https" or host not in ALLOWED_ARCHIVE_HOSTS:
             return (False, "Archive URL must use HTTPS on github.com.")
 
-        opener = urllib.request.build_opener(_AllowedArchiveRedirectHandler)
+        context = ssl.create_default_context()
+        opener = self._build_archive_opener(context)
+        fallback_attempted = False
         headers = {"User-Agent": "yonru-clip-updater"}
 
         for method, extra_headers in (
@@ -350,23 +390,35 @@ class PlatformArchivePort(ArchivePort):
                 headers={**headers, **extra_headers},
                 method=method,
             )
-            try:
-                with opener.open(req, timeout=self.timeout) as resp:
-                    status = getattr(resp, "status", None) or resp.getcode()
-                    final_host = (urlparse(resp.geturl()).hostname or "").lower()
-                    if final_host not in ALLOWED_ARCHIVE_HOSTS:
-                        return (False, f"Unexpected archive host: {final_host}")
-                    if 200 <= int(status) < 300:
-                        return (True, None)
-                    return (False, f"GitHub returned HTTP {status} for the release archive.")
-            except urllib.error.HTTPError as exc:
-                if method == "HEAD" and exc.code in (403, 405, 501):
-                    continue
-                return (False, f"GitHub returned HTTP {exc.code} for the release archive.")
-            except urllib.error.URLError as exc:
-                return (False, f"Could not reach GitHub: {exc.reason}")
-            except Exception as exc:
-                return (False, f"Could not verify release archive: {exc}")
+            while True:
+                try:
+                    with opener.open(req, timeout=self.timeout) as resp:
+                        status = getattr(resp, "status", None) or resp.getcode()
+                        final_host = (urlparse(resp.geturl()).hostname or "").lower()
+                        if final_host not in ALLOWED_ARCHIVE_HOSTS:
+                            return (False, f"Unexpected archive host: {final_host}")
+                        if 200 <= int(status) < 300:
+                            return (True, None)
+                        return (False, f"GitHub returned HTTP {status} for the release archive.")
+                except urllib.error.HTTPError as exc:
+                    if method == "HEAD" and exc.code in (403, 405, 501):
+                        break
+                    return (False, f"GitHub returned HTTP {exc.code} for the release archive.")
+                except (urllib.error.URLError, ssl.SSLCertVerificationError) as exc:
+                    if not fallback_attempted and _is_ssl_cert_verification_error(exc):
+                        fallback_attempted = True
+                        try:
+                            cafile = self._ca_bundle_resolver()
+                            if isinstance(cafile, str) and os.path.isfile(cafile):
+                                context = ssl.create_default_context(cafile=cafile)
+                                opener = self._build_archive_opener(context)
+                                continue
+                        except Exception:
+                            pass
+                    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                    return (False, f"Could not reach GitHub: {reason}")
+                except Exception as exc:
+                    return (False, f"Could not verify release archive: {exc}")
         return (False, "Could not verify release archive reachability.")
 
 
@@ -773,9 +825,9 @@ class SelfUpdateService:
                 dirty_files = self.git_port.get_dirty_files()
                 clean_ok = len(dirty_files) == 0
                 if not clean_ok:
-                    preview = ", ".join(dirty_files[:5])
-                    suffix = f" (+{len(dirty_files) - 5} more)" if len(dirty_files) > 5 else ""
-                    clean_detail = f"{len(dirty_files)} tracked file(s) have uncommitted changes: {preview}{suffix}."
+                    clean_detail = (
+                        f"{len(dirty_files)} modified app file(s) need to be saved or reverted before updating."
+                    )
             except Exception as exc:
                 clean_detail = f"Failed to check tracked repository status: {exc}"
 
@@ -893,12 +945,9 @@ class SelfUpdateService:
 
         checks.append({
             "id": "data_preserved",
-            "label": "User data and local settings preserved",
+            "label": "Your clips, settings, and local files stay safe",
             "passed": True,
-            "detail": (
-                "Keeps backend/.env, cookies.txt, prompt.json, temp_assets/, "
-                "static/output/, models/, venv/, and node_modules/ intact."
-            ),
+            "detail": f"{_SAFE_CREATOR_ITEMS} are not deleted.",
         })
 
         can_update = all(item["passed"] for item in checks)

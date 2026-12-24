@@ -201,13 +201,7 @@ describe('HomeChangelog Component', () => {
     expect(mockRefreshReleases).toHaveBeenCalledTimes(1);
   });
 
-  it('renders Available Update banner with copyable command, remote markdown body, and Installed badge', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true
-    });
-
+  it('renders minimal Available Update banner without manual disclosure, plus remote markdown body and Installed badge', async () => {
     mockHasAvailableUpdate.value = true;
     mockLatestAvailableVersion.value = '0.4.0';
     mockLatestAvailableRelease.value = {
@@ -238,14 +232,13 @@ describe('HomeChangelog Component', () => {
       global: { stubs: defaultStubs }
     });
 
-    // Informational update banner with Update Now button and collapsible tag-exact fallback
+    // Minimal update banner: version heading, Installed version, Update Now, and View on GitHub link
     const banner = wrapper.find('[data-testid="available-update-banner"]');
     expect(banner.exists()).toBe(true);
-    expect(banner.text()).toContain('v0.4.0');
+    expect(banner.text()).toContain('Yonru Clip v0.4.0 is available');
+    expect(banner.text()).not.toContain('Available Update');
+    expect(banner.text()).toContain('Installed v0.3.0');
     expect(wrapper.find('[data-testid="update-now-btn"]').exists()).toBe(true);
-    expect(banner.text()).toContain(
-      'git fetch origin --tags && git merge --ff-only v0.4.0 && python run.py'
-    );
     expect(
       banner
         .find(
@@ -253,20 +246,11 @@ describe('HomeChangelog Component', () => {
         )
         .exists()
     ).toBe(true);
-
-    // Copy button copies tag-exact command and announces status without disabling button
-    const copyBtn = wrapper.find('[data-testid="copy-update-command-btn"]');
-    expect(copyBtn.exists()).toBe(true);
-    await copyBtn.trigger('click');
-    await flushPromises();
-
-    expect(writeText).toHaveBeenCalledWith(
-      'git fetch origin --tags && git merge --ff-only v0.4.0 && python run.py'
+    expect(wrapper.find('[data-testid="manual-update-details"]').exists()).toBe(
+      false
     );
-    expect(copyBtn.attributes('disabled')).toBeUndefined();
-    const statusRegion = wrapper.find('[data-testid="copy-command-status"]');
-    expect(statusRegion.attributes('role')).toBe('status');
-    expect(statusRegion.text()).toContain('Copied');
+    expect(banner.text()).not.toContain('git fetch origin --tags');
+    expect(banner.text()).not.toContain('Manual Archive Update Steps');
 
     // Timeline cards
     const articles = wrapper.findAll('article');
@@ -286,35 +270,6 @@ describe('HomeChangelog Component', () => {
     // Older local card retains Initial Release badge
     expect(articles[2]?.text()).toContain('v0.1.0');
     expect(articles[2]?.text()).toContain('Initial Release');
-  });
-
-  it('announces Copy failed in role=status when clipboard write rejects', async () => {
-    const writeText = vi.fn().mockRejectedValue(new Error('Permission denied'));
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true
-    });
-
-    mockHasAvailableUpdate.value = true;
-    mockLatestAvailableVersion.value = '0.4.0';
-    mockLatestAvailableRelease.value = {
-      version: '0.4.0',
-      title: 'Hybrid Release Discovery',
-      date: '2026-11-16',
-      githubReleaseUrl:
-        'https://github.com/gkyla/yonru.clip/releases/tag/v0.4.0'
-    };
-
-    const wrapper = mount(HomeChangelog, {
-      global: { stubs: defaultStubs }
-    });
-
-    const copyBtn = wrapper.find('[data-testid="copy-update-command-btn"]');
-    await copyBtn.trigger('click');
-    await flushPromises();
-
-    const statusRegion = wrapper.find('[data-testid="copy-command-status"]');
-    expect(statusRegion.text()).toContain('Copy failed');
   });
 
   it('shows non-blocking offline notice while keeping local releases visible', () => {
@@ -423,8 +378,23 @@ describe('HomeChangelog Component', () => {
     expect(mockRunPreflight).toHaveBeenCalledWith('0.4.0');
     const dialog = wrapper.find('[data-testid="self-update-dialog"]');
     expect(dialog.exists()).toBe(true);
-    expect(dialog.text()).toContain('Managed by Yonru Launcher');
-    expect(dialog.text()).toContain('Tag v0.4.0 verified');
+    expect(dialog.classes()).toContain('yonru-modal-dialog');
+    expect(dialog.classes()).toContain('bg-surface-card');
+    expect(dialog.classes()).toContain('border-surface-border');
+    expect(dialog.find('#self-update-dialog-title').text()).toBe(
+      'Update Yonru Clip to v0.4.0'
+    );
+    // Passing technical checks are hidden when ready to update
+    expect(dialog.text()).not.toContain('Managed by Yonru Launcher');
+    expect(dialog.text()).not.toContain('Tag v0.4.0 verified');
+    // Plain-language two-line summary appears instead of raw file paths
+    const summary = dialog.find('[data-testid="update-impact-summary"]');
+    expect(summary.exists()).toBe(true);
+    expect(summary.classes()).toContain('bg-surface-dark');
+    expect(summary.text()).toContain('Will be replaced or removed');
+    expect(summary.text()).toContain('Stays safe');
+    expect(summary.text()).toContain('clips');
+    expect(summary.text()).not.toContain('backend/.env');
 
     const confirmBtn = wrapper.find('[data-testid="confirm-self-update-btn"]');
     expect(confirmBtn.exists()).toBe(true);
@@ -435,7 +405,7 @@ describe('HomeChangelog Component', () => {
     expect(mockStartUpdate).toHaveBeenCalledWith('0.4.0');
   });
 
-  it('disables confirm CTA and auto-expands manual fallback when preflight blocks update', async () => {
+  it('disables confirm CTA, keeps Update Now clickable, and shows failing check plus Git fallback inside dialog without raw paths', async () => {
     mockHasAvailableUpdate.value = true;
     mockLatestAvailableVersion.value = '0.4.0';
     mockLatestAvailableRelease.value = {
@@ -461,6 +431,12 @@ describe('HomeChangelog Component', () => {
           label: 'Managed by Yonru Launcher',
           passed: false,
           detail: 'Run via python run.py to enable automatic restarts.'
+        },
+        {
+          id: 'idle_workers',
+          label: 'No active jobs or renders',
+          passed: true,
+          detail: null
         }
       ],
       dirtyFiles: ['backend/main.py', 'run.py'],
@@ -478,10 +454,13 @@ describe('HomeChangelog Component', () => {
     });
     await flushPromises();
 
-    const details = wrapper.find('[data-testid="manual-update-details"]');
-    expect(details.attributes('open')).toBeDefined();
+    expect(wrapper.find('[data-testid="manual-update-details"]').exists()).toBe(
+      false
+    );
+    const updateBtn = wrapper.find('[data-testid="update-now-btn"]');
+    expect(updateBtn.attributes('disabled')).toBeUndefined();
 
-    await wrapper.find('[data-testid="update-now-btn"]').trigger('click');
+    await updateBtn.trigger('click');
     await flushPromises();
 
     const confirmBtn = wrapper.find('[data-testid="confirm-self-update-btn"]');
@@ -490,14 +469,82 @@ describe('HomeChangelog Component', () => {
     expect(dialog.text()).toContain(
       'Run via python run.py to enable automatic restarts.'
     );
-    const dirtyList = wrapper.find('[data-testid="preflight-dirty-files"]');
-    expect(dirtyList.exists()).toBe(true);
-    expect(dirtyList.text()).toContain('backend/main.py');
+    expect(dialog.text()).toContain('Managed by Yonru Launcher');
+    expect(dialog.text()).not.toContain('No active jobs or renders');
+    // Raw dirty file paths are not exposed; plain count is shown instead
+    expect(dialog.find('[data-testid="preflight-dirty-files"]').exists()).toBe(
+      false
+    );
+    expect(dialog.text()).toContain('2 modified app file(s)');
+    expect(dialog.text()).not.toContain('backend/main.py');
+    const summary = dialog.find('[data-testid="update-impact-summary"]');
+    expect(summary.text()).toContain(
+      'uncommitted edits block the update instead of being overwritten'
+    );
+    expect(summary.text()).not.toContain(
+      "and any direct edits made to Yonru's code"
+    );
     const modalFallback = wrapper.find('[data-testid="modal-manual-fallback"]');
     expect(modalFallback.exists()).toBe(true);
     expect(modalFallback.text()).toContain(
       'git fetch origin --tags && git merge --ff-only v0.4.0 && python run.py'
     );
+  });
+
+  it('does not duplicate the modified files notice when another check fails before clean_tree', async () => {
+    mockHasAvailableUpdate.value = true;
+    mockLatestAvailableVersion.value = '0.4.0';
+    mockLatestAvailableRelease.value = {
+      version: '0.4.0',
+      title: 'One-Click Updater',
+      date: '2026-11-16',
+      githubReleaseUrl:
+        'https://github.com/gkyla/yonru.clip/releases/tag/v0.4.0'
+    };
+    const blockedPreflight: SelfUpdatePreflightResponse = {
+      supported: false,
+      canUpdate: false,
+      installMode: 'git',
+      currentVersion: '0.3.0',
+      targetVersion: '0.4.0',
+      targetTag: 'v0.4.0',
+      mode: 'standalone',
+      branch: 'main',
+      initialCommit: 'abc1234',
+      checks: [
+        {
+          id: 'supervisor',
+          label: 'Managed by Yonru Launcher',
+          passed: false,
+          detail: 'Run via python run.py to enable automatic restarts.'
+        },
+        {
+          id: 'clean_tree',
+          label: 'App files ready for update',
+          passed: false,
+          detail:
+            '2 modified app file(s) need to be saved or reverted before updating.'
+        }
+      ],
+      dirtyFiles: ['backend/main.py', 'run.py'],
+      activeJobs: [],
+      activeRenders: 0,
+      blockingReason: 'Run via python run.py to enable automatic restarts.',
+      manualCommand:
+        'git fetch origin --tags && git merge --ff-only v0.4.0 && python run.py'
+    };
+    mockPreflight.value = blockedPreflight;
+    mockRunPreflight.mockResolvedValue(blockedPreflight);
+
+    const wrapper = mount(HomeChangelog, {
+      global: { stubs: defaultStubs }
+    });
+    await wrapper.find('[data-testid="update-now-btn"]').trigger('click');
+    await flushPromises();
+
+    const dialog = wrapper.find('[data-testid="self-update-dialog"]');
+    const matches = dialog.text().match(/2 modified app file\(s\)/g) ?? [];
+    expect(matches).toHaveLength(1);
   });
 
   it('renders live stepper during update, keeps dialog locked, and dismisses rollback failure', async () => {
@@ -608,7 +655,7 @@ describe('HomeChangelog Component', () => {
     expect(mockDismissFailure).toHaveBeenCalledTimes(1);
   });
 
-  it('renders Manual Archive Update Steps disclosure with direct ZIP link and preserved paths in archive mode', async () => {
+  it('keeps Available Update banner minimal without manual disclosure in archive mode', async () => {
     mockHasAvailableUpdate.value = true;
     mockLatestAvailableVersion.value = '0.5.0';
     mockLatestAvailableRelease.value = {
@@ -658,31 +705,20 @@ describe('HomeChangelog Component', () => {
 
     const banner = wrapper.find('[data-testid="available-update-banner"]');
     expect(banner.exists()).toBe(true);
-    expect(banner.text()).toContain('official GitHub release archive');
+    expect(banner.text()).toContain('Yonru Clip v0.5.0 is available');
+    expect(banner.text()).toContain('Installed v0.3.0');
     expect(banner.text()).not.toContain('git fetch origin --tags');
-
-    const summary = wrapper.find('[data-testid="manual-update-summary"]');
-    expect(summary.text()).toContain('Manual Archive Update Steps');
-    expect(summary.text()).not.toContain('Manual Git Update Commands');
-
-    const downloadLink = wrapper.find(
-      '[data-testid="manual-archive-download-link"]'
+    expect(banner.text()).not.toContain('Manual Archive Update Steps');
+    expect(banner.text()).not.toContain('backend/.env');
+    expect(wrapper.find('[data-testid="manual-update-details"]').exists()).toBe(
+      false
     );
-    expect(downloadLink.exists()).toBe(true);
-    expect(downloadLink.attributes('href')).toBe(
-      'https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip'
-    );
-
-    const details = wrapper.find('[data-testid="manual-update-details"]');
-    expect(details.find('ol').text()).toContain('Close Yonru Clip completely.');
-    expect(details.text()).toContain('backend/.env');
-    expect(details.text()).toContain('backend/temp_assets/');
     expect(
       wrapper.find('[data-testid="copy-update-command-btn"]').exists()
     ).toBe(false);
   });
 
-  it('opens Archive preflight dialog with archive confirmation copy and triggers update on confirm', async () => {
+  it('opens Archive confirmation dialog with two-line summary, hidden passing checks, and triggers update on confirm', async () => {
     mockHasAvailableUpdate.value = true;
     mockLatestAvailableVersion.value = '0.5.0';
     mockLatestAvailableRelease.value = {
@@ -723,7 +759,7 @@ describe('HomeChangelog Component', () => {
         },
         {
           id: 'data_preserved',
-          label: 'User data and local settings preserved',
+          label: 'Your clips, settings, and local files stay safe',
           passed: true,
           detail: null
         }
@@ -748,8 +784,17 @@ describe('HomeChangelog Component', () => {
 
     const dialog = wrapper.find('[data-testid="self-update-dialog"]');
     expect(dialog.text()).toContain('official GitHub release archive');
-    expect(dialog.text()).toContain('User data and local settings preserved');
-    expect(dialog.text()).toContain('Upgrade path to v0.5.0 verified');
+    expect(dialog.text()).not.toContain('Managed by Yonru Launcher');
+    expect(dialog.text()).not.toContain('Upgrade path to v0.5.0 verified');
+    const summary = dialog.find('[data-testid="update-impact-summary"]');
+    expect(summary.exists()).toBe(true);
+    expect(summary.text()).toContain('Will be replaced or removed');
+    expect(summary.text()).toContain('Old Yonru app files');
+    expect(summary.text()).toContain('Stays safe');
+    expect(summary.text()).toContain('downloaded speech models');
+    expect(dialog.text()).not.toContain('backend/.env');
+    expect(dialog.text()).not.toContain('venv');
+    expect(dialog.text()).not.toContain('node_modules');
 
     const confirmBtn = wrapper.find('[data-testid="confirm-self-update-btn"]');
     expect(confirmBtn.attributes('disabled')).toBeUndefined();
@@ -758,7 +803,7 @@ describe('HomeChangelog Component', () => {
     expect(mockStartUpdate).toHaveBeenCalledWith('0.5.0');
   });
 
-  it('shows Archive manual fallback in modal when Archive preflight is blocked and hides Git commands', async () => {
+  it('shows Archive manual fallback without raw paths in modal when Archive preflight is blocked', async () => {
     mockHasAvailableUpdate.value = true;
     mockLatestAvailableVersion.value = '0.5.0';
     mockLatestAvailableRelease.value = {
@@ -803,9 +848,9 @@ describe('HomeChangelog Component', () => {
     });
     await flushPromises();
 
-    expect(
-      wrapper.find('[data-testid="manual-update-details"]').attributes('open')
-    ).toBeDefined();
+    expect(wrapper.find('[data-testid="manual-update-details"]').exists()).toBe(
+      false
+    );
 
     await wrapper.find('[data-testid="update-now-btn"]').trigger('click');
     await flushPromises();
@@ -820,7 +865,7 @@ describe('HomeChangelog Component', () => {
     expect(modalFallback.exists()).toBe(true);
     expect(modalFallback.text()).toContain('Manual archive update fallback:');
     expect(modalFallback.text()).toContain('Extract the release ZIP.');
-    expect(modalFallback.text()).toContain('backend/.env');
+    expect(modalFallback.text()).not.toContain('backend/.env');
     expect(modalFallback.text()).not.toContain('git fetch');
 
     const modalLink = wrapper.find(
@@ -832,7 +877,7 @@ describe('HomeChangelog Component', () => {
     );
   });
 
-  it('renders Archive recovery fallback and Dismiss clears Archive rollback failure', async () => {
+  it('renders path-free Archive recovery fallback and Dismiss clears Archive rollback failure', async () => {
     mockHasAvailableUpdate.value = true;
     mockLatestAvailableVersion.value = '0.5.0';
     mockUpdateStatus.value = {
@@ -858,12 +903,12 @@ describe('HomeChangelog Component', () => {
 
     const dialog = wrapper.find('[data-testid="self-update-dialog"]');
     expect(dialog.find('#self-update-dialog-title').text()).toBe(
-      'Self-Update Rolled Back'
+      'Update to v0.5.0 Rolled Back'
     );
-    expect(dialog.text()).toContain(
-      'settings, prompts, clips, and renders were kept intact'
-    );
-    expect(dialog.text()).toContain('backend/.env');
+    expect(dialog.text()).toContain('stayed safe');
+    expect(dialog.text()).not.toContain('backend/.env');
+    expect(dialog.text()).not.toContain('venv');
+    expect(dialog.text()).not.toContain('node_modules');
     const recoveryFallback = wrapper.find(
       '[data-testid="recovery-archive-fallback"]'
     );
@@ -904,7 +949,7 @@ describe('HomeChangelog Component', () => {
 
     const dialog = wrapper.find('[data-testid="self-update-dialog"]');
     expect(dialog.find('#self-update-dialog-title').text()).toBe(
-      'Self-Update Failed'
+      'Update to v0.5.0 Failed'
     );
   });
 
@@ -963,6 +1008,7 @@ describe('HomeChangelog Component', () => {
     await flushPromises();
 
     const dialog = wrapper.find('[data-testid="self-update-dialog"]');
+    expect(dialog.text()).not.toContain('Managed by Yonru Launcher');
     expect(dialog.text()).toContain('Git repository and CLI available');
     expect(dialog.text()).toContain('Git CLI is not installed or not on PATH.');
     expect(

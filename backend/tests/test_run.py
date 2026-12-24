@@ -2162,6 +2162,209 @@ def test_execute_self_update_archive_preserves_posix_executable_bits(mocker, tmp
     assert ((workspace / "backend" / "main.py").stat().st_mode & 0o111) == 0
 
 
+def test_download_release_archive_retries_with_verified_ca_bundle_on_ssl_cert_error(tmp_path, monkeypatch):
+    """_download_release_archive tries default SSL first, then retries with verified CA bundle on cert error."""
+    import io
+    import ssl
+    import urllib.error
+    import urllib.request
+
+    ca_file = tmp_path / "cacert.pem"
+    ca_file.write_text("dummy-ca", encoding="utf-8")
+    dest = tmp_path / "downloads" / "yonru-v0.5.0.zip"
+    open_calls = []
+
+    class FakeContext:
+        def __init__(self, cafile=None):
+            self.cafile = cafile
+
+    class FakeResponse(io.BytesIO):
+        def geturl(self):
+            return "https://codeload.github.com/gkyla/yonru.clip/zip/refs/tags/v0.5.0"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+    class FakeOpener:
+        def __init__(self, handlers):
+            self.handlers = handlers
+
+        def open(self, req, timeout=None):
+            assert run._AllowedArchiveRedirectHandler in self.handlers
+            https_handler = next(
+                (h for h in self.handlers if isinstance(h, urllib.request.HTTPSHandler)),
+                None,
+            )
+            ctx = getattr(https_handler, "_context", None) if https_handler else None
+            ca = ctx.cafile if ctx else None
+            open_calls.append(ca)
+            if ca is None:
+                raise urllib.error.URLError(
+                    ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+                )
+            return FakeResponse(b"PK\x05\x06" + b"\x00" * 18)
+
+    monkeypatch.setattr(run.ssl, "create_default_context", lambda cafile=None: FakeContext(cafile=cafile))
+    monkeypatch.setattr(run.urllib.request, "build_opener", lambda *handlers: FakeOpener(handlers))
+
+    run._download_release_archive(
+        "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+        str(dest),
+        ca_bundle_resolver=lambda: str(ca_file),
+    )
+
+    assert dest.read_bytes() == b"PK\x05\x06" + b"\x00" * 18
+    assert open_calls == [None, str(ca_file)]
+
+
+def test_download_release_archive_does_not_retry_non_ssl_error(tmp_path, monkeypatch):
+    """_download_release_archive does not trigger CA bundle fallback on non-SSL errors."""
+    import urllib.error
+
+    dest = tmp_path / "yonru-v0.5.0.zip"
+    resolver_calls = 0
+
+    def spy_resolver():
+        nonlocal resolver_calls
+        resolver_calls += 1
+        return str(tmp_path / "cacert.pem")
+
+    class ConnFailOpener:
+        def __init__(self, handlers):
+            pass
+
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError(ConnectionResetError("reset"))
+
+    monkeypatch.setattr(run.urllib.request, "build_opener", lambda *handlers: ConnFailOpener(handlers))
+
+    with pytest.raises(urllib.error.URLError):
+        run._download_release_archive(
+            "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            str(dest),
+            ca_bundle_resolver=spy_resolver,
+        )
+
+    assert resolver_calls == 0
+
+
+def test_resolve_archive_ca_bundle_probes_venv_python_when_system_certifi_missing(tmp_path, monkeypatch):
+    """_resolve_archive_ca_bundle falls back to venv_python certifi.where() when system certifi is absent."""
+    import builtins
+    import subprocess
+
+    fake_ca = tmp_path / "venv_cacert.pem"
+    fake_ca.write_text("dummy-ca", encoding="utf-8")
+    fake_py = tmp_path / "python"
+    fake_py.write_text("", encoding="utf-8")
+
+    real_import = builtins.__import__
+
+    def block_certifi(name, *args, **kwargs):
+        if name == "certifi":
+            raise ImportError("no system certifi")
+        return real_import(name, *args, **kwargs)
+
+    seen_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{fake_ca}\n", stderr="")
+
+    monkeypatch.setattr(builtins, "__import__", block_certifi)
+    monkeypatch.setattr(run.subprocess, "run", fake_run)
+
+    resolved = run._resolve_archive_ca_bundle(venv_python=str(fake_py))
+    assert resolved == str(fake_ca)
+    assert seen_cmd == [[str(fake_py), "-c", "import certifi; print(certifi.where())"]]
+
+
+def test_download_release_archive_reraises_when_no_ca_bundle_available(tmp_path, monkeypatch):
+    """_download_release_archive re-raises the original TLS error when no CA bundle is found."""
+    import ssl
+    import urllib.error
+
+    dest = tmp_path / "yonru-v0.5.0.zip"
+
+    class SslFailOpener:
+        def __init__(self, handlers):
+            pass
+
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError(
+                ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+            )
+
+    monkeypatch.setattr(run.urllib.request, "build_opener", lambda *handlers: SslFailOpener(handlers))
+
+    with pytest.raises(urllib.error.URLError):
+        run._download_release_archive(
+            "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            str(dest),
+            ca_bundle_resolver=lambda: None,
+        )
+
+
+def test_download_release_archive_reraises_original_tls_error_on_corrupt_ca_bundle(tmp_path, monkeypatch):
+    """_download_release_archive re-raises the original TLS error when the CA bundle fails to load."""
+    import ssl
+    import urllib.error
+
+    dest = tmp_path / "yonru-v0.5.0.zip"
+    ca_file = tmp_path / "corrupt.pem"
+    ca_file.write_text("not a valid pem", encoding="utf-8")
+
+    class SslFailOpener:
+        def __init__(self, handlers):
+            pass
+
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError(
+                ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+            )
+
+    def fake_context(cafile=None):
+        if cafile is not None:
+            raise ssl.SSLError("PEM lib")
+        return object()
+
+    monkeypatch.setattr(run.ssl, "create_default_context", fake_context)
+    monkeypatch.setattr(run.urllib.request, "build_opener", lambda *handlers: SslFailOpener(handlers))
+
+    with pytest.raises(urllib.error.URLError):
+        run._download_release_archive(
+            "https://github.com/gkyla/yonru.clip/archive/refs/tags/v0.5.0.zip",
+            str(dest),
+            ca_bundle_resolver=lambda: str(ca_file),
+        )
+
+
+def test_resolve_archive_ca_bundle_falls_back_to_posix_system_bundle(tmp_path, monkeypatch):
+    """_resolve_archive_ca_bundle falls back to /etc/ssl/cert.pem on POSIX when certifi is unavailable."""
+    import builtins
+
+    real_import = builtins.__import__
+    real_isfile = run.os.path.isfile
+
+    def block_certifi(name, *args, **kwargs):
+        if name == "certifi":
+            raise ImportError("no system certifi")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(run, "IS_WIN", False)
+    monkeypatch.setattr(builtins, "__import__", block_certifi)
+    monkeypatch.setattr(
+        run.os.path,
+        "isfile",
+        lambda path: True if path == "/etc/ssl/cert.pem" else real_isfile(path),
+    )
+
+    assert run._resolve_archive_ca_bundle(venv_python=None) == "/etc/ssl/cert.pem"
+
+
 def _pick_free_ephemeral_port() -> int:
     import socket
 
