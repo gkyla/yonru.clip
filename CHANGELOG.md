@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.1] - 2026-12-24
+
+### Bug Fixes
+
+- **Self-update**: Add certifi TLS fallback and match modal design (#488)
+
 ## [0.7.0] - 2026-12-23
 
 ### Features
