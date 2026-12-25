@@ -1,22 +1,28 @@
 <div align="center">
 
-# yonru.clip
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="logo-kit/master/yonru-lockup-horizontal-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="logo-kit/master/yonru-lockup-horizontal-light.svg">
+  <img alt="Yonru Clip" src="logo-kit/master/yonru-lockup-horizontal-light.svg" width="280">
+</picture>
 
-Transform long-form podcasts, interviews, and streams into high-virality 9:16 vertical clips in seconds. Powered by local Whisper transcription, Google Gemini AI hook curation, and Remotion.
+**English** | [Bahasa Indonesia](README.id.md)
 
+Turn long podcasts, interviews, and streams into ready-to-post short-form clips for TikTok, Reels, and Shorts, in full vertical (9:16) or fitted horizontal layout. 100% free, runs locally on your computer, with zero watermarks and no monthly subscriptions.
 
-[![Remotion](https://img.shields.io/badge/Rendering-Remotion-0B84F3?style=flat-square&logo=react&logoColor=white)](https://www.remotion.dev/)
-[![Gemini](https://img.shields.io/badge/AI-Gemini%20Flash-4285F4?style=flat-square&logo=google&logoColor=white)](https://ai.google.dev/)
-[![Whisper](https://img.shields.io/badge/Audio-Faster--Whisper-orange?style=flat-square)](https://github.com/SYSTRAN/faster-whisper)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/gkyla/yonru.clip?style=flat-square&color=ffd700&label=Release)](https://github.com/gkyla/yonru.clip/releases)
+![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-222222?style=flat-square)
+![Free & Local](https://img.shields.io/badge/100%25%20Local%20%26%20Free-No%20Watermark-2ea44f?style=flat-square)
 
 <br />
 
-[Overview](#a-quick-look-at-yonru) • [Quick Start](#quick-start)
+[Overview](#overview) • [Features](#features) • [Quick Start](#quick-start) • [Troubleshooting](#troubleshooting--tips) • [Support](#support--community)
 
-<br />
+</div>
 
-### A Quick Look at Yonru
+---
+
+## Overview
 
 <p align="center">
   <video controls autoplay loop muted playsinline width="100%" src="https://github.com/user-attachments/assets/bd472290-81de-43c0-a85e-e6e3ffb9c7e7">
@@ -24,29 +30,30 @@ Transform long-form podcasts, interviews, and streams into high-virality 9:16 ve
   </video>
 </p>
 
-*Paste a video link, and let Yonru handle the rest: transcribe speech, spot the best hooks, and extract ready clips.*
-<br />
+*Paste a YouTube link, and let Yonru Clip transcribe speech, spot the best hooks, and prepare ready-to-edit short-form clips in vertical or fitted horizontal layout.*
 
-</div>
+**Why creators use Yonru Clip:**
 
-## Key Capabilities at a Glance
-
-| Feature | Description |
-|---|---|
-| `AI Hook Discovery` | Spots high-retention moments with virality scores (0-100) via Gemini AI |
-| `Thumbnail Extraction` | Captures sharp static thumbnail snapshots (`thumb_{start}.jpg`) automatically |
-| `Local Transcription` | Runs faster-whisper locally with GPU profiling for private speech-to-text |
-| `Face Tracking` | Dynamically centers speakers when reframing 16:9 widescreen into vertical 9:16 |
-| `Studio Editor` | Multi-track Timeline Viewport with frame-accurate scrubbing and canvas drag |
-| `Animated Subtitles` | Karaoke-style captions synced to spoken words with bundled viral typography |
-| `Audio Censorship` | Word-level muting or bleep audio overlay presets without video cuts |
-| `Prompt Editor` | Custom prompt templates with tagging to steer AI detection toward genres |
+- **100% Free & Local:** Runs on your own PC or Mac with no monthly subscription and no watermark. Speech-to-text stays on your computer, and hook discovery works with your own free Gemini API key.
+- **Fast & Light on Storage:** Analyzing a long video downloads zero video files upfront. Stream ad-free previews up to 1080p and only download the exact clip seconds you pick.
+- **Built-in Short-Form Studio:** Vertical (9:16) auto face tracking, 2-speaker split screen, horizontal **Landscape (Fit)** mode, animated captions, cover slides, text/image/audio overlays, auto bleeping, and TikTok/Reels/Shorts safe zones all in one place.
+- **Simple to Run & Update:** Double-click the launcher for your computer to start, and update in 1 click directly from inside the app.
 
 ---
 
-## Hook Selection & Preview
+## Features
 
-Browse AI-curated moments from your **Cached Video Library** or recent analysis jobs, inspect virality rationale breakdowns, and preview synchronized audio before moving into the editor:
+Everything follows one simple workflow from raw link to posted clip:
+
+### 1. Find Viral Moments Automatically
+
+- **AI Hook Discovery:** Yonru Clip scans the transcript and highlights the strongest **Hooks** with a 0-100 virality score and a plain-language reason why each moment holds attention.
+- **Built-in Prompt Presets & Folders:** Pick from 5 ready-to-use **Prompt Presets** (`Virality`, `Funny & Relatable`, `Educational & Debunk`, `Story & Deep Talk`, `Hot Takes`) or write your own custom prompts with short descriptions inside **Prompt Folders** on the **Prompts** page.
+- **Flexible Free Gemini Setup:** Works with Google AI Studio's free Gemini tier. Add multiple API keys for automatic backup if one hits a rate limit, pick your preferred model, and adjust the **Thinking Level** in **Settings → AI Model**.
+
+<!-- TODO: Add updated v0.7 Prompt Templates demo video here -->
+
+### 2. Preview & Trim Before Downloading
 
 <p align="center">
   <video controls autoplay loop muted playsinline width="100%" src="https://github.com/user-attachments/assets/ca72a735-640b-4498-9840-e06de7341c44">
@@ -54,16 +61,11 @@ Browse AI-curated moments from your **Cached Video Library** or recent analysis 
   </video>
 </p>
 
-### What You Can Do in Hook Selection:
-- **Instant Cache Loading**: Revisit previously analyzed videos and restore generated hooks instantly without re-downloading source media.
-- **Virality Score & Rationale Breakdown**: Review retention scores (0-100) alongside Gemini AI narrative explanations for why each moment captures attention.
-- **Cinematic In-Sync Preview**: Playback candidate clips with SD/HD toggles and fine-tune start and end timestamps before entering the Studio.
+- **Ad-Free Streamed Previews:** Watch candidate clips in up to 1080p quality before downloading anything. Only the clip you choose to edit gets saved to your computer.
+- **Precise Timing Slider:** Use the dual-scale slider to jump across the full video and fine-tune start and end timestamps to the second before opening the **Studio Editor**.
+- **Cached Video Library:** Revisit previously analyzed videos anytime, reload saved hooks instantly, or re-analyze with a different prompt preset.
 
----
-
-## Deep Dive: Precision Multi-Track Studio
-
-Once Yonru discovers viral Hooks from your Source Video, you can open any clip in the **Studio Editor** for granular frame-by-frame customization:
+### 3. Edit Like a Short-Form Studio
 
 <p align="center">
   <video controls autoplay loop muted playsinline width="100%" src="https://github.com/user-attachments/assets/cefe4339-bd5c-4ebb-9017-534347b2d70e">
@@ -71,140 +73,213 @@ Once Yonru discovers viral Hooks from your Source Video, you can open any clip i
   </video>
 </p>
 
-### What You Can Do in the Studio:
+<!-- TODO: Add updated v0.7 Split Framing & Multi-Track Studio demo video here -->
 
-#### 1. Timeline & Face Tracking
-- **Decoupled Timeline Viewport**: Pan, zoom, and navigate long multi-track sequences without mutating your current playhead time.
-- **Face Tracking & 9:16 Auto-Reframe**: Precomputed computer vision dynamically centers active speakers into vertical 9:16, with instant WYSIWYG canvas drag-to-override.
-- **Surgical Word-Level Audio Censorship**: Click any word in the interactive transcript to silence it or overlay a customizable bleep preset (`censor_bleep.wav`, `retro_bleep.wav`).
+- **Vertical (9:16) & Horizontal (Landscape Fit) Framing:** Keep active speakers centered automatically with **Face Track** (or set a fixed **Manual Pan**), stack two speakers top and bottom (**Stacked Multi-Speaker Reframe**) with drag-and-zoom control in **Split Framing Mode**, or switch to **Landscape (Fit)** to show the full horizontal video inside the short-form frame with a solid black or blurred video background.
+- **Animated Subtitles:** Choose from live-previewed **Subtitle Style Presets** with bundled creator fonts (TheBoldFont, Bebas Neue, Montserrat, Impact, Inter). Pick 1-, 3-, or 4-word pacing, highlight effects, colors, outlines, backdrops, and fine-tune timing with a millisecond sync slider.
+- **Cover Slides:** Turn any video frame into a custom intro title card with your own headline, dimming, and blur so your clip stands out in feeds.
+- **Multi-Track Timeline & Libraries:** Trim and split your main clip, then layer extra text, images (PNG, JPG, or WebP with crop and rotation), sound effects, and background music from your reusable **Image Library** and **Audio Library** with per-item volume and mute controls.
+- **Word-Level Audio Censorship:** Automatically flag sensitive words or click any word in the transcript to mask captions and mute or bleep the audio cleanly, with no awkward video cuts.
+- **Platform Safe Zones:** Toggle TikTok, Instagram Reels, or YouTube Shorts UI overlays directly on the preview canvas so buttons, captions, and profile icons never cover your text.
 
-#### 2. Subtitle Animations & Highlight Effects
-- **Kinetic Caption Animations**: Bring subtitles to life with animated word-tracking styles (Karaoke, Pop, Scale, Bounce).
-- **Active Word Highlight Modes**: Choose how currently spoken words pop on screen - via color tinting, background pill boxes, scale enlargements, or animated underlines.
-- **Word Chunking Modes**: Switch subtitle density between 1 Word (punchy short-form style), 3 Words, or 4 Words per screen.
-- **Millisecond Sync Timing Offset**: Fine-tune audio-to-text alignment using a precision slider (-2000ms to +2000ms) for frame-perfect lip-sync.
+### 4. Export Fast & Stay Updated
 
-#### 3. Typography & 3-Channel Color System
-- **Curated Creator Font Library**: Bundled offline viral fonts (TheBoldFont, Bebas Neue, Montserrat, Impact, Inter) with guaranteed zero layout shifts.
-- **Deep Text Geometry**: Granular sliders for font size (40-140px), font weights (400-900), text case (UPPERCASE/Normal), word spacing, and stroke outlines.
-- **3-Channel Color**: Dedicated color swatches for base text, active spoken word highlight, and stroke/border outlines.
-- **Text Backdrop Treatments**: Enhance readability against busy backgrounds with solid boxes, glassmorphism blur, soft gradients, or clean transparent styles.
-
-<br />
-
-## Modular Prompt Editor & Custom Templates
-
-Yonru puts prompt engineering directly into your hands. Tailor how Gemini AI discovers viral hooks to match your exact content genre - from sarcastic comedy and technical debates to high-stakes storytelling.
-
-### 1. Browse & Create Custom Templates
-Explore pre-built prompt strategies or design your own custom templates with domain-specific modifiers, hook criteria, and duration bounds:
-
-<p align="center">
-  <video controls autoplay loop muted playsinline width="100%" src="https://github.com/user-attachments/assets/08f81dba-c511-4cad-89c3-602b498f9926">
-    <source src="https://github.com/user-attachments/assets/08f81dba-c511-4cad-89c3-602b498f9926" type="video/mp4">
-  </video>
-</p>
-
-### 2. Choose & Activate Templates
-Select and configure active prompt templates with live parameter tuning and preview model instructions before initiating video analysis:
-
-<p align="center">
-  <video controls autoplay loop muted playsinline width="100%" src="https://github.com/user-attachments/assets/cf5dee57-0cf1-4c9f-b3dd-c87cb53bc720">
-    <source src="https://github.com/user-attachments/assets/cf5dee57-0cf1-4c9f-b3dd-c87cb53bc720" type="video/mp4">
-  </video>
-</p>
-
-- **Custom Extraction Criteria**: Write clear natural language rules telling the AI exactly what kind of moments to look for (e.g. comedic punchlines, technical debates, or emotional storytelling).
-- **Niche & Category Tagging**: Organize your prompt templates with custom tags (`#podcast`, `#comedy`, `#interview`, `#education`) for quick discovery.
-- **One-Click Preset Selection**: Choose and activate your favorite template preset right before analyzing any new video - no need to rewrite prompts from scratch.
-
----
-
-## System Architecture
-
-```
-yonru.clip/
-├── frontend/                 # Nuxt 4 (^4.4.x) + Vue 3.5 + TailwindCSS UI
-│   └── app/                  # Clean Nuxt 4 directory structure & stores
-├── backend/                  # FastAPI + Python 3.12 core service
-│   ├── services/             # Pipeline, Whisper STT, Gemini hooks, auto-reframe
-│   └── main.py               # REST APIs & background task orchestrator
-├── shared/remotion/          # Remotion multi-track compositor & in-memory player
-├── yonru-clip_windows.bat    # Windows one-click production Desktop Launcher
-├── yonru-clip_macos.command  # macOS one-click production Desktop Launcher
-├── yonru-clip_linux.sh       # Linux one-click production Desktop Launcher
-└── run.py                    # Unified cross-platform self-healing launcher
-```
-
-For complete architectural patterns, state management rules, and ADRs:
-- [Domain Model & Canonical Glossary](GLOSSARY.md)
-- [Architecture Decision Records (ADRs)](docs/adr/)
-- [Internal Architecture Guidelines](.agents/instructions/architecture.md)
+- **Private Local Transcription:** Choose a Whisper model tier in **Settings** tailored to your computer's speed and memory (Apple Silicon, NVIDIA GPU, or CPU) with realistic time estimates.
+- **Hardware-Accelerated Export:** Export crisp 1080×1920 MP4 files using your computer's graphics acceleration when available, and jump straight to the finished file in Finder or File Explorer with one click.
+- **1-Click In-App Updates:** Check the **Changelog** tab in the sidebar whenever a new version drops and update directly inside Yonru Clip, keeping your settings, prompts, and clips safe.
 
 ---
 
 ## Quick Start
 
-Get Yonru Clip running locally in 3 simple steps:
+Get Yonru Clip running on your computer in 3 simple steps.
 
-### 1. Install Core Prerequisites
-Ensure your computer has these tools installed:
-- [Python (3.10 - 3.12)](https://www.python.org/downloads/)
-  *(Important for Windows: make sure to check **"Add Python to PATH"** during installation).*
-- [uv (Optional, highly recommended for instant Python installs)](https://docs.astral.sh/uv/):
-  - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv`)
-  - Windows: `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (or `winget install astral-sh.uv`)
-- [Node.js (18+)](https://nodejs.org/) *(Baseline runtime for Nuxt 4 and Remotion video rendering).*
-- [Bun (Optional, highly recommended for instant Node installs)](https://bun.sh/):
-  - Via npm (all platforms): `npm install -g bun`
-  - macOS / Linux: `curl -fsSL https://bun.sh/install | bash` (or `brew install oven-sh/bun/bun`)
-  - Windows: `powershell -c "irm bun.sh/install.ps1 | iex"` (or `winget install Oven-sh.Bun`)
-- [FFmpeg](https://ffmpeg.org/download.html)
-  *(macOS: `brew install ffmpeg` | Windows: `winget install Gyan.FFmpeg` | Linux: `sudo apt install ffmpeg`).*
+### Step 1: Install 3 One-Time Requirements
 
-> [!NOTE]
-> **Safe Fallback Guarantee**: `uv` and `Bun` are completely optional accelerators. If either is not installed on your machine, `run.py` automatically and safely falls back to standard Python (`venv` / `pip`) and Node.js (`npm`) with zero errors and no configuration required.
+Yonru Clip only needs **Python (3.10-3.12)**, **Node.js (18+)**, and **FFmpeg** installed once on your computer. Open the instructions for your system below:
 
-### 2. Install & Launch
+<details>
+<summary><strong>Windows</strong></summary>
 
-Choose either installation method:
+**Option 1: Quick commands (PowerShell / Terminal)**
 
-**Option A: Clone with Git**
+Run these three commands one by one:
+
+```powershell
+winget install Python.Python.3.12
+winget install OpenJS.NodeJS
+winget install Gyan.FFmpeg
+```
+
+Restart your terminal after installing so Windows picks up the new tools.
+
+**Option 2: Manual installers**
+
+1. Download [Python 3.12](https://www.python.org/downloads/) (**important:** check **"Add Python to PATH"** during setup).
+2. Download [Node.js (LTS)](https://nodejs.org/).
+3. Download [FFmpeg](https://ffmpeg.org/download.html) (or run `winget install Gyan.FFmpeg` in Terminal).
+
+</details>
+
+<details>
+<summary><strong>macOS</strong></summary>
+
+**Option 1: Using Homebrew (recommended)**
+
+```bash
+brew install python@3.12 node ffmpeg
+```
+
+**Option 2: Manual installers**
+
+1. Download [Python 3.12](https://www.python.org/downloads/).
+2. Download [Node.js (LTS)](https://nodejs.org/).
+3. Install [FFmpeg](https://ffmpeg.org/download.html) (Homebrew `brew install ffmpeg` is easiest).
+
+</details>
+
+<details>
+<summary><strong>Linux (Ubuntu / Debian)</strong></summary>
+
+```bash
+sudo apt update && sudo apt install -y python3 python3-venv ffmpeg curl
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+*(Using another distro? Install Python 3.10-3.12, Node.js 18+, and FFmpeg with your package manager.)*
+
+</details>
+
+<details>
+<summary><strong>Optional: Faster installs (uv & Bun) or already have Python 3.13+?</strong></summary>
+
+`uv` and `Bun` are **100% optional** speed helpers. If you don't install them, Yonru Clip automatically uses standard Python (`pip`) and Node.js (`npm`) with no extra setup.
+
+If your computer already has **Python 3.13+**, install `uv` once so Yonru Clip can automatically fetch a compatible Python 3.12 environment:
+
+- **Windows:** `winget install astral-sh.uv`
+- **macOS / Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh` *(macOS also supports `brew install uv`)*
+
+Optional **Bun** (faster frontend installs):
+
+- **All platforms (with Node.js):** `npm install -g bun`
+
+</details>
+
+### Step 2: Download & Run
+
+Pick whichever option feels easier:
+
+#### Option A: Download ZIP (Easiest, no Git needed)
+
+1. Download `Source code (zip)` from the [Latest Release](https://github.com/gkyla/yonru.clip/releases/latest).
+2. Extract the ZIP folder anywhere on your computer.
+3. Open the folder and double-click the launcher for your system:
+   - **Windows:** `yonru-clip_windows.bat`
+   - **macOS:** `yonru-clip_macos.command` *(first time only: Right-click → **Open** to allow macOS Gatekeeper)*
+   - **Linux:** `yonru-clip_linux.sh` *(or Right-click → **Run as a Program**)*
+
+*In-app updates from the **Changelog** tab still work completely without Git.*
+
+#### Option B: Copy & Paste in Terminal (If you have Git)
+
+Paste these 3 lines into your terminal (on macOS or Linux, use `python3 run.py` on the last line):
+
 ```bash
 git clone https://github.com/gkyla/yonru.clip.git
 cd yonru.clip
+python run.py
 ```
 
-**Option B: Download Release ZIP (No Git required)**
-1. Download `Source code (zip)` from the latest release on [GitHub Releases](https://github.com/gkyla/yonru.clip/releases).
-2. Extract the archive and open the extracted **Release Archive Workspace** folder (`yonru.clip-*`). *(In-app Self-Update from the **Changelog** view works directly without installing Git).*
+> [!NOTE]
+> **First launch takes ~2-5 minutes** while Yonru Clip automatically sets up its environment, downloads bundled creator fonts, and prepares the video exporter. When ready, your browser opens **`http://localhost:8765`** automatically. Every launch after that opens in seconds.
 
-**Launch Yonru Clip (Production Mode via Desktop Launcher):**
-Inside your Yonru Clip folder, double-click the launcher for your operating system:
-- **Windows**: `yonru-clip_windows.bat`
-- **macOS**: `yonru-clip_macos.command` *(first time after downloading a ZIP: Right-click → **Open** to approve macOS Gatekeeper)*
-- **Linux**: `yonru-clip_linux.sh` *(or Right-click → **Run as a Program**)*
+### Step 3: Add Your Free Gemini API Key
 
-**Or launch via Terminal:**
-- Production mode: `python run.py` (or `python3 run.py`)
-- Development mode & custom flags (terminal only): `python run.py --dev`
-
-> [!TIP]
-> The unified `run.py` launcher handles all heavy lifting automatically: creating virtual environments, installing dependencies (auto-detecting `uv` and `bun` with safe fallback to `pip` and `npm`), syncing offline creator fonts, and starting all services.
-
-### 3. Open Yonru & Add Gemini API Key
-1. Wait for Yonru to finish starting — it opens your browser automatically once ready (or navigate manually to **`http://localhost:8765`**).
-2. Go to **Settings** (`http://localhost:8765/settings`) from the navigation sidebar.
-3. Paste your free [Gemini API Key from Google AI Studio](https://aistudio.google.com/apikey).
-*(Alternatively, you can add `GEMINI_API_KEY="your_api_key_here"` directly inside `backend/.env`).*
+1. Open **Settings → AI Model** (`http://localhost:8765/settings`).
+2. Get a free API key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+3. Paste it into the key box and click save *(tip: add more than one key so Yonru Clip can automatically switch if a key hits a rate limit)*.
+4. Head back to **Home**, paste a YouTube link, and start clipping!
 
 ---
 
-## (Optional) Bypass YouTube Download Limits with cookies.txt
+## Troubleshooting & Tips
 
-YouTube can restrict video downloads with bot verification or rate limits. Importing your browser session cookies keeps all video downloading operations fast and reliable:
+<details>
+<summary><strong>YouTube blocked downloads or asks to sign in? (Optional cookies.txt)</strong></summary>
 
-1. **Install Browser Extension**: Add the open-source "Get cookies.txt LOCALLY" extension for [Chrome / Brave](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc) or [Firefox](https://addons.mozilla.org/en-US/firefox/addon/get-cookies-txt-locally/).
-2. **Export YouTube Cookies**: Open [YouTube](https://youtube.com) while signed in, click the extension icon, and choose **Export** (Netscape format) to save a `.txt` file.
-3. **Upload in Settings**: In Yonru Clip, go to **Settings > YouTube Cookies** (`http://localhost:8765/settings`) and drag-and-drop your `.txt` file onto the upload card.
+If YouTube asks you to verify you aren't a bot or blocks certain videos, importing your browser cookies usually fixes it:
 
+1. Install the open-source **Get cookies.txt LOCALLY** extension for [Chrome / Brave](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc) or [Firefox](https://addons.mozilla.org/en-US/firefox/addon/get-cookies-txt-locally/).
+2. Open [YouTube](https://youtube.com) while signed in, click the extension icon, and export your cookies as a `.txt` file (Netscape format).
+3. In Yonru Clip, go to **Settings → YouTube Cookies** (`http://localhost:8765/settings`) and drop the `.txt` file onto the upload card.
+
+</details>
+
+<details>
+<summary><strong>How to update Yonru Clip</strong></summary>
+
+Open **Changelog** in the left sidebar whenever an update dot appears and click the update button. Yonru Clip updates your app in place and restarts automatically while keeping your saved settings, custom prompts, cached videos, and clips untouched. This works for both ZIP downloads and Git clones.
+
+</details>
+
+<details>
+<summary><strong>Browser didn't open automatically?</strong></summary>
+
+Wait until the terminal window displays the **Ready** screen, then open **`http://localhost:8765`** in your browser. If another app is already using port `8765`, Yonru Clip picks a nearby port and prints the exact link on screen.
+
+</details>
+
+<details>
+<summary><strong>Windows says Python wasn't found</strong></summary>
+
+Re-run the Python 3.12 installer and make sure **"Add Python to PATH"** is checked, or install it cleanly from PowerShell with:
+
+```powershell
+winget install Python.Python.3.12
+```
+
+Close and reopen your terminal (or double-click `yonru-clip_windows.bat` again) afterwards.
+
+</details>
+
+---
+
+## Support & Community
+
+- **Support the project:** [Treat @gitkyla on Saweria](https://saweria.co/gitkyla)
+- **Found a bug or have an idea?** [Open an issue on GitHub](https://github.com/gkyla/yonru.clip/issues)
+- **Enjoying Yonru Clip?** Leave a star on [GitHub](https://github.com/gkyla/yonru.clip) to help other creators discover it!
+
+---
+
+<details>
+<summary><strong>For Developers</strong></summary>
+
+Start in development mode (hot-reloading frontend + backend):
+
+```bash
+python run.py --dev     # macOS / Linux: python3 run.py --dev
+```
+
+Key directories:
+
+```text
+yonru.clip/
+├── frontend/                 # Nuxt 4 + Vue 3.5 + TailwindCSS web app
+├── backend/                  # FastAPI + Python 3.12 core API and media pipeline
+├── shared/remotion/          # Remotion preview & headless MP4 renderer
+├── yonru-clip_windows.bat    # Windows production desktop launcher
+├── yonru-clip_macos.command  # macOS production desktop launcher
+├── yonru-clip_linux.sh       # Linux production desktop launcher
+└── run.py                    # Cross-platform self-healing launcher
+```
+
+Further reading:
+
+- [Domain Model & Glossary](GLOSSARY.md)
+- [Architecture Decision Records (ADRs)](docs/adr/)
+- [Architecture & State Guidelines](.agents/instructions/architecture.md)
+
+</details>
