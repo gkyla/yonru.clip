@@ -25,6 +25,7 @@ const mockState = {
   ]),
   selectedPrompt: ref('prompt.json'),
   selectedPresetId: ref('auto'),
+  contentMode: ref<'podcast' | 'gaming'>('podcast'),
   extractionMode: ref('preset'),
   focusTopic: ref(''),
   minDuration: ref(30),
@@ -37,6 +38,7 @@ const mockState = {
       thumbnail_url?: string;
       last_analyzed_at?: number | null;
       has_hooks?: boolean;
+      content_mode?: 'podcast' | 'gaming';
     }>
   >([
     {
@@ -57,6 +59,7 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
 describe('HomeReanalyzeModal Component', () => {
   beforeEach(() => {
     mockState.selectedPresetId.value = 'auto';
+    mockState.contentMode.value = 'podcast';
     mockState.selectedPrompt.value = 'prompt.json';
     mockState.extractionMode.value = 'preset';
     mockState.focusTopic.value = '';
@@ -234,6 +237,7 @@ describe('HomeReanalyzeModal Component', () => {
       'vid-123',
       true,
       {
+        contentMode: 'podcast',
         extractionMode: 'preset',
         presetId: 'auto',
         promptFile: undefined,
@@ -265,5 +269,77 @@ describe('HomeReanalyzeModal Component', () => {
     expect(vm.extractionMode).toBe('preset');
     expect(vm.selectedPresetId).toBe('auto');
     expect(wrapper.text()).toContain('Virality');
+  });
+
+  it('opens gaming videos in gaming mode, filters presets, allows 5s min duration, and emits contentMode', async () => {
+    mockState.cachedVideos.value.push({
+      video_id: 'gam-999',
+      title: 'Valorant 1v5 Ace',
+      duration: 240,
+      has_hooks: true,
+      content_mode: 'gaming'
+    });
+
+    const wrapper = mount(ReanalyzeModal, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtLink: { template: '<a><slot /></a>' }
+        }
+      }
+    });
+
+    const vm = wrapper.vm as any;
+    vm.open('gam-999');
+    await wrapper.vm.$nextTick();
+
+    expect(
+      wrapper
+        .find('[data-testid="reanalyze-content-mode-gaming"]')
+        .attributes('aria-checked')
+    ).toBe('true');
+    expect(vm.minDuration).toBe(15);
+    expect(vm.maxDuration).toBe(60);
+    expect(vm.selectedPresetId).toBe('gaming_all');
+
+    const minInput = wrapper.find<HTMLInputElement>(
+      '[data-testid="reanalyze-min-duration-input"]'
+    );
+    const maxInput = wrapper.find<HTMLInputElement>(
+      '[data-testid="reanalyze-max-duration-input"]'
+    );
+    await minInput.setValue('5');
+    await minInput.trigger('change');
+    expect(vm.minDuration).toBe(5);
+    await minInput.setValue('2');
+    await minInput.trigger('change');
+    expect(vm.minDuration).toBe(5);
+    expect(minInput.element.value).toBe('5');
+    await maxInput.setValue('3');
+    await maxInput.trigger('change');
+    expect(vm.maxDuration).toBe(5);
+    expect(maxInput.element.value).toBe('5');
+    await maxInput.setValue('60');
+    await maxInput.trigger('change');
+
+    const submitBtn = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Start Reanalysis'));
+    await submitBtn!.trigger('click');
+
+    expect(wrapper.emitted('reanalyze')![0]).toEqual([
+      'gam-999',
+      true,
+      {
+        contentMode: 'gaming',
+        extractionMode: 'preset',
+        presetId: 'gaming_all',
+        promptFile: undefined,
+        focusTopic: undefined,
+        minDuration: 5,
+        maxDuration: 60,
+        autoHooks: true
+      }
+    ]);
   });
 });

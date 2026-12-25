@@ -156,12 +156,15 @@ import {
   PIPELINE_PROCESSING_STATUSES
 } from '../utils/pipelineStatus';
 import { resolvePipelineOverallSummary } from '../utils/pipelineProgress';
+import {
+  getDefaultPresetIdForMode,
+  isValidPromptPresetId
+} from '../utils/promptPresets';
 import type {
   CachedAnalysisOptions,
   CachedVideo,
   Hook,
   HookExtractOptions,
-  HookIntentPreset,
   PipelineStageStatus,
   PipelineStageTelemetry,
   PipelineStepperStage,
@@ -593,14 +596,6 @@ function triggerReanalyze(videoId: string) {
   }
 }
 
-const HOOK_INTENT_PRESET_MAP: Record<string, HookIntentPreset> = {
-  auto: 'auto',
-  humor: 'humor',
-  educational: 'educational',
-  storytelling: 'storytelling',
-  debate: 'debate'
-};
-
 type ReanalyzeModalOptions = Omit<CachedAnalysisOptions, 'presetId'> & {
   presetId?: string;
 };
@@ -615,7 +610,9 @@ async function analyzeCached(
     ? {
         ...options,
         presetId: options.presetId
-          ? (HOOK_INTENT_PRESET_MAP[options.presetId] ?? 'auto')
+          ? isValidPromptPresetId(options.presetId)
+            ? options.presetId
+            : getDefaultPresetIdForMode(options.contentMode)
           : undefined
       }
     : undefined;

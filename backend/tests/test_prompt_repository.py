@@ -35,8 +35,19 @@ def test_in_memory_prompt_repository_folders_and_prompts():
 
     # 1. Presets catalog
     presets = repo.list_presets()
-    assert len(presets) == 5
-    assert [p["id"] for p in presets] == ["auto", "humor", "educational", "storytelling", "debate"]
+    assert len(presets) == 9
+    assert [p["id"] for p in presets] == [
+        "auto",
+        "humor",
+        "educational",
+        "storytelling",
+        "debate",
+        "gaming_all",
+        "gaming_clutch",
+        "gaming_funny",
+        "gaming_rage",
+    ]
+    assert all(p["content_mode"] in ("podcast", "gaming") for p in presets)
 
     # 2. Folders & prompts list
     assert [f.name for f in repo.list_folders()] == ["Podcast"]
@@ -108,6 +119,13 @@ def test_in_memory_prompt_repository_folders_and_prompts():
         repo.move_prompt("humor", alpha.id)
     with pytest.raises(PermissionError, match="preset"):
         repo.delete_prompt("educational")
+    for gaming_preset_id in ("gaming_all", "gaming_clutch", "gaming_funny", "gaming_rage"):
+        with pytest.raises(PermissionError, match="preset"):
+            repo.edit_prompt(gaming_preset_id, "Hacked", "", "Prompt")
+        with pytest.raises(PermissionError, match="preset"):
+            repo.move_prompt(gaming_preset_id, alpha.id)
+        with pytest.raises(PermissionError, match="preset"):
+            repo.delete_prompt(gaming_preset_id)
 
     # 9. Delete prompt
     repo.delete_prompt(created.id)
@@ -136,7 +154,7 @@ def test_file_prompt_repository_v2_fresh_install_and_crud(tmp_path):
     repo = FilePromptRepository(str(tmp_path))
 
     # Fresh install starts clean with only read-only presets, zero custom folders/prompts
-    assert len(repo.list_presets()) == 5
+    assert len(repo.list_presets()) == 9
     assert repo.list_folders() == []
     assert repo.list_prompts() == []
     assert not (tmp_path / "prompt.json").exists()
@@ -552,7 +570,7 @@ def test_in_memory_prompt_repository_list_catalog():
         ],
     )
     catalog = repo.list_catalog()
-    assert len(catalog["presets"]) == 5
+    assert len(catalog["presets"]) == 9
     assert [f["name"] for f in catalog["folders"]] == ["Alpha", "Zeta"]
     assert [p["id"] for p in catalog["prompts"]] == ["p-1"]
     assert catalog["prompts"][0]["folderId"] == "f-b"

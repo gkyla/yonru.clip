@@ -26,6 +26,10 @@ def test_prompts_api_returns_presets_folders_and_prompts(tmp_path, monkeypatch):
         "educational",
         "storytelling",
         "debate",
+        "gaming_all",
+        "gaming_clutch",
+        "gaming_funny",
+        "gaming_rage",
     ]
     assert [p["name"] for p in body["presets"]] == [
         "Virality",
@@ -33,6 +37,21 @@ def test_prompts_api_returns_presets_folders_and_prompts(tmp_path, monkeypatch):
         "Educational & Debunk",
         "Story & Deep Talk",
         "Hot Takes",
+        "All Highlights",
+        "Clutch & Big Plays",
+        "Funny & Fails",
+        "Rage & Reactions",
+    ]
+    assert [p["content_mode"] for p in body["presets"]] == [
+        "podcast",
+        "podcast",
+        "podcast",
+        "podcast",
+        "podcast",
+        "gaming",
+        "gaming",
+        "gaming",
+        "gaming",
     ]
     assert body["folders"] == []
     assert body["prompts"] == []
@@ -129,6 +148,24 @@ def test_prompts_api_folder_and_prompt_lifecycle(tmp_path, monkeypatch):
         == 403
     )
     assert client.delete("/api/prompts/debate").status_code == 403
+    assert (
+        client.put(
+            "/api/prompts/edit",
+            json={
+                "id": "gaming_all",
+                "promptName": "Overwrite",
+                "description": "",
+                "prompt": "Hack",
+                "folderId": podcast_id,
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch("/api/prompts/gaming_clutch/move", json={"folderId": podcast_id}).status_code
+        == 403
+    )
+    assert client.delete("/api/prompts/gaming_all").status_code == 403
 
     # Non-empty delete without choice returns 400
     assert client.delete(f"/api/prompt-folders/{podcast_id}").status_code == 400

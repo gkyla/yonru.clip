@@ -145,92 +145,111 @@
             :aria-hidden="!isFolderExpanded(PRESETS_FOLDER_KEY)"
             :inert="!isFolderExpanded(PRESETS_FOLDER_KEY)"
           >
-            <div class="overflow-hidden min-h-0">
-              <ul role="list" class="list-none flex flex-col ml-5 pt-1">
-                <li
-                  v-for="(preset, index) in filteredPresets"
-                  :key="preset.id"
-                  class="relative pl-4 py-0.5"
+            <div class="overflow-hidden min-h-0 flex flex-col gap-2 pt-1.5">
+              <div
+                v-for="modeGroup in presetModeGroups"
+                :key="modeGroup.mode"
+                :data-testid="`preset-mode-group-${modeGroup.mode}`"
+                class="flex flex-col"
+              >
+                <div
+                  class="px-5 py-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400"
                 >
-                  <template v-if="index < filteredPresets.length - 1">
-                    <span
-                      aria-hidden="true"
-                      data-testid="tree-connector-trunk"
-                      class="pointer-events-none absolute left-0 bottom-0 w-px bg-[#323236]"
-                      :class="index === 0 ? '-top-1' : 'top-0'"
-                    ></span>
-                    <span
-                      aria-hidden="true"
-                      data-testid="tree-connector-branch"
-                      class="pointer-events-none absolute left-px top-[19px] [@media(pointer:coarse)]:top-[24px] w-[11px] h-px bg-[#323236]"
-                    ></span>
-                  </template>
-                  <span
-                    v-else
+                  <Icon
+                    :name="modeGroup.icon"
+                    class="text-xs shrink-0"
                     aria-hidden="true"
-                    data-testid="tree-connector-last"
-                    class="pointer-events-none absolute left-0 w-3 border-l border-b border-[#323236]"
-                    :class="
-                      index === 0
-                        ? '-top-1 h-[24px] [@media(pointer:coarse)]:h-[29px]'
-                        : 'top-0 h-[20px] [@media(pointer:coarse)]:h-[25px]'
-                    "
-                  ></span>
-                  <button
-                    type="button"
-                    :data-testid="`preset-item-${preset.id}`"
-                    :aria-current="
-                      isPresetSelected(preset.id) ? 'page' : undefined
-                    "
-                    class="w-full text-left px-2.5 py-2 [@media(pointer:coarse)]:min-h-[44px] cursor-pointer transition-colors flex flex-col justify-center gap-0.5 select-none border-l-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-[-2px]"
-                    :class="
-                      isPresetSelected(preset.id)
-                        ? 'border-accent-500 bg-surface-dark/70 text-white'
-                        : 'border-transparent text-slate-300 hover:text-white hover:bg-surface-dark/45'
-                    "
-                    @click="$emit('select-preset', preset)"
+                  />
+                  <span>{{ modeGroup.label }}</span>
+                </div>
+                <ul role="list" class="list-none flex flex-col ml-5 pt-0.5">
+                  <li
+                    v-for="(preset, index) in modeGroup.presets"
+                    :key="preset.id"
+                    class="relative pl-4 py-0.5"
                   >
-                    <div class="flex items-center justify-between gap-2 w-full">
-                      <span class="flex items-center gap-2 min-w-0">
+                    <template v-if="index < modeGroup.presets.length - 1">
+                      <span
+                        aria-hidden="true"
+                        data-testid="tree-connector-trunk"
+                        class="pointer-events-none absolute left-0 bottom-0 w-px bg-[#323236]"
+                        :class="index === 0 ? '-top-1' : 'top-0'"
+                      ></span>
+                      <span
+                        aria-hidden="true"
+                        data-testid="tree-connector-branch"
+                        class="pointer-events-none absolute left-px top-[19px] [@media(pointer:coarse)]:top-[24px] w-[11px] h-px bg-[#323236]"
+                      ></span>
+                    </template>
+                    <span
+                      v-else
+                      aria-hidden="true"
+                      data-testid="tree-connector-last"
+                      class="pointer-events-none absolute left-0 w-3 border-l border-b border-[#323236]"
+                      :class="
+                        index === 0
+                          ? '-top-1 h-[24px] [@media(pointer:coarse)]:h-[29px]'
+                          : 'top-0 h-[20px] [@media(pointer:coarse)]:h-[25px]'
+                      "
+                    ></span>
+                    <button
+                      type="button"
+                      :data-testid="`preset-item-${preset.id}`"
+                      :aria-current="
+                        isPresetSelected(preset.id) ? 'page' : undefined
+                      "
+                      class="w-full text-left px-2.5 py-2 [@media(pointer:coarse)]:min-h-[44px] cursor-pointer transition-colors flex flex-col justify-center gap-0.5 select-none border-l-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-[-2px]"
+                      :class="
+                        isPresetSelected(preset.id)
+                          ? 'border-accent-500 bg-surface-dark/70 text-white'
+                          : 'border-transparent text-slate-300 hover:text-white hover:bg-surface-dark/45'
+                      "
+                      @click="$emit('select-preset', preset)"
+                    >
+                      <div
+                        class="flex items-center justify-between gap-2 w-full"
+                      >
+                        <span class="flex items-center gap-2 min-w-0">
+                          <Icon
+                            :name="preset.icon"
+                            class="text-sm shrink-0 transition-colors motion-reduce:transition-none"
+                            :class="
+                              isPresetSelected(preset.id)
+                                ? 'text-accent-500'
+                                : 'text-slate-400'
+                            "
+                            aria-hidden="true"
+                          />
+                          <span
+                            class="text-[13px] truncate leading-snug"
+                            :class="
+                              isPresetSelected(preset.id)
+                                ? 'font-semibold'
+                                : 'font-medium'
+                            "
+                          >
+                            {{ preset.name }}
+                          </span>
+                        </span>
                         <Icon
-                          :name="preset.icon"
-                          class="text-sm shrink-0 transition-colors motion-reduce:transition-none"
-                          :class="
-                            isPresetSelected(preset.id)
-                              ? 'text-accent-500'
-                              : 'text-slate-400'
-                          "
+                          v-if="isPresetSelected(preset.id)"
+                          name="ri:checkbox-circle-fill"
+                          data-testid="preset-selected-icon"
+                          class="text-accent-500 text-xs shrink-0"
                           aria-hidden="true"
                         />
-                        <span
-                          class="text-[13px] truncate leading-snug"
-                          :class="
-                            isPresetSelected(preset.id)
-                              ? 'font-semibold'
-                              : 'font-medium'
-                          "
-                        >
-                          {{ preset.name }}
-                        </span>
-                      </span>
-                      <Icon
-                        v-if="isPresetSelected(preset.id)"
-                        name="ri:checkbox-circle-fill"
-                        data-testid="preset-selected-icon"
-                        class="text-accent-500 text-xs shrink-0"
-                        aria-hidden="true"
-                      />
-                    </div>
-                    <p
-                      v-if="shouldShowDescription(preset.description)"
-                      data-testid="prompt-search-description"
-                      class="text-[11px] text-slate-400 leading-snug truncate w-full pl-[22px]"
-                    >
-                      {{ preset.description.trim() }}
-                    </p>
-                  </button>
-                </li>
-              </ul>
+                      </div>
+                      <p
+                        v-if="shouldShowDescription(preset.description)"
+                        data-testid="prompt-search-description"
+                        class="text-[11px] text-slate-400 leading-snug truncate w-full pl-[22px]"
+                      >
+                        {{ preset.description.trim() }}
+                      </p>
+                    </button>
+                  </li>
+                </ul>
+              </div>
             </div>
           </div>
         </section>
@@ -519,7 +538,10 @@
 import { computed, onMounted, ref, useId } from 'vue';
 import type { PromptFolder, PromptPreset } from '../../types/clipper';
 import {
+  formatContentModeLabel,
+  groupPresetsByContentMode,
   groupPromptsByFolder,
+  normalizeContentMode,
   type PromptFolderGroup
 } from '../../utils/promptPresets';
 
@@ -636,9 +658,22 @@ const filteredPresets = computed(() => {
   return props.presets.filter(preset => {
     const nameMatch = preset.name.toLowerCase().includes(query);
     const descMatch = preset.description.toLowerCase().includes(query);
-    return nameMatch || descMatch;
+    const idMatch = preset.id.toLowerCase().includes(query);
+    const modeSlug = normalizeContentMode(preset.content_mode);
+    const modeLabel = formatContentModeLabel(modeSlug).toLowerCase();
+    return (
+      nameMatch ||
+      descMatch ||
+      idMatch ||
+      modeSlug.includes(query) ||
+      modeLabel.includes(query)
+    );
   });
 });
+
+const presetModeGroups = computed(() =>
+  groupPresetsByContentMode(filteredPresets.value)
+);
 
 const allCustomGroups = computed<PromptFolderGroup[]>(() =>
   groupPromptsByFolder(

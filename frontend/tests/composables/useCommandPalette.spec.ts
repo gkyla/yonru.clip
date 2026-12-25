@@ -839,4 +839,21 @@ describe('useCommandPalette Composable', () => {
     expect(mockOpenReadyClipInEditor).not.toHaveBeenCalled();
     expect(pushSpy).not.toHaveBeenCalled();
   });
+
+  it('exposes gaming presets and switches contentMode when applying a gaming preset', () => {
+    const palette = useCommandPalette();
+    palette.open();
+
+    const gamingItem = palette.allItems.value.find(
+      i => i.id === 'prompt-preset-gaming_clutch'
+    );
+    expect(gamingItem).toBeDefined();
+    expect(gamingItem?.badge).toBe('Gaming Preset');
+    expect(gamingItem?.keywords).toContain('gaming');
+
+    gamingItem!.handler();
+    expect(mockExtractionMode.value).toBe('preset');
+    expect(mockSelectedPresetId.value).toBe('gaming_clutch');
+    expect(pushSpy).toHaveBeenCalledWith('/');
+  });
 });

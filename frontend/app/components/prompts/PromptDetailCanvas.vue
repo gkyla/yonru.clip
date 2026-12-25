@@ -27,9 +27,17 @@
               />
             </div>
             <div class="flex flex-col gap-1 min-w-0">
-              <h2 class="text-base font-bold text-white leading-snug">
-                {{ selectedPreset.name }}
-              </h2>
+              <div class="flex items-center gap-2 flex-wrap">
+                <h2 class="text-base font-bold text-white leading-snug">
+                  {{ selectedPreset.name }}
+                </h2>
+                <span
+                  data-testid="preset-content-mode-badge"
+                  class="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider bg-surface-dark border border-surface-border text-slate-300 whitespace-nowrap"
+                >
+                  {{ formatContentModeLabel(selectedPreset.content_mode) }}
+                </span>
+              </div>
               <p class="text-xs text-slate-400 leading-relaxed">
                 {{ selectedPreset.description }}
               </p>
@@ -357,6 +365,7 @@ import LibraryDropdown, {
 } from '../home/LibraryDropdown.vue';
 import {
   MAX_PROMPT_FOLDER_NAME_LENGTH,
+  formatContentModeLabel,
   sortPromptFolders,
   validateFolderNameInput
 } from '../../utils/promptPresets';

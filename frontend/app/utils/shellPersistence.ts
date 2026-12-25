@@ -4,8 +4,16 @@
  */
 
 import { effectScope, watch, type Ref } from 'vue';
+import {
+  MIN_HOOK_DURATION_SECONDS,
+  getDefaultDurationBoundsForMode,
+  getDefaultPresetIdForMode,
+  isPresetCompatibleWithMode,
+  isValidPromptPresetId
+} from './promptPresets';
 import { parseWhisperModel } from './whisperModels';
 import type {
+  ContentMode,
   HookExtractionMode,
   HookIntentPreset,
   CachedVideo,
@@ -14,6 +22,7 @@ import type {
 
 export const SHELL_STORAGE_KEYS = {
   PROMPT: 'yonru_prompt',
+  CONTENT_MODE: 'yonru_content_mode',
   EXTRACTION_MODE: 'yonru_extraction_mode',
   PRESET_ID: 'yonru_preset_id',
   FOCUS_TOPIC: 'yonru_focus_topic',
@@ -32,13 +41,13 @@ export type ShellStorageKey =
 const VALID_EXTRACTION_MODES: ReadonlySet<string> = new Set<HookExtractionMode>(
   ['preset', 'custom']
 );
-const VALID_PRESET_IDS: ReadonlySet<string> = new Set<HookIntentPreset>([
-  'auto',
-  'humor',
-  'educational',
-  'storytelling',
-  'debate'
-]);
+
+function parseContentMode(raw: string | null): ContentMode | undefined {
+  if (raw === 'podcast' || raw === 'gaming') {
+    return raw;
+  }
+  return undefined;
+}
 
 function parseExtractionMode(
   raw: string | null
@@ -50,14 +59,16 @@ function parseExtractionMode(
 }
 
 function parsePresetId(raw: string | null): HookIntentPreset | undefined {
-  if (raw && VALID_PRESET_IDS.has(raw)) {
-    return raw as HookIntentPreset;
+  const normalized = raw?.trim().toLowerCase();
+  if (isValidPromptPresetId(normalized)) {
+    return normalized;
   }
   return undefined;
 }
 
 export interface ShellSettingsSchema {
   prompt?: string;
+  contentMode?: ContentMode;
   extractionMode?: HookExtractionMode;
   presetId?: HookIntentPreset;
   focusTopic?: string;
@@ -72,6 +83,7 @@ export interface ShellSettingsSchema {
 
 export interface ShellPromptReactivityContext {
   selectedPrompt?: Ref<string>;
+  contentMode?: Ref<ContentMode>;
   extractionMode?: Ref<HookExtractionMode>;
   selectedPresetId?: Ref<HookIntentPreset>;
   focusTopic?: Ref<string>;
@@ -91,6 +103,7 @@ export interface ShellPersistenceContext {
   promptRepo?: ShellPromptReactivityContext;
   library?: ShellLibraryReactivityContext;
   selectedPrompt?: Ref<string>;
+  contentMode?: Ref<ContentMode>;
   extractionMode?: Ref<HookExtractionMode>;
   selectedPresetId?: Ref<HookIntentPreset>;
   focusTopic?: Ref<string>;
@@ -125,6 +138,11 @@ export function loadShellSettings(): ShellSettingsSchema {
     const savedPrompt = localStorage.getItem(SHELL_STORAGE_KEYS.PROMPT);
     if (savedPrompt) settings.prompt = savedPrompt;
 
+    const savedContentMode = parseContentMode(
+      localStorage.getItem(SHELL_STORAGE_KEYS.CONTENT_MODE)
+    );
+    if (savedContentMode) settings.contentMode = savedContentMode;
+
     const savedMode = parseExtractionMode(
       localStorage.getItem(SHELL_STORAGE_KEYS.EXTRACTION_MODE)
     );
@@ -142,14 +160,26 @@ export function loadShellSettings(): ShellSettingsSchema {
       SHELL_STORAGE_KEYS.MIN_DURATION
     );
     if (savedMinDuration) {
-      settings.minDuration = parseInt(savedMinDuration, 10) || 30;
+      const parsedMin = parseInt(savedMinDuration, 10);
+      if (
+        Number.isFinite(parsedMin) &&
+        parsedMin >= MIN_HOOK_DURATION_SECONDS
+      ) {
+        settings.minDuration = parsedMin;
+      }
     }
 
     const savedMaxDuration = localStorage.getItem(
       SHELL_STORAGE_KEYS.MAX_DURATION
     );
     if (savedMaxDuration) {
-      settings.maxDuration = parseInt(savedMaxDuration, 10) || 180;
+      const parsedMax = parseInt(savedMaxDuration, 10);
+      if (
+        Number.isFinite(parsedMax) &&
+        parsedMax >= MIN_HOOK_DURATION_SECONDS
+      ) {
+        settings.maxDuration = parsedMax;
+      }
     }
 
     const savedModel = parseWhisperModel(
@@ -222,6 +252,7 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
 
   const promptRepo: ShellPromptReactivityContext = {
     selectedPrompt: ctx.promptRepo?.selectedPrompt ?? ctx.selectedPrompt,
+    contentMode: ctx.promptRepo?.contentMode ?? ctx.contentMode,
     extractionMode: ctx.promptRepo?.extractionMode ?? ctx.extractionMode,
     selectedPresetId: ctx.promptRepo?.selectedPresetId ?? ctx.selectedPresetId,
     focusTopic: ctx.promptRepo?.focusTopic ?? ctx.focusTopic,
@@ -243,11 +274,20 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
   if (saved.prompt !== undefined && promptRepo.selectedPrompt) {
     promptRepo.selectedPrompt.value = saved.prompt;
   }
+  if (saved.contentMode !== undefined && promptRepo.contentMode) {
+    promptRepo.contentMode.value = saved.contentMode;
+  }
   if (saved.extractionMode !== undefined && promptRepo.extractionMode) {
     promptRepo.extractionMode.value = saved.extractionMode;
   }
   if (saved.presetId !== undefined && promptRepo.selectedPresetId) {
     promptRepo.selectedPresetId.value = saved.presetId;
+  }
+  if (promptRepo.contentMode && promptRepo.selectedPresetId) {
+    const mode = promptRepo.contentMode.value;
+    if (!isPresetCompatibleWithMode(promptRepo.selectedPresetId.value, mode)) {
+      promptRepo.selectedPresetId.value = getDefaultPresetIdForMode(mode);
+    }
   }
   if (saved.focusTopic !== undefined && promptRepo.focusTopic) {
     promptRepo.focusTopic.value = saved.focusTopic;
@@ -257,6 +297,15 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
   }
   if (saved.maxDuration !== undefined && promptRepo.maxDuration) {
     promptRepo.maxDuration.value = saved.maxDuration;
+  }
+  if (
+    saved.contentMode === 'gaming' &&
+    saved.minDuration === undefined &&
+    saved.maxDuration === undefined
+  ) {
+    const defaults = getDefaultDurationBoundsForMode('gaming');
+    if (promptRepo.minDuration) promptRepo.minDuration.value = defaults.min;
+    if (promptRepo.maxDuration) promptRepo.maxDuration.value = defaults.max;
   }
   if (saved.whisperModel !== undefined && library.whisperModel) {
     library.whisperModel.value = saved.whisperModel;
@@ -285,6 +334,7 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
   const scope = effectScope(true);
   scope.run(() => {
     bindPersistedRef(promptRepo.selectedPrompt, SHELL_STORAGE_KEYS.PROMPT);
+    bindPersistedRef(promptRepo.contentMode, SHELL_STORAGE_KEYS.CONTENT_MODE);
     bindPersistedRef(
       promptRepo.extractionMode,
       SHELL_STORAGE_KEYS.EXTRACTION_MODE

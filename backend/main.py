@@ -216,10 +216,11 @@ class AnalyzeRequest(BaseModel):
     num_hooks: Optional[int] = 10
     auto_hooks: Optional[bool] = False
     extraction_mode: Optional[str] = "preset"
-    preset_id: Optional[str] = "auto"
+    preset_id: Optional[str] = None
     focus_topic: Optional[str] = None
-    min_duration: Optional[int] = 30
-    max_duration: Optional[int] = 180
+    min_duration: Optional[int] = None
+    max_duration: Optional[int] = None
+    content_mode: Optional[str] = None
 
 class HookBoundsUpdate(BaseModel):
     previous_start: float
@@ -583,20 +584,24 @@ def delete_prompt_folder(
 @app.post("/api/analyze-url")
 def analyze_url(req: AnalyzeRequest, background_tasks: BackgroundTasks, force: bool = False):
     """Phase 1: Return instant ready hooks on cache hit (force=False), otherwise queue background analysis."""
-    return workflow_coordinator.start_url_analysis(
-        url=req.url,
-        language=req.language,
-        background_tasks=background_tasks,
-        force=force,
-        prompt_file=req.prompt_file or "prompt.json",
-        num_hooks=req.num_hooks or 10,
-        auto_hooks=req.auto_hooks or False,
-        extraction_mode=req.extraction_mode or "preset",
-        preset_id=req.preset_id or "auto",
-        focus_topic=req.focus_topic,
-        min_duration=req.min_duration or 30,
-        max_duration=req.max_duration or 180,
-    )
+    try:
+        return workflow_coordinator.start_url_analysis(
+            url=req.url,
+            language=req.language,
+            background_tasks=background_tasks,
+            force=force,
+            prompt_file=req.prompt_file or "prompt.json",
+            num_hooks=req.num_hooks or 10,
+            auto_hooks=req.auto_hooks or False,
+            extraction_mode=req.extraction_mode or "preset",
+            preset_id=req.preset_id,
+            focus_topic=req.focus_topic,
+            min_duration=req.min_duration,
+            max_duration=req.max_duration,
+            content_mode=req.content_mode,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/api/extract-clip")
 def extract_clip(req: ExtractRequest, background_tasks: BackgroundTasks):
@@ -806,10 +811,11 @@ class AnalyzeCachedRequest(BaseModel):
     num_hooks: Optional[int] = 10
     auto_hooks: Optional[bool] = False
     extraction_mode: Optional[str] = "preset"
-    preset_id: Optional[str] = "auto"
+    preset_id: Optional[str] = None
     focus_topic: Optional[str] = None
-    min_duration: Optional[int] = 30
-    max_duration: Optional[int] = 180
+    min_duration: Optional[int] = None
+    max_duration: Optional[int] = None
+    content_mode: Optional[str] = None
 
 @app.post("/api/analyze-cached/{video_id}")
 def analyze_cached(video_id: str, background_tasks: BackgroundTasks, force: bool = False, req: AnalyzeCachedRequest = AnalyzeCachedRequest()):
@@ -823,13 +829,16 @@ def analyze_cached(video_id: str, background_tasks: BackgroundTasks, force: bool
             num_hooks=req.num_hooks or 10,
             auto_hooks=req.auto_hooks or False,
             extraction_mode=req.extraction_mode or "preset",
-            preset_id=req.preset_id or "auto",
+            preset_id=req.preset_id,
             focus_topic=req.focus_topic,
-            min_duration=req.min_duration or 30,
-            max_duration=req.max_duration or 180
+            min_duration=req.min_duration,
+            max_duration=req.max_duration,
+            content_mode=req.content_mode,
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

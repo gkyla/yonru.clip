@@ -52,6 +52,7 @@ const mockState = {
     }
   ]),
   extractionMode: ref('preset'),
+  contentMode: ref<'podcast' | 'gaming'>('podcast'),
   selectedPresetId: ref('auto'),
   focusTopic: ref(''),
   minDuration: ref(30),
@@ -160,6 +161,7 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
 describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
   beforeEach(() => {
     mockState.extractionMode.value = 'preset';
+    mockState.contentMode.value = 'podcast';
     mockState.selectedPresetId.value = 'auto';
     mockState.focusTopic.value = '';
     mockState.minDuration.value = 30;
@@ -544,5 +546,64 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     expect(pillButton.exists()).toBe(true);
     await pillButton.trigger('click');
     expect(mockState.settingsScrollTarget.value).toBe('settings-whisper');
+  });
+
+  it('switches to Gaming mode with 15-60s defaults, filters presets, keeps custom templates, and allows 5s min duration', async () => {
+    const wrapper = mount(UnifiedAnalyzerPanel, {
+      global: {
+        stubs: {
+          NuxtLayout: { template: '<div><slot /></div>' },
+          Icon: {
+            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
+          },
+          NuxtLink: { template: '<a><slot /></a>' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    await wrapper.find('[data-testid="content-mode-gaming"]').trigger('click');
+    expect(mockState.contentMode.value).toBe('gaming');
+    expect(mockState.minDuration.value).toBe(15);
+    expect(mockState.maxDuration.value).toBe(60);
+    expect(mockState.selectedPresetId.value).toBe('gaming_all');
+
+    const vm = wrapper.vm as any;
+    vm.isPresetDropdownOpen = true;
+    await wrapper.vm.$nextTick();
+
+    const text = wrapper.text();
+    expect(text).toContain('All Highlights');
+    expect(text).toContain('Clutch & Big Plays');
+    expect(text).toContain('Funny & Fails');
+    expect(text).toContain('Rage & Reactions');
+    expect(text).not.toContain('Educational & Debunk');
+    // Custom templates stay available in Gaming mode
+    expect(text).toContain('Default Viral Short');
+
+    vm.isPresetDropdownOpen = false;
+    vm.isDurationDropdownOpen = true;
+    await wrapper.vm.$nextTick();
+
+    const minInput = wrapper.find<HTMLInputElement>(
+      '[data-testid="analyzer-min-duration-input"]'
+    );
+    const maxInput = wrapper.find<HTMLInputElement>(
+      '[data-testid="analyzer-max-duration-input"]'
+    );
+    await minInput.setValue('5');
+    await minInput.trigger('change');
+    expect(mockState.minDuration.value).toBe(5);
+    await minInput.setValue('2');
+    await minInput.trigger('change');
+    expect(mockState.minDuration.value).toBe(5);
+    expect(minInput.element.value).toBe('5');
+    await minInput.setValue('');
+    await minInput.trigger('change');
+    expect(minInput.element.value).toBe('5');
+    await maxInput.setValue('3');
+    await maxInput.trigger('change');
+    expect(mockState.maxDuration.value).toBe(5);
+    expect(maxInput.element.value).toBe('5');
   });
 });

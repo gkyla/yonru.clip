@@ -9,6 +9,7 @@ import uuid
 from typing import Optional, List, Dict, Any, Callable, Set, Tuple
 from dataclasses import dataclass
 
+from core.content_modes import DEFAULT_CONTENT_MODE, normalize_content_mode
 from core.genai_client import (
     GenAIClient,
     GeminiGenAIClient,
@@ -111,6 +112,7 @@ class HookDiscoveryOptions:
     focus_topic: Optional[str] = None
     min_duration: int = 30
     max_duration: int = 180
+    content_mode: str = DEFAULT_CONTENT_MODE
 
 
 class HookDiscoveryEngine:
@@ -712,6 +714,7 @@ class HookDiscoveryEngine:
             num_hooks=opts.num_hooks,
             auto_hooks=True,
             video_duration=effective_video_duration,
+            content_mode=normalize_content_mode(opts.content_mode),
         )
 
         effective_min_dur = (
@@ -947,9 +950,13 @@ class HookDiscoveryEngine:
             return []
 
         opts = options or HookDiscoveryOptions()
+        effective_min_duration = (
+            min(15.0, float(opts.min_duration)) if options is not None else None
+        )
         sanitized = self.sanitize_and_prepare_hooks(
             raw_hooks,
             video_info,
+            min_duration=effective_min_duration,
             max_duration=opts.max_duration,
             grouped_segments=grouped_segments,
             on_frame_progress=on_frame_progress,

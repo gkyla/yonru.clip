@@ -9,7 +9,7 @@ import { nextTick, ref } from 'vue';
 enableAutoUnmount(afterEach);
 
 const mockState = {
-  hooks: ref([
+  hooks: ref<Hook[]>([
     {
       start: 10,
       end: 40,
@@ -1188,6 +1188,50 @@ describe('HookResultsGallery Component (Cinematic Hook Cards)', () => {
     const modalText = wrapper.text();
     expect(modalText).toContain('43:38 - 43:49');
     expect(modalText).toContain('(11s)');
+
+    wrapper.unmount();
+  });
+
+  it('renders captionless virality rationale without quotes and displays discovery signal badges', () => {
+    mockState.hooks.value = [
+      {
+        start: 12,
+        end: 19,
+        theme: '1v4 Ace Finish',
+        transcript_quote: '',
+        virality_score: 96,
+        virality_reason:
+          'Huge audio spike and replay peak on final clutch kill.',
+        signal_badges: ['audio_peak', 'most_replayed']
+      }
+    ];
+    mockState.startSafetyBuffer.value = 0;
+
+    const wrapper = mount(HookResultsGallery, {
+      props: {
+        previewVideoUrl: null,
+        readyClips: []
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' },
+          Transition: false
+        }
+      }
+    });
+
+    const card = wrapper.find('[data-testid="hook-result-card"]');
+    const badges = card.find('[data-testid="hook-signal-badges"]');
+    expect(badges.exists()).toBe(true);
+    expect(badges.text()).toContain('Audio Peak');
+    expect(badges.text()).toContain('Most Replayed');
+
+    const summary = card.find('[data-testid="hook-captionless-summary"]');
+    expect(summary.exists()).toBe(true);
+    expect(summary.text()).toBe(
+      'Huge audio spike and replay peak on final clutch kill.'
+    );
+    expect(card.text()).not.toContain('No transcript quote available');
 
     wrapper.unmount();
   });

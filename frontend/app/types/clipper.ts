@@ -1,8 +1,17 @@
 import type { AnimationType, ImageCropRect } from '@yonru/remotion';
 export type { AnimationType, ImageCropRect };
 
+export type ContentMode = 'podcast' | 'gaming';
 export type HookIntentPreset =
-  'auto' | 'humor' | 'educational' | 'storytelling' | 'debate';
+  | 'auto'
+  | 'humor'
+  | 'educational'
+  | 'storytelling'
+  | 'debate'
+  | 'gaming_all'
+  | 'gaming_clutch'
+  | 'gaming_funny'
+  | 'gaming_rage';
 export type HookExtractionMode = 'preset' | 'custom';
 
 export interface Hook {
@@ -19,6 +28,7 @@ export interface Hook {
   thumbnail_url?: string;
   virality_score?: number;
   virality_reason?: string;
+  signal_badges?: string[];
   score?: number;
   saved?: boolean;
 }
@@ -85,6 +95,7 @@ export interface CachedVideo {
   mtime?: number;
   has_heatmap?: boolean;
   has_local_video?: boolean;
+  content_mode?: ContentMode;
   fps?: number;
   asset_url?: string;
   thumbnail?: string;
@@ -233,6 +244,7 @@ export interface PromptPreset {
   description: string;
   icon: string;
   prompt: string;
+  content_mode?: ContentMode;
   isPreset: true;
 }
 
@@ -485,6 +497,7 @@ export type GeminiKeyTestResultStatus = Exclude<
 >;
 
 export interface CachedAnalysisOptions {
+  contentMode?: ContentMode;
   extractionMode?: HookExtractionMode;
   presetId?: HookIntentPreset;
   promptFile?: string;
@@ -592,6 +605,7 @@ export interface JobApiResponse {
     fps?: number;
     has_heatmap?: boolean;
     has_local_video?: boolean;
+    content_mode?: ContentMode;
     asset_url?: string | null;
     folder_name?: string;
   };

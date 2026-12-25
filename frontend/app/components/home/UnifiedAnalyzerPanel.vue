@@ -91,6 +91,39 @@
       >
         <!-- Left: Dedicated Config Chips -->
         <div class="flex items-center gap-2 flex-wrap">
+          <!-- 0. Content Mode Toggle (Podcast / Talk vs Gaming) -->
+          <div
+            role="radiogroup"
+            aria-label="Content mode"
+            data-testid="content-mode-toggle"
+            class="inline-flex items-center p-0.5 rounded-lg bg-surface-dark border border-surface-border shrink-0"
+          >
+            <button
+              v-for="mode in CONTENT_MODE_OPTIONS"
+              :key="mode.id"
+              type="button"
+              role="radio"
+              :aria-checked="activeContentMode === mode.id"
+              :data-testid="`content-mode-${mode.id}`"
+              :disabled="isProcessing"
+              :title="mode.description"
+              class="px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+              :class="
+                activeContentMode === mode.id
+                  ? 'bg-accent-500/15 text-accent-300 border border-accent-500/40'
+                  : 'text-slate-300 hover:text-white border border-transparent'
+              "
+              @click="selectContentMode(mode.id)"
+            >
+              <Icon
+                :name="mode.icon"
+                class="text-xs shrink-0"
+                aria-hidden="true"
+              />
+              <span>{{ mode.label }}</span>
+            </button>
+          </div>
+
           <!-- 1. Preset & Custom Template Dropdown Chip -->
           <div ref="presetDropdownRef" class="relative">
             <button
@@ -406,8 +439,7 @@
               :class="[
                 isDurationDropdownOpen
                   ? 'bg-surface-panel border-accent-500/50 shadow-[0_0_10px_rgba(255,215,0,0.1)]'
-                  : state.minDuration.value !== 30 ||
-                      state.maxDuration.value !== 180
+                  : isNonDefaultDuration
                     ? 'bg-accent-500/10 border-accent-500/40 text-accent-400'
                     : 'bg-surface-dark border-surface-border text-slate-300 hover:border-slate-600 hover:text-white'
               ]"
@@ -456,8 +488,8 @@
                 >
                   <div class="flex flex-col">
                     <span class="text-xs text-slate-200">{{ dp.label }}</span>
-                    <span class="text-[10px] text-slate-500 font-mono"
-                      >{{ dp.min }}s – {{ dp.max }}s</span
+                    <span class="text-[10px] text-slate-400 font-mono"
+                      >{{ dp.min }}s - {{ dp.max }}s</span
                     >
                   </div>
                   <Icon
@@ -469,6 +501,51 @@
                     class="text-accent-500 text-xs"
                   />
                 </button>
+                <div
+                  class="mt-1.5 pt-2 border-t border-surface-border/60 grid grid-cols-2 gap-2 px-1"
+                >
+                  <div class="flex flex-col gap-1">
+                    <label
+                      for="analyzer-min-duration-input"
+                      class="text-[10px] font-semibold text-slate-400"
+                    >
+                      Min (s)
+                    </label>
+                    <input
+                      id="analyzer-min-duration-input"
+                      data-testid="analyzer-min-duration-input"
+                      type="number"
+                      :min="MIN_HOOK_DURATION_SECONDS"
+                      step="1"
+                      :value="state.minDuration.value"
+                      class="w-full bg-surface-dark border border-surface-border rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-accent-500/60 focus-visible:ring-2 focus-visible:ring-accent-500/40"
+                      @change="onMinDurationInput"
+                    />
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <label
+                      for="analyzer-max-duration-input"
+                      class="text-[10px] font-semibold text-slate-400"
+                    >
+                      Max (s)
+                    </label>
+                    <input
+                      id="analyzer-max-duration-input"
+                      data-testid="analyzer-max-duration-input"
+                      type="number"
+                      :min="
+                        Math.max(
+                          MIN_HOOK_DURATION_SECONDS,
+                          state.minDuration.value
+                        )
+                      "
+                      step="1"
+                      :value="state.maxDuration.value"
+                      class="w-full bg-surface-dark border border-surface-border rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-accent-500/60 focus-visible:ring-2 focus-visible:ring-accent-500/40"
+                      @change="onMaxDurationInput"
+                    />
+                  </div>
+                </div>
               </div>
             </Transition>
           </div>
@@ -749,6 +826,42 @@
           </button>
         </div>
 
+        <!-- Section: Content Mode -->
+        <div class="flex flex-col gap-2">
+          <span
+            class="text-[10px] font-black uppercase tracking-wider text-slate-400"
+          >
+            Content Mode
+          </span>
+          <div
+            role="radiogroup"
+            aria-label="Content mode"
+            class="grid grid-cols-2 gap-2"
+          >
+            <button
+              v-for="mode in CONTENT_MODE_OPTIONS"
+              :key="mode.id"
+              type="button"
+              role="radio"
+              :aria-checked="activeContentMode === mode.id"
+              class="min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+              :class="
+                activeContentMode === mode.id
+                  ? 'bg-accent-500/15 border-accent-500/50 text-accent-300'
+                  : 'bg-surface-dark border-surface-border text-slate-300 hover:text-white'
+              "
+              @click="selectContentMode(mode.id)"
+            >
+              <Icon
+                :name="mode.icon"
+                class="text-sm shrink-0"
+                aria-hidden="true"
+              />
+              <span>{{ mode.label }}</span>
+            </button>
+          </div>
+        </div>
+
         <!-- Section: Presets -->
         <div class="flex flex-col gap-2">
           <label
@@ -895,10 +1008,12 @@
           <!-- Duration -->
           <div class="flex flex-col gap-1.5">
             <label
+              for="mobile-duration-preset"
               class="text-[10px] font-black uppercase tracking-wider text-slate-400"
               >Target Duration</label
             >
             <select
+              id="mobile-duration-preset"
               :value="`${state.minDuration.value}-${state.maxDuration.value}`"
               class="w-full bg-surface-dark border border-surface-border text-white text-xs px-3 py-2.5 rounded-xl focus:outline-none focus:border-slate-500/60 focus:ring-1 focus:ring-slate-500/20"
               @change="
@@ -918,6 +1033,46 @@
                 {{ dp.label }}
               </option>
             </select>
+          </div>
+        </div>
+
+        <!-- Mobile Custom Duration Bounds -->
+        <div class="grid grid-cols-2 gap-3">
+          <div class="flex flex-col gap-1.5">
+            <label
+              for="mobile-min-duration-input"
+              class="text-[10px] font-black uppercase tracking-wider text-slate-400"
+            >
+              Min Seconds
+            </label>
+            <input
+              id="mobile-min-duration-input"
+              type="number"
+              :min="MIN_HOOK_DURATION_SECONDS"
+              step="1"
+              :value="state.minDuration.value"
+              class="w-full min-h-[44px] bg-surface-dark border border-surface-border text-white text-xs font-mono px-3 py-2 rounded-xl focus:outline-none focus:border-accent-500/60"
+              @change="onMinDurationInput"
+            />
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label
+              for="mobile-max-duration-input"
+              class="text-[10px] font-black uppercase tracking-wider text-slate-400"
+            >
+              Max Seconds
+            </label>
+            <input
+              id="mobile-max-duration-input"
+              type="number"
+              :min="
+                Math.max(MIN_HOOK_DURATION_SECONDS, state.minDuration.value)
+              "
+              step="1"
+              :value="state.maxDuration.value"
+              class="w-full min-h-[44px] bg-surface-dark border border-surface-border text-white text-xs font-mono px-3 py-2 rounded-xl focus:outline-none focus:border-accent-500/60"
+              @change="onMaxDurationInput"
+            />
           </div>
         </div>
 
@@ -960,13 +1115,23 @@
 
 <script setup lang="ts">
 import type {
+  ContentMode,
   PromptTemplate,
   WhisperModelOption,
   HookIntentPreset,
   HardwareModelEstimate
 } from '../../types/clipper';
 import {
+  CONTENT_MODE_OPTIONS,
+  DEFAULT_DURATION_BOUNDS_BY_MODE,
+  MIN_HOOK_DURATION_SECONDS,
+  clampMaxDurationInput,
+  clampMinDurationInput,
+  getDefaultDurationBoundsForMode,
+  getDefaultPresetIdForMode,
   groupPromptsByFolder,
+  isPresetCompatibleWithMode,
+  normalizeContentMode,
   resolvePromptPresets
 } from '../../utils/promptPresets';
 
@@ -1004,13 +1169,42 @@ interface PresetOption {
   desc: string;
 }
 
+const activeContentMode = computed<ContentMode>(() =>
+  normalizeContentMode(state.contentMode?.value)
+);
+
+function selectContentMode(mode: ContentMode) {
+  if (state.setContentMode) {
+    state.setContentMode(mode);
+    return;
+  }
+  if (state.contentMode) {
+    state.contentMode.value = mode;
+  }
+  const defaults = getDefaultDurationBoundsForMode(mode);
+  state.minDuration.value = defaults.min;
+  state.maxDuration.value = defaults.max;
+  if (
+    state.extractionMode.value === 'preset' &&
+    !isPresetCompatibleWithMode(
+      state.selectedPresetId.value,
+      mode,
+      state.promptPresets?.value
+    )
+  ) {
+    state.selectedPresetId.value = getDefaultPresetIdForMode(mode);
+  }
+}
+
 const presetOptions = computed<PresetOption[]>(() =>
-  resolvePromptPresets(state.promptPresets?.value).map(preset => ({
-    id: preset.id,
-    label: preset.name,
-    icon: preset.icon,
-    desc: preset.description
-  }))
+  resolvePromptPresets(state.promptPresets?.value, activeContentMode.value).map(
+    preset => ({
+      id: preset.id,
+      label: preset.name,
+      icon: preset.icon,
+      desc: preset.description
+    })
+  )
 );
 
 const groupedCustomPrompts = computed(() =>
@@ -1044,20 +1238,67 @@ const currentPresetOption = computed(() => {
     : { ...presetOptions.value[0]!, isCustom: false };
 });
 
-const durationPresets = [
-  { label: '30s - 180s (Default / Full Story)', min: 30, max: 180 },
-  { label: '< 60s (Quick Bites)', min: 15, max: 60 },
-  { label: '60s - 180s (Deep Insight)', min: 60, max: 180 }
-];
+const durationPresets = computed(() =>
+  activeContentMode.value === 'gaming'
+    ? [
+        { label: '5s - 30s (Micro Clips)', min: 5, max: 30 },
+        { label: '15s - 60s (Default)', min: 15, max: 60 },
+        { label: '30s - 90s (Extended Play)', min: 30, max: 90 }
+      ]
+    : [
+        { label: '30s - 180s (Default / Full Story)', min: 30, max: 180 },
+        { label: '< 60s (Quick Bites)', min: 15, max: 60 },
+        { label: '60s - 180s (Deep Insight)', min: 60, max: 180 }
+      ]
+);
+
+const isNonDefaultDuration = computed(() => {
+  const defaults = DEFAULT_DURATION_BOUNDS_BY_MODE[activeContentMode.value];
+  return (
+    state.minDuration.value !== defaults.min ||
+    state.maxDuration.value !== defaults.max
+  );
+});
 
 function selectDurationPreset(min: number, max: number) {
   state.minDuration.value = min;
   state.maxDuration.value = max;
 }
 
+function onMinDurationInput(event: Event) {
+  if (!(event.target instanceof HTMLInputElement)) return;
+  const raw = parseInt(event.target.value, 10);
+  if (!Number.isFinite(raw)) {
+    event.target.value = String(state.minDuration.value);
+    return;
+  }
+  const next = clampMinDurationInput(raw, state.maxDuration.value);
+  state.minDuration.value = next.min;
+  state.maxDuration.value = next.max;
+  event.target.value = String(next.min);
+}
+
+function onMaxDurationInput(event: Event) {
+  if (!(event.target instanceof HTMLInputElement)) return;
+  const raw = parseInt(event.target.value, 10);
+  if (!Number.isFinite(raw)) {
+    event.target.value = String(state.maxDuration.value);
+    return;
+  }
+  const clampedMax = clampMaxDurationInput(raw, state.minDuration.value);
+  state.maxDuration.value = clampedMax;
+  event.target.value = String(clampedMax);
+}
+
 const currentDurationLabel = computed(() => {
   const min = state.minDuration.value;
   const max = state.maxDuration.value;
+  if (activeContentMode.value === 'gaming') {
+    if (min === 15 && max === 60) return '15s - 60s';
+    if (min === 5 && max === 30) return '5s - 30s';
+    if (min === 30 && max === 90) return '30s - 90s';
+    return `${min}s - ${max}s`;
+  }
   if (min === 30 && max === 180) return '30s - 180s';
   if (min === 15 && max === 60) return '< 60s';
   if (min === 60 && max === 180) return '60s - 180s';
@@ -1066,10 +1307,10 @@ const currentDurationLabel = computed(() => {
 
 const hasActiveAdvancedFilters = computed(() => {
   return Boolean(
+    activeContentMode.value === 'gaming' ||
     state.focusTopic.value ||
     state.extractionMode.value === 'custom' ||
-    state.minDuration.value !== 30 ||
-    state.maxDuration.value !== 180 ||
+    isNonDefaultDuration.value ||
     (state.language.value && state.language.value !== 'auto')
   );
 });

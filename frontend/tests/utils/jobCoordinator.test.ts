@@ -1510,5 +1510,70 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       ]);
       expect(coordinator.isPolling()).toBe(false);
     });
+
+    it('sends content_mode and gaming 5s bounds on analyzeUrl/analyzeCached and surfaces contentMode metadata', async () => {
+      const capturedBodies: Array<Record<string, unknown>> = [];
+      mockFetcher.mockImplementation(
+        (url: string, opts?: { body?: unknown }) => {
+          if (opts?.body && typeof opts.body === 'object') {
+            capturedBodies.push(opts.body as Record<string, unknown>);
+          }
+          if (url.includes('/saved_hooks')) {
+            return Promise.resolve({ saved_hooks: [] });
+          }
+          return Promise.resolve({
+            job_id: 'job-gaming-1',
+            status: 'ready',
+            video: {
+              video_id: 'gam12345678',
+              title: 'Clutch Video',
+              folder_name: 'gam_folder',
+              content_mode: 'gaming'
+            },
+            hooks: [
+              { theme: 'Ace', start: 5, end: 11, thumbnail_url: '/t.jpg' }
+            ]
+          });
+        }
+      );
+
+      const metaSpy = vi.fn();
+      await coordinator.analyzeUrl(
+        {
+          url: 'https://youtube.com/watch?v=gam12345678',
+          contentMode: 'gaming',
+          minDuration: 5,
+          maxDuration: 60
+        },
+        { onVideoMetadata: metaSpy }
+      );
+      expect(capturedBodies[0]).toMatchObject({
+        content_mode: 'gaming',
+        preset_id: 'gaming_all',
+        min_duration: 5,
+        max_duration: 60
+      });
+      expect(metaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ contentMode: 'gaming' })
+      );
+
+      await coordinator.analyzeCached(
+        {
+          videoId: 'gam12345678',
+          contentMode: 'gaming',
+          presetId: 'gaming_clutch',
+          minDuration: 5,
+          maxDuration: 45,
+          force: true
+        },
+        { onVideoMetadata: metaSpy }
+      );
+      expect(capturedBodies[1]).toMatchObject({
+        content_mode: 'gaming',
+        preset_id: 'gaming_clutch',
+        min_duration: 5,
+        max_duration: 45
+      });
+    });
   });
 });

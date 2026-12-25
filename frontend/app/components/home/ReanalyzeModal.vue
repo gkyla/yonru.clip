@@ -109,6 +109,44 @@
 
         <!-- Form Controls -->
         <div class="flex flex-col gap-4">
+          <!-- Content Mode Toggle -->
+          <div class="flex flex-col gap-1.5">
+            <span
+              class="text-[10px] font-black uppercase tracking-widest text-slate-400"
+            >
+              Content Mode
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Content mode"
+              data-testid="reanalyze-content-mode-toggle"
+              class="grid grid-cols-2 gap-1.5 p-1 bg-surface-dark border border-surface-border rounded-2xl"
+            >
+              <button
+                v-for="mode in CONTENT_MODE_OPTIONS"
+                :key="mode.id"
+                type="button"
+                role="radio"
+                :aria-checked="contentMode === mode.id"
+                :data-testid="`reanalyze-content-mode-${mode.id}`"
+                class="min-h-[38px] [@media(pointer:coarse)]:min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/70"
+                :class="
+                  contentMode === mode.id
+                    ? 'bg-accent-500/15 border-accent-500/50 text-accent-300'
+                    : 'bg-transparent border-transparent text-slate-300 hover:text-white hover:bg-white/[0.04]'
+                "
+                @click="selectContentMode(mode.id)"
+              >
+                <Icon
+                  :name="mode.icon"
+                  class="text-sm shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{{ mode.label }}</span>
+              </button>
+            </div>
+          </div>
+
           <!-- AI Prompt Template Dropdown Picker -->
           <div
             ref="dropdownContainerRef"
@@ -427,6 +465,44 @@
                     {{ d.label }}
                   </button>
                 </div>
+                <div class="grid grid-cols-2 gap-2 pt-1">
+                  <div class="flex flex-col gap-1">
+                    <label
+                      for="reanalyze-min-duration-input"
+                      class="text-[10px] font-semibold text-slate-400"
+                    >
+                      Min (s)
+                    </label>
+                    <input
+                      id="reanalyze-min-duration-input"
+                      data-testid="reanalyze-min-duration-input"
+                      type="number"
+                      :min="MIN_HOOK_DURATION_SECONDS"
+                      step="1"
+                      :value="minDuration"
+                      class="w-full bg-surface-dark border border-surface-border text-white text-xs font-mono px-2.5 py-1.5 rounded-xl focus:outline-none focus:border-accent-500/60"
+                      @change="onMinDurationInput"
+                    />
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <label
+                      for="reanalyze-max-duration-input"
+                      class="text-[10px] font-semibold text-slate-400"
+                    >
+                      Max (s)
+                    </label>
+                    <input
+                      id="reanalyze-max-duration-input"
+                      data-testid="reanalyze-max-duration-input"
+                      type="number"
+                      :min="Math.max(MIN_HOOK_DURATION_SECONDS, minDuration)"
+                      step="1"
+                      :value="maxDuration"
+                      class="w-full bg-surface-dark border border-surface-border text-white text-xs font-mono px-2.5 py-1.5 rounded-xl focus:outline-none focus:border-accent-500/60"
+                      @change="onMaxDurationInput"
+                    />
+                  </div>
+                </div>
               </div>
 
               <!-- Topic Focus -->
@@ -487,11 +563,20 @@
 <script setup lang="ts">
 import type {
   CachedVideo,
+  ContentMode,
   HookIntentPreset,
   PromptTemplate
 } from '../../types/clipper';
 import {
+  CONTENT_MODE_OPTIONS,
+  MIN_HOOK_DURATION_SECONDS,
+  clampMaxDurationInput,
+  clampMinDurationInput,
+  getDefaultDurationBoundsForMode,
+  getDefaultPresetIdForMode,
   groupPromptsByFolder,
+  isPresetCompatibleWithMode,
+  normalizeContentMode,
   resolvePromptPresets
 } from '../../utils/promptPresets';
 import { getLastAnalyzedTimestampDisplay } from '../../utils/videoTimestamps';
@@ -502,6 +587,7 @@ const emit = defineEmits<{
     videoId: string,
     force: boolean,
     options: {
+      contentMode: ContentMode;
       extractionMode: 'preset' | 'custom';
       presetId?: string;
       promptFile?: string;
@@ -527,6 +613,7 @@ const isDropdownOpen = ref(false);
 const dropdownContainerRef = ref<HTMLElement | null>(null);
 const dropdownTab = ref<'preset' | 'custom'>('preset');
 
+const contentMode = ref<ContentMode>('podcast');
 const extractionMode = ref<'preset' | 'custom'>('preset');
 const selectedPresetId = ref<HookIntentPreset>('auto');
 const selectedPromptFile = ref('prompt.json');
@@ -542,12 +629,14 @@ interface PresetOption {
 }
 
 const presetOptions = computed<PresetOption[]>(() =>
-  resolvePromptPresets(state.promptPresets?.value).map(preset => ({
-    id: preset.id,
-    label: preset.name,
-    icon: preset.icon,
-    desc: preset.description
-  }))
+  resolvePromptPresets(state.promptPresets?.value, contentMode.value).map(
+    preset => ({
+      id: preset.id,
+      label: preset.name,
+      icon: preset.icon,
+      desc: preset.description
+    })
+  )
 );
 
 const groupedCustomPrompts = computed(() =>
@@ -577,12 +666,63 @@ const currentSelectedOption = computed(() => {
   };
 });
 
-const durationPresets = [
-  { label: '30s - 60s', min: 30, max: 60 },
-  { label: '60s - 90s', min: 60, max: 90 },
-  { label: '90s - 180s', min: 90, max: 180 },
-  { label: '30s - 180s (Default)', min: 30, max: 180 }
-];
+const durationPresets = computed(() =>
+  contentMode.value === 'gaming'
+    ? [
+        { label: '5s - 30s', min: 5, max: 30 },
+        { label: '15s - 60s (Default)', min: 15, max: 60 },
+        { label: '30s - 90s', min: 30, max: 90 }
+      ]
+    : [
+        { label: '30s - 60s', min: 30, max: 60 },
+        { label: '60s - 90s', min: 60, max: 90 },
+        { label: '90s - 180s', min: 90, max: 180 },
+        { label: '30s - 180s (Default)', min: 30, max: 180 }
+      ]
+);
+
+function selectContentMode(mode: ContentMode) {
+  if (mode === contentMode.value) return;
+  contentMode.value = mode;
+  const defaults = getDefaultDurationBoundsForMode(mode);
+  minDuration.value = defaults.min;
+  maxDuration.value = defaults.max;
+  if (
+    extractionMode.value === 'preset' &&
+    !isPresetCompatibleWithMode(
+      selectedPresetId.value,
+      mode,
+      state.promptPresets?.value
+    )
+  ) {
+    selectedPresetId.value = getDefaultPresetIdForMode(mode);
+  }
+}
+
+function onMinDurationInput(event: Event) {
+  if (!(event.target instanceof HTMLInputElement)) return;
+  const raw = parseInt(event.target.value, 10);
+  if (!Number.isFinite(raw)) {
+    event.target.value = String(minDuration.value);
+    return;
+  }
+  const next = clampMinDurationInput(raw, maxDuration.value);
+  minDuration.value = next.min;
+  maxDuration.value = next.max;
+  event.target.value = String(next.min);
+}
+
+function onMaxDurationInput(event: Event) {
+  if (!(event.target instanceof HTMLInputElement)) return;
+  const raw = parseInt(event.target.value, 10);
+  if (!Number.isFinite(raw)) {
+    event.target.value = String(maxDuration.value);
+    return;
+  }
+  const clampedMax = clampMaxDurationInput(raw, minDuration.value);
+  maxDuration.value = clampedMax;
+  event.target.value = String(clampedMax);
+}
 
 function selectPreset(id: HookIntentPreset) {
   extractionMode.value = 'preset';
@@ -639,11 +779,25 @@ function open(videoId: string) {
   );
   targetVideo.value = found || null;
 
-  // Initialize from global state defaults
+  // Initialize Content Mode from target video metadata (legacy defaults to podcast)
+  const initialMode = normalizeContentMode(found?.content_mode);
+  const globalMode = normalizeContentMode(state.contentMode?.value);
+  contentMode.value = initialMode;
+
   extractionMode.value = state.extractionMode.value || 'preset';
   dropdownTab.value = extractionMode.value;
-  selectedPresetId.value =
-    (state.selectedPresetId.value as HookIntentPreset) || 'auto';
+  if (initialMode === globalMode) {
+    const defaults = getDefaultDurationBoundsForMode(initialMode);
+    selectedPresetId.value =
+      state.selectedPresetId.value ?? getDefaultPresetIdForMode(initialMode);
+    minDuration.value = state.minDuration.value ?? defaults.min;
+    maxDuration.value = state.maxDuration.value ?? defaults.max;
+  } else {
+    const defaults = getDefaultDurationBoundsForMode(initialMode);
+    minDuration.value = defaults.min;
+    maxDuration.value = defaults.max;
+    selectedPresetId.value = getDefaultPresetIdForMode(initialMode);
+  }
 
   if (state.selectedPrompt.value) {
     selectedPromptFile.value = state.selectedPrompt.value;
@@ -662,12 +816,19 @@ function open(videoId: string) {
   ) {
     extractionMode.value = 'preset';
     dropdownTab.value = 'preset';
-    selectedPresetId.value = 'auto';
+    selectedPresetId.value = getDefaultPresetIdForMode(initialMode);
+  } else if (
+    extractionMode.value === 'preset' &&
+    !isPresetCompatibleWithMode(
+      selectedPresetId.value,
+      initialMode,
+      state.promptPresets?.value
+    )
+  ) {
+    selectedPresetId.value = getDefaultPresetIdForMode(initialMode);
   }
 
   focusTopic.value = state.focusTopic.value || '';
-  minDuration.value = state.minDuration.value || 30;
-  maxDuration.value = state.maxDuration.value || 180;
 
   isOpen.value = true;
 }
@@ -680,6 +841,7 @@ function close() {
 function handleReanalyze() {
   close();
   emit('reanalyze', targetVideoId.value, true, {
+    contentMode: contentMode.value,
     extractionMode: extractionMode.value,
     presetId:
       extractionMode.value === 'preset' ? selectedPresetId.value : undefined,

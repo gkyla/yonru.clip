@@ -279,10 +279,30 @@
               </p>
 
               <h3
-                class="text-xl md:text-2xl font-bold text-white mb-3 leading-tight"
+                class="text-xl md:text-2xl font-bold text-white mb-2 leading-tight"
               >
                 {{ currentHook.theme || 'Untitled Hook' }}
               </h3>
+
+              <div
+                v-if="signalBadges.length > 0"
+                data-testid="modal-signal-badges"
+                class="flex flex-wrap items-center gap-1.5 mb-3"
+              >
+                <span
+                  v-for="badge in signalBadges"
+                  :key="badge.id"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0"
+                  :class="badge.toneClass"
+                >
+                  <Icon
+                    :name="badge.icon"
+                    class="text-[11px] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{{ badge.label }}</span>
+                </span>
+              </div>
 
               <div class="flex flex-wrap items-center gap-2 mb-4">
                 <div
@@ -480,8 +500,19 @@
                     }
                   "
                 >
-                  <Icon name="ri:chat-quote-line" class="text-xs" />
-                  <span>Transcript Quote</span>
+                  <Icon
+                    :name="
+                      hookSummary?.isCaptionlessFallback
+                        ? 'ri:sparkling-line'
+                        : 'ri:chat-quote-line'
+                    "
+                    class="text-xs"
+                  />
+                  <span>{{
+                    hookSummary?.isCaptionlessFallback
+                      ? 'Moment Summary'
+                      : 'Transcript Quote'
+                  }}</span>
                 </button>
               </div>
 
@@ -541,19 +572,38 @@
                   <div
                     class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2.5 flex items-center gap-1.5 shrink-0"
                   >
-                    <Icon name="ri:mic-line" class="text-xs text-slate-400" />
-                    Spoken Dialog
+                    <Icon
+                      :name="
+                        hookSummary?.isCaptionlessFallback
+                          ? 'ri:sparkling-line'
+                          : 'ri:mic-line'
+                      "
+                      class="text-xs text-slate-400"
+                    />
+                    {{
+                      hookSummary?.isCaptionlessFallback
+                        ? 'Moment Summary'
+                        : 'Spoken Dialog'
+                    }}
                   </div>
                   <div
                     class="flex-1 overflow-y-auto custom-scrollbar relative z-10 pr-1"
                   >
                     <p
+                      v-if="hookSummary && !hookSummary.isCaptionlessFallback"
                       class="text-slate-200 text-sm italic leading-relaxed font-serif"
                     >
-                      "{{
-                        currentHook.transcript_quote ||
-                        'No transcript quote available for this hook.'
-                      }}"
+                      "{{ hookSummary.text }}"
+                    </p>
+                    <p
+                      v-else
+                      data-testid="modal-captionless-summary"
+                      class="text-slate-200 text-sm leading-relaxed"
+                    >
+                      {{
+                        hookSummary?.text ||
+                        'Visual or audio highlight moment without spoken dialogue.'
+                      }}
                     </p>
                   </div>
                 </div>
@@ -658,6 +708,10 @@ import {
   parseClipCutBounds
 } from '../../utils/hookClipMatcher';
 import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
+import {
+  resolveDiscoverySignalBadges,
+  resolveHookSummaryText
+} from '../../utils/discoverySignals';
 import { useStreamedHookPlayer } from '../../composables/useStreamedHookPlayer';
 import TwoTierTimingSlider from './TwoTierTimingSlider.vue';
 import StudioPlaybackControlDeck from '../shared/StudioPlaybackControlDeck.vue';
@@ -1175,6 +1229,14 @@ function prefetchIfWindowExtended(
   }
 }
 
+const signalBadges = computed(() =>
+  resolveDiscoverySignalBadges(currentHook.value?.signal_badges)
+);
+
+const hookSummary = computed(() =>
+  currentHook.value ? resolveHookSummaryText(currentHook.value) : null
+);
+
 function applyHookStart(nextStartSec: number): number {
   if (!currentHook.value) return 0;
   const snapped = snapToWholeSecond(nextStartSec);
@@ -1190,7 +1252,10 @@ function applyHookStart(nextStartSec: number): number {
 
 function applyHookEnd(nextEndSec: number): number {
   if (!currentHook.value) return 0;
-  const minEnd = effectiveStartSec.value + 1;
+  const minEnd = Math.min(
+    maxBoundaryDuration.value,
+    effectiveStartSec.value + 1
+  );
   const maxTotal = Math.max(minEnd, maxBoundaryDuration.value);
   const clamped = Math.min(
     maxTotal,

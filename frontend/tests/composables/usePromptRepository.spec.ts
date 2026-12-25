@@ -14,6 +14,7 @@ describe('usePromptRepository Composable', () => {
     const repo = usePromptRepository();
     repo.promptsList.value = [];
     repo.selectedPrompt.value = 'prompt.json';
+    repo.contentMode.value = 'podcast';
     repo.extractionMode.value = 'preset';
     repo.selectedPresetId.value = 'auto';
     repo.focusTopic.value = '';
@@ -42,6 +43,7 @@ describe('usePromptRepository Composable', () => {
           description: 'Balanced moments',
           icon: 'ri:fire-fill',
           prompt: 'Auto body',
+          content_mode: 'podcast' as const,
           isPreset: true as const
         }
       ];
@@ -582,6 +584,34 @@ describe('usePromptRepository Composable', () => {
         'Failed to remove prompt template',
         'error'
       );
+    });
+  });
+
+  describe('setContentMode', () => {
+    it('switches defaults between podcast (30-180s, auto) and gaming (15-60s, gaming_all) while keeping custom mode intact', () => {
+      const repo = usePromptRepository();
+      expect(repo.contentMode.value).toBe('podcast');
+
+      repo.setContentMode('gaming');
+      expect(repo.contentMode.value).toBe('gaming');
+      expect(repo.minDuration.value).toBe(15);
+      expect(repo.maxDuration.value).toBe(60);
+      expect(repo.selectedPresetId.value).toBe('gaming_all');
+
+      repo.extractionMode.value = 'custom';
+      repo.selectedPrompt.value = 'custom-gaming.json';
+      repo.setContentMode('podcast');
+      expect(repo.contentMode.value).toBe('podcast');
+      expect(repo.minDuration.value).toBe(30);
+      expect(repo.maxDuration.value).toBe(180);
+      expect(repo.extractionMode.value).toBe('custom');
+      expect(repo.selectedPrompt.value).toBe('custom-gaming.json');
+
+      repo.extractionMode.value = 'preset';
+      repo.selectedPresetId.value = 'gaming_clutch';
+      repo.setContentMode('gaming');
+      repo.setContentMode('podcast');
+      expect(repo.selectedPresetId.value).toBe('auto');
     });
   });
 });
