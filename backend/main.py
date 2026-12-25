@@ -17,6 +17,10 @@ from typing import Any, Optional
 
 from core.frontend_delivery import FrontendDelivery
 
+from core.audio_signal_analyzer import (
+    AudioSignalAnalyzer,
+    FFmpegAudioWaveformReader,
+)
 from core.preview_stream_cache import PreviewStreamCache
 from core.stream_proxy import StreamProxyService
 from core.youtube_client import YouTubeClient
@@ -193,6 +197,12 @@ hook_discovery_engine = HookDiscoveryEngine(
     media_transcoder=media_transcoder,
 )
 
+audio_signal_analyzer = AudioSignalAnalyzer(
+    waveform_reader=FFmpegAudioWaveformReader(
+        tool_runtime_resolver=tool_runtime_resolver
+    )
+)
+
 from core.workflow_coordinator import ClipWorkflowCoordinator
 workflow_coordinator = ClipWorkflowCoordinator(
     job_store=jobs,
@@ -204,6 +214,8 @@ workflow_coordinator = ClipWorkflowCoordinator(
     clip_session_store=clip_session_store,
     hook_discovery_engine=hook_discovery_engine,
     stream_proxy=stream_proxy,
+    audio_signal_analyzer=audio_signal_analyzer,
+    preview_stream_cache=stream_cache,
 )
 
 

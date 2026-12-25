@@ -2543,6 +2543,162 @@ def test_discover_from_transcript_forwards_content_mode_to_prompt_builder(fake_t
     assert captured["max_duration"] == 60
 
 
+def test_captionless_and_captioned_gaming_discovery_fuse_signals_and_attach_badges(tmp_path, fake_transcoder):
+    signals = {
+        "content_mode": "gaming",
+        "heatmap": [
+            {"start_time": 0.0, "end_time": 10.0, "value": 0.2},
+            {"start_time": 10.0, "end_time": 20.0, "value": 0.25},
+            {"start_time": 20.0, "end_time": 30.0, "value": 0.25},
+            {"start_time": 30.0, "end_time": 45.0, "value": 0.96},
+        ],
+        "chapters": [
+            {"start_time": 28.0, "end_time": 60.0, "title": "Final Clutch"},
+        ],
+        "audio_peaks": [
+            {
+                "time": 36.0,
+                "start": 34.0,
+                "end": 39.0,
+                "score": 0.94,
+                "energy": 0.92,
+                "onset": 0.85,
+                "silence_to_spike": 0.88,
+                "kind": "silence_to_spike",
+            }
+        ],
+        "audio_analyzed": True,
+        "transcript_checked": True,
+    }
+
+    # 1. Captionless gaming discovery with 5s floor
+    mock_ai_captionless = MockGenAIClient(
+        json.dumps([
+            {
+                "theme": "Insane Silence-to-Spike Clutch",
+                "start_id": 0,
+                "end_id": 0,
+                "virality_score": 96,
+                "virality_reason": "Massive audio eruption during the Most Replayed chapter.",
+            }
+        ])
+    )
+    engine = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=mock_ai_captionless,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    opts = HookDiscoveryOptions(
+        preset_id="gaming_all",
+        content_mode="gaming",
+        min_duration=5,
+        max_duration=60,
+    )
+    video_dir = tmp_path / "captionless_gaming"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    video_info = {
+        "video_id": "capless1234",
+        "folder_name": "captionless_gaming",
+        "folder_path": str(video_dir),
+        "duration": 120.0,
+        "file_path": None,
+    }
+
+    hooks = engine.get_or_discover_hooks(
+        video_info,
+        transcript_segments=[],
+        options=opts,
+        force_reanalyze=True,
+        discovery_signals=signals,
+    )
+    assert mock_ai_captionless.last_prompt is not None
+    assert "AUDIO_PEAK 0.94" in mock_ai_captionless.last_prompt
+    assert "MOST_REPLAYED 0.96" in mock_ai_captionless.last_prompt
+    assert "CHAPTER [28.00s-60.00s]: Final Clutch" in mock_ai_captionless.last_prompt
+    assert len(hooks) == 1
+    assert hooks[0]["transcript_quote"] == ""
+    assert hooks[0]["signal_badges"] == ["audio_peak", "most_replayed", "chapter"]
+    assert hooks[0]["end"] - hooks[0]["start"] >= 5.0
+
+    # hooks.json round-trip preserves signal_badges and empty transcript_quote
+    reloaded = engine.load_cached_hooks(video_info)
+    assert reloaded is not None
+    assert len(reloaded) == 1
+    assert reloaded[0]["transcript_quote"] == ""
+    assert reloaded[0]["signal_badges"] == ["audio_peak", "most_replayed", "chapter"]
+
+    # 2. Captioned gaming discovery keeps verbatim quote slicing with no [AUDIO_PEAK] leakage
+    mock_ai_captioned = MockGenAIClient(
+        json.dumps([
+            {
+                "theme": "Final Round Pop Off",
+                "start_id": 0,
+                "end_id": 0,
+                "virality_score": 93,
+                "virality_reason": "Loud scream over winning shot.",
+            }
+        ])
+    )
+    engine_captioned = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=mock_ai_captioned,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    speech_segments = [
+        {"start": 32.0, "duration": 7.0, "text": "Oh no way I actually hit that shot!"}
+    ]
+    captioned_hooks = engine_captioned.discover_from_transcript(
+        speech_segments,
+        video_info={"duration": 120.0},
+        options=opts,
+        discovery_signals=signals,
+    )
+    assert len(captioned_hooks) == 1
+    assert captioned_hooks[0]["transcript_quote"] == "Oh no way I actually hit that shot!"
+    assert "AUDIO_PEAK" not in captioned_hooks[0]["transcript_quote"]
+    assert captioned_hooks[0]["signal_badges"] == ["audio_peak", "most_replayed"]
+
+    # 3. Podcast mode remains unchanged without signal_badges
+    mock_ai_podcast = MockGenAIClient(
+        json.dumps([
+            {
+                "theme": "Podcast Story",
+                "start_id": 0,
+                "end_id": 0,
+                "virality_score": 88,
+                "virality_reason": "Great takeaway.",
+            }
+        ])
+    )
+    engine_podcast = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=mock_ai_podcast,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    podcast_hooks = engine_podcast.discover_from_transcript(
+        [{"start": 0.0, "duration": 35.0, "text": "This is a full podcast story about building tools."}],
+        video_info={"duration": 120.0},
+        options=HookDiscoveryOptions(preset_id="auto", content_mode="podcast", min_duration=30, max_duration=180),
+    )
+    assert len(podcast_hooks) == 1
+    assert "signal_badges" not in podcast_hooks[0]
+    assert mock_ai_podcast.last_prompt is not None
+    assert "MULTI-SIGNAL TIMELINE GUIDE" not in mock_ai_podcast.last_prompt
+
+
+def test_gaming_discovery_with_no_signals_and_no_transcript_skips_llm_call(fake_transcoder):
+    mock_ai = MockGenAIClient("[]")
+    engine = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=mock_ai,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    opts = HookDiscoveryOptions(preset_id="gaming_all", content_mode="gaming", min_duration=5, max_duration=60)
+    res = engine.discover_from_transcript([], video_info={"duration": 60.0}, options=opts, discovery_signals=None)
+    assert res == []
+    assert mock_ai.last_prompt is None
+
+
 
 
 

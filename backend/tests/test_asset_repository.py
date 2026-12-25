@@ -1468,6 +1468,105 @@ class TestAssetRepository(unittest.TestCase):
         assert cold_created is not None
         self.assertEqual(cold_created["content_mode"], "gaming")
 
+    def test_heatmap_chapters_and_discovery_signals_persist_across_reload(self):
+        self.mock_client.extract_video_id = lambda url: url.split("v=")[-1]
+        created = self.repo.ensure_source_entry(
+            "https://youtube.com/watch?v=sig12345678",
+            prefetched_info={
+                "id": "sig12345678",
+                "title": "Signal VOD",
+                "channel": "Gamer",
+                "duration": 240.0,
+                "width": 1920,
+                "height": 1080,
+                "fps": 60.0,
+                "heatmap": [
+                    {"start_time": 40.0, "end_time": 50.0, "value": 1.5},
+                    {"start_time": 10.0, "end_time": 20.0, "value": 0.3},
+                ],
+                "chapters": [
+                    {"start_time": 0.0, "end_time": 60.0, "title": "Round 1"},
+                ],
+            },
+            download_thumbnail=False,
+            content_mode="gaming",
+        )
+        folder = created["folder_name"]
+        self.assertEqual(
+            created["heatmap"],
+            [
+                {"start_time": 10.0, "end_time": 20.0, "value": 0.2},
+                {"start_time": 40.0, "end_time": 50.0, "value": 1.0},
+            ],
+        )
+        self.assertEqual(
+            created["chapters"],
+            [{"start_time": 0.0, "end_time": 60.0, "title": "Round 1"}],
+        )
+
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=self.mock_client,
+            media_transcoder=self.repo.transcoder,
+        )
+        reloaded = cold_repo.get_cached_video_by_folder(folder)
+        assert reloaded is not None
+        self.assertEqual(reloaded["heatmap"], created["heatmap"])
+        self.assertEqual(reloaded["chapters"], created["chapters"])
+        listed = cold_repo.list_cached_videos(page=1, limit=10)
+        matched = next(v for v in listed["videos"] if v["folder_name"] == folder)
+        self.assertTrue(matched["has_heatmap"])
+
+        # Missing discovery_signals.json returns None
+        self.assertIsNone(cold_repo.load_discovery_signals(folder))
+
+        # Round-trip compact discovery signals atomically
+        saved = cold_repo.save_discovery_signals(
+            folder,
+            {
+                "content_mode": "gaming",
+                "heatmap": created["heatmap"],
+                "chapters": created["chapters"],
+                "audio_peaks": [
+                    {
+                        "time": 44.5,
+                        "start": 43.0,
+                        "end": 46.0,
+                        "score": 0.91,
+                        "energy": 0.9,
+                        "onset": 0.7,
+                        "silence_to_spike": 0.8,
+                        "kind": "silence_to_spike",
+                    }
+                ],
+                "audio_analyzed": True,
+                "transcript_checked": True,
+            },
+        )
+        self.assertTrue(saved)
+        loaded = self.repo.load_discovery_signals(folder)
+        assert loaded is not None
+        self.assertEqual(loaded["content_mode"], "gaming")
+        self.assertEqual(loaded["heatmap"], created["heatmap"])
+        self.assertEqual(loaded["chapters"], created["chapters"])
+        self.assertEqual(len(loaded["audio_peaks"]), 1)
+        self.assertEqual(loaded["audio_peaks"][0]["time"], 44.5)
+        self.assertTrue(loaded["audio_analyzed"])
+        self.assertTrue(loaded["transcript_checked"])
+
+        # Corrupt JSON returns None cleanly
+        signals_path = os.path.join(self.output_dir, "sources", folder, "discovery_signals.json")
+        with open(signals_path, "w", encoding="utf-8") as sf:
+            sf.write("{not valid json")
+        self.assertIsNone(self.repo.load_discovery_signals(folder))
+
+        # Path traversal fails loudly and missing folder returns False
+        with self.assertRaises(ValueError):
+            self.repo.save_discovery_signals("../escape", {"content_mode": "gaming"})
+        with self.assertRaises(ValueError):
+            self.repo.load_discovery_signals("../escape")
+        self.assertFalse(self.repo.save_discovery_signals("missing_folder_zzz99999999", {"content_mode": "gaming"}))
+
 
 
 

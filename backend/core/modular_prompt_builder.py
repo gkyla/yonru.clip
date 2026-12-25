@@ -215,6 +215,8 @@ class ModularCompositePromptBuilder:
         auto_hooks: bool = True,
         video_duration: Optional[float] = None,
         content_mode: str = DEFAULT_CONTENT_MODE,
+        signal_summary: Optional[str] = None,
+        has_transcript: bool = True,
     ) -> str:
         """
         Build the complete composite prompt.
@@ -274,11 +276,74 @@ Prioritize transcript segments discussing this topic or directly related themes 
             video_duration_clause = f"\nVIDEO DURATION: The total length is {video_duration:.1f} seconds. ALL selected segments MUST fall between 0 and {video_duration:.1f}."
 
         # 4. Assemble Composite Prompt
-        role_label = (
-            "viral gaming shorts"
-            if resolved_mode == CONTENT_MODE_GAMING
-            else "viral podcast shorts"
-        )
+        if resolved_mode == CONTENT_MODE_GAMING:
+            gaming_coverage = (
+                hook_count_instruction.replace("transcript", "fused timeline")
+                if auto_hooks
+                else f"Scan the ENTIRE fused timeline chronologically from start to finish and find {num_hooks} distinct standalone hooks distributed across the timeline."
+            )
+            signal_overview_block = (
+                f"\nSIGNAL OVERVIEW:\n{signal_summary.strip()}\n"
+                if signal_summary and signal_summary.strip()
+                else ""
+            )
+            quote_note = (
+                "the backend computes exact timestamps and slices any verbatim spoken quote from your segment IDs (leaving `transcript_quote` empty on non-verbal moments) and attaches Discovery Signal badges automatically."
+                if has_transcript
+                else "this video has no captions; the backend computes exact timestamps, leaves `transcript_quote` empty, and attaches Discovery Signal badges automatically."
+            )
+            return f"""You are an expert editor for viral gaming shorts (YouTube Shorts / Reels / TikTok).
+
+Read the fused chronological timeline (speech captions, acoustic audio peaks, YouTube Most Replayed hotspots, and chapter markers) and select compelling, high-retention standalone moments ("hooks").
+{gaming_coverage}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+{archetype_directive}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+{topic_directive}
+HOOK SELECTION & FIRST 3 SECONDS TEST:
+1. CONTEXT INDEPENDENCE: Viewers must understand the clip without watching earlier parts of the video.
+2. FIRST 3 SECONDS TEST: The opening must immediately spark tension, hype, comedy, or shock. Skip slow lobby idle time or warm-up chatter.
+
+NO OVERLAP RULE (CRITICAL):
+1. Hooks MUST NOT overlap (`next.start_id <= prev.end_id` on the same moment is forbidden).
+2. Back-to-back adjacent hooks ARE allowed when one standalone play or reaction finishes and another begins right away. Merge adjacent entries only when they belong to the same continuous play (within {max_duration}s).
+
+MULTI-SIGNAL TIMELINE GUIDE:
+1. `[SPEECH]` marks spoken commentary or reactions when closed captions exist.
+2. `[AUDIO_PEAK score (kind, energy, onset, spike)]` marks acoustic bursts, shouting, laughter, jumpscares, or silence-to-spike eruptions.
+3. `[MOST_REPLAYED value]` marks YouTube audience replay spikes indicating standout moments.
+4. `--- CHAPTER [start-end]: Title ---` provides section context and does NOT have a `#ID` — never cite chapter markers as IDs.
+
+GAMING MOMENT COMPLETION RULE (CRITICAL — SETUP, CLIMAX & PAYOFF):
+1. INCLUDE SETUP & PAYOFF: Start just before the setup or tension ramp and end after the climax and immediate reaction land — never cut mid-play or mid-laugh.
+2. NO SPOKEN DIALOGUE IS REQUIRED: If an `[AUDIO_PEAK]` or `[MOST_REPLAYED]` spike carries the highlight (even labeled `(no captions)`), select it confidently.
+3. SHORT CLIPS ALLOWED: Quick clutches, fails, and jump scares can run as short as {min_duration} seconds (respecting a 5s floor when configured), extending up to {max_duration} seconds only when the full play needs it.
+
+SEGMENT ID & DURATION RULES:
+Timeline entries follow `[#ID | start-end] ...`.
+1. `start_id` and `end_id` MUST be exact integer `#ID` values taken directly from those entries (`0 <= start_id <= end_id`). Never invent IDs or output raw timestamps.
+2. DURATION RANGE: The span of EACH hook (from entry `start_id` to entry `end_id`) MUST BE BETWEEN {min_duration} AND {max_duration} SECONDS. Clips under {min_duration}s are invalid — extend to include setup/payoff or skip.
+3. SWEET SPOT: Aim for {sweet_spot} when a play lands cleanly, allowing up to {max_duration} seconds when a continuous sequence genuinely needs it.{video_duration_clause}
+
+LANGUAGE & BILINGUAL RULES:
+1. Write `"theme"` in the original language spoken (or English if the timeline has no captions). Never translate non-English topics into English.
+2. CODE-SWITCHING: Keep mixed languages and native gaming slang natural in `"theme"`.
+3. Keep `"virality_reason"` concise in clear English describing what makes the play, reaction, or spike worth clipping.
+
+OUTPUT FORMAT (JSON Array):
+Keep each JSON object compact: do NOT copy or repeat transcript text or signal tags — {quote_note}
+Output a valid JSON array of objects using this exact key order:
+- "theme" (string): short punchy title.
+- "start_id" (integer): exact integer `#ID` where the setup begins.
+- "end_id" (integer): exact integer `#ID` where the payoff and reaction finish.
+- "virality_score" (integer 0-100): calibrated rating (90-100 = standout peak, 75-89 = strong engaging clip, 70-74 = solid secondary moment).
+- "virality_reason" (string): concise 1-2 sentence explanation in English describing why this moment hooks viewers.
+{signal_overview_block}
+FUSED TIMELINE DATA:
+{transcript_text}"""
+
+        role_label = "viral podcast shorts"
         prompt = f"""You are an expert editor for {role_label} (YouTube Shorts / Reels / TikTok).
 
 Read the transcript chronologically and select compelling, high-retention standalone moments ("hooks").

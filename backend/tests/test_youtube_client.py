@@ -1933,8 +1933,9 @@ def test_raw_info_cache_prunes_bulky_fields_and_skips_deepcopy_for_readonly_form
             assert bulky_key in raw_source
         assert len(client._info_cache) == 1
         cached_payload = next(iter(client._info_cache.values()))[1]
-        for bulky_key in ("automatic_captions", "subtitles", "comments", "heatmap"):
+        for bulky_key in ("automatic_captions", "subtitles", "comments"):
             assert bulky_key not in cached_payload
+        assert cached_payload["heatmap"] == raw_source["heatmap"]
 
         deepcopy_calls = 0
         fast_hit = client.get_video_info_fast(url)
@@ -1946,6 +1947,7 @@ def test_raw_info_cache_prunes_bulky_fields_and_skips_deepcopy_for_readonly_form
         assert deepcopy_calls == 0
         assert meta_hit["title"] == "Pruned Video"
         assert len(meta_hit["storyboards"]) == 1
+        assert meta_hit["heatmap"] == [{"start_time": 0.0, "end_time": 1.0, "value": 0.5}]
 
         deepcopy_calls = 0
         validated = client.validate_download_format(url, quality="1080p")
@@ -1959,8 +1961,211 @@ def test_raw_info_cache_prunes_bulky_fields_and_skips_deepcopy_for_readonly_form
         assert len(client.get_video_metadata(url)["storyboards"]) == 1
         assert len(seen_process_keys) == 2
         for _, keys in seen_process_keys:
-            for bulky_key in ("automatic_captions", "subtitles", "comments", "heatmap"):
+            for bulky_key in ("automatic_captions", "subtitles", "comments"):
                 assert bulky_key not in keys
+            assert "heatmap" in keys
+
+
+def test_get_video_metadata_surfaces_normalized_heatmap_and_chapters():
+    url = "https://www.youtube.com/watch?v=heat1234567"
+    raw_info = {
+        "id": "heat1234567",
+        "title": "Ranked Highlight VOD",
+        "channel": "Streamer",
+        "duration": 300,
+        "heatmap": [
+            {"start_time": 60.0, "end_time": 65.0, "value": 2.0},
+            {"start_time": 10.0, "end_time": 15.0, "value": 0.5},
+            {"start_time": -5.0, "end_time": 5.0, "value": 1.0},
+            {"start_time": 20.0, "end_time": 20.0, "value": 0.8},
+        ],
+        "chapters": [
+            {"start_time": 120.0, "title": "  Boss Fight  "},
+            {"start_time": 0.0, "end_time": 120.0, "title": "Intro"},
+            {"start_time": 30.0, "title": "   "},
+        ],
+        "formats": [
+            {"format_id": "137", "ext": "mp4", "vcodec": "avc1", "acodec": "none", "width": 1920, "height": 1080}
+        ],
+    }
+    fake_ydl = _make_fake_ydl_cls(extract_fn=lambda _opts, _u, _dl, _proc: raw_info)
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        meta = client.get_video_metadata(url)
+
+    assert meta["heatmap"] == [
+        {"start_time": 10.0, "end_time": 15.0, "value": 0.25},
+        {"start_time": 60.0, "end_time": 65.0, "value": 1.0},
+    ]
+    assert meta["chapters"] == [
+        {"start_time": 0.0, "end_time": 120.0, "title": "Intro"},
+        {"start_time": 120.0, "end_time": 120.0, "title": "Boss Fight"},
+    ]
+
+    mock_client = MockYouTubeClient(
+        mock_info={
+            "id": "heat1234567",
+            "title": "Mock VOD",
+            "channel": "Mock",
+            "duration": 180.0,
+            "heatmap": [{"start_time": 30.0, "end_time": 40.0, "value": 0.9}],
+            "chapters": [{"start_time": 0.0, "end_time": 60.0, "title": "Match 1"}],
+        }
+    )
+    mock_meta = mock_client.get_video_metadata(url)
+    assert mock_meta["heatmap"] == [{"start_time": 30.0, "end_time": 40.0, "value": 0.9}]
+    assert mock_meta["chapters"] == [{"start_time": 0.0, "end_time": 60.0, "title": "Match 1"}]
+
+
+def test_low_bitrate_audio_selector_is_audio_only_and_warns_above_cap(tmp_path, capsys):
+    import yt_dlp
+    from core.youtube_client import _format_spec_for_low_bitrate_audio
+
+    spec = _format_spec_for_low_bitrate_audio(64)
+    assert "abr<=64" in spec
+    assert "vcodec=none" in spec
+    selector = yt_dlp.YoutubeDL({"format": spec}).build_format_selector(spec)
+
+    formats = [
+        {"format_id": "137", "vcodec": "avc1", "acodec": "none", "height": 1080, "tbr": 4000},
+        {"format_id": "18", "vcodec": "avc1", "acodec": "mp4a", "height": 360, "abr": 48},
+        {"format_id": "140", "vcodec": "none", "acodec": "mp4a", "abr": 128},
+        {"format_id": "139", "vcodec": "none", "acodec": "mp4a", "abr": 48},
+    ]
+    picked = list(selector({"formats": formats, "incomplete_formats": False}))
+    assert [f["format_id"] for f in picked] == ["139"]
+
+    high_only = [f for f in formats if f["format_id"] in ("18", "140")]
+    assert [f["format_id"] for f in selector({"formats": high_only, "incomplete_formats": False})] == ["140"]
+
+    muxed_only = [f for f in formats if f["format_id"] == "18"]
+    assert list(selector({"formats": muxed_only, "incomplete_formats": False})) == []
+
+    # download_low_bitrate_audio warns when fallback stream exceeds max_abr_kbps
+    url = "https://www.youtube.com/watch?v=warn1234567"
+
+    def extract_fn(opts, _target_url, _download, _process):
+        out_path = opts["outtmpl"].replace("%(ext)s", "m4a")
+        with open(out_path, "wb") as f:
+            f.write(b"fallback-128k-audio")
+        return {
+            "id": "warn1234567",
+            "ext": "m4a",
+            "format_id": "140",
+            "abr": 128.0,
+            "requested_downloads": [{"filepath": out_path, "format_id": "140", "ext": "m4a", "abr": 128.0}],
+        }
+
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", _make_fake_ydl_cls(extract_fn=extract_fn)):
+        res = client.download_low_bitrate_audio(url, str(tmp_path / "dl"), max_abr_kbps=64)
+    assert res is not None and res["abr"] == 128.0
+    out_text = capsys.readouterr().out
+    assert "WARNING" in out_text
+    assert "128.0 kbps" in out_text
+
+
+def test_download_low_bitrate_audio_reuses_cache_retries_cookieless_and_cancels(tmp_path):
+    url = "https://www.youtube.com/watch?v=dlaud123456"
+    raw_info = {
+        "id": "dlaud123456",
+        "title": "Captionless Stream",
+        "channel": "Gamer",
+        "duration": 300,
+        "formats": [
+            {
+                "format_id": "139",
+                "ext": "m4a",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "abr": 48,
+                "filesize": 1200,
+                "url": "https://rr1.googlevideo.com/a48",
+            }
+        ],
+    }
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    created_opts = []
+    process_calls = []
+    extract_calls = []
+
+    def extract_fn(opts, _target_url, download, _process):
+        extract_calls.append((opts.get("cookiefile"), download))
+        if download and opts.get("cookiefile") is not None:
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        if download:
+            out_path = opts["outtmpl"].replace("%(ext)s", "m4a")
+            with open(out_path, "wb") as f:
+                f.write(b"audio-bytes")
+            return {
+                **raw_info,
+                "ext": "m4a",
+                "format_id": "139",
+                "abr": 48,
+                "requested_downloads": [{"filepath": out_path, "format_id": "139", "ext": "m4a", "abr": 48}],
+            }
+        return raw_info
+
+    def process_fn(opts, _ie, download):
+        process_calls.append((opts.get("cookiefile"), download))
+        out_path = opts["outtmpl"].replace("%(ext)s", "m4a")
+        with open(out_path, "wb") as f:
+            f.write(b"cached-audio-bytes")
+        return {
+            **raw_info,
+            "ext": "m4a",
+            "format_id": "139",
+            "abr": 48,
+            "requested_downloads": [{"filepath": out_path, "format_id": "139", "ext": "m4a", "abr": 48}],
+        }
+
+    fake_ydl = _make_fake_ydl_cls(
+        extract_fn=extract_fn,
+        process_fn=process_fn,
+        created_opts=created_opts,
+    )
+    client = YouTubeClient()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        client.get_video_info_fast(url)
+        result = client.download_low_bitrate_audio(url, str(tmp_path / "dl1"), max_abr_kbps=64)
+
+    assert result is not None
+    assert os.path.isfile(result["file_path"])
+    assert result["format_id"] == "139"
+    assert result["ext"] == "m4a"
+    assert result["abr"] == 48.0
+    assert result["filesize"] == len(b"cached-audio-bytes")
+    assert len(process_calls) == 1
+    dl_opts = created_opts[-1]
+    assert "abr<=64" in dl_opts["format"]
+    assert "vcodec=none" in dl_opts["format"]
+    assert "merge_output_format" not in dl_opts
+    assert "postprocessors" not in dl_opts
+
+    # Cookieless retry on 403
+    cookie_client = YouTubeClient(cookie_path=str(cookie_file))
+    extract_calls.clear()
+    with patch("core.youtube_client._create_youtube_dl", fake_ydl):
+        retry_res = cookie_client.download_low_bitrate_audio(
+            url, str(tmp_path / "dl2"), max_abr_kbps=64
+        )
+    assert retry_res is not None
+    assert os.path.isfile(retry_res["file_path"])
+    assert extract_calls == [(str(cookie_file), True), (None, True)]
+
+    # Cancellation raises immediately
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(YouTubeDownloadCancelledError):
+        client.download_low_bitrate_audio(url, str(tmp_path / "dl3"), cancel_event=cancel)
+
+    # MockYouTubeClient writes bytes when configured
+    mock_client = MockYouTubeClient(mock_low_bitrate_audio_bytes=b"mock-low-audio")
+    mock_res = mock_client.download_low_bitrate_audio(url, str(tmp_path / "dl4"), max_abr_kbps=64)
+    assert mock_res is not None
+    assert os.path.isfile(mock_res["file_path"])
+    assert open(mock_res["file_path"], "rb").read() == b"mock-low-audio"
 
 
 

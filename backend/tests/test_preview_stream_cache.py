@@ -434,3 +434,96 @@ def test_cache_delete_gen_blocks_stale_meta_flush_and_inflight_store_after_delet
     cache.read_range(keeper_2, 0, 511, fetch_chunk=lambda s, e: b"2" * 512)
     assert cache.are_ranges_cached(keeper_1, [(0, 511)]) is True
     assert cache.are_ranges_cached(keeper_2, [(0, 511)]) is True
+
+
+def test_analysis_audio_storage_isolated_from_preview_audio_with_lru_and_prune(tmp_path):
+    clock = [100.0]
+    cache_dir = tmp_path / "stream_cache"
+    cache = PreviewStreamCache(
+        cache_dir=str(cache_dir),
+        video_chunk_bytes=512,
+        audio_chunk_bytes=256,
+        max_bytes=2400,
+        max_age_seconds=500,
+        clock=lambda: clock[0],
+    )
+    src_a = tmp_path / "src_a.m4a"
+    src_a.write_bytes(b"A" * 600)
+
+    # Store analysis_audio and preview audio on the same video_id
+    stored_a = cache.store_analysis_audio_file(
+        "gam11111111", str(src_a), format_id="139", ext="m4a"
+    )
+    assert os.path.isfile(stored_a)
+    assert open(stored_a, "rb").read() == b"A" * 600
+    assert cache.get_analysis_audio_path("gam11111111") == stored_a
+    assert cache.get_analysis_audio_path("gam11111111", format_id="139") == stored_a
+    assert cache.get_analysis_audio_path("gam11111111", format_id="249") is None
+
+    preview_audio = StreamIdentity(
+        video_id="gam11111111", track="audio", format_id="140", filesize=256
+    )
+    cache.read_range(preview_audio, 0, 255, fetch_chunk=lambda s, e: b"P" * 256)
+    # Invalidating preview audio MUST NOT wipe analysis_audio
+    cache.invalidate_track("gam11111111", "audio")
+    assert cache.get_analysis_audio_path("gam11111111") == stored_a
+
+    # Store a second video's analysis_audio via get_or_populate_analysis_audio (miss populates, hit skips fetcher)
+    clock[0] = 200.0
+    fetch_calls = []
+
+    def _fetch_b(staging_dir: str):
+        fetch_calls.append(staging_dir)
+        out = os.path.join(staging_dir, "dl_b.webm")
+        with open(out, "wb") as f:
+            f.write(b"B" * 600)
+        return {"file_path": out, "format_id": "249", "ext": "webm"}
+
+    stored_b = cache.get_or_populate_analysis_audio("gam22222222", _fetch_b)
+    assert stored_b is not None and os.path.isfile(stored_b)
+    assert len(fetch_calls) == 1
+    assert cache.get_or_populate_analysis_audio(
+        "gam22222222", lambda _dir: pytest.fail("cache hit must not invoke fetcher")
+    ) == stored_b
+
+    # Touch gam11111111 so gam22222222 becomes LRU
+    clock[0] = 250.0
+    assert cache.get_analysis_audio_path("gam11111111") == stored_a
+
+    # Adding gam33333333 pushes total over max_bytes=2400 and evicts gam22222222
+    clock[0] = 300.0
+    src_c = tmp_path / "src_c.m4a"
+    src_c.write_bytes(b"C" * 700)
+    stored_c = cache.store_analysis_audio_file(
+        "gam33333333", str(src_c), format_id="139", ext="m4a"
+    )
+    assert cache.get_analysis_audio_path("gam11111111") == stored_a
+    assert cache.get_analysis_audio_path("gam33333333") == stored_c
+    assert cache.get_analysis_audio_path("gam22222222") is None
+
+    # Corrupt file size causes prune_stale_and_orphans to drop gam33333333 while keeping gam11111111
+    with open(stored_c, "wb") as f:
+        f.write(b"corrupt")
+    cold_cache = PreviewStreamCache(
+        cache_dir=str(cache_dir),
+        max_bytes=2400,
+        max_age_seconds=500,
+        clock=lambda: 350.0,
+    )
+    stats = cold_cache.prune_stale_and_orphans(valid_video_ids={"gam11111111", "gam33333333"})
+    assert stats["deleted_entries"] >= 1
+    assert cold_cache.get_analysis_audio_path("gam11111111") == stored_a
+    assert cold_cache.get_analysis_audio_path("gam33333333") is None
+
+    # delete_video removes analysis_audio too
+    assert cold_cache.delete_video("gam11111111") >= 600
+    assert cold_cache.get_analysis_audio_path("gam11111111") is None
+
+    # Invalid video_id rejected by store and skipped by get_or_populate
+    src_bad = tmp_path / "src_bad.m4a"
+    src_bad.write_bytes(b"xyz")
+    with pytest.raises(ValueError):
+        cold_cache.store_analysis_audio_file("../bad", str(src_bad))
+    assert cold_cache.get_or_populate_analysis_audio(
+        "../bad", lambda _dir: pytest.fail("invalid id must not invoke fetcher")
+    ) is None

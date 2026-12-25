@@ -8,7 +8,7 @@ import uuid
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List, Tuple, Callable
 from abc import ABC, abstractmethod
 import httpx
@@ -16,6 +16,11 @@ from core.content_modes import (
     DEFAULT_CONTENT_MODE,
     normalize_content_mode,
     validate_content_mode,
+)
+from core.discovery_signals import (
+    normalize_chapters,
+    normalize_discovery_signals,
+    normalize_heatmap,
 )
 from core.youtube_client import YouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError
@@ -52,6 +57,8 @@ class _SourceCatalogEntry:
     specs: Optional[MediaSpecs]
     raw_meta: Optional[Dict[str, Any]]
     content_mode: str = DEFAULT_CONTENT_MODE
+    heatmap: List[Dict[str, Any]] = field(default_factory=list)
+    chapters: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def fingerprint(self) -> Tuple[Optional[str], int, int, Optional[Tuple[int, int]], bool, bool, bool]:
@@ -102,6 +109,14 @@ class AssetStore(ABC):
     def set_source_content_mode(self, folder_name: str, content_mode: str) -> Optional[str]:
         """Persist content_mode on a cached source folder's metadata."""
         return validate_content_mode(content_mode)
+
+    def load_discovery_signals(self, folder_name: str) -> Optional[Dict[str, Any]]:
+        """Load persisted compact Discovery Signals for a cached source folder."""
+        return None
+
+    def save_discovery_signals(self, folder_name: str, signals: Dict[str, Any]) -> bool:
+        """Persist compact Discovery Signals for a cached source folder."""
+        return False
 
     def prune_legacy_previews(self) -> Dict[str, int]:
         """Remove obsolete 360p preview.mp4 files while preserving catalog metadata."""
@@ -180,6 +195,7 @@ class AssetRepository(AssetStore):
         self._repo_lock = threading.Lock()
         self._index_lock = threading.RLock()
         self._hooks_lock = threading.RLock()
+        self._signals_lock = threading.RLock()
         self._cache_epoch: int = 0
         self._source_catalog: Dict[str, _SourceCatalogEntry] = {}
         self._video_id_index: Dict[str, str] = {}
@@ -295,6 +311,12 @@ class AssetRepository(AssetStore):
             "last_analyzed_at": last_analyzed_at,
             "content_mode": normalize_content_mode(
                 raw_meta.get("content_mode") if isinstance(raw_meta, dict) else None
+            ),
+            "heatmap": normalize_heatmap(
+                raw_meta.get("heatmap") if isinstance(raw_meta, dict) else None
+            ),
+            "chapters": normalize_chapters(
+                raw_meta.get("chapters") if isinstance(raw_meta, dict) else None
             ),
         }
 
@@ -625,6 +647,8 @@ class AssetRepository(AssetStore):
             specs=specs,
             raw_meta=dict(raw_meta) if raw_meta is not None else None,
             content_mode=meta["content_mode"],
+            heatmap=meta["heatmap"],
+            chapters=meta["chapters"],
         )
         with self._index_lock:
             self._index_catalog_entry_locked(entry, fallback_video_id=fallback_video_id)
@@ -696,7 +720,8 @@ class AssetRepository(AssetStore):
             "hd_ready": entry.hd_ready,
             "has_hooks": entry.has_hooks,
             "content_mode": entry.content_mode,
-            "heatmap": [],
+            "heatmap": list(entry.heatmap),
+            "chapters": list(entry.chapters),
         }
 
     def get_cached_video(self, url: str) -> Optional[dict]:
@@ -883,6 +908,17 @@ class AssetRepository(AssetStore):
                 )
             )
 
+            resolved_heatmap = normalize_heatmap(
+                (info or {}).get("heatmap")
+                if isinstance((info or {}).get("heatmap"), list) and len((info or {})["heatmap"]) > 0
+                else existing_meta.get("heatmap")
+            )
+            resolved_chapters = normalize_chapters(
+                (info or {}).get("chapters")
+                if isinstance((info or {}).get("chapters"), list) and len((info or {})["chapters"]) > 0
+                else existing_meta.get("chapters")
+            )
+
             updated_meta: Dict[str, Any] = {
                 **existing_meta,
                 "video_id": resolved_id,
@@ -896,6 +932,8 @@ class AssetRepository(AssetStore):
                 "fps": round(float(fps), 2) if isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0 else 30.0,
                 "youtube_url": existing_meta.get("youtube_url") or url,
                 "content_mode": resolved_mode,
+                "heatmap": resolved_heatmap,
+                "chapters": resolved_chapters,
             }
             if isinstance(remote_thumb, str) and remote_thumb.strip():
                 updated_meta["thumbnail_remote_url"] = remote_thumb.strip()
@@ -924,7 +962,8 @@ class AssetRepository(AssetStore):
                     "has_local_video": False,
                     "hd_ready": False,
                     "content_mode": resolved_mode,
-                    "heatmap": [],
+                    "heatmap": list(resolved_heatmap),
+                    "chapters": list(resolved_chapters),
                 }
             )
             if isinstance(info, dict) and isinstance(info.get("storyboards"), list):
@@ -1111,7 +1150,8 @@ class AssetRepository(AssetStore):
                 "height": specs.height,
                 "has_local_video": (quality == "1080p" and os.path.exists(file_path)),
                 "hd_ready": (quality == "1080p"),
-                "heatmap": [],
+                "heatmap": normalize_heatmap(updated_meta.get("heatmap")),
+                "chapters": normalize_chapters(updated_meta.get("chapters")),
             }
 
     def _hydrate_cached_video_list_item(self, entry: _SourceCatalogEntry) -> dict:
@@ -1134,6 +1174,7 @@ class AssetRepository(AssetStore):
             "hd_ready": entry.hd_ready,
             "has_hooks": entry.has_hooks,
             "content_mode": entry.content_mode,
+            "has_heatmap": len(entry.heatmap) > 0,
         }
 
     def list_cached_video_ids(self) -> set[str]:
@@ -1537,6 +1578,37 @@ class AssetRepository(AssetStore):
         self.invalidate_catalog(folder_name)
         return normalized
 
+    def load_discovery_signals(self, folder_name: str) -> Optional[Dict[str, Any]]:
+        """Read and normalize discovery_signals.json for a source folder, returning None if absent/corrupt."""
+        signals_path = self._resolve_safe_source_file(folder_name, "discovery_signals.json")
+        with self._signals_lock:
+            if not os.path.isfile(signals_path):
+                return None
+            try:
+                with open(signals_path, "r", encoding="utf-8") as sf:
+                    raw = json.load(sf)
+                if not isinstance(raw, dict):
+                    return None
+                return normalize_discovery_signals(raw)
+            except Exception as exc:
+                print(f"[asset_repository] Failed to read discovery_signals.json in {folder_name}: {exc}")
+                return None
+
+    def save_discovery_signals(self, folder_name: str, signals: Dict[str, Any]) -> bool:
+        """Atomically persist normalized discovery_signals.json inside an existing source folder."""
+        signals_path = self._resolve_safe_source_file(folder_name, "discovery_signals.json")
+        src_path = os.path.dirname(signals_path)
+        if not os.path.isdir(src_path):
+            return False
+        normalized = normalize_discovery_signals(signals)
+        with self._signals_lock:
+            try:
+                self._write_json_atomic(signals_path, normalized, indent=2, ensure_ascii=False)
+                return True
+            except Exception as exc:
+                print(f"[asset_repository] Failed to write discovery_signals.json in {folder_name}: {exc}")
+                return False
+
 
 
 
@@ -1546,6 +1618,7 @@ class MockAssetStore(AssetStore):
         self.cached_videos = cached_videos or []
         self.ready_clips = ready_clips or []
         self.saved_hooks = saved_hooks or {}
+        self.discovery_signals: Dict[str, Dict[str, Any]] = {}
         self.calls = []
 
     def get_cached_video(self, url: str) -> Optional[dict]:
@@ -1638,6 +1711,8 @@ class MockAssetStore(AssetStore):
             "mtime": 1600000000.0,
             "content_mode": validate_content_mode(content_mode) if content_mode is not None else DEFAULT_CONTENT_MODE,
             "storyboards": info.get("storyboards", []),
+            "heatmap": normalize_heatmap(info.get("heatmap")),
+            "chapters": normalize_chapters(info.get("chapters")),
         }
         self.cached_videos.append(mock_source)
         return mock_source
@@ -1650,6 +1725,19 @@ class MockAssetStore(AssetStore):
                 video["content_mode"] = normalized
                 return normalized
         return None
+
+    def load_discovery_signals(self, folder_name: str) -> Optional[Dict[str, Any]]:
+        self.calls.append(("load_discovery_signals", folder_name))
+        stored = self.discovery_signals.get(folder_name)
+        if stored is None:
+            return None
+        return normalize_discovery_signals(stored)
+
+    def save_discovery_signals(self, folder_name: str, signals: Dict[str, Any]) -> bool:
+        self.calls.append(("save_discovery_signals", folder_name))
+        normalized = normalize_discovery_signals(signals)
+        self.discovery_signals[folder_name] = normalized
+        return True
 
 
     def list_cached_video_ids(self) -> set[str]:

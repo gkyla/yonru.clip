@@ -4924,6 +4924,274 @@ def test_provision_clip_disk_hit_finalizes_replacement_and_rejects_bad_replace_i
     assert summary["replaced_clip_id"] == old_clip_id
 
 
+def test_gaming_stage1_captionless_discovery_persists_signals_reuses_cache_and_keeps_podcast_strict(tmp_path):
+    from core.asset_repository import AssetRepository
+    from core.audio_signal_analyzer import FakeAudioSignalAnalyzer
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.preview_stream_cache import PreviewStreamCache
+    from core.youtube_client import MockYouTubeClient
+
+    video_id = "gamstg12345"
+    url = f"https://youtube.com/watch?v={video_id}"
+    heatmap = [
+        {"start_time": 0.0, "end_time": 10.0, "value": 0.2},
+        {"start_time": 10.0, "end_time": 20.0, "value": 0.25},
+        {"start_time": 20.0, "end_time": 30.0, "value": 0.2},
+        {"start_time": 30.0, "end_time": 45.0, "value": 0.96},
+    ]
+    chapters = [{"start_time": 28.0, "end_time": 60.0, "title": "Final Clutch"}]
+    peaks = [
+        {
+            "time": 36.0,
+            "start": 34.0,
+            "end": 39.0,
+            "score": 0.94,
+            "energy": 0.92,
+            "onset": 0.85,
+            "silence_to_spike": 0.88,
+            "kind": "silence_to_spike",
+        }
+    ]
+
+    yt_calls = {"fetch_transcript": 0}
+
+    class CountingMockYouTube(MockYouTubeClient):
+        def fetch_transcript(self, video_id: str) -> list:
+            yt_calls["fetch_transcript"] += 1
+            return []
+
+    yt = CountingMockYouTube(
+        mock_info={
+            "id": video_id,
+            "title": "Silent Clutch VOD",
+            "channel": "AceStreamer",
+            "duration": 120.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+            "heatmap": heatmap,
+            "chapters": chapters,
+        },
+        mock_transcript=[],
+        mock_low_bitrate_audio_bytes=b"low-bitrate-audio-64k",
+    )
+    stream_cache = PreviewStreamCache(cache_dir=str(tmp_path / "stream_cache"))
+    analyzer = FakeAudioSignalAnalyzer(peaks=peaks)
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter())
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=yt, media_transcoder=transcoder)
+    jobs = InMemoryJobStore()
+    mock_ai = MockGenAIClient(
+        json.dumps([
+            {
+                "theme": "Big Silence-to-Spike Play",
+                "start_id": 0,
+                "end_id": 0,
+                "virality_score": 95,
+                "virality_reason": "Massive audio eruption during Most Replayed segment.",
+            }
+        ])
+    )
+    hook_engine = HookDiscoveryEngine(
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        genai_client=mock_ai,
+        media_transcoder=transcoder,
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=jobs,
+        asset_repository=repo,
+        youtube_client=yt,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        hook_discovery_engine=hook_engine,
+        preview_stream_cache=stream_cache,
+        audio_signal_analyzer=analyzer,
+    )
+
+    # 1. Initial captionless Gaming analysis downloads ONLY <=64kbps audio, persists signals, produces badges
+    jobs.create_job("gam-1", {"status": "queued", "url": url})
+    coordinator.run_full_analysis(
+        "gam-1",
+        url,
+        "auto",
+        force_reanalyze=False,
+        preset_id="gaming_all",
+        min_duration=5,
+        max_duration=60,
+        content_mode="gaming",
+    )
+    summary = coordinator.get_job_summary("gam-1")
+    assert summary["status"] == "ready"
+    assert summary["video"]["has_heatmap"] is True
+    assert summary["video"]["chapters"] == chapters
+    assert summary["video"]["content_mode"] == "gaming"
+    assert len(summary["hooks"]) == 1
+    assert summary["hooks"][0]["transcript_quote"] == ""
+    assert summary["hooks"][0]["signal_badges"] == ["audio_peak", "most_replayed", "chapter"]
+    assert yt.downloaded_urls == []
+    assert yt.downloaded_audio_urls == [(url, 64)]
+    assert len(analyzer.calls) == 1
+    cached_audio = stream_cache.get_analysis_audio_path(video_id)
+    assert cached_audio is not None
+    assert open(cached_audio, "rb").read() == b"low-bitrate-audio-64k"
+
+    folder_name = summary["folder_name"]
+    persisted = repo.load_discovery_signals(folder_name)
+    assert persisted is not None
+    assert persisted["content_mode"] == "gaming"
+    assert persisted["audio_analyzed"] is True
+    assert persisted["transcript_checked"] is True
+    assert len(persisted["audio_peaks"]) == 1
+    assert persisted["heatmap"] == heatmap
+    assert persisted["chapters"] == chapters
+
+    # 2. Reanalyze with persisted discovery_signals.json: 0 downloads, 0 analyzer calls, 0 transcript fetches
+    yt.downloaded_audio_urls.clear()
+    analyzer.calls.clear()
+    yt_calls["fetch_transcript"] = 0
+    jobs.create_job("gam-2", {"status": "queued", "url": url})
+    coordinator.run_full_analysis(
+        "gam-2",
+        url,
+        "auto",
+        force_reanalyze=True,
+        preset_id="gaming_clutch",
+        min_duration=5,
+        max_duration=60,
+        content_mode="gaming",
+    )
+    summary2 = coordinator.get_job_summary("gam-2")
+    assert summary2["status"] == "ready"
+    assert yt.downloaded_urls == []
+    assert yt.downloaded_audio_urls == []
+    assert analyzer.calls == []
+    assert yt_calls["fetch_transcript"] == 0
+
+    # 3. Delete discovery_signals.json while cached low-bitrate audio stays: reuses cached audio without re-download
+    signals_path = tmp_path / "sources" / folder_name / "discovery_signals.json"
+    signals_path.unlink()
+    jobs.create_job("gam-3", {"status": "queued", "url": url})
+    coordinator.run_full_analysis(
+        "gam-3",
+        url,
+        "auto",
+        force_reanalyze=True,
+        preset_id="gaming_all",
+        min_duration=5,
+        max_duration=60,
+        content_mode="gaming",
+    )
+    summary3 = coordinator.get_job_summary("gam-3")
+    assert summary3["status"] == "ready"
+    assert yt.downloaded_audio_urls == []
+    assert len(analyzer.calls) == 1
+    assert analyzer.calls[0][0] == cached_audio
+    assert repo.load_discovery_signals(folder_name) is not None
+
+    # 4. Podcast / Talk mode with missing captions STILL fails cleanly without downloading audio
+    pod_url = "https://youtube.com/watch?v=podnocap123"
+    yt.downloaded_audio_urls.clear()
+    analyzer.calls.clear()
+    jobs.create_job("pod-1", {"status": "queued", "url": pod_url})
+    coordinator.run_full_analysis(
+        "pod-1",
+        pod_url,
+        "auto",
+        force_reanalyze=False,
+        content_mode="podcast",
+    )
+    pod_summary = coordinator.get_job_summary("pod-1")
+    assert pod_summary["status"] == "error"
+    assert "No transcript found" in (pod_summary["error"] or "")
+    assert yt.downloaded_audio_urls == []
+    assert analyzer.calls == []
+
+    # 5. Cached replay also surfaces chapters on video payload
+    replay = coordinator.replay_cached_analysis(video_id, force=False)
+    assert replay["video"]["chapters"] == chapters
+
+
+def test_gaming_audio_fetch_forwards_cancel_event_and_leaves_cancelled_job_status(tmp_path):
+    from core.asset_repository import AssetRepository
+    from core.audio_signal_analyzer import FakeAudioSignalAnalyzer
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.preview_stream_cache import PreviewStreamCache
+    from core.youtube_client import MockYouTubeClient
+    from core.youtube_errors import YouTubeDownloadCancelledError
+
+    video_id = "canc1234567"
+    url = f"https://youtube.com/watch?v={video_id}"
+    jobs = InMemoryJobStore()
+    seen = {"cancel_event": None, "progress_called": False}
+
+    class CancellingYouTube(MockYouTubeClient):
+        def download_low_bitrate_audio(
+            self,
+            url: str,
+            target_dir: str,
+            *,
+            max_abr_kbps: int = 64,
+            progress_callback=None,
+            cancel_event=None,
+        ):
+            seen["cancel_event"] = cancel_event
+            if progress_callback is not None:
+                jobs.update_job("gam-cancel", status="cancelled")
+                progress_callback(40.0)
+                seen["progress_called"] = True
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("Cancelled mid-audio fetch")
+            return None
+
+    yt = CancellingYouTube(
+        mock_info={
+            "id": video_id,
+            "title": "Cancel VOD",
+            "channel": "Streamer",
+            "duration": 120.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+        },
+        mock_transcript=[],
+    )
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter())
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=yt, media_transcoder=transcoder)
+    analyzer = FakeAudioSignalAnalyzer(peaks=[])
+    coordinator = ClipWorkflowCoordinator(
+        job_store=jobs,
+        asset_repository=repo,
+        youtube_client=yt,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        hook_discovery_engine=HookDiscoveryEngine(
+            config_store={"GEMINI_API_KEY": "fake-key"},
+            media_transcoder=transcoder,
+        ),
+        preview_stream_cache=PreviewStreamCache(cache_dir=str(tmp_path / "stream_cache")),
+        audio_signal_analyzer=analyzer,
+    )
+    jobs.create_job("gam-cancel", {"status": "queued", "url": url})
+    coordinator.run_full_analysis(
+        "gam-cancel",
+        url,
+        "auto",
+        force_reanalyze=False,
+        preset_id="gaming_all",
+        min_duration=5,
+        max_duration=60,
+        content_mode="gaming",
+    )
+    assert seen["cancel_event"] is not None
+    assert seen["progress_called"] is True
+    cancelled_job = jobs.get_job("gam-cancel")
+    assert cancelled_job is not None
+    assert cancelled_job["status"] == "cancelled"
+    assert analyzer.calls == []
+
+
 
 
 
