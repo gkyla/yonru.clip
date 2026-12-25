@@ -2260,6 +2260,7 @@ class TestRenderEngine(unittest.TestCase):
             self.assertEqual(os.environ.get("FFMPEG_PATH"), orig_env_ffmpeg)
             self.assertEqual(os.environ.get("NODE_PATH"), orig_env_node)
 
+    @unittest.skipIf(os.name == "nt", "POSIX process group kill test runs on macOS/Linux")
     def test_subprocess_remotion_adapter_real_process_group_kill_and_terminate_all(self):
         import tempfile
         import threading

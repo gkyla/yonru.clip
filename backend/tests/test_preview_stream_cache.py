@@ -199,20 +199,33 @@ def test_cache_orphan_prune_skips_pinned_video_and_touch_meta_skips_deleted_dir(
 
 
 def test_cache_writes_are_o1_without_disk_walk_under_cap_and_reconcile_on_prune(tmp_path, monkeypatch):
+    import shutil
+
     walk_calls = []
     scandir_calls = []
+    in_rmtree = [0]
     orig_walk = os.walk
     orig_scandir = os.scandir
+    orig_rmtree = shutil.rmtree
+
+    def spy_rmtree(*args, **kwargs):
+        in_rmtree[0] += 1
+        try:
+            return orig_rmtree(*args, **kwargs)
+        finally:
+            in_rmtree[0] -= 1
 
     def spy_walk(top, *args, **kwargs):
-        walk_calls.append(os.fspath(top))
+        if not in_rmtree[0]:
+            walk_calls.append(os.fspath(top))
         return orig_walk(top, *args, **kwargs)
 
     def spy_scandir(path="."):
-        if not isinstance(path, int):
+        if not isinstance(path, int) and not in_rmtree[0]:
             scandir_calls.append(os.fspath(path))
         return orig_scandir(path)
 
+    monkeypatch.setattr(shutil, "rmtree", spy_rmtree)
     monkeypatch.setattr(os, "walk", spy_walk)
     monkeypatch.setattr(os, "scandir", spy_scandir)
 
@@ -348,13 +361,24 @@ def test_cache_ensure_identity_short_circuits_without_disk_scan_in_steady_state(
 
     cache.read_range(v1, 0, 15, fetch_chunk=lambda s, e: b"A" * 16)
 
+    import shutil
+
     scandir_calls = []
     meta_reads = []
+    in_rmtree = [0]
     orig_scandir = os.scandir
     orig_open = builtins.open
+    orig_rmtree = shutil.rmtree
+
+    def spy_rmtree(*args, **kwargs):
+        in_rmtree[0] += 1
+        try:
+            return orig_rmtree(*args, **kwargs)
+        finally:
+            in_rmtree[0] -= 1
 
     def spy_scandir(path="."):
-        if not isinstance(path, int):
+        if not isinstance(path, int) and not in_rmtree[0]:
             scandir_calls.append(os.fspath(path))
         return orig_scandir(path)
 
@@ -363,6 +387,7 @@ def test_cache_ensure_identity_short_circuits_without_disk_scan_in_steady_state(
             meta_reads.append(os.fspath(file))
         return orig_open(file, *args, **kwargs)
 
+    monkeypatch.setattr(shutil, "rmtree", spy_rmtree)
     monkeypatch.setattr(os, "scandir", spy_scandir)
     monkeypatch.setattr(builtins, "open", spy_open)
 

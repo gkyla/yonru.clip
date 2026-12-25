@@ -2373,6 +2373,7 @@ def _pick_free_ephemeral_port() -> int:
         return int(probe.getsockname()[1])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX port sweeper test runs on macOS/Linux")
 def test_os_port_sweeper_skips_shell_when_all_ports_free_posix(mocker, monkeypatch):
     monkeypatch.setattr(run, "IS_WIN", False)
     mocker.patch("run.log_system")
@@ -2387,6 +2388,7 @@ def test_os_port_sweeper_skips_shell_when_all_ports_free_posix(mocker, monkeypat
     mock_kill.assert_not_called()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX port sweeper test runs on macOS/Linux")
 def test_os_port_sweeper_sweeps_only_busy_ports_posix(mocker, monkeypatch, tmp_path):
     import signal
     import socket
@@ -2430,8 +2432,9 @@ def test_os_port_sweeper_sweeps_only_busy_ports_posix(mocker, monkeypatch, tmp_p
         ["lsof", "-t", "-nP", f"-iTCP:{busy_port}", "-sTCP:LISTEN"]
     )
     killed = [call.args for call in mock_kill.call_args_list]
-    assert (11111, signal.SIGKILL) in killed
-    assert (44444, signal.SIGKILL) in killed
+    sigkill = getattr(signal, "SIGKILL", 9)
+    assert (11111, sigkill) in killed
+    assert (44444, sigkill) in killed
     assert all(pid not in (22222, 33333, 55555) for pid, _ in killed)
 
 

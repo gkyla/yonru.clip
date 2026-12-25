@@ -2,6 +2,8 @@ import os
 import sys
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.config_store import InMemoryConfigStore
@@ -14,7 +16,8 @@ def test_resolve_env_precedence_config_invalidation_and_isolation(tmp_path, monk
     custom_node = tmp_path / "node_v1" / "node"
     custom_ffmpeg_v2 = tmp_path / "ffmpeg_v2" / "ffmpeg"
 
-    monkeypatch.setenv("PATH", "/user/custom/bin:/usr/bin")
+    sep = ";" if sys.platform.startswith("win") else ":"
+    monkeypatch.setenv("PATH", f"/user/custom/bin{sep}/usr/bin")
     monkeypatch.delenv("FFMPEG_PATH", raising=False)
     monkeypatch.delenv("NODE_PATH", raising=False)
 
@@ -30,7 +33,6 @@ def test_resolve_env_precedence_config_invalidation_and_isolation(tmp_path, monk
     assert env1["FORCE_COLOR"] == "0"
     assert env1["NO_COLOR"] == "1"
 
-    sep = ";" if sys.platform.startswith("win") else ":"
     parts1 = env1["PATH"].split(sep)
     assert parts1.index(str(custom_ffmpeg.parent)) < parts1.index("/user/custom/bin")
     assert parts1.index(str(custom_node.parent)) < parts1.index("/user/custom/bin")
@@ -170,6 +172,7 @@ def test_validate_binary_path_and_remotion_command_resolution(tmp_path):
     assert seen_paths and seen_paths[0] is not None and str(saved_dir) in seen_paths[0]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PATH separator test uses darwin platform with tmp_path")
 def test_tool_runtime_resolver_discovers_version_managers_with_correct_precedence(
     tmp_path, monkeypatch
 ):

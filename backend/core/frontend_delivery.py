@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import zlib
 from email.utils import parsedate
@@ -16,6 +17,8 @@ from starlette.staticfiles import NotModifiedResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _RESERVED_SPA_PREFIXES = ("api", "static", "assets", "_nuxt")
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("font/woff", ".woff")
 _EXCLUDED_CONTENT_TYPES = frozenset(
     {
         "text/event-stream",

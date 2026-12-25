@@ -790,7 +790,7 @@ def test_loopback_handler_returns_502_close_on_first_chunk_identity_change_and_c
                     resp.read()
                 # Server must have closed the connection rather than waiting for another HTTP/1.1 request
                 conn.request("GET", parsed.path, headers={"Range": "bytes=0-15"})
-                with pytest.raises((ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected, http.client.BadStatusLine)):
+                with pytest.raises((ConnectionResetError, ConnectionAbortedError, BrokenPipeError, http.client.RemoteDisconnected, http.client.BadStatusLine)):
                     conn.getresponse()
             finally:
                 conn.close()

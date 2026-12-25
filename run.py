@@ -674,7 +674,7 @@ class OSPortSweeper(PortSweeper):
                 continue
             try:
                 log_system(f"Terminating zombie Yonru process {pid} on port {port}...")
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, getattr(signal, "SIGKILL", 9))
             except OSError:
                 pass
 

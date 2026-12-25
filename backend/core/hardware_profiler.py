@@ -97,6 +97,8 @@ class PlatformHardwareMetricsSource(HardwareMetricsSource):
         # 2. Total RAM detection (in GB)
         total_ram_gb = 8.0
         try:
+            sysconf_names = getattr(os, "sysconf_names", None)
+            sysconf = getattr(os, "sysconf", None)
             if system_os == "Darwin":
                 res = subprocess.run(
                     ["sysctl", "-n", "hw.memsize"],
@@ -106,11 +108,11 @@ class PlatformHardwareMetricsSource(HardwareMetricsSource):
                 )
                 if res.returncode == 0 and res.stdout.strip():
                     total_ram_gb = round(int(res.stdout.strip()) / (1024 ** 3), 1)
-                elif hasattr(os, "sysconf") and "SC_PAGE_SIZE" in os.sysconf_names and "SC_PHYS_PAGES" in os.sysconf_names:
-                    total_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+                elif sysconf_names and sysconf and "SC_PAGE_SIZE" in sysconf_names and "SC_PHYS_PAGES" in sysconf_names:
+                    total_bytes = sysconf("SC_PAGE_SIZE") * sysconf("SC_PHYS_PAGES")
                     total_ram_gb = round(total_bytes / (1024 ** 3), 1)
-            elif hasattr(os, "sysconf") and "SC_PAGE_SIZE" in os.sysconf_names and "SC_PHYS_PAGES" in os.sysconf_names:
-                total_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+            elif sysconf_names and sysconf and "SC_PAGE_SIZE" in sysconf_names and "SC_PHYS_PAGES" in sysconf_names:
+                total_bytes = sysconf("SC_PAGE_SIZE") * sysconf("SC_PHYS_PAGES")
                 total_ram_gb = round(total_bytes / (1024 ** 3), 1)
             elif system_os == "Windows":
                 import ctypes

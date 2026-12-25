@@ -689,7 +689,8 @@ def test_system_repository_detect_hardware_profile_low_spec_cpu():
          patch("platform.machine", return_value="x86_64"), \
          patch("os.cpu_count", return_value=2), \
          patch("shutil.which", return_value=None), \
-         patch.object(os, "sysconf", side_effect=[4096, 1048576]): # 4GB RAM
+         patch.object(os, "sysconf_names", {"SC_PAGE_SIZE": 0, "SC_PHYS_PAGES": 1}, create=True), \
+         patch.object(os, "sysconf", side_effect=[4096, 1048576], create=True): # 4GB RAM
         
         profile = repo.detect_hardware_profile()
         assert profile["gpu"]["type"] == "cpu"
@@ -715,7 +716,8 @@ def test_system_repository_detect_hardware_profile_nvidia_gpu():
     with patch("platform.system", return_value="Linux"), \
          patch("platform.machine", return_value="x86_64"), \
          patch("os.cpu_count", return_value=12), \
-         patch.object(os, "sysconf", side_effect=[4096, 4194304]), \
+         patch.object(os, "sysconf_names", {"SC_PAGE_SIZE": 0, "SC_PHYS_PAGES": 1}, create=True), \
+         patch.object(os, "sysconf", side_effect=[4096, 4194304], create=True), \
          patch("shutil.which", return_value="/usr/bin/nvidia-smi"), \
          patch("subprocess.run", side_effect=mock_subprocess_run):
 

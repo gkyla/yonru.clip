@@ -1697,14 +1697,14 @@ class ClipSessionStore:
             try:
                 with open(default_style_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    if isinstance(data, dict):
-                        cleaned = self._sanitize_style_settings(data)
-                        if "volume" in data:
-                            try:
-                                self._atomic_write_json(default_style_path, cleaned)
-                            except Exception:
-                                pass
-                        return cleaned
+                if isinstance(data, dict):
+                    cleaned = self._sanitize_style_settings(data)
+                    if "volume" in data:
+                        try:
+                            self._atomic_write_json(default_style_path, cleaned)
+                        except Exception:
+                            pass
+                    return cleaned
             except Exception:
                 pass
         return dict(CANONICAL_DEFAULT_STYLE_SETTINGS)
