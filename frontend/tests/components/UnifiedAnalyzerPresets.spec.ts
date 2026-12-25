@@ -562,8 +562,14 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
       }
     });
 
+    await wrapper.find('[data-testid="content-mode-toggle"]').trigger('click');
     await wrapper.find('[data-testid="content-mode-gaming"]').trigger('click');
     expect(mockState.contentMode.value).toBe('gaming');
+    expect(
+      wrapper
+        .find('[data-testid="content-mode-toggle"]')
+        .attributes('aria-expanded')
+    ).toBe('false');
     expect(mockState.minDuration.value).toBe(15);
     expect(mockState.maxDuration.value).toBe(60);
     expect(mockState.selectedPresetId.value).toBe('gaming_all');
