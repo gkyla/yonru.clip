@@ -11,9 +11,15 @@ from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List, Callable, Set, Tuple, TypeGuard
 from core.clip_session_store import ClipSessionStore, CANONICAL_DEFAULT_STYLE_SETTINGS, CANONICAL_DEFAULT_COVER_CONFIG
 from core.content_modes import (
+    CONTENT_MODE_GAMING,
     DEFAULT_CONTENT_MODE,
     normalize_content_mode,
     resolve_analysis_config,
+)
+from core.discovery_signals import (
+    normalize_chapters,
+    normalize_discovery_signals,
+    normalize_heatmap,
 )
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
 from core.gemini_models import DEFAULT_GEMINI_MODEL, normalize_gemini_model
@@ -87,6 +93,8 @@ class ClipWorkflowCoordinator:
         clip_session_store=None,
         hook_discovery_engine=None,
         stream_proxy=None,
+        audio_signal_analyzer=None,
+        preview_stream_cache=None,
     ):
         self.jobs = job_store
         self.asset_repository = asset_repository
@@ -96,6 +104,12 @@ class ClipWorkflowCoordinator:
         self.config_store = config_store
         self.face_tracker = face_tracker
         self.stream_proxy = stream_proxy
+        self.preview_stream_cache = (
+            preview_stream_cache
+            if preview_stream_cache is not None
+            else getattr(stream_proxy, "cache", None)
+        )
+        self.audio_signal_analyzer = audio_signal_analyzer
         self._active_extractions_lock = threading.Lock()
         self._active_extractions: Set[Tuple[str, str]] = set()
         self._thumb_upgrade_lock = threading.Lock()
@@ -465,6 +479,7 @@ class ClipWorkflowCoordinator:
                 "thumbnail_url": vinfo.get("thumbnail_url"),
                 "has_heatmap": len(_heatmap) > 0,
                 "heatmap_segments": len(_heatmap),
+                "chapters": list(vinfo.get("chapters") or []),
                 "asset_url": vinfo.get("asset_url") if has_local_video else None,
                 "folder_name": folder_name,
                 "has_local_video": has_local_video,
@@ -999,6 +1014,7 @@ class ClipWorkflowCoordinator:
             "thumbnail_url": cached.get("thumbnail_url"),
             "has_heatmap": len(_heatmap) > 0,
             "heatmap_segments": len(_heatmap),
+            "chapters": list(cached.get("chapters") or []),
             "asset_url": cached.get("asset_url") if has_local_video else None,
             "folder_name": folder_name,
             "fps": cached.get("fps", 30.0),
@@ -1599,6 +1615,223 @@ class ClipWorkflowCoordinator:
         except Exception as e:
             print(f"[cache] Failed to cache YouTube transcript: {e}")
 
+    def _get_preview_stream_cache(self) -> Any:
+        if self.preview_stream_cache is None:
+            raw_out = getattr(self.asset_repository, "output_dir", None)
+            if isinstance(raw_out, str) and raw_out:
+                from core.preview_stream_cache import PreviewStreamCache
+
+                self.preview_stream_cache = PreviewStreamCache(
+                    cache_dir=os.path.join(raw_out, "stream_cache")
+                )
+        return self.preview_stream_cache
+
+    def _get_audio_signal_analyzer(self) -> Any:
+        if self.audio_signal_analyzer is None:
+            from core.audio_signal_analyzer import (
+                AudioSignalAnalyzer,
+                FFmpegAudioWaveformReader,
+            )
+
+            self.audio_signal_analyzer = AudioSignalAnalyzer(
+                waveform_reader=FFmpegAudioWaveformReader(
+                    config_store=self.config_store
+                )
+            )
+        return self.audio_signal_analyzer
+
+    def _load_persisted_signals_safe(self, folder_name: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not folder_name:
+            return None
+        load_fn = getattr(self.asset_repository, "load_discovery_signals", None)
+        if not callable(load_fn):
+            return None
+        try:
+            raw = load_fn(folder_name)
+        except Exception as exc:
+            print(f"[workflow] Failed to load discovery signals for {folder_name}: {exc}")
+            return None
+        if not isinstance(raw, dict):
+            return None
+        return normalize_discovery_signals(raw, default_content_mode=CONTENT_MODE_GAMING)
+
+    def _prepare_gaming_discovery_signals(
+        self,
+        job_id: str,
+        url: str,
+        video_id: str,
+        video_info: Dict[str, Any],
+        *,
+        persisted_signals: Optional[Dict[str, Any]],
+        has_transcript: bool,
+        first_stage_id: str,
+    ) -> Dict[str, Any]:
+        """Load/compute compact Stage 1 gaming Discovery Signals without downloading 1080p video."""
+        persisted = (
+            normalize_discovery_signals(
+                persisted_signals, default_content_mode=CONTENT_MODE_GAMING
+            )
+            if isinstance(persisted_signals, dict)
+            else None
+        )
+        fresh_heatmap = normalize_heatmap(video_info.get("heatmap"))
+        fresh_chapters = normalize_chapters(video_info.get("chapters"))
+        heatmap = fresh_heatmap or (list(persisted["heatmap"]) if persisted else [])
+        chapters = fresh_chapters or (list(persisted["chapters"]) if persisted else [])
+
+        audio_peaks: List[Dict[str, Any]] = []
+        audio_analyzed = False
+
+        if persisted is not None and persisted["audio_analyzed"]:
+            audio_peaks = list(persisted["audio_peaks"])
+            audio_analyzed = True
+        else:
+            duration_raw = video_info.get("duration")
+            duration = (
+                float(duration_raw)
+                if isinstance(duration_raw, (int, float))
+                and not isinstance(duration_raw, bool)
+                and math.isfinite(float(duration_raw))
+                and float(duration_raw) > 0.0
+                else None
+            )
+
+            def _analyze_path(audio_path: str) -> None:
+                nonlocal audio_peaks, audio_analyzed
+                self.jobs.update_stage(
+                    job_id,
+                    first_stage_id,
+                    percent=90.0,
+                    eta_seconds=2.0,
+                    detail="Analyzing audio peaks & gaming signals",
+                )
+                try:
+                    raw_peaks = self._get_audio_signal_analyzer().analyze_file(
+                        audio_path, duration=duration
+                    )
+                    if isinstance(raw_peaks, list):
+                        audio_peaks = raw_peaks
+                        audio_analyzed = True
+                except Exception as exc:
+                    print(f"[workflow] Audio signal analysis skipped for {video_id}: {exc}")
+
+            local_file = video_info.get("file_path")
+            if self._has_local_source_file(local_file):
+                _analyze_path(local_file)
+            else:
+                cache_obj = self._get_preview_stream_cache()
+                dl_fn = getattr(self.youtube_client, "download_low_bitrate_audio", None)
+                get_or_populate_fn = (
+                    getattr(cache_obj, "get_or_populate_analysis_audio", None)
+                    if cache_obj is not None
+                    else None
+                )
+                if video_id and callable(get_or_populate_fn):
+                    if self._is_job_cancelled(job_id):
+                        raise YouTubeDownloadCancelledError("Analysis cancelled.")
+
+                    cancel_event = threading.Event()
+                    watcher_stop = threading.Event()
+
+                    def _watch_cancel() -> None:
+                        while not watcher_stop.wait(0.2):
+                            if self._is_job_cancelled(job_id):
+                                cancel_event.set()
+                                return
+
+                    watcher = threading.Thread(target=_watch_cancel, daemon=True)
+                    watcher.start()
+
+                    def _on_audio_progress(percent: float, _detail: Any = None) -> None:
+                        if self._is_job_cancelled(job_id):
+                            cancel_event.set()
+                            return
+                        clamped = max(0.0, min(100.0, float(percent)))
+                        mapped = 80.0 + (clamped * 0.10)
+                        self.jobs.update_stage(
+                            job_id,
+                            first_stage_id,
+                            percent=mapped,
+                            detail="Fetching low-bitrate audio for gaming signals",
+                        )
+
+                    def _fetch_into_staging(staging_dir: str) -> Optional[Dict[str, Any]]:
+                        if not callable(dl_fn):
+                            return None
+                        if self._is_job_cancelled(job_id):
+                            cancel_event.set()
+                            raise YouTubeDownloadCancelledError("Analysis cancelled.")
+                        self.jobs.update_stage(
+                            job_id,
+                            first_stage_id,
+                            percent=80.0,
+                            eta_seconds=3.0,
+                            detail="Fetching low-bitrate audio for gaming signals",
+                        )
+                        dl_kwargs: Dict[str, Any] = {}
+                        if self._accepts_kwarg(dl_fn, "cancel_event"):
+                            dl_kwargs["cancel_event"] = cancel_event
+                        if self._accepts_kwarg(dl_fn, "progress_callback"):
+                            dl_kwargs["progress_callback"] = _on_audio_progress
+                        try:
+                            raw_dl = dl_fn(url, staging_dir, max_abr_kbps=64, **dl_kwargs)
+                        except YouTubeDownloadCancelledError:
+                            raise
+                        except YouTubeDownloadError:
+                            if not has_transcript and not heatmap and not chapters:
+                                raise
+                            print(
+                                f"[workflow] Low-bitrate audio download failed for {video_id}; "
+                                "continuing with existing transcript/metadata signals."
+                            )
+                            return None
+                        except Exception as exc:
+                            print(
+                                f"[workflow] Low-bitrate audio fetch skipped for {video_id}: {exc}"
+                            )
+                            return None
+                        return raw_dl if isinstance(raw_dl, dict) else None
+
+                    target_audio_path: Optional[str] = None
+                    try:
+                        raw_path = get_or_populate_fn(video_id, _fetch_into_staging)
+                        if isinstance(raw_path, str) and raw_path:
+                            target_audio_path = raw_path
+                    finally:
+                        watcher_stop.set()
+                        watcher.join(timeout=1.0)
+
+                    if self._is_job_cancelled(job_id):
+                        raise YouTubeDownloadCancelledError("Analysis cancelled.")
+                    if target_audio_path is not None:
+                        _analyze_path(target_audio_path)
+
+        signals = normalize_discovery_signals(
+            {
+                "content_mode": CONTENT_MODE_GAMING,
+                "heatmap": heatmap,
+                "chapters": chapters,
+                "audio_peaks": audio_peaks,
+                "audio_analyzed": audio_analyzed,
+                # True only when YouTube was checked and confirmed captionless so a missing
+                # youtube-transcript.json on a captioned video triggers a re-fetch.
+                "transcript_checked": not has_transcript,
+            },
+            default_content_mode=CONTENT_MODE_GAMING,
+        )
+        video_info["heatmap"] = list(signals["heatmap"])
+        video_info["chapters"] = list(signals["chapters"])
+
+        folder_name = self._resolve_folder_name(video_info)
+        save_fn = getattr(self.asset_repository, "save_discovery_signals", None)
+        if folder_name and callable(save_fn):
+            try:
+                save_fn(folder_name, signals)
+            except Exception as exc:
+                print(f"[workflow] Failed to persist discovery signals for {folder_name}: {exc}")
+
+        return signals
+
     def _run_ingestion_stage(
         self,
         job_id: str,
@@ -1608,8 +1841,9 @@ class ClipWorkflowCoordinator:
         *,
         content_mode: str = DEFAULT_CONTENT_MODE,
         force_reanalyze: bool = False,
-    ) -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]]:
-        """Stage 1: Verify transcript, 1080p format compatibility, metadata, and storyboards."""
+    ) -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]]:
+        """Stage 1: Verify transcript (optional in Gaming mode), 1080p format compatibility, metadata, and signals."""
+        is_gaming = normalize_content_mode(content_mode) == CONTENT_MODE_GAMING
         self.jobs.update_job(job_id, status="checking_transcript", error=None, error_detail=None)
         video_id = self.youtube_client.extract_video_id(url)
         early_raw_info: Optional[Dict[str, Any]] = None
@@ -1638,6 +1872,13 @@ class ClipWorkflowCoordinator:
             self.jobs.update_job(job_id, status="error", error="Could not extract video ID from URL.")
             return None
 
+        cached_folder = self._resolve_folder_name(cached_video)
+        persisted_signals: Optional[Dict[str, Any]] = (
+            self._load_persisted_signals_safe(cached_folder)
+            if is_gaming and is_cached_reanalysis and cached_folder
+            else None
+        )
+
         transcript_segments: Optional[List[Dict[str, Any]]] = None
         cached_source_dir = self._resolve_source_dir(cached_video)
         if cached_source_dir:
@@ -1652,7 +1893,14 @@ class ClipWorkflowCoordinator:
                     transcript_segments = None
 
         if not transcript_segments:
-            if is_cached_reanalysis or early_raw_info is not None:
+            if (
+                is_gaming
+                and is_cached_reanalysis
+                and persisted_signals is not None
+                and persisted_signals.get("transcript_checked") is True
+            ):
+                transcript_segments = []
+            elif is_cached_reanalysis or early_raw_info is not None:
                 transcript_segments = self.youtube_client.fetch_transcript(video_id)
             else:
                 with ThreadPoolExecutor(max_workers=2) as ingest_executor:
@@ -1668,13 +1916,15 @@ class ClipWorkflowCoordinator:
                     transcript_segments = transcript_future.result()
 
         if not transcript_segments or len(transcript_segments) == 0:
-            self._mark_active_stages_error(job_id, "No transcript found")
-            self.jobs.update_job(
-                job_id,
-                status="error",
-                error="No transcript found. Yonru requires videos with available closed-captions to guarantee accurate frame synchronization.",
-            )
-            return None
+            if not is_gaming:
+                self._mark_active_stages_error(job_id, "No transcript found")
+                self.jobs.update_job(
+                    job_id,
+                    status="error",
+                    error="No transcript found. Yonru requires videos with available closed-captions to guarantee accurate frame synchronization.",
+                )
+                return None
+            transcript_segments = []
 
         video_info: Optional[Dict[str, Any]] = None
         if not is_cached_reanalysis:
@@ -1768,7 +2018,11 @@ class ClipWorkflowCoordinator:
             fps_is_synthetic_default = (
                 needs_duration and needs_width and needs_height and video_info.get("fps") == 30.0
             )
-            if needs_storyboards or needs_remote_specs or needs_duration:
+            needs_gaming_meta = is_gaming and (
+                (not video_info.get("heatmap") and not (persisted_signals or {}).get("heatmap"))
+                or (not video_info.get("chapters") and not (persisted_signals or {}).get("chapters"))
+            )
+            if needs_storyboards or needs_remote_specs or needs_duration or needs_gaming_meta:
                 meta_fn = getattr(self.youtube_client, "get_video_metadata", None)
                 if callable(meta_fn):
                     try:
@@ -1787,8 +2041,44 @@ class ClipWorkflowCoordinator:
                                 and self._is_positive_number(raw_meta.get("fps"))
                             ):
                                 video_info["fps"] = float(raw_meta["fps"])
+                            if is_gaming:
+                                got_gaming_meta = False
+                                if not video_info.get("heatmap") and isinstance(raw_meta.get("heatmap"), list):
+                                    norm_hm = normalize_heatmap(raw_meta["heatmap"])
+                                    if norm_hm:
+                                        video_info["heatmap"] = norm_hm
+                                        got_gaming_meta = True
+                                if not video_info.get("chapters") and isinstance(raw_meta.get("chapters"), list):
+                                    norm_ch = normalize_chapters(raw_meta["chapters"])
+                                    if norm_ch:
+                                        video_info["chapters"] = norm_ch
+                                        got_gaming_meta = True
+                                if got_gaming_meta:
+                                    ensure_fn = getattr(self.asset_repository, "ensure_source_entry", None)
+                                    if callable(ensure_fn):
+                                        ensure_kwargs: Dict[str, Any] = {}
+                                        if self._accepts_kwarg(ensure_fn, "prefetched_info", allow_var_keyword=False):
+                                            ensure_kwargs["prefetched_info"] = {**video_info, "id": video_id}
+                                        if self._accepts_kwarg(ensure_fn, "download_thumbnail", allow_var_keyword=False):
+                                            ensure_kwargs["download_thumbnail"] = False
+                                        if self._accepts_kwarg(ensure_fn, "content_mode", allow_var_keyword=False):
+                                            ensure_kwargs["content_mode"] = content_mode
+                                        ensure_fn(url, **ensure_kwargs)
                     except Exception:
                         pass
+
+        first_stage_id = "cache_lookup" if is_cached_reanalysis else "ingestion"
+        discovery_signals: Optional[Dict[str, Any]] = None
+        if is_gaming:
+            discovery_signals = self._prepare_gaming_discovery_signals(
+                job_id,
+                url,
+                video_id,
+                video_info,
+                persisted_signals=persisted_signals,
+                has_transcript=bool(transcript_segments),
+                first_stage_id=first_stage_id,
+            )
 
         source_dir = self._resolve_source_dir(video_info)
         if source_dir:
@@ -1799,16 +2089,21 @@ class ClipWorkflowCoordinator:
             full_video_path=video_info.get("file_path"),
         )
 
-        first_stage_id = "cache_lookup" if is_cached_reanalysis else "ingestion"
         self.jobs.update_stage(
             job_id,
             first_stage_id,
             status="completed",
             percent=100.0,
             eta_seconds=0.0,
-            detail="Verified transcript & metadata" if not is_cached_reanalysis else "Verified cached assets",
+            detail=(
+                "Prepared gaming signals & metadata"
+                if is_gaming and not is_cached_reanalysis
+                else "Verified transcript & metadata"
+                if not is_cached_reanalysis
+                else "Verified cached assets"
+            ),
         )
-        return video_info, transcript_segments, early_valid_info
+        return video_info, transcript_segments, early_valid_info, discovery_signals
 
     def _run_discovery_stage(
         self,
@@ -1820,8 +2115,10 @@ class ClipWorkflowCoordinator:
         active_model: str,
         cached_video: Optional[Dict[str, Any]],
         early_valid_info: Optional[Dict[str, Any]],
+        discovery_signals: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, bytes]]:
         """Stage 2: Run AI hook discovery concurrently with best-effort storyboard sprite prefetch."""
+        is_gaming = normalize_content_mode(options.content_mode) == CONTENT_MODE_GAMING
         self.jobs.update_job(job_id, status="generating_hooks")
 
         raw_dur = (
@@ -1838,6 +2135,11 @@ class ClipWorkflowCoordinator:
             raw_dur,
             model_name=active_model,
         )
+        analysis_detail = (
+            "Analyzing gaming signals for hooks"
+            if is_gaming
+            else "Analyzing transcript for hooks"
+        )
         self.jobs.update_stage(
             job_id,
             "analysis",
@@ -1852,7 +2154,7 @@ class ClipWorkflowCoordinator:
             retry_delay_seconds=None,
             retry_timeout_capped=False,
             thinking_level_stepped_down=False,
-            detail="Analyzing transcript for hooks",
+            detail=analysis_detail,
         )
 
         analysis_cancel_event = threading.Event()
@@ -1912,6 +2214,10 @@ class ClipWorkflowCoordinator:
             "options": options,
             "grouped_segments": grouped_segments,
         }
+        if discovery_signals is not None and self._accepts_kwarg(
+            self.hook_discovery_engine.discover_from_transcript, "discovery_signals"
+        ):
+            discover_kwargs["discovery_signals"] = discovery_signals
         if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "on_attempt"):
             discover_kwargs["on_attempt"] = on_analysis_attempt
         if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "cancel_event"):
@@ -2076,8 +2382,10 @@ class ClipWorkflowCoordinator:
 
         if (
             not filtered
-            and transcript_segments
-            and len(transcript_segments) > 0
+            and (
+                (transcript_segments and len(transcript_segments) > 0)
+                or normalize_content_mode(options.content_mode) == CONTENT_MODE_GAMING
+            )
             and (force_reanalyze or not self.hook_discovery_engine.load_cached_hooks(video_info))
         ):
             active_model = self._resolve_active_model_name()
@@ -2259,7 +2567,7 @@ class ClipWorkflowCoordinator:
             )
             if ingested is None:
                 return
-            video_info, transcript_segments, early_valid_info = ingested
+            video_info, transcript_segments, early_valid_info, discovery_signals = ingested
 
             options = HookDiscoveryOptions(
                 num_hooks=num_hooks or 10,
@@ -2282,6 +2590,7 @@ class ClipWorkflowCoordinator:
                 active_model,
                 cached_video,
                 early_valid_info,
+                discovery_signals=discovery_signals,
             )
             self._run_preview_stage(
                 job_id,
@@ -2294,6 +2603,9 @@ class ClipWorkflowCoordinator:
                 force_reanalyze,
             )
 
+        except (HookDiscoveryCancelledError, YouTubeDownloadCancelledError):
+            print(f"[workflow] Analysis cancelled for job {job_id}.")
+            return
         except HookDiscoveryError as e:
             print(f"[workflow] Hook discovery failed ({e.detail.origin}/{e.detail.code}) for job {job_id}: {e}")
             self._mark_active_stages_error(job_id, str(e))

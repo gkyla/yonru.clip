@@ -5,14 +5,15 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Callable, Dict, Generator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
 
 VIDEO_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{11}$")
-VALID_TRACKS = frozenset({"video", "audio"})
+VALID_TRACKS = frozenset({"video", "audio", "analysis_audio"})
 DEFAULT_VIDEO_CHUNK_BYTES = 1024 * 1024  # 1 MiB
 DEFAULT_AUDIO_CHUNK_BYTES = 512 * 1024   # 512 KiB
 DEFAULT_MAX_CACHE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
@@ -20,6 +21,8 @@ DEFAULT_MAX_AGE_SECONDS = 7 * 24 * 3600.0         # 7 days
 DEFAULT_MAX_PREFETCH_WINDOW_BYTES = 64 * 1024 * 1024  # 64 MiB per track
 DEFAULT_META_FLUSH_INTERVAL_SECONDS = 30.0
 _CHUNK_FILENAME_RE = re.compile(r"^chunk_(\d+)\.bin$")
+_ANALYSIS_AUDIO_FILENAME_RE = re.compile(r"^audio\.[a-z0-9]{1,8}$")
+_SAFE_EXT_RE = re.compile(r"^[a-z0-9]{1,8}$")
 
 ChunkFetcher = Callable[[int, int], bytes]
 CacheEntryKey = Tuple[str, str, str]
@@ -77,6 +80,8 @@ class _IndexedEntry:
     meta_persisted_at: Optional[float]
     meta_size: int
     chunk_sizes: Dict[int, int]
+    analysis_filename: Optional[str] = None
+    analysis_ext: Optional[str] = None
 
 
 class _InflightChunk:
@@ -331,6 +336,8 @@ class PreviewStreamCache:
         chunk_bytes: Optional[int] = None
         last_accessed = 0.0
         meta_persisted_at: Optional[float] = None
+        analysis_filename: Optional[str] = None
+        analysis_ext: Optional[str] = None
 
         if meta is not None:
             raw_last_accessed = meta.get("last_accessed")
@@ -357,7 +364,33 @@ class PreviewStreamCache:
                 and meta.get("video_id") == key[0]
                 and meta.get("track") == key[1]
             ):
-                identity = candidate
+                if key[1] == "analysis_audio":
+                    raw_filename = meta.get("filename")
+                    if (
+                        meta.get("complete") is True
+                        and isinstance(raw_filename, str)
+                        and _ANALYSIS_AUDIO_FILENAME_RE.match(raw_filename)
+                    ):
+                        audio_path = os.path.join(entry_path, raw_filename)
+                        if (
+                            not os.path.islink(audio_path)
+                            and self._is_within_root(audio_path)
+                            and os.path.isfile(audio_path)
+                        ):
+                            try:
+                                if os.path.getsize(audio_path) == candidate.filesize:
+                                    identity = candidate
+                                    analysis_filename = raw_filename
+                                    raw_ext = meta.get("ext")
+                                    analysis_ext = (
+                                        raw_ext.strip().lower()
+                                        if isinstance(raw_ext, str) and raw_ext.strip()
+                                        else raw_filename.split(".", 1)[1]
+                                    )
+                            except OSError:
+                                pass
+                else:
+                    identity = candidate
 
         total_size = 0
         meta_size = 0
@@ -390,6 +423,8 @@ class PreviewStreamCache:
             meta_persisted_at=meta_persisted_at,
             meta_size=meta_size,
             chunk_sizes=chunk_sizes,
+            analysis_filename=analysis_filename,
+            analysis_ext=analysis_ext,
         )
 
     def _rebuild_index_locked(
@@ -433,8 +468,9 @@ class PreviewStreamCache:
         *,
         last_accessed: float,
         create_dir: bool = True,
+        extra_fields: Optional[Dict[str, Any]] = None,
     ) -> Optional[int]:
-        payload = {
+        payload: Dict[str, Any] = {
             "video_id": identity.video_id,
             "track": identity.track,
             "format_id": identity.normalized_format_id,
@@ -442,6 +478,8 @@ class PreviewStreamCache:
             "chunk_bytes": self.chunk_size_for(identity.track),
             "last_accessed": float(last_accessed),
         }
+        if extra_fields:
+            payload.update(extra_fields)
         raw = json.dumps(payload).encode("utf-8")
         written = self._atomic_write_bytes(
             self._meta_path(entry_dir),
@@ -474,11 +512,19 @@ class PreviewStreamCache:
             ):
                 return
             if os.path.isdir(entry.path):
+                extra: Optional[Dict[str, Any]] = None
+                if identity.track == "analysis_audio" and entry.analysis_filename:
+                    extra = {
+                        "ext": entry.analysis_ext or entry.analysis_filename.split(".", 1)[1],
+                        "filename": entry.analysis_filename,
+                        "complete": True,
+                    }
                 written_size = self._write_meta(
                     entry.path,
                     identity,
                     last_accessed=now,
                     create_dir=False,
+                    extra_fields=extra,
                 )
                 if written_size is not None:
                     self._update_entry_meta_size_locked(entry, written_size, persisted_at=now)
@@ -785,6 +831,186 @@ class PreviewStreamCache:
                         os.rmdir(candidate)
                 except OSError:
                     pass
+
+    @staticmethod
+    def _normalize_analysis_ext(ext: str) -> str:
+        cleaned = (ext or "").strip().lstrip(".").lower()
+        if not _SAFE_EXT_RE.match(cleaned):
+            raise ValueError(f"Invalid analysis audio extension: {ext!r}")
+        return cleaned
+
+    def _commit_analysis_audio(
+        self,
+        video_id: str,
+        *,
+        filesize: int,
+        format_id: str,
+        ext: str,
+        write_target: Callable[[str], Any],
+    ) -> str:
+        if not isinstance(video_id, str) or not VIDEO_ID_RE.match(video_id):
+            raise ValueError(f"Invalid video ID for analysis audio cache: {video_id!r}")
+        safe_ext = self._normalize_analysis_ext(ext)
+        normalized_fmt = (format_id or "low_audio").strip() or "low_audio"
+        if filesize <= 0:
+            raise ValueError("Cannot cache empty analysis audio file.")
+
+        identity = StreamIdentity(
+            video_id=video_id,
+            track="analysis_audio",
+            format_id=normalized_fmt,
+            filesize=int(filesize),
+        )
+        filename = f"audio.{safe_ext}"
+        with self._lock:
+            delete_gen = self._delete_gen.get(video_id, 0)
+            self._ensure_index_loaded_locked()
+            self.ensure_identity(identity)
+            entry_dir = self._entry_dir(identity)
+            os.makedirs(entry_dir, exist_ok=True)
+            target_path = os.path.join(entry_dir, filename)
+            write_target(target_path)
+
+            if self._delete_gen.get(video_id, 0) != delete_gen:
+                self._safe_rmtree(entry_dir)
+                return target_path
+
+            now = float(self._clock())
+            meta_size = self._write_meta(
+                entry_dir,
+                identity,
+                last_accessed=now,
+                create_dir=True,
+                extra_fields={
+                    "ext": safe_ext,
+                    "filename": filename,
+                    "complete": True,
+                },
+            ) or 0
+            entry = _IndexedEntry(
+                key=identity.entry_key,
+                path=entry_dir,
+                size=int(filesize) + meta_size,
+                last_accessed=now,
+                identity=identity,
+                chunk_bytes=self.chunk_size_for("analysis_audio"),
+                meta_persisted_at=now,
+                meta_size=meta_size,
+                chunk_sizes={},
+                analysis_filename=filename,
+                analysis_ext=safe_ext,
+            )
+            self._add_index_entry_locked(entry)
+            self._enforce_lru_cap_locked(protected_key=identity.entry_key)
+            return target_path
+
+    def store_analysis_audio_file(
+        self,
+        video_id: str,
+        source_path: str,
+        *,
+        format_id: str = "low_audio",
+        ext: str = "m4a",
+    ) -> str:
+        """Atomically persist a complete low-bitrate analysis audio file under the LRU cache."""
+        if not source_path or not os.path.isfile(source_path):
+            raise FileNotFoundError(f"Analysis audio source not found: {source_path}")
+        actual_size = os.path.getsize(source_path)
+
+        def _copy_atomic(target_path: str) -> None:
+            tmp_path = f"{target_path}.{uuid.uuid4().hex}.tmp"
+            try:
+                shutil.copyfile(source_path, tmp_path)
+                os.replace(tmp_path, target_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+
+        return self._commit_analysis_audio(
+            video_id,
+            filesize=actual_size,
+            format_id=format_id,
+            ext=ext,
+            write_target=_copy_atomic,
+        )
+
+    def get_or_populate_analysis_audio(
+        self,
+        video_id: str,
+        fetcher: Callable[[str], Optional[Dict[str, Any]]],
+    ) -> Optional[str]:
+        """Return cached low-bitrate analysis audio path or stage/fetch/store it atomically."""
+        cached_path = self.get_analysis_audio_path(video_id)
+        if cached_path is not None:
+            return cached_path
+        if not isinstance(video_id, str) or not VIDEO_ID_RE.match(video_id):
+            return None
+        with tempfile.TemporaryDirectory(prefix="yonru_analysis_audio_") as staging_dir:
+            raw_dl = fetcher(staging_dir)
+            if not isinstance(raw_dl, dict):
+                return None
+            downloaded_path = raw_dl.get("file_path")
+            if (
+                not isinstance(downloaded_path, str)
+                or not downloaded_path
+                or not os.path.isfile(downloaded_path)
+            ):
+                return None
+            return self.store_analysis_audio_file(
+                video_id,
+                downloaded_path,
+                format_id=str(raw_dl.get("format_id") or "low_audio"),
+                ext=str(raw_dl.get("ext") or "m4a"),
+            )
+
+    def get_analysis_audio_path(
+        self,
+        video_id: str,
+        *,
+        format_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Return the cached complete low-bitrate analysis audio file path if valid."""
+        if not isinstance(video_id, str) or not VIDEO_ID_RE.match(video_id):
+            return None
+        wanted_fmt = format_id.strip() if isinstance(format_id, str) and format_id.strip() else None
+
+        with self._lock:
+            delete_gen = self._delete_gen.get(video_id, 0)
+            self._ensure_index_loaded_locked()
+            entry_keys = list(self._track_entries.get((video_id, "analysis_audio"), ()))
+            candidates: List[_IndexedEntry] = []
+            for key in entry_keys:
+                entry = self._entries.get(key)
+                if entry is None or entry.identity is None or not entry.analysis_filename:
+                    continue
+                if wanted_fmt is not None and entry.identity.normalized_format_id != wanted_fmt:
+                    continue
+                candidates.append(entry)
+            candidates.sort(key=lambda item: item.last_accessed, reverse=True)
+
+            for entry in candidates:
+                assert entry.identity is not None and entry.analysis_filename is not None
+                if not _ANALYSIS_AUDIO_FILENAME_RE.match(entry.analysis_filename):
+                    continue
+                audio_path = os.path.join(entry.path, entry.analysis_filename)
+                if (
+                    os.path.islink(audio_path)
+                    or not self._is_within_root(audio_path)
+                    or not os.path.isfile(audio_path)
+                ):
+                    continue
+                try:
+                    if os.path.getsize(audio_path) != entry.identity.filesize:
+                        continue
+                except OSError:
+                    continue
+                identity = entry.identity
+                self._touch_meta(identity, expected_delete_gen=delete_gen)
+                return audio_path
+        return None
 
     def delete_video(self, video_id: str) -> int:
         if not isinstance(video_id, str) or not VIDEO_ID_RE.match(video_id):

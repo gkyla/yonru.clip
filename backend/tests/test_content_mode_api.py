@@ -210,3 +210,100 @@ def test_analyze_cached_force_updates_mode_and_load_preserves_mode(tmp_path, mon
     preserved_entry = cold_repo.get_cached_video_by_folder(folder)
     assert preserved_entry is not None
     assert preserved_entry["content_mode"] == "gaming"
+
+
+def test_analyze_url_captionless_gaming_returns_heatmap_and_signal_badges(tmp_path, monkeypatch):
+    from core.audio_signal_analyzer import FakeAudioSignalAnalyzer
+    from core.genai_client import MockGenAIClient
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+    from core.preview_stream_cache import PreviewStreamCache
+    from core.youtube_client import MockYouTubeClient
+
+    video_id = "apigam12345"
+    url = f"https://youtube.com/watch?v={video_id}"
+    yt = MockYouTubeClient(
+        mock_info={
+            "id": video_id,
+            "title": "Captionless Clutch Compilation",
+            "channel": "ProStreamer",
+            "duration": 180.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+            "heatmap": [
+                {"start_time": 0.0, "end_time": 10.0, "value": 0.2},
+                {"start_time": 10.0, "end_time": 20.0, "value": 0.25},
+                {"start_time": 20.0, "end_time": 30.0, "value": 0.2},
+                {"start_time": 30.0, "end_time": 45.0, "value": 0.95},
+            ],
+            "chapters": [{"start_time": 29.0, "end_time": 60.0, "title": "Final Fight"}],
+        },
+        mock_transcript=[],
+        mock_low_bitrate_audio_bytes=b"api-low-audio-bytes",
+    )
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter())
+    output_dir = tmp_path / "output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    asset_repo = AssetRepository(
+        youtube_client=yt,
+        media_transcoder=transcoder,
+        output_dir=str(output_dir),
+    )
+    jobs = InMemoryJobStore()
+    hook_engine = HookDiscoveryEngine(
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        genai_client=MockGenAIClient(
+            json.dumps([
+                {
+                    "theme": "Crowd Eruption Moment",
+                    "start_id": 0,
+                    "end_id": 0,
+                    "virality_score": 94,
+                    "virality_reason": "Sharp scream and replay spike.",
+                }
+            ])
+        ),
+        media_transcoder=transcoder,
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=jobs,
+        asset_repository=asset_repo,
+        youtube_client=yt,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        hook_discovery_engine=hook_engine,
+        clip_session_store=MagicMock(),
+        preview_stream_cache=PreviewStreamCache(cache_dir=str(tmp_path / "stream_cache")),
+        audio_signal_analyzer=FakeAudioSignalAnalyzer(
+            peaks=[
+                {
+                    "time": 36.0,
+                    "start": 34.0,
+                    "end": 39.0,
+                    "score": 0.93,
+                    "energy": 0.9,
+                    "onset": 0.8,
+                    "silence_to_spike": 0.85,
+                    "kind": "silence_to_spike",
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(main, "workflow_coordinator", coordinator)
+    monkeypatch.setattr(main, "asset_repository", asset_repo)
+
+    client = TestClient(main.app)
+    res = client.post(
+        "/api/analyze-url",
+        json={"url": url, "content_mode": "gaming", "min_duration": 5, "max_duration": 60},
+    )
+    assert res.status_code == 200
+    job = client.get(f"/api/job/{res.json()['job_id']}").json()
+    assert job["status"] == "ready"
+    assert job["video"]["content_mode"] == "gaming"
+    assert job["video"]["has_heatmap"] is True
+    assert job["video"]["chapters"] == [{"start_time": 29.0, "end_time": 60.0, "title": "Final Fight"}]
+    assert len(job["hooks"]) == 1
+    assert job["hooks"][0]["transcript_quote"] == ""
+    assert job["hooks"][0]["signal_badges"] == ["audio_peak", "most_replayed", "chapter"]

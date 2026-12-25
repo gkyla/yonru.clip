@@ -5,12 +5,14 @@ import os
 import re
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, TypeVar
 from urllib.parse import parse_qs, urlparse
 
+from core.discovery_signals import normalize_chapters, normalize_heatmap
 from core.storyboard_extractor import parse_positive_float, parse_positive_int
 from core.youtube_errors import (
     YouTubeDownloadCancelledError,
@@ -58,6 +60,12 @@ def _format_spec_for_quality(quality: str) -> str:
     )
 
 
+def _format_spec_for_low_bitrate_audio(max_abr_kbps: int = 64) -> str:
+    """Return a yt-dlp selector restricted strictly to audio-only streams at or below max_abr_kbps."""
+    cap = max(16, int(max_abr_kbps))
+    return f"bestaudio[abr<={cap}][vcodec=none]/worstaudio[vcodec=none]"
+
+
 def _should_retry_cookieless(exc: Exception) -> bool:
     """Return True when retrying without cookies.txt can recover from stale cookies."""
     return is_youtube_403_error(exc) or is_youtube_format_unavailable_error(exc)
@@ -70,7 +78,6 @@ _PRUNED_RAW_INFO_FIELDS: Tuple[str, ...] = (
     "automatic_captions",
     "subtitles",
     "comments",
-    "heatmap",
 )
 
 
@@ -174,6 +181,8 @@ class AbstractYouTubeClient(ABC):
             "fps": 30.0,
             "thumbnail": None,
             "storyboards": [],
+            "heatmap": [],
+            "chapters": [],
         }
 
     @abstractmethod
@@ -284,6 +293,18 @@ class AbstractYouTubeClient(ABC):
     ) -> str:
         """Download a bounded [start_time, end_time] clip segment via yt-dlp range fallback."""
         raise NotImplementedError("download_clip_segment is not implemented")
+
+    def download_low_bitrate_audio(
+        self,
+        url: str,
+        target_dir: str,
+        *,
+        max_abr_kbps: int = 64,
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[dict]:
+        """Download a temporary low-bitrate audio-only stream for Gaming discovery."""
+        return None
 
 
 class YouTubeClient(AbstractYouTubeClient):
@@ -578,6 +599,8 @@ class YouTubeClient(AbstractYouTubeClient):
             "fps": best_fps if best_fps > 0.0 else 30.0,
             "thumbnail": thumb,
             "storyboards": self._extract_storyboards(info),
+            "heatmap": normalize_heatmap(info.get("heatmap")),
+            "chapters": normalize_chapters(info.get("chapters")),
         }
 
     @staticmethod
@@ -1123,6 +1146,184 @@ class YouTubeClient(AbstractYouTubeClient):
             force_refresh=force_refresh,
         )
 
+    @staticmethod
+    def _cleanup_stem_artifacts(target_dir: str, stem: str) -> None:
+        real_dir = os.path.realpath(target_dir)
+        if not stem or not os.path.isdir(real_dir):
+            return
+        try:
+            for entry in os.scandir(real_dir):
+                if not entry.name.startswith(stem) or entry.is_symlink():
+                    continue
+                candidate = os.path.realpath(entry.path)
+                if os.path.commonpath([real_dir, candidate]) != real_dir:
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    @staticmethod
+    def _locate_downloaded_audio(
+        ydl_any: Any,
+        info: Any,
+        target_dir: str,
+        stem: str,
+    ) -> Tuple[str, Optional[str], str, Optional[float]]:
+        real_dir = os.path.realpath(target_dir)
+
+        def _safe_existing(candidate: Any) -> Optional[str]:
+            if not isinstance(candidate, str) or not candidate:
+                return None
+            if os.path.islink(candidate):
+                return None
+            real_cand = os.path.realpath(candidate)
+            if os.path.commonpath([real_dir, real_cand]) != real_dir:
+                return None
+            if not os.path.isfile(real_cand):
+                return None
+            return real_cand
+
+        meta: Dict[str, Any] = info if isinstance(info, dict) else {}
+        req_dl = meta.get("requested_downloads")
+        dl_entry: Dict[str, Any] = (
+            req_dl[0]
+            if isinstance(req_dl, list) and req_dl and isinstance(req_dl[0], dict)
+            else {}
+        )
+        found = _safe_existing(dl_entry.get("filepath")) or _safe_existing(meta.get("filepath"))
+        if found is None and hasattr(ydl_any, "prepare_filename") and isinstance(info, dict):
+            try:
+                found = _safe_existing(ydl_any.prepare_filename(info))
+            except Exception:
+                found = None
+        if found is None and os.path.isdir(real_dir):
+            for entry in os.scandir(real_dir):
+                if not entry.name.startswith(stem) or entry.name.endswith((".part", ".tmp")):
+                    continue
+                found = _safe_existing(entry.path)
+                if found is not None:
+                    break
+        if found is None:
+            raise RuntimeError("Low-bitrate audio download did not produce a file.")
+
+        ext = str(
+            dl_entry.get("ext")
+            or meta.get("ext")
+            or os.path.splitext(found)[1].lstrip(".")
+            or "m4a"
+        ).strip().lower()
+        raw_fmt = dl_entry.get("format_id") or meta.get("format_id")
+        format_id = str(raw_fmt).strip() if raw_fmt is not None and str(raw_fmt).strip() else None
+        abr = _finite_non_negative_float(
+            dl_entry.get("abr")
+            or meta.get("abr")
+            or dl_entry.get("tbr")
+            or meta.get("tbr")
+        )
+        return found, format_id, ext, abr
+
+    def download_low_bitrate_audio(
+        self,
+        url: str,
+        target_dir: str,
+        *,
+        max_abr_kbps: int = 64,
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[dict]:
+        """Download a temporary audio-only stream (<= max_abr_kbps) with no video or remuxer."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+
+        os.makedirs(target_dir, exist_ok=True)
+        stem = f"analysis_audio_{uuid.uuid4().hex[:10]}"
+        format_spec = _format_spec_for_low_bitrate_audio(max_abr_kbps)
+        configured_cookiefile, active_cookiefile = self._resolve_cookie_pair(url)
+        cached_ie = self._get_cached_ie_result(url, active_cookiefile, copy_result=True)
+
+        def _audio_opts(cookiefile: Optional[str]) -> Dict[str, Any]:
+            opts, _ = self._build_download_opts(
+                format_spec=format_spec,
+                target_dir=target_dir,
+                filename_prefix=stem,
+                cookiefile=cookiefile,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            opts.pop("merge_output_format", None)
+            opts.pop("postprocessors", None)
+            return opts
+
+        def _finalize(ydl_any: Any, info: Any) -> dict:
+            file_path, format_id, ext, abr = self._locate_downloaded_audio(
+                ydl_any, info, target_dir, stem
+            )
+            if abr is not None and abr > float(max_abr_kbps):
+                print(
+                    f"[youtube-client] WARNING: No <={int(max_abr_kbps)} kbps audio-only stream available "
+                    f"for {url}; fell back to format {format_id or 'unknown'} ({abr:.1f} kbps)."
+                )
+            return {
+                "file_path": file_path,
+                "format_id": format_id or "low_audio",
+                "ext": ext,
+                "abr": abr,
+                "filesize": os.path.getsize(file_path),
+            }
+
+        last_err: Optional[Exception] = None
+        opts: Any = _audio_opts(active_cookiefile)
+        with _open_youtube_dl(opts) as ydl:
+            ydl_any: Any = ydl
+            if cached_ie is not None:
+                try:
+                    info = ydl_any.process_ie_result(cached_ie, download=True)
+                    return _finalize(ydl_any, info)
+                except Exception as cache_err:
+                    self._cleanup_stem_artifacts(target_dir, stem)
+                    if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(cache_err):
+                        raise YouTubeDownloadCancelledError("YouTube download cancelled.") from cache_err
+                    self._evict_cached_ie_result(url, active_cookiefile)
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+
+            try:
+                info = ydl_any.extract_info(url, download=True)
+                return _finalize(ydl_any, info)
+            except Exception as primary_err:
+                self._cleanup_stem_artifacts(target_dir, stem)
+                if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(primary_err):
+                    raise YouTubeDownloadCancelledError("YouTube download cancelled.") from primary_err
+                last_err = primary_err
+
+        if active_cookiefile is not None and last_err is not None and _should_retry_cookieless(last_err):
+            if cancel_event is not None and cancel_event.is_set():
+                raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+            self._evict_cached_ie_result(url, None)
+            with _open_youtube_dl(_audio_opts(None)) as ydl_retry:
+                ydl_retry_any: Any = ydl_retry
+                try:
+                    info = ydl_retry_any.extract_info(url, download=True)
+                    res = _finalize(ydl_retry_any, info)
+                    self._set_cookieless_override(url, configured_cookiefile)
+                    return res
+                except Exception as fallback_err:
+                    self._cleanup_stem_artifacts(target_dir, stem)
+                    if (cancel_event is not None and cancel_event.is_set()) or _is_download_cancelled_exc(fallback_err):
+                        raise YouTubeDownloadCancelledError("YouTube download cancelled.") from fallback_err
+                    last_err = fallback_err
+
+        assert last_err is not None
+        raise classify_youtube_download_exception(
+            last_err,
+            used_cookies=(configured_cookiefile is not None),
+        ) from last_err
+
     def get_video_info_fast(self, url: str) -> dict:
         """Get video title, ID, channel, and duration without downloading, caching raw extraction for download reuse."""
         _, cookiefile = self._resolve_cookie_pair(url)
@@ -1605,11 +1806,18 @@ class YouTubeClient(AbstractYouTubeClient):
 
 
 class MockYouTubeClient(AbstractYouTubeClient):
-    def __init__(self, mock_info: Optional[dict] = None, mock_transcript: Optional[list] = None):
+    def __init__(
+        self,
+        mock_info: Optional[dict] = None,
+        mock_transcript: Optional[list] = None,
+        mock_low_bitrate_audio_bytes: Optional[bytes] = None,
+    ):
         self.mock_info = mock_info or {"title": "Mock Video", "id": "mock_id_123", "channel": "Mock Channel"}
         self.mock_transcript = mock_transcript or []
+        self.mock_low_bitrate_audio_bytes = mock_low_bitrate_audio_bytes
         self.downloaded_urls = []
         self.downloaded_dirs = []
+        self.downloaded_audio_urls = []
 
     def extract_video_id(self, url: str) -> Optional[str]:
         if "watch?v=" in url:
@@ -1624,6 +1832,21 @@ class MockYouTubeClient(AbstractYouTubeClient):
             "id": self.mock_info.get("id", self.extract_video_id(url)),
             "channel": self.mock_info.get("channel", "Mock Channel"),
             "duration": self.mock_info.get("duration"),
+        }
+
+    def get_video_metadata(self, url: str) -> dict:
+        return {
+            "title": self.mock_info.get("title", "Mock Video"),
+            "id": self.mock_info.get("id", self.extract_video_id(url)),
+            "channel": self.mock_info.get("channel", "Mock Channel"),
+            "duration": self.mock_info.get("duration"),
+            "width": int(self.mock_info.get("width") or 0),
+            "height": int(self.mock_info.get("height") or 0),
+            "fps": float(self.mock_info.get("fps") or 30.0),
+            "thumbnail": self.mock_info.get("thumbnail"),
+            "storyboards": list(self.mock_info.get("storyboards") or []),
+            "heatmap": normalize_heatmap(self.mock_info.get("heatmap")),
+            "chapters": normalize_chapters(self.mock_info.get("chapters")),
         }
 
     def fetch_transcript(self, video_id: str) -> list:
@@ -1669,3 +1892,31 @@ class MockYouTubeClient(AbstractYouTubeClient):
         if progress_callback:
             progress_callback(100.0)
         return output_path
+
+    def download_low_bitrate_audio(
+        self,
+        url: str,
+        target_dir: str,
+        *,
+        max_abr_kbps: int = 64,
+        progress_callback = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[dict]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise YouTubeDownloadCancelledError("YouTube download cancelled.")
+        self.downloaded_audio_urls.append((url, max_abr_kbps))
+        if self.mock_low_bitrate_audio_bytes is None:
+            return None
+        os.makedirs(target_dir, exist_ok=True)
+        out_path = os.path.join(target_dir, f"analysis_audio_{uuid.uuid4().hex[:8]}.m4a")
+        with open(out_path, "wb") as f:
+            f.write(self.mock_low_bitrate_audio_bytes)
+        if progress_callback:
+            progress_callback(100.0)
+        return {
+            "file_path": out_path,
+            "format_id": "139",
+            "ext": "m4a",
+            "abr": float(min(48, max_abr_kbps)),
+            "filesize": len(self.mock_low_bitrate_audio_bytes),
+        }

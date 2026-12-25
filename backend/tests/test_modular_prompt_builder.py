@@ -348,6 +348,48 @@ def test_back_to_back_hooks_allowed_and_universal_guardrails():
     assert "never begin `start_id` on host transition cues" in prompt.lower()
 
 
+def test_gaming_prompt_uses_multi_signal_moment_completion_and_leaves_podcast_unchanged():
+    builder = ModularCompositePromptBuilder()
+    podcast_base = builder.build_prompt(
+        transcript_text="[#0 | 0.00s-10.00s] Podcast talk",
+        preset_id="auto",
+        content_mode="podcast",
+    )
+    podcast_with_extra = builder.build_prompt(
+        transcript_text="[#0 | 0.00s-10.00s] Podcast talk",
+        preset_id="auto",
+        content_mode="podcast",
+        signal_summary="Audio peaks: 3",
+        has_transcript=False,
+    )
+    assert podcast_with_extra == podcast_base
+    assert "MULTI-SIGNAL TIMELINE GUIDE" not in podcast_base
+    assert "ACKNOWLEDGMENT FILLER TRAP" in podcast_base
+    assert "THOUGHT COMPLETION RULE" in podcast_base
+
+    gaming_prompt = builder.build_prompt(
+        transcript_text="[#0 | 10.00s-25.00s] [AUDIO_PEAK 0.91 (silence_to_spike)] silence to spike peak (no captions)\n",
+        preset_id="gaming_all",
+        content_mode="gaming",
+        min_duration=5,
+        max_duration=60,
+        signal_summary="Speech captions: none (captionless video); Audio peaks: 1; Most Replayed hotspots: 1; Chapters: 1",
+        has_transcript=False,
+    )
+    assert "MULTI-SIGNAL TIMELINE GUIDE" in gaming_prompt
+    assert "GAMING MOMENT COMPLETION RULE" in gaming_prompt
+    assert "ACKNOWLEDGMENT FILLER TRAP" not in gaming_prompt
+    assert "THOUGHT COMPLETION RULE" not in gaming_prompt
+    assert "5 AND 60 SECONDS" in gaming_prompt
+    assert "SIGNAL OVERVIEW:" in gaming_prompt
+    assert "Speech captions: none (captionless video)" in gaming_prompt
+    assert "FUSED TIMELINE DATA:" in gaming_prompt
+    assert "no spoken dialogue is required" in gaming_prompt.lower()
+    assert '"start_id" (integer)' in gaming_prompt
+    assert '"end_id" (integer)' in gaming_prompt
+
+
+
 
 
 

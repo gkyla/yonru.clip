@@ -9,7 +9,17 @@ import uuid
 from typing import Optional, List, Dict, Any, Callable, Set, Tuple
 from dataclasses import dataclass
 
-from core.content_modes import DEFAULT_CONTENT_MODE, normalize_content_mode
+from core.content_modes import (
+    CONTENT_MODE_GAMING,
+    DEFAULT_CONTENT_MODE,
+    normalize_content_mode,
+)
+from core.discovery_signals import (
+    build_fused_gaming_timeline,
+    compute_signal_badges,
+    normalize_discovery_signals,
+    normalize_signal_badges,
+)
 from core.genai_client import (
     GenAIClient,
     GeminiGenAIClient,
@@ -376,13 +386,21 @@ class HookDiscoveryEngine:
     def _trim_boundary_fillers(
         cls, grouped_segments: list, start_id: int, end_id: int
     ) -> Tuple[int, int]:
-        """Trim standalone transition/backchannel filler segments from both hook ends."""
-        while start_id < end_id and cls._is_boundary_filler_segment(
-            str(grouped_segments[start_id].get("text", ""))
+        """Trim standalone transition/backchannel filler speech segments from both hook ends."""
+        while (
+            start_id < end_id
+            and grouped_segments[start_id].get("kind", "speech") == "speech"
+            and cls._is_boundary_filler_segment(
+                str(grouped_segments[start_id].get("text", ""))
+            )
         ):
             start_id += 1
-        while end_id > start_id and cls._is_boundary_filler_segment(
-            str(grouped_segments[end_id].get("text", ""))
+        while (
+            end_id > start_id
+            and grouped_segments[end_id].get("kind", "speech") == "speech"
+            and cls._is_boundary_filler_segment(
+                str(grouped_segments[end_id].get("text", ""))
+            )
         ):
             end_id -= 1
         return start_id, end_id
@@ -578,6 +596,9 @@ class HookDiscoveryEngine:
         grouped_segments: list,
         effective_min_dur: float,
         effective_max_dur: float,
+        *,
+        speech_segments: Optional[list] = None,
+        max_video_duration: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """Resolve integer segment IDs into trimmed boundaries, exact timestamps, and quote text."""
         start_id = self._safe_int(hook.get("start_id"))
@@ -599,6 +620,9 @@ class HookDiscoveryEngine:
             return self._safe_float(grouped_segments[idx].get("start")) or 0.0
 
         def _seg_end(idx: int) -> float:
+            explicit_end = self._safe_float(grouped_segments[idx].get("end"))
+            if explicit_end is not None:
+                return max(_seg_start(idx), explicit_end)
             return _seg_start(idx) + max(0.0, self._safe_float(grouped_segments[idx].get("duration")) or 0.0)
 
         span_start = _seg_start(start_id)
@@ -607,7 +631,9 @@ class HookDiscoveryEngine:
         start_id, end_id = self._trim_boundary_fillers(grouped_segments, start_id, end_id)
 
         h_start = round(_seg_start(start_id), 2)
-        h_end = round(_seg_end(end_id), 2)
+        h_end = round(max(_seg_end(i) for i in range(start_id, end_id + 1)), 2)
+        if max_video_duration is not None and math.isfinite(max_video_duration) and max_video_duration > 0.0:
+            h_end = min(h_end, round(max_video_duration, 2))
         if (h_end - h_start) > effective_max_dur:
             h_end = round(h_start + effective_max_dur, 2)
         h_dur = round(h_end - h_start, 2)
@@ -618,11 +644,16 @@ class HookDiscoveryEngine:
         resolved["start"] = h_start
         resolved["end"] = h_end
         resolved["duration_seconds"] = h_dur
-        sliced_quote = self._slice_segments_quote(grouped_segments, start_id, end_id)
-        if sliced_quote:
-            resolved["transcript_quote"] = sliced_quote
-        elif "transcript_quote" not in resolved or resolved["transcript_quote"] is None:
-            resolved["transcript_quote"] = ""
+        if speech_segments is not None:
+            resolved["transcript_quote"] = self._extract_transcript_quote(
+                speech_segments, h_start, h_end
+            )
+        else:
+            sliced_quote = self._slice_segments_quote(grouped_segments, start_id, end_id)
+            if sliced_quote:
+                resolved["transcript_quote"] = sliced_quote
+            elif "transcript_quote" not in resolved or resolved["transcript_quote"] is None:
+                resolved["transcript_quote"] = ""
         resolved.pop("start_id", None)
         resolved.pop("end_id", None)
         return resolved
@@ -666,12 +697,15 @@ class HookDiscoveryEngine:
         grouped_segments: Optional[list] = None,
         on_attempt: Optional[Callable[..., None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        discovery_signals: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        """Direct AI transcript hook discovery with sentence grouping, retries, and scoring."""
+        """Direct AI hook discovery from speech transcripts or fused gaming Discovery Signals."""
         if cancel_event is not None and cancel_event.is_set():
             raise HookDiscoveryCancelledError("Hook discovery cancelled.")
 
         opts = options or HookDiscoveryOptions()
+        resolved_mode = normalize_content_mode(opts.content_mode)
+        is_gaming = resolved_mode == CONTENT_MODE_GAMING
 
         active_model = self.get_active_model_name()
         client = self.client
@@ -685,18 +719,40 @@ class HookDiscoveryEngine:
             else self._group_words_into_sentences(transcript_segments)
         )
         effective_video_duration = self._resolve_effective_duration(video_info, grouped_segments)
-        print(
-            f"[hook-discovery-engine] Requesting transcript-based analysis for {len(transcript_segments)} "
-            f"segments grouped into {len(grouped_segments)} sentences "
-            f"(mode={opts.extraction_mode}, preset={opts.preset_id}, auto={opts.auto_hooks}, num={opts.num_hooks})..."
-        )
+        signal_summary: Optional[str] = None
+        has_transcript = bool(grouped_segments)
 
-        transcript_lines = []
-        for idx, s in enumerate(grouped_segments):
-            start = float(s["start"])
-            dur = float(s["duration"])
-            transcript_lines.append(f"[#{idx} | {start:.2f}s-{start + dur:.2f}s] {s['text']}")
-        transcript_text = ("\n".join(transcript_lines) + "\n") if transcript_lines else ""
+        if is_gaming:
+            fused = build_fused_gaming_timeline(
+                grouped_segments,
+                discovery_signals,
+                video_duration=effective_video_duration,
+                min_duration=opts.min_duration,
+                max_duration=opts.max_duration,
+            )
+            timeline_entries: list = fused.entries
+            transcript_text = fused.timeline_text
+            signal_summary = fused.signal_summary
+            has_transcript = fused.has_transcript
+            if effective_video_duration is None:
+                effective_video_duration = fused.effective_duration
+            if not timeline_entries:
+                print("[hook-discovery-engine] No gaming transcript or discovery signals available; skipping LLM call.")
+                return []
+        else:
+            timeline_entries = grouped_segments
+            transcript_lines = []
+            for idx, s in enumerate(grouped_segments):
+                start = float(s["start"])
+                dur = float(s["duration"])
+                transcript_lines.append(f"[#{idx} | {start:.2f}s-{start + dur:.2f}s] {s['text']}")
+            transcript_text = ("\n".join(transcript_lines) + "\n") if transcript_lines else ""
+
+        print(
+            f"[hook-discovery-engine] Requesting analysis for {len(transcript_segments)} "
+            f"transcript segments into {len(timeline_entries)} timeline entries "
+            f"(content_mode={resolved_mode}, mode={opts.extraction_mode}, preset={opts.preset_id}, auto={opts.auto_hooks}, num={opts.num_hooks})..."
+        )
 
         custom_archetype = None
         if opts.extraction_mode == "custom" and opts.prompt_file:
@@ -704,18 +760,32 @@ class HookDiscoveryEngine:
             if custom_archetype is None:
                 print(f"[hook-discovery-engine] Failed to load prompt file {opts.prompt_file} via repository, falling back to preset builder")
 
-        prompt = self.modular_builder.build_prompt(
-            transcript_text=transcript_text,
-            preset_id=opts.preset_id,
-            custom_archetype=custom_archetype,
-            focus_topic=opts.focus_topic,
-            min_duration=opts.min_duration,
-            max_duration=opts.max_duration,
-            num_hooks=opts.num_hooks,
-            auto_hooks=True,
-            video_duration=effective_video_duration,
-            content_mode=normalize_content_mode(opts.content_mode),
-        )
+        build_kwargs: Dict[str, Any] = {
+            "transcript_text": transcript_text,
+            "preset_id": opts.preset_id,
+            "custom_archetype": custom_archetype,
+            "focus_topic": opts.focus_topic,
+            "min_duration": opts.min_duration,
+            "max_duration": opts.max_duration,
+            "num_hooks": opts.num_hooks,
+            "auto_hooks": True,
+            "video_duration": effective_video_duration,
+            "content_mode": resolved_mode,
+        }
+        if is_gaming:
+            try:
+                builder_params = inspect.signature(self.modular_builder.build_prompt).parameters
+            except (TypeError, ValueError):
+                builder_params = {}
+            builder_accepts_kwargs = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in builder_params.values()
+            )
+            if builder_accepts_kwargs or "signal_summary" in builder_params:
+                build_kwargs["signal_summary"] = signal_summary
+            if builder_accepts_kwargs or "has_transcript" in builder_params:
+                build_kwargs["has_transcript"] = has_transcript
+
+        prompt = self.modular_builder.build_prompt(**build_kwargs)
 
         effective_min_dur = (
             0.0
@@ -823,7 +893,12 @@ class HookDiscoveryEngine:
                     uses_segment_ids = "start_id" in raw_hook or "end_id" in raw_hook
                     if uses_segment_ids:
                         hook = self._resolve_hook_from_segment_ids(
-                            raw_hook, grouped_segments, effective_min_dur, effective_max_dur
+                            raw_hook,
+                            timeline_entries,
+                            effective_min_dur,
+                            effective_max_dur,
+                            speech_segments=grouped_segments if is_gaming else None,
+                            max_video_duration=effective_video_duration,
                         )
                     else:
                         hook = self._resolve_hook_from_timestamps(
@@ -831,6 +906,11 @@ class HookDiscoveryEngine:
                         )
                     if hook is None:
                         continue
+
+                    if is_gaming or discovery_signals is not None:
+                        hook["signal_badges"] = compute_signal_badges(
+                            hook["start"], hook["end"], discovery_signals
+                        )
 
                     v_score = hook.get("virality_score")
                     if not isinstance(v_score, (int, float)) or v_score < 0 or v_score > 100:
@@ -996,6 +1076,7 @@ class HookDiscoveryEngine:
         transcript_segments: Optional[list] = None,
         options: Optional[HookDiscoveryOptions] = None,
         force_reanalyze: bool = False,
+        discovery_signals: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """Primary high-leverage entry point for hook discovery and persistence."""
         cache_path = self._get_cache_path(video_info)
@@ -1008,17 +1089,34 @@ class HookDiscoveryEngine:
                 print(f"[hook-discovery-engine] Hooks loaded from cache: {cache_path}")
                 return cached
 
-        if not transcript_segments:
+        opts = options or HookDiscoveryOptions()
+        is_gaming = normalize_content_mode(opts.content_mode) == CONTENT_MODE_GAMING
+        normalized_signals = (
+            normalize_discovery_signals(discovery_signals, default_content_mode=CONTENT_MODE_GAMING)
+            if discovery_signals is not None
+            else None
+        )
+        has_gaming_signals = bool(
+            is_gaming
+            and normalized_signals is not None
+            and (
+                normalized_signals["audio_peaks"]
+                or normalized_signals["heatmap"]
+                or normalized_signals["chapters"]
+            )
+        )
+        if not transcript_segments and not has_gaming_signals:
             print("[hook-discovery-engine] No transcript segments provided for generation.")
             return []
 
-        opts = options or HookDiscoveryOptions()
-        grouped_segments = self.group_transcript_segments(transcript_segments)
+        segments_list = list(transcript_segments) if transcript_segments else []
+        grouped_segments = self.group_transcript_segments(segments_list)
         raw_hooks = self.discover_from_transcript(
-            transcript_segments,
+            segments_list,
             video_info=video_info,
             options=opts,
             grouped_segments=grouped_segments,
+            discovery_signals=discovery_signals,
         )
         return self.finalize_discovered_hooks(
             raw_hooks,
@@ -1100,6 +1198,9 @@ class HookDiscoveryEngine:
                     sliced = self._extract_transcript_quote(grouped_segments, h["start"], h["end"])
                     if sliced:
                         h["transcript_quote"] = sliced
+
+                if "signal_badges" in h:
+                    h["signal_badges"] = normalize_signal_badges(h.get("signal_badges"))
 
                 thumb_name = f"thumb_{int(h['start'])}.jpg"
                 thumb_local_path = os.path.join(target_dir, thumb_name)
