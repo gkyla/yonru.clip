@@ -10,3 +10,6 @@ backend/venv
 *.mkv
 temp_assets
 scratch
+shared/remotion/src/ui-fonts.css
+shared/remotion/src/editor-fonts.css
+shared/remotion/src/fonts.css
