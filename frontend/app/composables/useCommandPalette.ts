@@ -22,6 +22,8 @@ import {
 } from '../utils/workspaceCatalogCache';
 import {
   buildFolderNameMap,
+  formatContentModeLabel,
+  normalizeContentMode,
   resolvePromptPresets
 } from '../utils/promptPresets';
 import { useWorkspaceShell } from './useWorkspaceShell';
@@ -557,6 +559,8 @@ function createCommandPaletteState() {
     // 4. PROMPT TEMPLATES
     const canonicalPresets = resolvePromptPresets(state.promptPresets?.value);
     for (const p of canonicalPresets) {
+      const presetMode = normalizeContentMode(p.content_mode);
+      const modeLabel = formatContentModeLabel(presetMode);
       items.push({
         id: `prompt-preset-${p.id}`,
         title: p.name,
@@ -565,7 +569,7 @@ function createCommandPaletteState() {
         subcategory: 'preset',
         groupLabel: 'Preset Prompt',
         icon: p.icon,
-        badge: 'Preset',
+        badge: presetMode === 'gaming' ? 'Gaming Preset' : 'Preset',
         actionLabel: 'Apply',
         keywords: [
           'prompt',
@@ -573,11 +577,21 @@ function createCommandPaletteState() {
           'presets',
           'hook',
           'template',
+          presetMode,
+          ...modeLabel
+            .toLowerCase()
+            .split(/[\s/]+/)
+            .filter(Boolean),
           p.id,
           ...p.name.toLowerCase().split(/\s+/).filter(Boolean),
           ...p.description.toLowerCase().split(/\s+/).filter(Boolean)
         ],
         handler: () => {
+          if (state.setContentMode) {
+            state.setContentMode(presetMode);
+          } else if (state.contentMode) {
+            state.contentMode.value = presetMode;
+          }
           state.extractionMode.value = 'preset';
           state.selectedPresetId.value = p.id;
           state.selectedPrompt.value = 'prompt.json';

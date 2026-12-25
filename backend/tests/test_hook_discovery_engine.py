@@ -2473,6 +2473,76 @@ def test_load_cached_hooks_preserves_creator_adjusted_short_and_long_bounds(tmp_
     assert by_theme["Clamped To Video End"]["end"] == 3600.0
 
 
+def test_finalize_discovered_hooks_respects_5s_gaming_min_duration(tmp_path, fake_transcoder):
+    from core.hook_discovery_engine import HookDiscoveryOptions
+
+    video_dir = tmp_path / "gaming_5s"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    video_info = {
+        "video_id": "gam5s123456",
+        "folder_name": "gaming_5s",
+        "folder_path": str(video_dir),
+        "duration": 120.0,
+        "file_path": None,
+    }
+    engine = HookDiscoveryEngine(media_transcoder=fake_transcoder)
+    raw_hooks = [
+        {"theme": "Quick Clutch", "start": 10.0, "end": 16.0, "virality_score": 92, "virality_reason": "Clean ace"},
+        {"theme": "Micro Fail", "start": 40.0, "end": 43.0, "virality_score": 85, "virality_reason": "Instant karma"},
+    ]
+    opts = HookDiscoveryOptions(
+        preset_id="gaming_all",
+        content_mode="gaming",
+        min_duration=5,
+        max_duration=60,
+    )
+    finalized = engine.finalize_discovered_hooks(raw_hooks, video_info, options=opts)
+    by_theme = {h["theme"]: h for h in finalized}
+    assert by_theme["Quick Clutch"]["end"] - by_theme["Quick Clutch"]["start"] == 6.0
+    assert by_theme["Micro Fail"]["end"] - by_theme["Micro Fail"]["start"] == 5.0
+
+
+def test_discover_from_transcript_forwards_content_mode_to_prompt_builder(fake_transcoder):
+    from core.hook_discovery_engine import HookDiscoveryOptions
+    from unittest.mock import MagicMock
+
+    captured = {}
+
+    class StubBuilder:
+        def build_prompt(self, **kwargs):
+            captured.update(kwargs)
+            return "stub prompt"
+
+    fake_genai = MagicMock()
+    fake_genai.generate_json.return_value = json.dumps(
+        [{"theme": "Ace", "start_id": 0, "end_id": 1, "virality_score": 95, "virality_reason": "Huge play"}]
+    )
+
+    from typing import Any, cast
+
+    engine = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=fake_genai,
+        modular_builder=cast(Any, StubBuilder()),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    segments = [
+        {"start": 0.0, "duration": 4.0, "text": "watch this"},
+        {"start": 4.0, "duration": 3.0, "text": "no way"},
+    ]
+    opts = HookDiscoveryOptions(
+        preset_id="gaming_clutch",
+        content_mode="gaming",
+        min_duration=5,
+        max_duration=60,
+    )
+    engine.discover_from_transcript(segments, video_info={"duration": 120.0}, options=opts)
+    assert captured["content_mode"] == "gaming"
+    assert captured["preset_id"] == "gaming_clutch"
+    assert captured["min_duration"] == 5
+    assert captured["max_duration"] == 60
+
+
 
 
 

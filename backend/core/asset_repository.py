@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from typing import Optional, Dict, Any, List, Tuple, Callable
 from abc import ABC, abstractmethod
 import httpx
+from core.content_modes import (
+    DEFAULT_CONTENT_MODE,
+    normalize_content_mode,
+    validate_content_mode,
+)
 from core.youtube_client import YouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError
 from core.media_transcoder import MediaSpecs, MediaTranscoder
@@ -46,6 +51,7 @@ class _SourceCatalogEntry:
     has_hooks: bool
     specs: Optional[MediaSpecs]
     raw_meta: Optional[Dict[str, Any]]
+    content_mode: str = DEFAULT_CONTENT_MODE
 
     @property
     def fingerprint(self) -> Tuple[Optional[str], int, int, Optional[Tuple[int, int]], bool, bool, bool]:
@@ -88,9 +94,14 @@ class AssetStore(ABC):
         *,
         prefetched_info: Optional[dict] = None,
         download_thumbnail: bool = True,
+        content_mode: Optional[str] = None,
     ) -> dict:
         """Create or load a metadata-backed source entry without downloading full video files."""
         raise NotImplementedError("ensure_source_entry is not implemented")
+
+    def set_source_content_mode(self, folder_name: str, content_mode: str) -> Optional[str]:
+        """Persist content_mode on a cached source folder's metadata."""
+        return validate_content_mode(content_mode)
 
     def prune_legacy_previews(self) -> Dict[str, int]:
         """Remove obsolete 360p preview.mp4 files while preserving catalog metadata."""
@@ -282,6 +293,9 @@ class AssetRepository(AssetStore):
             "channel": str(channel),
             "added_at": added_at,
             "last_analyzed_at": last_analyzed_at,
+            "content_mode": normalize_content_mode(
+                raw_meta.get("content_mode") if isinstance(raw_meta, dict) else None
+            ),
         }
 
     @staticmethod
@@ -610,6 +624,7 @@ class AssetRepository(AssetStore):
             has_hooks=has_hooks,
             specs=specs,
             raw_meta=dict(raw_meta) if raw_meta is not None else None,
+            content_mode=meta["content_mode"],
         )
         with self._index_lock:
             self._index_catalog_entry_locked(entry, fallback_video_id=fallback_video_id)
@@ -680,6 +695,7 @@ class AssetRepository(AssetStore):
             "has_local_video": entry.has_local_video,
             "hd_ready": entry.hd_ready,
             "has_hooks": entry.has_hooks,
+            "content_mode": entry.content_mode,
             "heatmap": [],
         }
 
@@ -763,6 +779,7 @@ class AssetRepository(AssetStore):
         *,
         prefetched_info: Optional[dict] = None,
         download_thumbnail: bool = True,
+        content_mode: Optional[str] = None,
     ) -> dict:
         """Create or refresh a metadata-backed source entry without downloading full MP4 files."""
         video_id = self.client.extract_video_id(url)
@@ -857,6 +874,15 @@ class AssetRepository(AssetStore):
             if download_thumbnail:
                 self._download_cover_thumbnail(target_dir, resolved_id, remote_thumb)
 
+            resolved_mode = (
+                validate_content_mode(content_mode)
+                if content_mode is not None
+                else normalize_content_mode(
+                    existing_meta.get("content_mode")
+                    or (cached.get("content_mode") if cached else None)
+                )
+            )
+
             updated_meta: Dict[str, Any] = {
                 **existing_meta,
                 "video_id": resolved_id,
@@ -869,6 +895,7 @@ class AssetRepository(AssetStore):
                 "height": int(height) if isinstance(height, (int, float)) and not isinstance(height, bool) else 0,
                 "fps": round(float(fps), 2) if isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0 else 30.0,
                 "youtube_url": existing_meta.get("youtube_url") or url,
+                "content_mode": resolved_mode,
             }
             if isinstance(remote_thumb, str) and remote_thumb.strip():
                 updated_meta["thumbnail_remote_url"] = remote_thumb.strip()
@@ -896,6 +923,7 @@ class AssetRepository(AssetStore):
                     "height": updated_meta["height"],
                     "has_local_video": False,
                     "hd_ready": False,
+                    "content_mode": resolved_mode,
                     "heatmap": [],
                 }
             )
@@ -1053,6 +1081,7 @@ class AssetRepository(AssetStore):
                 "raw_title": raw_title,
                 "channel": channel,
                 "added_at": added_at,
+                "content_mode": normalize_content_mode(existing_meta.get("content_mode")),
             }
             file_sig = self._stat_sig(file_path)
             if file_sig is not None and (specs.duration > 0.0 or (specs.width > 0 and specs.height > 0)):
@@ -1104,6 +1133,7 @@ class AssetRepository(AssetStore):
             "has_local_video": entry.has_local_video,
             "hd_ready": entry.hd_ready,
             "has_hooks": entry.has_hooks,
+            "content_mode": entry.content_mode,
         }
 
     def list_cached_video_ids(self) -> set[str]:
@@ -1493,6 +1523,20 @@ class AssetRepository(AssetStore):
         self.invalidate_catalog(folder_name)
         return ts
 
+    def set_source_content_mode(self, folder_name: str, content_mode: str) -> Optional[str]:
+        """Persist content_mode in metadata.json and invalidate the cached source catalog entry."""
+        normalized = validate_content_mode(content_mode)
+        src_path = self._resolve_safe_source_folder(folder_name)
+        if not os.path.isdir(src_path):
+            return None
+
+        existing_meta = self._read_source_metadata(src_path) or {}
+        updated_meta = {**existing_meta, "content_mode": normalized}
+        if self._write_source_metadata(src_path, updated_meta) is None:
+            return None
+        self.invalidate_catalog(folder_name)
+        return normalized
+
 
 
 
@@ -1565,10 +1609,13 @@ class MockAssetStore(AssetStore):
         *,
         prefetched_info: Optional[dict] = None,
         download_thumbnail: bool = True,
+        content_mode: Optional[str] = None,
     ) -> dict:
         self.calls.append(("ensure_source_entry", url))
         cached = self.get_cached_video(url)
         if cached:
+            if content_mode is not None:
+                cached["content_mode"] = validate_content_mode(content_mode)
             return cached
         info = prefetched_info or {}
         vid = info.get("id") or "mock_id"
@@ -1589,10 +1636,20 @@ class MockAssetStore(AssetStore):
             "has_local_video": False,
             "hd_ready": False,
             "mtime": 1600000000.0,
+            "content_mode": validate_content_mode(content_mode) if content_mode is not None else DEFAULT_CONTENT_MODE,
             "storyboards": info.get("storyboards", []),
         }
         self.cached_videos.append(mock_source)
         return mock_source
+
+    def set_source_content_mode(self, folder_name: str, content_mode: str) -> Optional[str]:
+        normalized = validate_content_mode(content_mode)
+        self.calls.append(("set_source_content_mode", folder_name, normalized))
+        for video in self.cached_videos:
+            if video.get("folder_name") == folder_name:
+                video["content_mode"] = normalized
+                return normalized
+        return None
 
 
     def list_cached_video_ids(self) -> set[str]:

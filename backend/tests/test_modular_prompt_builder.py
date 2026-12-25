@@ -5,13 +5,17 @@ def test_canonical_prompt_presets_catalog():
     from core.modular_prompt_builder import PROMPT_PRESET_IDS, PROMPT_PRESETS
 
     presets = ModularCompositePromptBuilder.list_presets()
-    assert len(presets) == 5
+    assert len(presets) == 9
     assert [p["id"] for p in presets] == [
         "auto",
         "humor",
         "educational",
         "storytelling",
         "debate",
+        "gaming_all",
+        "gaming_clutch",
+        "gaming_funny",
+        "gaming_rage",
     ]
     assert [p["name"] for p in presets] == [
         "Virality",
@@ -19,19 +23,92 @@ def test_canonical_prompt_presets_catalog():
         "Educational & Debunk",
         "Story & Deep Talk",
         "Hot Takes",
+        "All Highlights",
+        "Clutch & Big Plays",
+        "Funny & Fails",
+        "Rage & Reactions",
     ]
     assert PROMPT_PRESET_IDS == frozenset(
-        {"auto", "humor", "educational", "storytelling", "debate"}
+        {
+            "auto",
+            "humor",
+            "educational",
+            "storytelling",
+            "debate",
+            "gaming_all",
+            "gaming_clutch",
+            "gaming_funny",
+            "gaming_rage",
+        }
     )
-    assert len(PROMPT_PRESETS) == 5
+    assert len(PROMPT_PRESETS) == 9
     for preset in presets:
         assert preset["isPreset"] is True
+        assert preset["content_mode"] in ("podcast", "gaming")
         assert preset["description"]
         assert preset["icon"].startswith("ri:")
         assert preset["prompt"] == ModularCompositePromptBuilder.ARCHETYPES[preset["id"]]
+
+    podcast_presets = ModularCompositePromptBuilder.list_presets(content_mode="podcast")
+    assert [p["id"] for p in podcast_presets] == [
+        "auto",
+        "humor",
+        "educational",
+        "storytelling",
+        "debate",
+    ]
+    assert all(p["content_mode"] == "podcast" for p in podcast_presets)
+
+    gaming_presets = ModularCompositePromptBuilder.list_presets(content_mode="gaming")
+    assert [p["id"] for p in gaming_presets] == [
+        "gaming_all",
+        "gaming_clutch",
+        "gaming_funny",
+        "gaming_rage",
+    ]
+    assert all(p["content_mode"] == "gaming" for p in gaming_presets)
+
+    with pytest.raises(ValueError, match="content_mode"):
+        ModularCompositePromptBuilder.list_presets(content_mode="sports")
+
     # Mutating returned copy must not affect canonical catalog
     presets[0]["name"] = "Mutated"
     assert ModularCompositePromptBuilder.list_presets()[0]["name"] == "Virality"
+
+
+def test_content_mode_prompt_building_and_gaming_fallback():
+    builder = ModularCompositePromptBuilder()
+
+    podcast_prompt = builder.build_prompt(
+        transcript_text="[#0 | 0.00s-10.00s] Podcast talk",
+        preset_id="unknown_preset",
+        content_mode="podcast",
+    )
+    assert "viral podcast shorts" in podcast_prompt
+    assert ModularCompositePromptBuilder.ARCHETYPES["auto"] in podcast_prompt
+
+    gaming_prompt = builder.build_prompt(
+        transcript_text="[#0 | 0.00s-10.00s] Clutch round",
+        preset_id="unknown_preset",
+        content_mode="gaming",
+        min_duration=5,
+        max_duration=60,
+    )
+    assert "viral gaming shorts" in gaming_prompt
+    assert ModularCompositePromptBuilder.ARCHETYPES["gaming_all"] in gaming_prompt
+    assert "5 AND 60 SECONDS" in gaming_prompt
+    assert '"theme" (string)' in gaming_prompt
+    assert '"start_id" (integer)' in gaming_prompt
+    assert '"end_id" (integer)' in gaming_prompt
+    assert '"virality_score" (integer 0-100)' in gaming_prompt
+    assert '"virality_reason" (string' in gaming_prompt
+
+    clutch_prompt = builder.build_prompt(
+        transcript_text="[#0 | 0.00s-10.00s] 1v4 ace",
+        preset_id="gaming_clutch",
+        content_mode="gaming",
+    )
+    assert ModularCompositePromptBuilder.ARCHETYPES["gaming_clutch"] in clutch_prompt
 
 
 def test_default_auto_preset_generation():

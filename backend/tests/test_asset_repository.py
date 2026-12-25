@@ -1393,6 +1393,81 @@ class TestAssetRepository(unittest.TestCase):
                     new_end=3.0,
                 )
 
+    def test_content_mode_defaults_legacy_metadata_and_persists_updates(self):
+        legacy_folder = "[Test] Legacy_Mode_leg12345678"
+        legacy_dir = os.path.join(self.output_dir, "sources", legacy_folder)
+        os.makedirs(legacy_dir, exist_ok=True)
+        with open(os.path.join(legacy_dir, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(
+                {
+                    "video_id": "leg12345678",
+                    "title": "Legacy Video",
+                    "channel": "Test Channel",
+                    "added_at": 1700000100.0,
+                    "duration": 120.0,
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30.0,
+                },
+                mf,
+            )
+
+        by_folder = self.repo.get_cached_video_by_folder(legacy_folder)
+        assert by_folder is not None
+        self.assertEqual(by_folder["content_mode"], "podcast")
+
+        self.mock_client.extract_video_id = lambda url: url.split("v=")[-1]
+        by_url = self.repo.get_cached_video("https://youtube.com/watch?v=leg12345678")
+        assert by_url is not None
+        self.assertEqual(by_url["content_mode"], "podcast")
+
+        listed = self.repo.list_cached_videos(page=1, limit=10)
+        self.assertEqual(listed["videos"][0]["content_mode"], "podcast")
+
+        # Update mode to gaming via set_source_content_mode and verify persistence via cold repository
+        updated_mode = self.repo.set_source_content_mode(legacy_folder, "gaming")
+        self.assertEqual(updated_mode, "gaming")
+        refreshed = self.repo.get_cached_video_by_folder(legacy_folder)
+        assert refreshed is not None
+        self.assertEqual(refreshed["content_mode"], "gaming")
+        cold_repo = AssetRepository(
+            output_dir=self.output_dir,
+            youtube_client=self.mock_client,
+            media_transcoder=self.repo.transcoder,
+        )
+        cold_refreshed = cold_repo.get_cached_video_by_folder(legacy_folder)
+        assert cold_refreshed is not None
+        self.assertEqual(cold_refreshed["content_mode"], "gaming")
+
+        # Invalid mode and path traversal fail loudly
+        with self.assertRaises(ValueError):
+            self.repo.set_source_content_mode(legacy_folder, "sports")
+        with self.assertRaises(ValueError):
+            self.repo.set_source_content_mode("../escape", "gaming")
+
+        # Missing folder returns None
+        self.assertIsNone(self.repo.set_source_content_mode("missing_folder_zzz99999999", "gaming"))
+
+        # ensure_source_entry persists explicit content_mode across a cold repository reload
+        created = self.repo.ensure_source_entry(
+            "https://youtube.com/watch?v=gam12345678",
+            prefetched_info={
+                "id": "gam12345678",
+                "title": "Gaming Match",
+                "channel": "Gamer",
+                "duration": 240.0,
+                "width": 1920,
+                "height": 1080,
+                "fps": 60.0,
+            },
+            download_thumbnail=False,
+            content_mode="gaming",
+        )
+        self.assertEqual(created["content_mode"], "gaming")
+        cold_created = cold_repo.get_cached_video_by_folder(created["folder_name"])
+        assert cold_created is not None
+        self.assertEqual(cold_created["content_mode"], "gaming")
+
 
 
 

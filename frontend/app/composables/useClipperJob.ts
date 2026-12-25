@@ -15,6 +15,7 @@ import {
   hooksHaveSameBounds,
   resolveCanonicalActiveHook
 } from '../utils/hookClipMatcher';
+import { getDefaultPresetIdForMode } from '../utils/promptPresets';
 import {
   isAnalysisStatus,
   resetPipelineTelemetryRefs,
@@ -34,6 +35,7 @@ import {
   getWorkspaceCatalogCache
 } from '../utils/workspaceCatalogCache';
 import type {
+  ContentMode,
   CoverPanelTab,
   CropMapPoint,
   Hook,
@@ -188,6 +190,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     'selectedPrompt',
     () => 'prompt.json'
   );
+  const contentMode = useState<ContentMode>('contentMode', () => 'podcast');
   const extractionMode = useState<HookExtractionMode>(
     'extractionMode',
     () => 'preset'
@@ -839,14 +842,15 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         {
           url: targetUrl,
           language: language.value,
+          contentMode: contentMode.value,
           promptFile: selectedPrompt.value,
           numHooks: currentPrompt?.numHooks ?? 10,
           autoHooks: currentPrompt?.autoHooks ?? false,
           extractionMode: extractionMode.value,
           presetId: selectedPresetId.value,
           focusTopic: focusTopic.value ? focusTopic.value.trim() : null,
-          minDuration: minDuration.value || 30,
-          maxDuration: maxDuration.value || 180,
+          minDuration: minDuration.value,
+          maxDuration: maxDuration.value,
           force
         },
         callbacks
@@ -953,20 +957,26 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       const currentPrompt = promptsList.value.find(
         p => p.id === (options?.promptFile ?? selectedPrompt.value)
       );
+      const effectiveMode =
+        options?.contentMode ?? (force ? contentMode.value : undefined);
       const newJobId = await coordinator.analyzeCached(
         {
           videoId: targetVideoId,
           force,
+          contentMode: effectiveMode,
           extractionMode:
             options?.extractionMode ?? extractionMode.value ?? 'preset',
-          presetId: options?.presetId ?? selectedPresetId.value ?? 'auto',
+          presetId:
+            options?.presetId ??
+            selectedPresetId.value ??
+            getDefaultPresetIdForMode(effectiveMode),
           promptFile:
             options?.promptFile ?? selectedPrompt.value ?? 'prompt.json',
           focusTopic:
             options?.focusTopic ??
             (focusTopic.value ? focusTopic.value.trim() : null),
-          minDuration: options?.minDuration ?? minDuration.value ?? 30,
-          maxDuration: options?.maxDuration ?? maxDuration.value ?? 180,
+          minDuration: options?.minDuration ?? minDuration.value,
+          maxDuration: options?.maxDuration ?? maxDuration.value,
           autoHooks: options?.autoHooks ?? currentPrompt?.autoHooks ?? true
         },
         callbacks,

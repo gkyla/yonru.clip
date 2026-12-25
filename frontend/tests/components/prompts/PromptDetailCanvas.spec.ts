@@ -368,4 +368,34 @@ describe('PromptDetailCanvas Component', () => {
       wrapper.find('[data-testid="prompt-folder-select-empty"]').text()
     ).toContain('No custom folders yet.');
   });
+
+  it('shows Content Mode badge on read-only preset view', () => {
+    const wrapper = mount(PromptDetailCanvas, {
+      props: {
+        editingId: null,
+        isCreatingNew: false,
+        selectedPreset: {
+          id: 'gaming_all',
+          name: 'All Highlights',
+          description: 'Best gameplay moments',
+          icon: 'ri:gamepad-line',
+          prompt: 'Find clutches and fails.',
+          content_mode: 'gaming',
+          isPreset: true
+        },
+        promptName: '',
+        description: '',
+        promptText: '',
+        isDirty: false
+      },
+      global: { stubs: { Icon: true } }
+    });
+
+    expect(wrapper.find('[data-testid="preset-readonly-view"]').exists()).toBe(
+      true
+    );
+    expect(
+      wrapper.find('[data-testid="preset-content-mode-badge"]').text()
+    ).toBe('Gaming');
+  });
 });

@@ -2049,4 +2049,76 @@ describe('CinematicHookPreviewModal Component', () => {
     });
     nonReadyWrapper.unmount();
   });
+
+  it('renders signal badges, captionless moment summary fallback, and supports 5s clips without raising the 1s manual trim floor', async () => {
+    mockState.videoUrl.value = 'http://localhost:8000/static/test.mp4';
+    mockState.hasLocalVideo.value = true;
+    mockState.startSafetyBuffer.value = 0;
+
+    const captionlessHook: Hook = {
+      start: 20,
+      end: 26,
+      theme: 'Insane Boss Kill',
+      transcript_quote: '',
+      virality_score: 94,
+      virality_reason: 'Peak crowd energy and audio spike on final blow.',
+      signal_badges: ['audio_peak', 'most_replayed']
+    };
+
+    const wrapper = mount(CinematicHookPreviewModal, {
+      props: {
+        modelValue: true,
+        hook: captionlessHook,
+        videoId: 'gam-5s',
+        hasLocalVideo: true,
+        videoUrl: 'http://localhost:8000/static/test.mp4',
+        showAdjustDuration: true
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          Transition: { template: '<div><slot /></div>' },
+          TwoTierTimingSlider: {
+            name: 'TwoTierTimingSlider',
+            props: ['start', 'end', 'videoDuration', 'minDuration'],
+            template: '<div data-testid="slider-stub"></div>'
+          }
+        }
+      }
+    });
+
+    await nextTick();
+
+    const badges = wrapper.find('[data-testid="modal-signal-badges"]');
+    expect(badges.exists()).toBe(true);
+    expect(badges.text()).toContain('Audio Peak');
+    expect(badges.text()).toContain('Most Replayed');
+
+    const transcriptTab = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Moment Summary'));
+    await transcriptTab!.trigger('click');
+
+    expect(wrapper.text()).toContain('Moment Summary');
+    expect(
+      wrapper.find('[data-testid="modal-captionless-summary"]').text()
+    ).toBe('Peak crowd energy and audio spike on final blow.');
+    expect(wrapper.text()).not.toContain('No transcript quote available');
+
+    const slider = wrapper.findComponent({ name: 'TwoTierTimingSlider' });
+    expect(slider.props('minDuration')).toBeUndefined();
+
+    const endInput = wrapper.find<HTMLInputElement>('#hook-end-input');
+    await endInput.setValue('00:25');
+    await endInput.trigger('change');
+    expect(endInput.element.value).toBe('00:25');
+    expect(slider.props('end')).toBe(25);
+
+    await endInput.setValue('00:22');
+    await endInput.trigger('change');
+    expect(endInput.element.value).toBe('00:22');
+    expect(slider.props('end')).toBe(22);
+
+    wrapper.unmount();
+  });
 });

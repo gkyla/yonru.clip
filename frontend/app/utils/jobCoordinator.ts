@@ -18,7 +18,13 @@ import {
   buildSavedHooksCacheKey,
   getWorkspaceCatalogCache
 } from './workspaceCatalogCache';
+import {
+  getDefaultDurationBoundsForMode,
+  getDefaultPresetIdForMode,
+  normalizeContentMode
+} from './promptPresets';
 import type {
+  ContentMode,
   Hook,
   HookBoundsPersistencePayload,
   TranscriptSegment,
@@ -62,6 +68,7 @@ export interface PollingContext {
 export interface AnalysisSpec {
   url: string;
   language?: string;
+  contentMode?: ContentMode;
   promptFile?: string;
   numHooks?: number;
   autoHooks?: boolean;
@@ -75,6 +82,7 @@ export interface AnalysisSpec {
 
 export interface CachedAnalysisSpec {
   videoId: string;
+  contentMode?: ContentMode;
   promptFile?: string;
   numHooks?: number;
   autoHooks?: boolean;
@@ -129,6 +137,7 @@ export interface VideoMetadataUpdate {
   fps?: number;
   hasHeatmap?: boolean;
   hasLocalVideo?: boolean;
+  contentMode?: ContentMode;
   videoUrl?: string | null;
   folderName?: string | null;
 }
@@ -176,6 +185,7 @@ interface CachedVideoPayload {
   heatmap?: number[];
   has_heatmap?: boolean;
   has_local_video?: boolean;
+  content_mode?: ContentMode;
   asset_url?: string | null;
   folder_name?: string;
 }
@@ -316,6 +326,7 @@ export class IngestionJobCoordinator {
       meta.fps ?? 0,
       meta.hasHeatmap ?? false,
       meta.hasLocalVideo ?? false,
+      meta.contentMode ?? 'podcast',
       meta.videoUrl ?? '',
       meta.folderName ?? ''
     ]);
@@ -343,6 +354,7 @@ export class IngestionJobCoordinator {
       fps: res.video.fps,
       hasHeatmap: res.video.has_heatmap || false,
       hasLocalVideo,
+      contentMode: normalizeContentMode(res.video.content_mode),
       videoUrl: res.video.asset_url
         ? `${this.apiBase}${res.video.asset_url}`
         : null,
@@ -384,6 +396,7 @@ export class IngestionJobCoordinator {
           ? videoData.heatmap.length > 0
           : Boolean(videoData.has_heatmap),
         hasLocalVideo,
+        contentMode: normalizeContentMode(videoData.content_mode),
         videoUrl:
           hasLocalVideo && videoData.asset_url
             ? `${this.apiBase}${videoData.asset_url}`
@@ -491,6 +504,7 @@ export class IngestionJobCoordinator {
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
+      const modeDefaults = getDefaultDurationBoundsForMode(spec.contentMode);
       const res = await this.executeFetch<AnalyzeResponse>(
         `${this.apiBase}/api/analyze-url${forceQuery}`,
         {
@@ -498,14 +512,16 @@ export class IngestionJobCoordinator {
           body: {
             url: spec.url,
             language: spec.language || 'id',
+            content_mode: spec.contentMode ?? 'podcast',
             prompt_file: spec.promptFile || 'prompt.json',
             num_hooks: spec.numHooks ?? 10,
             auto_hooks: spec.autoHooks ?? false,
             extraction_mode: spec.extractionMode || 'preset',
-            preset_id: spec.presetId || 'auto',
+            preset_id:
+              spec.presetId ?? getDefaultPresetIdForMode(spec.contentMode),
             focus_topic: spec.focusTopic ? spec.focusTopic.trim() : null,
-            min_duration: spec.minDuration || 30,
-            max_duration: spec.maxDuration || 180
+            min_duration: spec.minDuration ?? modeDefaults.min,
+            max_duration: spec.maxDuration ?? modeDefaults.max
           }
         }
       );
@@ -547,19 +563,25 @@ export class IngestionJobCoordinator {
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
+      const modeDefaults = getDefaultDurationBoundsForMode(spec.contentMode);
       const res = await this.executeFetch<AnalyzeResponse>(
         `${this.apiBase}/api/analyze-cached/${spec.videoId}${forceQuery}`,
         {
           method: 'POST',
           body: {
+            ...(spec.contentMode ? { content_mode: spec.contentMode } : {}),
             prompt_file: spec.promptFile || 'prompt.json',
             num_hooks: spec.numHooks ?? 10,
             auto_hooks: spec.autoHooks ?? false,
             extraction_mode: spec.extractionMode || 'preset',
-            preset_id: spec.presetId || 'auto',
+            preset_id:
+              spec.presetId ??
+              (spec.contentMode
+                ? getDefaultPresetIdForMode(spec.contentMode)
+                : 'auto'),
             focus_topic: spec.focusTopic ? spec.focusTopic.trim() : null,
-            min_duration: spec.minDuration || 30,
-            max_duration: spec.maxDuration || 180
+            min_duration: spec.minDuration ?? modeDefaults.min,
+            max_duration: spec.maxDuration ?? modeDefaults.max
           }
         }
       );

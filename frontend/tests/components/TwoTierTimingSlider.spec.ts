@@ -745,4 +745,39 @@ describe('TwoTierTimingSlider Component', () => {
     expect(macroPlayhead.attributes('style')).toContain('left: 11.6666');
     expect(microPlayhead.attributes('style')).toContain('left: 50%');
   });
+
+  it('enforces minDuration=5 across ARIA bounds, keyboard steps, and drag handles', async () => {
+    const wrapper = mount(TwoTierTimingSlider, {
+      attachTo: document.body,
+      props: {
+        start: 10,
+        end: 16,
+        videoDuration: 60,
+        minDuration: 5
+      },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon-stub"></span>' }
+        }
+      }
+    });
+
+    const startHandle = wrapper.find('[data-test="start-handle"]');
+    const endHandle = wrapper.find('[data-test="end-handle"]');
+    expect(startHandle.attributes('aria-valuemax')).toBe('11');
+    expect(endHandle.attributes('aria-valuemin')).toBe('15');
+
+    // Step start handle right twice (10 -> 11, then clamped at 11 to preserve 5s)
+    await startHandle.trigger('keydown', { key: 'ArrowRight' });
+    await startHandle.trigger('keydown', { key: 'ArrowRight' });
+    const starts = wrapper.emitted('update:start') as number[][];
+    expect(starts[starts.length - 1]?.[0]).toBe(11);
+
+    // Step end handle left with Shift while prop start=10 (16 - 5 = 11 -> clamped to 10 + 5 = 15)
+    await endHandle.trigger('keydown', { key: 'ArrowLeft', shiftKey: true });
+    const ends = wrapper.emitted('update:end') as number[][];
+    expect(ends[ends.length - 1]?.[0]).toBe(15);
+
+    wrapper.unmount();
+  });
 });

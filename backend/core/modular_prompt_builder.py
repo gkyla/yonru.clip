@@ -2,6 +2,15 @@ import html
 import re
 from typing import Any, Dict, List, Optional
 
+from core.content_modes import (
+    CONTENT_MODE_GAMING,
+    CONTENT_MODE_PODCAST,
+    DEFAULT_CONTENT_MODE,
+    default_preset_id_for_mode,
+    normalize_content_mode,
+    validate_content_mode,
+)
+
 _RE_BR_TAG = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _RE_LIST_OPEN_TAG = re.compile(r"</?(?:ul|ol)(?:\s[^>]*)?>", re.IGNORECASE)
 _RE_LI_OPEN_TAG = re.compile(r"<li(?:\s[^>]*)?>", re.IGNORECASE)
@@ -15,6 +24,7 @@ PROMPT_PRESETS: tuple[Dict[str, Any], ...] = (
         "name": "Virality",
         "description": "Identifies highest-retention moments across all styles",
         "icon": "ri:fire-fill",
+        "content_mode": CONTENT_MODE_PODCAST,
         "prompt": """Identify compelling, high-retention podcast moments across all styles:
 - Unusually honest, bold, or unfiltered statements
 - Unexpectedly funny, witty, or relatable punchlines
@@ -27,6 +37,7 @@ PROMPT_PRESETS: tuple[Dict[str, Any], ...] = (
         "name": "Funny & Relatable",
         "description": "Focuses on punchlines, comedic timing, and humor",
         "icon": "ri:emotion-laugh-line",
+        "content_mode": CONTENT_MODE_PODCAST,
         "prompt": """Prioritize funny, entertaining, and relatable moments:
 - Spontaneous laughter, sharp comedic timing, and witty comebacks
 - Absurd, hilarious, or self-deprecating personal experiences
@@ -39,6 +50,7 @@ PROMPT_PRESETS: tuple[Dict[str, Any], ...] = (
         "name": "Educational & Debunk",
         "description": "Debunks myths, explains facts, and provides simple analogies",
         "icon": "ri:lightbulb-line",
+        "content_mode": CONTENT_MODE_PODCAST,
         "prompt": """Prioritize educational breakdowns, medical/scientific revelations, and "MYTHS & FACTS" segments:
 - Direct debunking of common myths, misconceptions, or dangerous misinformation
 - Clear, simple analogies that make complex topics instantly understandable
@@ -51,6 +63,7 @@ PROMPT_PRESETS: tuple[Dict[str, Any], ...] = (
         "name": "Story & Deep Talk",
         "description": "Narrative story arcs, turning points, and personal reflections",
         "icon": "ri:mic-line",
+        "content_mode": CONTENT_MODE_PODCAST,
         "prompt": """Prioritize narrative story arcs and personal reflections:
 - Gripping personal stories (real cases, turning points, failures, triumphs)
 - Clear narrative structure: 1. Setup/Context, 2. Conflict/Shocking moment, 3. Resolution/Lesson
@@ -63,12 +76,65 @@ PROMPT_PRESETS: tuple[Dict[str, Any], ...] = (
         "name": "Hot Takes",
         "description": "Bold opinions, passionate arguments, and controversial takes",
         "icon": "ri:flashlight-fill",
+        "content_mode": CONTENT_MODE_PODCAST,
         "prompt": """Prioritize controversial, opinionated, and passionate discourse:
 - Bold, unfiltered opinions that challenge mainstream consensus
 - Passionate arguments, healthy debate, or strong rebuttals
 - "Unpopular opinions" delivered with conviction and authentic emotion
 - Statements that provoke immediate thought, curiosity, or discussion in the comments
 - Raw, direct reactions to pressing societal or industry topics.""",
+    },
+    {
+        "id": "gaming_all",
+        "name": "All Highlights",
+        "description": "Best gameplay moments across clutches, funny plays, fails, and reactions",
+        "icon": "ri:gamepad-line",
+        "content_mode": CONTENT_MODE_GAMING,
+        "prompt": """Identify standout, high-retention gaming moments across all highlight styles:
+- High-skill mechanical outplays, clutches, aces, boss kills, or last-second wins
+- Hilarious fails, absurd glitches, friendly fire, and instant karma
+- Explosive hype, disbelief, jump scares, or raw rage reactions
+- Chaotic teamfight swings or unexpected twists during gameplay
+- Tight moments with a clear setup, action peak, and immediate payoff.""",
+    },
+    {
+        "id": "gaming_clutch",
+        "name": "Clutch & Big Plays",
+        "description": "High-skill outplays, 1vX clutches, boss kills, and last-second wins",
+        "icon": "ri:trophy-line",
+        "content_mode": CONTENT_MODE_GAMING,
+        "prompt": """Prioritize high-skill gameplay mastery and clutch moments:
+- 1vX clutches, multi-kills, aces, comeback rounds, and buzzer-beating wins
+- Insane aim, movement, timing, parry, or galaxy-brain strategy plays
+- High-stakes boss defeats, speedrun breakthroughs, or flawless escapes
+- Moments where tension builds sharply right before a decisive play lands
+- Teammate or creator hype confirming the payoff of the play.""",
+    },
+    {
+        "id": "gaming_funny",
+        "name": "Funny & Fails",
+        "description": "Comedic timing, absurd glitches, friendly fire, and instant karma",
+        "icon": "ri:emotion-laugh-line",
+        "content_mode": CONTENT_MODE_GAMING,
+        "prompt": """Prioritize comedic gameplay moments and memorable fails:
+- Instant karma, confident calls followed immediately by disaster
+- Hilarious physics glitches, unintended bugs, and chaotic misfires
+- Friendly fire, accidental betrayals, and miscommunication with teammates
+- Sharp comedic timing, witty banter, and contagious laughter
+- Short, punchy setups where the visual or audio punchline lands fast.""",
+    },
+    {
+        "id": "gaming_rage",
+        "name": "Rage & Reactions",
+        "description": "Explosive outbursts, jump scares, disbelief, and peak emotional hype",
+        "icon": "ri:fire-fill",
+        "content_mode": CONTENT_MODE_GAMING,
+        "prompt": """Prioritize peak emotional reactions and explosive gaming energy:
+- Raw rage outbursts, salty disbelief, and tilted breakdowns after a bad beat
+- Loud jump scares, panicked escapes, and stunned silence turning to shouting
+- Extreme celebration, roaring hype, or overwhelming shock at rare drops
+- Sudden emotional swings between cocky confidence and total panic
+- Authentic, unscripted reactions that hook viewers in the first 3 seconds.""",
     },
 )
 
@@ -85,18 +151,21 @@ class ModularCompositePromptBuilder:
     ARCHETYPES: Dict[str, str] = {p["id"]: p["prompt"] for p in PROMPT_PRESETS}
 
     @classmethod
-    def list_presets(cls) -> List[Dict[str, Any]]:
+    def list_presets(cls, content_mode: Optional[str] = None) -> List[Dict[str, Any]]:
         """Return defensive copies of the canonical read-only Prompt Presets catalog."""
+        target_mode = validate_content_mode(content_mode) if content_mode is not None else None
         return [
             {
                 "id": p["id"],
                 "name": p["name"],
                 "description": p["description"],
                 "icon": p["icon"],
+                "content_mode": p["content_mode"],
                 "prompt": p["prompt"],
                 "isPreset": True,
             }
             for p in PROMPT_PRESETS
+            if target_mode is None or p["content_mode"] == target_mode
         ]
 
     def __init__(self):
@@ -144,12 +213,16 @@ class ModularCompositePromptBuilder:
         max_duration: int = 180,
         num_hooks: int = 10,
         auto_hooks: bool = True,
-        video_duration: Optional[float] = None
+        video_duration: Optional[float] = None,
+        content_mode: str = DEFAULT_CONTENT_MODE,
     ) -> str:
         """
         Build the complete composite prompt.
         Supports both built-in Smart Presets and Scoped Custom Archetype Templates.
         """
+        resolved_mode = normalize_content_mode(content_mode)
+        default_archetype_key = default_preset_id_for_mode(resolved_mode)
+
         sanitized_custom = (
             self._sanitize_archetype_text(custom_archetype)
             if custom_archetype and custom_archetype.strip()
@@ -158,8 +231,10 @@ class ModularCompositePromptBuilder:
         if sanitized_custom:
             archetype_directive = sanitized_custom
         else:
-            archetype_key = preset_id.lower() if preset_id else "auto"
-            archetype_directive = self.ARCHETYPES.get(archetype_key, self.ARCHETYPES["auto"])
+            archetype_key = preset_id.lower() if preset_id else default_archetype_key
+            archetype_directive = self.ARCHETYPES.get(
+                archetype_key, self.ARCHETYPES[default_archetype_key]
+            )
 
         # 1. Quantity & Chronological Coverage instruction
         soft_floor = self._compute_soft_hook_floor(video_duration)
@@ -199,7 +274,12 @@ Prioritize transcript segments discussing this topic or directly related themes 
             video_duration_clause = f"\nVIDEO DURATION: The total length is {video_duration:.1f} seconds. ALL selected segments MUST fall between 0 and {video_duration:.1f}."
 
         # 4. Assemble Composite Prompt
-        prompt = f"""You are an expert editor for viral podcast shorts (YouTube Shorts / Reels / TikTok).
+        role_label = (
+            "viral gaming shorts"
+            if resolved_mode == CONTENT_MODE_GAMING
+            else "viral podcast shorts"
+        )
+        prompt = f"""You are an expert editor for {role_label} (YouTube Shorts / Reels / TikTok).
 
 Read the transcript chronologically and select compelling, high-retention standalone moments ("hooks").
 {hook_count_instruction}

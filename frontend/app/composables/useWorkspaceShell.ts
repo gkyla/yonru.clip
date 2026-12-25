@@ -432,6 +432,8 @@ function createWorkspaceShell() {
     isPromptsLoading: promptRepo.isPromptsLoading,
     promptsError: promptRepo.promptsError,
     selectedPrompt: promptRepo.selectedPrompt,
+    contentMode: promptRepo.contentMode,
+    setContentMode: promptRepo.setContentMode,
     extractionMode: promptRepo.extractionMode,
     selectedPresetId: promptRepo.selectedPresetId,
     focusTopic: promptRepo.focusTopic,

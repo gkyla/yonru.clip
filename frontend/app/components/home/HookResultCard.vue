@@ -240,14 +240,39 @@
         {{ hook.theme || 'Untitled Hook' }}
       </h4>
 
+      <div
+        v-if="signalBadges.length > 0"
+        data-testid="hook-signal-badges"
+        class="flex flex-wrap items-center gap-1.5 mb-2"
+      >
+        <span
+          v-for="badge in signalBadges"
+          :key="badge.id"
+          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0"
+          :class="badge.toneClass"
+        >
+          <Icon
+            :name="badge.icon"
+            class="text-[11px] shrink-0"
+            aria-hidden="true"
+          />
+          <span>{{ badge.label }}</span>
+        </span>
+      </div>
+
       <div class="py-0.5 my-1 transition-colors flex-1">
         <p
+          v-if="!hookSummary.isCaptionlessFallback"
           class="text-slate-400 text-xs line-clamp-2 italic leading-relaxed cursor-text select-text"
         >
-          "{{
-            hook.transcript_quote ||
-            'No transcript quote available for this hook.'
-          }}"
+          "{{ hookSummary.text }}"
+        </p>
+        <p
+          v-else
+          data-testid="hook-captionless-summary"
+          class="text-slate-300 text-xs line-clamp-2 leading-relaxed cursor-text select-text"
+        >
+          {{ hookSummary.text }}
         </p>
       </div>
 
@@ -286,6 +311,10 @@
 import { computed, ref, watch } from 'vue';
 import type { Hook } from '../../types/clipper';
 import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
+import {
+  resolveDiscoverySignalBadges,
+  resolveHookSummaryText
+} from '../../utils/discoverySignals';
 import { useViewportVisibility } from '../../composables/useViewportVisibility';
 import { useHoverVideoPreview } from '../../composables/useHoverVideoPreview';
 
@@ -314,6 +343,12 @@ const cardRef = ref<HTMLElement | null>(null);
 const thumbnailError = ref(false);
 const clipThumbnailError = ref(false);
 const fallbackVideoError = ref(false);
+
+const signalBadges = computed(() =>
+  resolveDiscoverySignalBadges(props.hook.signal_badges)
+);
+
+const hookSummary = computed(() => resolveHookSummaryText(props.hook));
 
 const resolvedClipThumbnailSrc = computed(() =>
   resolveSourceThumbnailUrl(props.matchedClipThumbnailUrl, props.apiBase)

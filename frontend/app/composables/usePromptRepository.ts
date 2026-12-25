@@ -1,5 +1,6 @@
 import { markRaw } from 'vue';
 import type {
+  ContentMode,
   PromptCatalogPayload,
   PromptFolder,
   PromptPreset,
@@ -9,7 +10,12 @@ import type {
 } from '../types/clipper';
 import { resolveApiBase } from '../utils/apiBase';
 import {
+  DEFAULT_CONTENT_MODE,
   DEFAULT_PROMPT_PRESETS,
+  getDefaultDurationBoundsForMode,
+  getDefaultPresetIdForMode,
+  isPresetCompatibleWithMode,
+  normalizeContentMode,
   resolvePromptPresets,
   sortPromptFolders
 } from '../utils/promptPresets';
@@ -68,6 +74,10 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
     'selectedPrompt',
     () => 'prompt.json'
   );
+  const contentMode = useState<ContentMode>(
+    'contentMode',
+    () => DEFAULT_CONTENT_MODE
+  );
   const extractionMode = useState<HookExtractionMode>(
     'extractionMode',
     () => 'preset'
@@ -80,6 +90,25 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
   const minDuration = useState<number>('minDuration', () => 30);
   const maxDuration = useState<number>('maxDuration', () => 180);
 
+  function setContentMode(nextMode: ContentMode): void {
+    const target = normalizeContentMode(nextMode);
+    if (target === contentMode.value) return;
+    contentMode.value = target;
+    const defaults = getDefaultDurationBoundsForMode(target);
+    minDuration.value = defaults.min;
+    maxDuration.value = defaults.max;
+    if (
+      extractionMode.value === 'preset' &&
+      !isPresetCompatibleWithMode(
+        selectedPresetId.value,
+        target,
+        promptPresets.value
+      )
+    ) {
+      selectedPresetId.value = getDefaultPresetIdForMode(target);
+    }
+  }
+
   function reconcileSelectedPrompt(): void {
     const activePromptExists = promptsList.value.some(
       p => p.id === selectedPrompt.value
@@ -87,12 +116,22 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
     if (!activePromptExists) {
       if (extractionMode.value === 'custom') {
         extractionMode.value = 'preset';
-        selectedPresetId.value = 'auto';
+        selectedPresetId.value = getDefaultPresetIdForMode(contentMode.value);
       }
       const firstPrompt = promptsList.value[0];
       if (firstPrompt) {
         selectedPrompt.value = firstPrompt.id;
       }
+    }
+    if (
+      extractionMode.value === 'preset' &&
+      !isPresetCompatibleWithMode(
+        selectedPresetId.value,
+        contentMode.value,
+        promptPresets.value
+      )
+    ) {
+      selectedPresetId.value = getDefaultPresetIdForMode(contentMode.value);
     }
   }
 
@@ -330,6 +369,8 @@ export const usePromptRepository = (notifier = useAppNotifier()) => {
     isPromptsLoading,
     promptsError,
     selectedPrompt,
+    contentMode,
+    setContentMode,
     extractionMode,
     selectedPresetId,
     focusTopic,

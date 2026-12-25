@@ -166,7 +166,7 @@
             tabindex="0"
             aria-label="Hook start boundary"
             :aria-valuemin="0"
-            :aria-valuemax="Math.max(0, clampedEndProp - 1)"
+            :aria-valuemax="Math.max(0, clampedEndProp - effectiveMinDuration)"
             :aria-valuenow="clampedStartProp"
             :aria-valuetext="formatDuration(clampedStartProp)"
             class="absolute w-5 h-5 [@media(pointer:coarse)]:w-7 [@media(pointer:coarse)]:h-7 rounded-full bg-accent-500 border-2 border-white cursor-ew-resize -translate-x-1/2 flex items-center justify-center shadow-lg hover:scale-125 active:scale-125 transition-transform z-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
@@ -188,7 +188,12 @@
             role="slider"
             tabindex="0"
             aria-label="Hook end boundary"
-            :aria-valuemin="clampedStartProp + 1"
+            :aria-valuemin="
+              Math.min(
+                effectiveTotalDuration,
+                clampedStartProp + effectiveMinDuration
+              )
+            "
             :aria-valuemax="effectiveTotalDuration"
             :aria-valuenow="clampedEndProp"
             :aria-valuetext="formatDuration(clampedEndProp)"
@@ -272,6 +277,7 @@ const props = defineProps<{
   start: number;
   end: number;
   videoDuration: number;
+  minDuration?: number;
   currentTime?: number;
   currentTimeSource?: () => number | undefined;
 }>();
@@ -336,7 +342,10 @@ function flushHandleKeyStep() {
   const payload = {
     ...pendingKeyStep,
     start: finalStart,
-    end: Math.max(finalStart + 1, snapToWholeSecond(currentEndVal.value))
+    end: Math.max(
+      finalStart + effectiveMinDuration.value,
+      snapToWholeSecond(currentEndVal.value)
+    )
   };
   pendingKeyStep = null;
   emit('drag-end', payload);
@@ -354,6 +363,14 @@ const safeVideoDuration = computed(() => {
 const effectiveTotalDuration = computed(() => {
   if (safeVideoDuration.value > 0) return safeVideoDuration.value;
   return Math.max(Math.ceil(props.end) + 30, 100);
+});
+
+const effectiveMinDuration = computed(() => {
+  const raw =
+    typeof props.minDuration === 'number' && Number.isFinite(props.minDuration)
+      ? Math.max(1, Math.round(props.minDuration))
+      : 1;
+  return Math.min(raw, Math.max(1, effectiveTotalDuration.value));
 });
 
 const clampedStartProp = computed(() => snapToWholeSecond(props.start));
@@ -453,7 +470,10 @@ function formatDuration(sec: number): string {
 function updateMicroWindow(startVal: number, endVal: number, padding = 30) {
   const total = effectiveTotalDuration.value;
   const safeStart = snapToWholeSecond(startVal);
-  const safeEnd = Math.max(safeStart + 1, snapToWholeSecond(endVal));
+  const safeEnd = Math.max(
+    safeStart + effectiveMinDuration.value,
+    snapToWholeSecond(endVal)
+  );
   microWindowStart.value = Math.max(0, safeStart - padding);
   microWindowEnd.value = Math.min(total, safeEnd + padding);
   isPannedAway.value = false;
@@ -461,8 +481,9 @@ function updateMicroWindow(startVal: number, endVal: number, padding = 30) {
 
 function panMicroWindowTo(centerSec: number) {
   const total = effectiveTotalDuration.value;
+  const minWindowSpan = Math.min(total, 10);
   const currentSpan = Math.max(
-    10,
+    minWindowSpan,
     Math.min(total, Math.round(microWindowEnd.value - microWindowStart.value))
   );
   const maxStart = Math.max(0, total - currentSpan);
@@ -497,7 +518,7 @@ watch(
     if (!dragMode.value) {
       currentStartVal.value = snapToWholeSecond(newStart);
       currentEndVal.value = Math.max(
-        currentStartVal.value + 1,
+        currentStartVal.value + effectiveMinDuration.value,
         snapToWholeSecond(newEnd)
       );
       if (pendingKeyStep) {
@@ -537,7 +558,7 @@ function stepEdgeAutoScroll(timestamp: number) {
       const actualDelta = nextFloat - baseFloat;
       edgeScrollFloatVal = nextFloat;
       const snappedEnd = Math.max(
-        currentStartVal.value + 1,
+        currentStartVal.value + effectiveMinDuration.value,
         Math.min(totalDuration, snapToWholeSecond(nextFloat))
       );
       if (snappedEnd !== currentEndVal.value) {
@@ -564,7 +585,10 @@ function stepEdgeAutoScroll(timestamp: number) {
       const nextFloat = Math.max(0, baseFloat - delta);
       const actualDelta = baseFloat - nextFloat;
       edgeScrollFloatVal = nextFloat;
-      const maxStart = Math.max(0, currentEndVal.value - 1);
+      const maxStart = Math.max(
+        0,
+        currentEndVal.value - effectiveMinDuration.value
+      );
       const snappedStart = Math.max(
         0,
         Math.min(maxStart, snapToWholeSecond(nextFloat))
@@ -578,9 +602,12 @@ function stepEdgeAutoScroll(timestamp: number) {
         0,
         parseFloat((microWindowStart.value - actualDelta).toFixed(2))
       );
-      microWindowEnd.value = Math.max(
-        microWindowStart.value + 10,
-        parseFloat((microWindowEnd.value - actualDelta).toFixed(2))
+      microWindowEnd.value = Math.min(
+        totalDuration,
+        Math.max(
+          microWindowStart.value + Math.min(totalDuration, 10),
+          parseFloat((microWindowEnd.value - actualDelta).toFixed(2))
+        )
       );
     } else {
       stopEdgeAutoScroll();
@@ -636,8 +663,14 @@ function startDrag(
   dragInitialEnd.value = inheritedKeyStep
     ? inheritedKeyStep.initialEnd
     : initialEnd !== undefined
-      ? Math.max(dragInitialStart.value + 1, snapToWholeSecond(initialEnd))
-      : Math.max(dragInitialStart.value + 1, clampedEndProp.value);
+      ? Math.max(
+          dragInitialStart.value + effectiveMinDuration.value,
+          snapToWholeSecond(initialEnd)
+        )
+      : Math.max(
+          dragInitialStart.value + effectiveMinDuration.value,
+          clampedEndProp.value
+        );
   currentStartVal.value = inheritedKeyStep
     ? inheritedKeyStep.start
     : dragInitialStart.value;
@@ -680,7 +713,10 @@ function onDragging(e: MouseEvent | TouchEvent) {
 
   if (dragMode.value === 'start') {
     const minStart = Math.max(0, Math.ceil(microWindowStart.value));
-    const maxStart = Math.max(0, snapToWholeSecond(currentEndVal.value) - 1);
+    const maxStart = Math.max(
+      0,
+      snapToWholeSecond(currentEndVal.value) - effectiveMinDuration.value
+    );
     if (minStart <= maxStart) {
       const clampedStart = Math.max(minStart, Math.min(maxStart, newVal));
       if (clampedStart !== currentStartVal.value) {
@@ -695,7 +731,8 @@ function onDragging(e: MouseEvent | TouchEvent) {
       stopEdgeAutoScroll();
     }
   } else if (dragMode.value === 'end') {
-    const minEnd = snapToWholeSecond(currentStartVal.value) + 1;
+    const minEnd =
+      snapToWholeSecond(currentStartVal.value) + effectiveMinDuration.value;
     const maxEnd = Math.min(totalDuration, Math.floor(microWindowEnd.value));
     if (minEnd <= maxEnd) {
       const clampedEnd = Math.max(minEnd, Math.min(maxEnd, newVal));
@@ -720,7 +757,7 @@ function stopDragging() {
   const initEnd = dragInitialEnd.value;
   const finalStart = snapToWholeSecond(currentStartVal.value);
   const finalEnd = Math.max(
-    finalStart + 1,
+    finalStart + effectiveMinDuration.value,
     snapToWholeSecond(currentEndVal.value)
   );
   dragMode.value = null;
@@ -763,7 +800,10 @@ function onSliderClick(e: MouseEvent | TouchEvent) {
   );
 
   const effectiveStart = clampedStartProp.value;
-  const effectiveEnd = Math.max(effectiveStart + 1, clampedEndProp.value);
+  const effectiveEnd = Math.max(
+    effectiveStart + effectiveMinDuration.value,
+    clampedEndProp.value
+  );
   const distStart = Math.abs(clickVal - effectiveStart);
   const distEnd = Math.abs(clickVal - effectiveEnd);
 
@@ -773,14 +813,14 @@ function onSliderClick(e: MouseEvent | TouchEvent) {
   startDrag(mode, effectiveStart, effectiveEnd);
 
   if (mode === 'start') {
-    const maxStart = Math.max(0, effectiveEnd - 1);
+    const maxStart = Math.max(0, effectiveEnd - effectiveMinDuration.value);
     const clampedStart = Math.max(0, Math.min(maxStart, clickVal));
-    if (effectiveEnd - clampedStart >= 1) {
+    if (effectiveEnd - clampedStart >= effectiveMinDuration.value) {
       currentStartVal.value = clampedStart;
       emit('update:start', clampedStart);
     }
   } else {
-    const minEnd = effectiveStart + 1;
+    const minEnd = effectiveStart + effectiveMinDuration.value;
     const totalDuration = effectiveTotalDuration.value;
     if (totalDuration >= minEnd) {
       const clampedEnd = Math.min(totalDuration, Math.max(minEnd, clickVal));
@@ -862,7 +902,10 @@ function onHandleKeydown(mode: 'start' | 'end', e: KeyboardEvent) {
   }
   if (!pendingKeyStep) {
     const initialStart = clampedStartProp.value;
-    const initialEnd = Math.max(initialStart + 1, clampedEndProp.value);
+    const initialEnd = Math.max(
+      initialStart + effectiveMinDuration.value,
+      clampedEndProp.value
+    );
     pendingKeyStep = {
       mode,
       initialStart,
@@ -876,7 +919,10 @@ function onHandleKeydown(mode: 'start' | 'end', e: KeyboardEvent) {
   if (mode === 'start') {
     const nextStart = Math.max(
       0,
-      Math.min(pendingKeyStep.end - 1, pendingKeyStep.start + delta)
+      Math.min(
+        pendingKeyStep.end - effectiveMinDuration.value,
+        pendingKeyStep.start + delta
+      )
     );
     pendingKeyStep.start = nextStart;
     currentStartVal.value = nextStart;
@@ -884,7 +930,10 @@ function onHandleKeydown(mode: 'start' | 'end', e: KeyboardEvent) {
   } else {
     const nextEnd = Math.min(
       effectiveTotalDuration.value,
-      Math.max(pendingKeyStep.start + 1, pendingKeyStep.end + delta)
+      Math.max(
+        pendingKeyStep.start + effectiveMinDuration.value,
+        pendingKeyStep.end + delta
+      )
     );
     pendingKeyStep.end = nextEnd;
     currentEndVal.value = nextEnd;

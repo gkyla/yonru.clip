@@ -10,6 +10,11 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List, Callable, Set, Tuple, TypeGuard
 from core.clip_session_store import ClipSessionStore, CANONICAL_DEFAULT_STYLE_SETTINGS, CANONICAL_DEFAULT_COVER_CONFIG
+from core.content_modes import (
+    DEFAULT_CONTENT_MODE,
+    normalize_content_mode,
+    resolve_analysis_config,
+)
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
 from core.gemini_models import DEFAULT_GEMINI_MODEL, normalize_gemini_model
 from core.hook_discovery_engine import HookDiscoveryOptions
@@ -463,6 +468,7 @@ class ClipWorkflowCoordinator:
                 "asset_url": vinfo.get("asset_url") if has_local_video else None,
                 "folder_name": folder_name,
                 "has_local_video": has_local_video,
+                "content_mode": normalize_content_mode(vinfo.get("content_mode")),
             }
             if folder_name is not None:
                 response["folder_name"] = folder_name
@@ -997,6 +1003,7 @@ class ClipWorkflowCoordinator:
             "folder_name": folder_name,
             "fps": cached.get("fps", 30.0),
             "has_local_video": has_local_video,
+            "content_mode": normalize_content_mode(cached.get("content_mode")),
         }
         return {
             "job_id": job_id,
@@ -1023,12 +1030,18 @@ class ClipWorkflowCoordinator:
         num_hooks: int,
         auto_hooks: bool,
         extraction_mode: str,
-        preset_id: str,
+        preset_id: Optional[str],
         focus_topic: Optional[str],
-        min_duration: int,
-        max_duration: int,
+        min_duration: Optional[int],
+        max_duration: Optional[int],
+        content_mode: str = DEFAULT_CONTENT_MODE,
     ) -> Dict[str, Any]:
         """Create a queued analysis job (with cache_lookup stages when cached) and schedule run_full_analysis."""
+        resolved_mode, resolved_preset, resolved_min, resolved_max = (
+            resolve_analysis_config(
+                content_mode, preset_id, min_duration, max_duration
+            )
+        )
         now = time.time()
         job_id = str(uuid.uuid4())[:8]
         reanalysis_stages: Optional[List[Dict[str, Any]]] = None
@@ -1064,10 +1077,11 @@ class ClipWorkflowCoordinator:
             num_hooks or 10,
             auto_hooks or False,
             extraction_mode or "preset",
-            preset_id or "auto",
+            resolved_preset,
             focus_topic,
-            min_duration or 30,
-            max_duration or 180,
+            resolved_min,
+            resolved_max,
+            resolved_mode,
         )
         if background_tasks is not None:
             background_tasks.add_task(self.run_full_analysis, *task_args)
@@ -1093,13 +1107,23 @@ class ClipWorkflowCoordinator:
         num_hooks: int = 10,
         auto_hooks: bool = False,
         extraction_mode: str = "preset",
-        preset_id: str = "auto",
+        preset_id: Optional[str] = None,
         focus_topic: Optional[str] = None,
-        min_duration: int = 30,
-        max_duration: int = 180,
+        min_duration: Optional[int] = None,
+        max_duration: Optional[int] = None,
+        content_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Return instant ready response on cache hit when force=False; otherwise queue background analysis."""
         cached = self.asset_repository.get_cached_video(url)
+        resolved_mode, resolved_preset, resolved_min, resolved_max = (
+            resolve_analysis_config(
+                content_mode,
+                preset_id,
+                min_duration,
+                max_duration,
+                fallback_mode=cached.get("content_mode") if cached else None,
+            )
+        )
         if not force and cached:
             filtered = self.hook_discovery_engine.load_cached_hooks(cached)
             if filtered is not None:
@@ -1123,10 +1147,11 @@ class ClipWorkflowCoordinator:
             num_hooks=num_hooks,
             auto_hooks=auto_hooks,
             extraction_mode=extraction_mode,
-            preset_id=preset_id,
+            preset_id=resolved_preset,
             focus_topic=focus_topic,
-            min_duration=min_duration,
-            max_duration=max_duration,
+            min_duration=resolved_min,
+            max_duration=resolved_max,
+            content_mode=resolved_mode,
         )
 
     def replay_cached_analysis(
@@ -1138,10 +1163,11 @@ class ClipWorkflowCoordinator:
         num_hooks: int = 10,
         auto_hooks: bool = False,
         extraction_mode: str = "preset",
-        preset_id: str = "auto",
+        preset_id: Optional[str] = None,
         focus_topic: Optional[str] = None,
-        min_duration: int = 30,
-        max_duration: int = 180,
+        min_duration: Optional[int] = None,
+        max_duration: Optional[int] = None,
+        content_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Re-analyze or instantly replay a cached video using titled folder lookup.
@@ -1152,6 +1178,16 @@ class ClipWorkflowCoordinator:
         cached = self.asset_repository.get_cached_video(url)
         if not cached:
             raise FileNotFoundError(f"Cached video for ID {video_id} not found in titled folders")
+
+        effective_mode, resolved_preset, resolved_min, resolved_max = (
+            resolve_analysis_config(
+                content_mode,
+                preset_id,
+                min_duration,
+                max_duration,
+                fallback_mode=cached.get("content_mode"),
+            )
+        )
 
         if not force and cached:
             filtered = self.hook_discovery_engine.load_cached_hooks(cached)
@@ -1177,10 +1213,11 @@ class ClipWorkflowCoordinator:
             num_hooks=num_hooks,
             auto_hooks=auto_hooks,
             extraction_mode=extraction_mode,
-            preset_id=preset_id,
+            preset_id=resolved_preset,
             focus_topic=focus_topic,
-            min_duration=min_duration,
-            max_duration=max_duration,
+            min_duration=resolved_min,
+            max_duration=resolved_max,
+            content_mode=effective_mode,
         )
 
     @staticmethod
@@ -1568,6 +1605,9 @@ class ClipWorkflowCoordinator:
         url: str,
         cached_video: Optional[Dict[str, Any]],
         is_cached_reanalysis: bool,
+        *,
+        content_mode: str = DEFAULT_CONTENT_MODE,
+        force_reanalyze: bool = False,
     ) -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]]:
         """Stage 1: Verify transcript, 1080p format compatibility, metadata, and storyboards."""
         self.jobs.update_job(job_id, status="checking_transcript", error=None, error_detail=None)
@@ -1687,14 +1727,17 @@ class ClipWorkflowCoordinator:
 
             ensure_fn = getattr(self.asset_repository, "ensure_source_entry", None)
             if callable(ensure_fn):
-                candidate = (
-                    ensure_fn(url, prefetched_info=rich_info)
-                    if rich_info is not None
-                    and self._accepts_kwarg(ensure_fn, "prefetched_info", allow_var_keyword=False)
-                    else ensure_fn(url)
-                )
+                ensure_kwargs: Dict[str, Any] = {}
+                if rich_info is not None and self._accepts_kwarg(ensure_fn, "prefetched_info", allow_var_keyword=False):
+                    ensure_kwargs["prefetched_info"] = rich_info
+                if self._accepts_kwarg(ensure_fn, "content_mode", allow_var_keyword=False):
+                    ensure_kwargs["content_mode"] = content_mode
+                candidate = ensure_fn(url, **ensure_kwargs)
                 if isinstance(candidate, dict):
                     video_info = candidate
+                    video_info["content_mode"] = normalize_content_mode(
+                        video_info.get("content_mode") or content_mode
+                    )
 
             if not video_info:
                 self._mark_active_stages_error(job_id, "Failed to save video metadata")
@@ -1703,6 +1746,16 @@ class ClipWorkflowCoordinator:
         else:
             assert cached_video is not None
             video_info = dict(cached_video)
+            if force_reanalyze:
+                folder_name = self._resolve_folder_name(video_info)
+                set_mode_fn = getattr(self.asset_repository, "set_source_content_mode", None)
+                if folder_name and callable(set_mode_fn):
+                    set_mode_fn(folder_name, content_mode)
+                video_info["content_mode"] = content_mode
+            else:
+                video_info["content_mode"] = normalize_content_mode(
+                    video_info.get("content_mode") or content_mode
+                )
             has_local = self._has_local_source_file(video_info.get("file_path"))
             needs_storyboards = not video_info.get("storyboards") and not has_local
             needs_duration = not self._is_positive_number(video_info.get("duration"))
@@ -2083,14 +2136,26 @@ class ClipWorkflowCoordinator:
         num_hooks: int = 10,
         auto_hooks: bool = False,
         extraction_mode: str = "preset",
-        preset_id: str = "auto",
+        preset_id: Optional[str] = None,
         focus_topic: Optional[str] = None,
-        min_duration: int = 30,
-        max_duration: int = 180
+        min_duration: Optional[int] = None,
+        max_duration: Optional[int] = None,
+        content_mode: Optional[str] = None,
     ):
         """Background: 3-stage pipeline (Ingestion -> AI Analysis + Storyboard Prefetch -> Visual Previews) with 0 video bytes written."""
         try:
             cached_video: Optional[Dict[str, Any]] = self.asset_repository.get_cached_video(url)
+            resolved_mode, resolved_preset, resolved_min, resolved_max = (
+                resolve_analysis_config(
+                    content_mode,
+                    preset_id,
+                    min_duration,
+                    max_duration,
+                    fallback_mode=(
+                        cached_video.get("content_mode") if cached_video else None
+                    ),
+                )
+            )
 
             # Cache hit: return immediately without contacting YouTube or Gemini
             if not force_reanalyze and cached_video:
@@ -2184,7 +2249,14 @@ class ClipWorkflowCoordinator:
                     started_at=now,
                 )
 
-            ingested = self._run_ingestion_stage(job_id, url, cached_video, is_cached_reanalysis)
+            ingested = self._run_ingestion_stage(
+                job_id,
+                url,
+                cached_video,
+                is_cached_reanalysis,
+                content_mode=resolved_mode,
+                force_reanalyze=force_reanalyze,
+            )
             if ingested is None:
                 return
             video_info, transcript_segments, early_valid_info = ingested
@@ -2192,12 +2264,13 @@ class ClipWorkflowCoordinator:
             options = HookDiscoveryOptions(
                 num_hooks=num_hooks or 10,
                 auto_hooks=auto_hooks or False,
-                preset_id=preset_id,
+                preset_id=resolved_preset,
                 extraction_mode=extraction_mode,
                 prompt_file=prompt_file,
                 focus_topic=focus_topic,
-                min_duration=min_duration or 30,
-                max_duration=max_duration or 180,
+                min_duration=resolved_min,
+                max_duration=resolved_max,
+                content_mode=resolved_mode,
             )
             grouped_segments = self.hook_discovery_engine.group_transcript_segments(transcript_segments)
             raw_hooks, prefetched_sheets = self._run_discovery_stage(

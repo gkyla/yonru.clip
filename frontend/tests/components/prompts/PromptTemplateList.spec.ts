@@ -415,4 +415,60 @@ describe('PromptTemplateList Component', () => {
       customToggle.find('[data-icon="ri:arrow-right-s-line"]').classes()
     ).not.toContain('rotate-90');
   });
+
+  it('groups read-only presets by Content Mode inside Presets and matches mode labels in search', () => {
+    const presets = [
+      {
+        id: 'auto' as const,
+        name: 'Virality',
+        description: 'Top moments',
+        icon: 'ri:fire-fill',
+        prompt: 'Podcast prompt',
+        content_mode: 'podcast' as const,
+        isPreset: true as const
+      },
+      {
+        id: 'gaming_clutch' as const,
+        name: 'Clutch & Big Plays',
+        description: '1vX clutches',
+        icon: 'ri:trophy-line',
+        prompt: 'Gaming prompt',
+        content_mode: 'gaming' as const,
+        isPreset: true as const
+      }
+    ];
+
+    const wrapper = mount(PromptTemplateList, {
+      props: {
+        presets,
+        prompts: [],
+        selectedId: null,
+        searchQuery: ''
+      },
+      global: { stubs: { Icon: true } }
+    });
+
+    expect(
+      wrapper.find('[data-testid="preset-mode-group-podcast"]').text()
+    ).toContain('Podcast / Talk');
+    expect(
+      wrapper.find('[data-testid="preset-mode-group-gaming"]').text()
+    ).toContain('Gaming');
+
+    const gamingSearch = mount(PromptTemplateList, {
+      props: {
+        presets,
+        prompts: [],
+        selectedId: null,
+        searchQuery: 'gaming'
+      },
+      global: { stubs: { Icon: true } }
+    });
+    expect(
+      gamingSearch.find('[data-testid="preset-mode-group-gaming"]').exists()
+    ).toBe(true);
+    expect(
+      gamingSearch.find('[data-testid="preset-mode-group-podcast"]').exists()
+    ).toBe(false);
+  });
 });

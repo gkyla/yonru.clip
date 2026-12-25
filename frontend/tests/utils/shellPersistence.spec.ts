@@ -7,7 +7,11 @@ import {
   saveShellSetting,
   bindShellPersistence
 } from '../../app/utils/shellPersistence';
-import type { CachedVideo, LastAccessedClip } from '../../app/types/clipper';
+import type {
+  CachedVideo,
+  HookIntentPreset,
+  LastAccessedClip
+} from '../../app/types/clipper';
 
 describe('shellPersistence Unit Tests', () => {
   beforeEach(() => {
@@ -162,5 +166,61 @@ describe('shellPersistence Unit Tests', () => {
     whisperModel.value = 'tiny';
     await nextTick();
     expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');
+  });
+
+  it('persists contentMode, accepts 5s minDuration, and reconciles incompatible preset IDs', async () => {
+    localStorage.setItem(SHELL_STORAGE_KEYS.CONTENT_MODE, 'gaming');
+    localStorage.setItem(SHELL_STORAGE_KEYS.PRESET_ID, 'humor');
+    localStorage.setItem(SHELL_STORAGE_KEYS.MIN_DURATION, '5');
+    localStorage.setItem(SHELL_STORAGE_KEYS.MAX_DURATION, '45');
+
+    const loaded = loadShellSettings();
+    expect(loaded.contentMode).toBe('gaming');
+    expect(loaded.minDuration).toBe(5);
+    expect(loaded.maxDuration).toBe(45);
+
+    const contentMode = ref<'podcast' | 'gaming'>('podcast');
+    const selectedPresetId = ref<HookIntentPreset>('auto');
+    const minDuration = ref(30);
+    const maxDuration = ref(180);
+
+    const unbind = bindShellPersistence({
+      promptRepo: {
+        contentMode,
+        selectedPresetId,
+        minDuration,
+        maxDuration
+      }
+    });
+
+    expect(contentMode.value).toBe('gaming');
+    expect(selectedPresetId.value).toBe('gaming_all');
+    expect(minDuration.value).toBe(5);
+    expect(maxDuration.value).toBe(45);
+
+    contentMode.value = 'podcast';
+    await nextTick();
+    expect(localStorage.getItem(SHELL_STORAGE_KEYS.CONTENT_MODE)).toBe(
+      'podcast'
+    );
+    unbind();
+
+    // Reject durations below 5s when loading from storage
+    localStorage.setItem(SHELL_STORAGE_KEYS.MIN_DURATION, '3');
+    expect(loadShellSettings().minDuration).toBeUndefined();
+
+    // Restoring gaming mode without saved durations applies 15-60s defaults
+    localStorage.clear();
+    localStorage.setItem(SHELL_STORAGE_KEYS.CONTENT_MODE, 'gaming');
+    const gMode = ref<'podcast' | 'gaming'>('podcast');
+    const gMin = ref(30);
+    const gMax = ref(180);
+    const unbindGaming = bindShellPersistence({
+      promptRepo: { contentMode: gMode, minDuration: gMin, maxDuration: gMax }
+    });
+    expect(gMode.value).toBe('gaming');
+    expect(gMin.value).toBe(15);
+    expect(gMax.value).toBe(60);
+    unbindGaming();
   });
 });

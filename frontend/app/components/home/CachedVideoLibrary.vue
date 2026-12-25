@@ -271,12 +271,26 @@
                 {{ vid.title }}
               </h4>
               <div
-                class="flex items-center gap-1.5 mt-2 text-slate-300 font-semibold text-xs truncate"
-                :title="vid.channel || 'Unknown Channel'"
+                class="flex items-center justify-between gap-2 mt-2 text-slate-300 font-semibold text-xs"
               >
-                <span class="truncate">{{
-                  vid.channel || 'Unknown Channel'
-                }}</span>
+                <span
+                  class="truncate"
+                  :title="vid.channel || 'Unknown Channel'"
+                >
+                  {{ vid.channel || 'Unknown Channel' }}
+                </span>
+                <span
+                  v-if="vid.content_mode === 'gaming'"
+                  data-testid="cached-video-mode-badge"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-dark border border-surface-border text-[10px] font-semibold text-slate-200 whitespace-nowrap shrink-0"
+                >
+                  <Icon
+                    name="ri:gamepad-line"
+                    class="text-[11px] text-accent-400 shrink-0"
+                    aria-hidden="true"
+                  />
+                  Gaming
+                </span>
               </div>
             </div>
             <div
@@ -437,6 +451,18 @@
                   vid.channel || 'Unknown Channel'
                 }}</span>
               </div>
+              <span
+                v-if="vid.content_mode === 'gaming'"
+                data-testid="cached-video-mode-badge"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-dark border border-surface-border text-[10px] font-semibold text-slate-200 whitespace-nowrap shrink-0"
+              >
+                <Icon
+                  name="ri:gamepad-line"
+                  class="text-[11px] text-accent-400 shrink-0"
+                  aria-hidden="true"
+                />
+                Gaming
+              </span>
               <span class="text-slate-600 select-none" aria-hidden="true"
                 >•</span
               >
