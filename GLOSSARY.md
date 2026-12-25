@@ -45,7 +45,7 @@ The clip session that was most recently explicitly opened into the Studio Editor
 _Avoid_: Recent project, draft, active session
 
 **Source Video / Cached Video**:
-An analyzed source video entry persisted in the workspace with its metadata, cover thumbnail, transcript, and hook candidates, optionally paired with a legacy full local video file when already present on disk.
+An analyzed source video entry persisted in the workspace with its metadata, **Content Mode**, cover thumbnail, transcript, compact **Discovery Signals**, optional **Facecam Region**, and hook candidates, optionally paired with a legacy full local video file when already present on disk.
 _Avoid_: Raw file, base video, input asset
 
 **Command Palette**:
@@ -157,7 +157,7 @@ The dedicated on-canvas editing mode in the Studio Editor for adjusting clip-wid
 _Avoid_: Split zoom sliders, hover framing toolbar, dual crop mode, split editor modal
 
 **Auto-Adaptive Subtitle Placement**:
-The dynamic positioning mechanism that automatically anchors subtitles over the center dividing seam in Stacked Multi-Speaker Reframe to prevent speaker occlusion, while returning to standard lower-third positioning in single-speaker framing, with manual override available in settings.
+The dynamic positioning mechanism that automatically anchors subtitles over the dividing seam in **Stacked Multi-Speaker Reframe** and **Gaming Split** to prevent speaker or gameplay occlusion, while returning to standard lower-third positioning in single-frame layouts, with manual override available in settings.
 _Avoid_: Dynamic subtitles, floating text jump, split captions
 
 **Subtitle Offset (Timing)**:
@@ -193,8 +193,16 @@ The persisted global user preference configuring the baseline **Video Layout Mod
 _Avoid_: Global template, root config, editor defaults, initial layout preset
 
 **Video Layout Mode**:
-The clip-level framing presentation mode within the 9:16 vertical canvas: **Vertical (9:16)** fills the portrait frame via **Crop Mode**, while **Landscape (Fit)** presents horizontal footage letterboxed inside the 9:16 canvas with **Landscape Background Treatment**.
+The clip-level framing presentation mode within the 9:16 vertical canvas: **Vertical (9:16)** fills the portrait frame via **Crop Mode**, **Landscape (Fit)** presents horizontal footage letterboxed inside the 9:16 canvas with **Landscape Background Treatment**, and **Gaming Split** stacks a **Facecam Region** above widescreen gameplay.
 _Avoid_: Aspect ratio toggle, canvas orientation, output format
+
+**Gaming Split**:
+A **Video Layout Mode** that stacks a creator's **Facecam Region** in the upper pane above widescreen gameplay in the lower pane on the 9:16 vertical canvas, with an adjustable vertical split ratio and a `Fill` (horizontally pannable) or `Fit` toggle for the gameplay pane.
+_Avoid_: Streamer split, webcam layout, dual gaming view, top-bottom cam
+
+**Facecam Region**:
+The static rectangular crop area on a horizontal **Source Video** locating a streamer's webcam or corner overlay (boxed camera or green-screen), initially auto-detected once and interactively adjustable on the canvas, and persisted per **Source Video** so all **Ready Clips** from the same video inherit it.
+_Avoid_: Webcam box, streamer crop, face box, PiP region
 
 **Crop Mode**:
 The vertical framing strategy active when **Video Layout Mode** is set to **Vertical (9:16)**, choosing between **Face Track** (automated **Face Tracking & Auto-Reframe**) and **Manual Pan** (a creator-fixed horizontal crop position across the source frame).
@@ -229,7 +237,7 @@ The synchronization mechanism within Face Tracking & Auto-Reframe that locks lay
 _Avoid_: Cut backfill, frame snap, layout jump
 
 **Compositor Engine**:
-The unified single-decoder canvas presentation architecture that renders both interactive editor preview and headless MP4 export onto identical Canvas 2D surfaces per active **Timeline Video Segment**, guaranteeing exact frame-by-frame visual parity across **Face Tracking & Auto-Reframe**, **Stacked Multi-Speaker Reframe**, and **Landscape Background Treatment**.
+The unified single-decoder canvas presentation architecture that renders both interactive editor preview and headless MP4 export onto identical Canvas 2D surfaces per active **Timeline Video Segment**, guaranteeing exact frame-by-frame visual parity across **Face Tracking & Auto-Reframe**, **Stacked Multi-Speaker Reframe**, **Gaming Split**, and **Landscape Background Treatment**.
 _Avoid_: Dual player mode, render switch, canvas exporter, dual offthread viewports
 
 **Preview Projection**:
@@ -281,11 +289,11 @@ A single-level container organizing hook detection templates in **Prompt Templat
 _Avoid_: Prompt group, prompt category, template directory
 
 **Prompt Preset**:
-One of Yonru's five built-in, read-only hook detection archetypes (`Virality`, `Funny & Relatable`, `Educational & Debunk`, `Story & Deep Talk`, `Hot Takes`) housed in the pinned `Presets` **Prompt Folder**, inspectable in **Prompt Templates** and duplicatable into a custom folder.
+One of Yonru's built-in, read-only hook detection archetypes housed in the pinned `Presets` **Prompt Folder** and scoped by **Content Mode**—five for `Podcast / Talk` (`Virality`, `Funny & Relatable`, `Educational & Debunk`, `Story & Deep Talk`, `Hot Takes`) and four for `Gaming` (`All Highlights`, `Clutch & Big Plays`, `Funny & Fails`, `Rage & Reactions`)—inspectable in **Prompt Templates** and duplicatable into a custom folder.
 _Avoid_: Smart Preset, Smart Intent Preset, built-in template
 
 **Custom Prompt Template**:
-A creator-authored hook detection template that always belongs to a user-created **Prompt Folder**.
+A creator-authored hook detection template that always belongs to a user-created **Prompt Folder** and can be run in any **Content Mode**.
 _Avoid_: Loose template, unfiled prompt, custom preset
 
 **Prompt Description**:
@@ -293,7 +301,7 @@ A short, single-paragraph, creator-written summary explaining when to choose a *
 _Avoid_: Suitable for, category tags, prompt tags, template note
 
 **Hook Results Gallery**:
-The responsive grid workspace displaying AI-curated Hook cards sorted by virality score, with category filters, thumbnail previews, and transcript quotes.
+The responsive grid workspace displaying AI-curated Hook cards sorted by virality score, with category filters, thumbnail previews, and transcript quotes or moment summaries with **Discovery Signals** badges.
 _Avoid_: Hook list, results screen, card grid, clip browser
 
 **Hook Result Card**:
@@ -309,7 +317,7 @@ The ad-free up-to-1080p HD preview stream played inside the **Cinematic Hook Pre
 _Avoid_: YouTube iframe, embedded player, 360p preview, 720p preview, preview.mp4
 
 **Preview Stream Cache**:
-The temporary, size-bounded local store of streamed video and audio ranges captured during a **Streamed Hook Preview** for the active **Hook** window and reused when creating a **Ready Clip** to avoid re-downloading already fetched footage. Distinct from a full local **Source Video**.
+The temporary, size-bounded local store of streamed video/audio ranges captured during **Streamed Hook Preview** and temporary low-bitrate audio fetched for **Gaming** discovery, reused across reanalysis and **Ready Clip** creation without storing full source video files permanently. Distinct from a full local **Source Video**.
 _Avoid_: Full video cache, full.mp4, preview.mp4, raw download cache
 
 **Two-Tier Hook Timing Slider**:
@@ -349,8 +357,16 @@ The unified backend media processing module responsible for isolated subprocess 
 _Avoid_: Video tool, ffmpeg wrapper, transcode script, media converter
 
 **Hook Discovery Engine**:
-The unified backend module responsible for AI-assisted hook detection from speech transcripts, prompt orchestration (presets and custom archetypes), virality scoring, hook boundary and duration sanitization, read-only cached hook loading, batched hook thumbnail preparation via MediaTranscoder, and hook cache lifecycle management.
+The unified backend module responsible for AI-assisted hook detection across **Content Modes**—from speech transcripts in `Podcast / Talk` and fused **Discovery Signals** in `Gaming`—along with prompt orchestration, virality scoring, boundary and duration sanitization, cached hook loading, hook thumbnail preparation, and hook cache lifecycle management.
 _Avoid_: Hook script, AI helper, hook fetcher, virality detector
+
+**Content Mode**:
+A top-level source analysis classification (`Podcast / Talk` or `Gaming`) chosen per analysis run that selects default duration bounds, built-in **Prompt Presets**, **Discovery Signals**, and initial clip framing behavior.
+_Avoid_: Video type, genre switch, analysis profile, clip mode
+
+**Discovery Signals**:
+The combined non-speech and speech cues—such as local audio energy peaks, YouTube Most Replayed heatmaps, chapter boundaries, speech transcripts, and targeted multimodal peeks—used by the **Hook Discovery Engine** to locate candidate **Hooks** in **Gaming** content even when captions are sparse or missing.
+_Avoid_: Telemetry markers, hype hints, raw audio stats, signal dump
 
 **Hook Discovery Model**:
 The curated GenAI model selected for AI-assisted transcript hook discovery and **API Key Connection Check**, grouped into free-tier-available models—defaulting to **Gemini Helium** (`gemini-helium`) alongside optional **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) and 3.x models (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`)—and paid-only Gemini 4 models (`gemini-4-carbon`, `gemini-4-neon`), tagged with a provider identifier for future multi-provider expansion.
@@ -373,7 +389,7 @@ The complete, clip-scoped editing state for a Ready Clip, comprising its transcr
 _Avoid_: Clip bundle, clip assets, project state, editor payload
 
 **Clip Session Store**:
-The backend aggregate store responsible for cutting Ready Clips from source video intervals, extracting clip audio and thumbnails, inspecting clip folders and removing empty or invalid transcripts, persisting fingerprinted clip `media_specs.json` metadata to skip repeat `ffprobe` scans, managing individual clip session manifests (transcripts, style settings, timeline tracks, undo/redo history, and cover slide configuration), and running auto-reframe face tracking via `ensure_crop_map` to compute, normalize, and cache `crop_map.json` keyframes (per [ADR-0008](docs/adr/0008-precomputed-auto-reframe-and-default-face-tracking.md)).
+The backend aggregate store responsible for cutting Ready Clips from source video intervals, extracting clip audio and thumbnails, inspecting clip folders while preserving validly transcribed zero-speech transcripts alongside removing corrupt or unreadable ones, persisting fingerprinted clip `media_specs.json` metadata to skip repeat `ffprobe` scans, managing individual clip session manifests (transcripts, style settings, timeline tracks, undo/redo history, and cover slide configuration), and initializing clip framing—running `ensure_crop_map` for podcast **Face Tracking & Auto-Reframe** (per [ADR-0008](docs/adr/0008-precomputed-auto-reframe-and-default-face-tracking.md)) or initializing **Gaming Split** from the source **Facecam Region** (per [ADR-0052](docs/adr/0052-gaming-split-layout-and-source-facecam-region.md)).
 _Avoid_: Asset repository, clip manager, clip file handler
 
 **Home Settings & Preference Panes**:
