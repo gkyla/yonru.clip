@@ -12,14 +12,17 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 import core.genai_client as genai_client
 from core.gemini_errors import HookDiscoveryCancelledError, InvalidApiKeyFormatError
 from core.genai_client import (
+    GenAIContentPart,
     GeminiGenAIClient,
     MockGenAIClient,
+    build_genai_contents,
     build_gemini_thinking_config,
     build_hook_discovery_response_schema,
     get_hook_discovery_response_schema,
     resolve_gemini_http_timeout_ms,
     resolve_gemini_thinking_level,
 )
+from core.gemini_models import HOOK_DISCOVERY_MODELS
 
 class TestGenAIClient(unittest.TestCase):
     def test_mock_genai_client_response(self):
@@ -732,6 +735,129 @@ class TestGenAIClient(unittest.TestCase):
         cfg_dropped = mock_instance.models.generate_content_stream.call_args.kwargs["config"]
         self.assertIsNone(cfg_dropped.thinking_config)
         self.assertEqual(cfg_dropped.http_options.timeout, 180_000)
+
+    def test_genai_content_part_validation_and_build_genai_contents(self):
+        from google.genai import types
+
+        # Reject invalid combinations
+        with self.assertRaises(ValueError):
+            GenAIContentPart()
+        with self.assertRaises(ValueError):
+            GenAIContentPart(text="hello", data=b"abc", mime_type="audio/wav")
+        with self.assertRaises(ValueError):
+            GenAIContentPart.from_bytes(b"", "audio/wav")
+        with self.assertRaises(ValueError):
+            GenAIContentPart.from_bytes(b"abc", "   ")
+        with self.assertRaises(ValueError):
+            GenAIContentPart(data=b"abc")
+        with self.assertRaises(ValueError):
+            GenAIContentPart(mime_type="image/jpeg")
+
+        # Text-only backward compatibility
+        self.assertEqual(build_genai_contents("plain prompt", None), "plain prompt")
+        self.assertEqual(build_genai_contents("plain prompt", []), "plain prompt")
+
+        # Structured multimodal Content ordering
+        parts = [
+            GenAIContentPart.from_text("Peek for #3:"),
+            GenAIContentPart.from_bytes(b"RIFFwave", "audio/wav"),
+            GenAIContentPart.from_bytes(b"\xff\xd8\xffjpeg", "image/jpeg"),
+        ]
+        contents = build_genai_contents("System instructions", parts)
+        self.assertIsInstance(contents, types.Content)
+        self.assertEqual(contents.role, "user")
+        assert contents.parts is not None
+        self.assertEqual(len(contents.parts), 4)
+        self.assertEqual(contents.parts[0].text, "System instructions")
+        self.assertEqual(contents.parts[1].text, "Peek for #3:")
+        assert contents.parts[2].inline_data is not None
+        self.assertEqual(contents.parts[2].inline_data.data, b"RIFFwave")
+        self.assertEqual(contents.parts[2].inline_data.mime_type, "audio/wav")
+        assert contents.parts[3].inline_data is not None
+        self.assertEqual(contents.parts[3].inline_data.data, b"\xff\xd8\xffjpeg")
+        self.assertEqual(contents.parts[3].inline_data.mime_type, "image/jpeg")
+
+    @patch("core.genai_client._create_genai_client")
+    def test_gemini_client_multimodal_parts_across_all_models_and_key_failover(self, mock_sdk_client):
+        from google.genai import types
+
+        mock_instance = MagicMock()
+        mock_instance.models.generate_content_stream.side_effect = lambda **_: [MagicMock(text="[]")]
+        mock_sdk_client.return_value = mock_instance
+
+        parts = [
+            GenAIContentPart.from_text("Spike #0"),
+            GenAIContentPart.from_bytes(b"wav-bytes", "audio/wav"),
+            GenAIContentPart.from_bytes(b"jpg-bytes", "image/jpeg"),
+        ]
+        schema = get_hook_discovery_response_schema()
+        client = GeminiGenAIClient(api_key="mm-key")
+        no_temp_models = {"gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"}
+
+        for entry in HOOK_DISCOVERY_MODELS:
+            model_id = entry["id"]
+            res = client.generate_json(
+                f"Prompt for {model_id}",
+                model_id,
+                response_schema=schema,
+                temperature=0.2,
+                content_parts=parts,
+            )
+            self.assertEqual(res, "[]")
+            call_kwargs = mock_instance.models.generate_content_stream.call_args.kwargs
+            contents = call_kwargs["contents"]
+            self.assertIsInstance(contents, types.Content)
+            self.assertEqual(len(contents.parts), 4)
+            self.assertEqual(contents.parts[0].text, f"Prompt for {model_id}")
+            self.assertEqual(contents.parts[1].text, "Spike #0")
+            self.assertEqual(contents.parts[2].inline_data.mime_type, "audio/wav")
+            self.assertEqual(contents.parts[3].inline_data.mime_type, "image/jpeg")
+
+            cfg = call_kwargs["config"]
+            self.assertEqual(cfg.response_schema, schema)
+            self.assertTrue(cfg.automatic_function_calling.disable)
+            self.assertIsNotNone(cfg.http_options.timeout)
+            if model_id in no_temp_models:
+                self.assertIsNone(cfg.temperature)
+            else:
+                self.assertAlmostEqual(cfg.temperature, 0.2)
+
+        # Key rotation/failover preserves multimodal content_parts
+        k1, k2 = "mm_failover_k1", "mm_failover_k2"
+        GeminiGenAIClient.clear_degradation(k1)
+        GeminiGenAIClient.clear_degradation(k2)
+        mock_c1 = MagicMock()
+        mock_c1.models.generate_content_stream.side_effect = Exception("429 Quota Exceeded")
+        mock_c2 = MagicMock()
+        mock_c2.models.generate_content_stream.return_value = [MagicMock(text='[{"ok": true}]')]
+        mock_sdk_client.side_effect = self._make_two_key_client_factory(k1, mock_c1, k2, mock_c2)
+        try:
+            failover_client = GeminiGenAIClient(api_key=f"{k1}, {k2}")
+            res = failover_client.generate_json(
+                "Multimodal prompt",
+                "gemini-helium",
+                content_parts=parts,
+            )
+            self.assertEqual(res, '[{"ok": true}]')
+            c2_contents = mock_c2.models.generate_content_stream.call_args.kwargs["contents"]
+            self.assertIsInstance(c2_contents, types.Content)
+            self.assertEqual(len(c2_contents.parts), 4)
+        finally:
+            GeminiGenAIClient.clear_degradation(k1)
+            GeminiGenAIClient.clear_degradation(k2)
+
+    def test_mock_genai_client_records_content_parts_calls_and_sequential_responses(self):
+        parts = [GenAIContentPart.from_bytes(b"img", "image/jpeg")]
+        client = MockGenAIClient(responses=['["first"]', '["second"]'])
+        self.assertEqual(client.generate_json("P1", "gemini-helium", content_parts=parts), '["first"]')
+        self.assertEqual(client.generate_json("P2", "gemini-helium"), '["second"]')
+        self.assertEqual(client.generate_json("P3", "gemini-helium"), '["second"]')
+        self.assertIsNone(client.last_content_parts)
+        self.assertEqual(len(client.calls), 3)
+        self.assertEqual(client.calls[0]["content_parts"], parts)
+        self.assertEqual(client.calls[1]["content_parts"], None)
+        self.assertEqual(client.calls[0]["prompt"], "P1")
+        self.assertEqual(client.calls[1]["prompt"], "P2")
 
 if __name__ == '__main__':
     unittest.main()

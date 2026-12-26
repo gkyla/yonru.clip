@@ -2083,6 +2083,7 @@ def test_run_full_analysis_prefetches_storyboards_concurrently_with_gemini_and_s
             temperature=None,
             thinking_level=None,
             cancel_event=None,
+            content_parts=None,
         ) -> str:
             barrier.wait()
             return super().generate_json(
@@ -2092,6 +2093,7 @@ def test_run_full_analysis_prefetches_storyboards_concurrently_with_gemini_and_s
                 temperature=temperature,
                 thinking_level=thinking_level,
                 cancel_event=cancel_event,
+                content_parts=content_parts,
             )
 
     def fetch_sheet_with_barrier(url: str) -> bytes:
@@ -5190,6 +5192,414 @@ def test_gaming_audio_fetch_forwards_cancel_event_and_leaves_cancelled_job_statu
     assert cancelled_job is not None
     assert cancelled_job["status"] == "cancelled"
     assert analyzer.calls == []
+
+
+def test_gaming_stage2_multimodal_peeks_use_cached_audio_and_storyboards_across_initial_and_reanalyze(tmp_path):
+    import io
+    from PIL import Image
+    from core.asset_repository import AssetRepository
+    from core.audio_signal_analyzer import FakeAudioSignalAnalyzer
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.preview_stream_cache import PreviewStreamCache
+    from core.storyboard_extractor import StoryboardExtractor
+    from core.youtube_client import MockYouTubeClient
+
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 90), (20, 140, 220)).save(buf, format="JPEG", quality=90)
+    sheet_bytes = buf.getvalue()
+    storyboards = [
+        {
+            "format_id": "sb0",
+            "width": 80,
+            "height": 45,
+            "rows": 2,
+            "columns": 2,
+            "fps": 0.05,
+            "fragments": [{"url": "https://sb.invalid/coord_sb.jpg", "duration": 120.0}],
+        }
+    ]
+    video_id = "gammm123456"
+    url = f"https://youtube.com/watch?v={video_id}"
+    peaks = [
+        {
+            "time": 36.0,
+            "start": 34.0,
+            "end": 39.0,
+            "score": 0.95,
+            "energy": 0.95,
+            "onset": 0.9,
+            "silence_to_spike": 0.88,
+            "kind": "silence_to_spike",
+        }
+    ]
+    yt = MockYouTubeClient(
+        mock_info={
+            "id": video_id,
+            "title": "Captionless MM VOD",
+            "channel": "StreamerMM",
+            "duration": 120.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+            "storyboards": storyboards,
+        },
+        mock_transcript=[],
+        mock_low_bitrate_audio_bytes=b"cached-64k-audio",
+    )
+    stream_cache = PreviewStreamCache(cache_dir=str(tmp_path / "stream_cache"))
+    adapter = FakeMediaAdapter()
+    transcoder = MediaTranscoder(adapter=adapter)
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=yt, media_transcoder=transcoder)
+    jobs = InMemoryJobStore()
+    mock_ai = MockGenAIClient(
+        json.dumps([
+            {
+                "theme": "MM Verified Clutch",
+                "start_id": 0,
+                "end_id": 0,
+                "virality_score": 96,
+                "virality_reason": "Audio spike and storyboard confirm clutch play.",
+            }
+        ])
+    )
+    sb_fetch_calls = []
+
+    def counting_sb_fetch(target_url: str) -> bytes:
+        sb_fetch_calls.append(target_url)
+        return sheet_bytes
+
+    sb_extractor = StoryboardExtractor(fetch_bytes=counting_sb_fetch)
+    engine = HookDiscoveryEngine(
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        genai_client=mock_ai,
+        media_transcoder=transcoder,
+        storyboard_extractor=sb_extractor,
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=jobs,
+        asset_repository=repo,
+        youtube_client=yt,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        hook_discovery_engine=engine,
+        preview_stream_cache=stream_cache,
+        audio_signal_analyzer=FakeAudioSignalAnalyzer(peaks=peaks),
+    )
+
+    # 1. Initial captionless gaming analysis attaches both audio/wav and image/jpeg inline parts
+    jobs.create_job("gam-mm-1", {"status": "queued", "url": url})
+    coordinator.run_full_analysis(
+        "gam-mm-1",
+        url,
+        "auto",
+        force_reanalyze=False,
+        preset_id="gaming_all",
+        min_duration=5,
+        max_duration=60,
+        content_mode="gaming",
+    )
+    assert coordinator.get_job_summary("gam-mm-1")["status"] == "ready"
+    assert mock_ai.last_content_parts is not None
+    assert {p.mime_type for p in mock_ai.last_content_parts if p.mime_type} == {"audio/wav", "image/jpeg"}
+    assert yt.downloaded_audio_urls == [(url, 64)]
+    assert sb_fetch_calls == ["https://sb.invalid/coord_sb.jpg"]
+
+    # 2. Reanalyze reuses cached analysis audio with 0 re-downloads and still sends multimodal peeks
+    yt.downloaded_audio_urls.clear()
+    jobs.create_job("gam-mm-2", {"status": "queued", "url": url})
+    coordinator.run_full_analysis(
+        "gam-mm-2",
+        url,
+        "auto",
+        force_reanalyze=True,
+        preset_id="gaming_clutch",
+        min_duration=5,
+        max_duration=60,
+        content_mode="gaming",
+    )
+    assert coordinator.get_job_summary("gam-mm-2")["status"] == "ready"
+    assert yt.downloaded_audio_urls == []
+    assert len(mock_ai.calls) == 2
+    reanalyze_parts = mock_ai.calls[1]["content_parts"]
+    assert reanalyze_parts is not None
+    assert {p.mime_type for p in reanalyze_parts if p.mime_type} == {"audio/wav", "image/jpeg"}
+
+    # 3. Podcast / Talk run still sends text-only (content_parts=None) and runs 0 FFmpeg snippet calls
+    pod_id = "podmm123456"
+    pod_url = f"https://youtube.com/watch?v={pod_id}"
+    pod_yt = MockYouTubeClient(
+        mock_info={
+            "id": pod_id,
+            "title": "Podcast Episode",
+            "channel": "Host",
+            "duration": 120.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30.0,
+            "storyboards": storyboards,
+        },
+        mock_transcript=[{"start": 0.0, "duration": 40.0, "text": "Long spoken podcast story with full captions."}],
+    )
+    pod_adapter = FakeMediaAdapter()
+    pod_transcoder = MediaTranscoder(adapter=pod_adapter)
+    pod_repo = AssetRepository(output_dir=str(tmp_path / "pod"), youtube_client=pod_yt, media_transcoder=pod_transcoder)
+    pod_ai = MockGenAIClient(
+        json.dumps([{"theme": "Podcast Hook", "start_id": 0, "end_id": 0, "virality_score": 88, "virality_reason": "Clear story."}])
+    )
+    pod_coord = ClipWorkflowCoordinator(
+        job_store=jobs,
+        asset_repository=pod_repo,
+        youtube_client=pod_yt,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        hook_discovery_engine=HookDiscoveryEngine(
+            config_store={"GEMINI_API_KEY": "fake-key"},
+            genai_client=pod_ai,
+            media_transcoder=pod_transcoder,
+            storyboard_extractor=sb_extractor,
+        ),
+        preview_stream_cache=stream_cache,
+    )
+    jobs.create_job("pod-mm-1", {"status": "queued", "url": pod_url})
+    pod_coord.run_full_analysis("pod-mm-1", pod_url, "auto", content_mode="podcast")
+    assert pod_coord.get_job_summary("pod-mm-1")["status"] == "ready"
+    assert pod_ai.last_content_parts is None
+    assert [c for c in pod_adapter.calls if c[0] == "run_ffmpeg"] == []
+
+
+def test_gaming_single_window_preserves_detail_and_multi_window_reports_progress(mock_dependencies, tmp_path):
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+
+    adapter = FakeMediaAdapter(default_duration=8700.0)
+    transcoder = MediaTranscoder(adapter=adapter)
+    mock_dependencies["asset_repository"].transcoder = transcoder
+
+    engine = HookDiscoveryEngine(
+        config_store=mock_dependencies["config_store"],
+        genai_client=MockGenAIClient("[]"),
+        prompt_repository=mock_dependencies["prompt_repository"],
+        media_transcoder=transcoder,
+    )
+    jobs = mock_dependencies["job_store"]
+    coordinator = ClipWorkflowCoordinator(
+        job_store=jobs,
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        hook_discovery_engine=engine,
+    )
+    video_dir = tmp_path / "video_gamprog123"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    (video_dir / "thumb.jpg").write_bytes(b"\xff\xd8\xffcover")
+    mock_dependencies["youtube_client"].extract_video_id.return_value = "gamprog1234"
+    mock_dependencies["youtube_client"].get_video_info_fast.return_value = {
+        "id": "gamprog1234",
+        "title": "Long Gaming VOD",
+        "channel": "Gamer",
+        "duration": 8700.0,
+    }
+    mock_dependencies["youtube_client"].fetch_transcript.return_value = [
+        {"start": 0.0, "duration": 25.0, "text": "Opening clutch"}
+    ]
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    mock_dependencies["asset_repository"].ensure_source_entry.return_value = {
+        "video_id": "gamprog1234",
+        "title": "Long Gaming VOD",
+        "channel": "Gamer",
+        "file_path": None,
+        "folder_path": str(video_dir),
+        "duration": 8700.0,
+        "fps": 60.0,
+        "folder_name": "video_gamprog123",
+        "thumbnail_url": "/assets/sources/video_gamprog123/thumb.jpg",
+        "has_local_video": False,
+    }
+
+    analysis_updates = []
+    orig_update_stage = jobs.update_stage
+
+    def recording_update_stage(job_id, stage_id, **fields):
+        if stage_id == "analysis":
+            analysis_updates.append((job_id, dict(fields)))
+        return orig_update_stage(job_id, stage_id, **fields)
+
+    url = "https://www.youtube.com/watch?v=gamprog1234"
+
+    # 1. Single-window gaming run preserves gaming detail label on Attempt 1
+    jobs.create_job("gam-single-1", {"status": "queued", "url": url})
+
+    def fake_single_discover(*args, on_attempt=None, on_window_progress=None, **kwargs):
+        assert on_attempt is not None
+        assert on_window_progress is not None
+        on_attempt(1, 3, "running")
+        return [{"start": 0.0, "end": 25.0, "theme": "Single Hook", "transcript_quote": "Opening clutch"}]
+
+    with patch.object(jobs, "update_stage", side_effect=recording_update_stage), patch.object(
+        coordinator.hook_discovery_engine, "discover_from_transcript", side_effect=fake_single_discover
+    ):
+        coordinator.run_full_analysis(
+            "gam-single-1", url, "auto", force_reanalyze=False, content_mode="gaming"
+        )
+
+    single_details = [f.get("detail") for jid, f in analysis_updates if jid == "gam-single-1"]
+    assert "Analyzing gaming signals for hooks" in single_details
+    assert "Analyzing transcript for hooks" not in single_details
+
+    # 2. Multi-window gaming run reports window progress and window-aware retry detail
+    analysis_updates.clear()
+    jobs.create_job("gam-multi-1", {"status": "queued", "url": url})
+
+    def fake_multi_discover(*args, on_attempt=None, on_window_progress=None, **kwargs):
+        assert on_attempt is not None
+        assert on_window_progress is not None
+        on_window_progress(1, 3, "running")
+        on_attempt(1, 3, "running")
+        on_window_progress(1, 3, "completed")
+        on_window_progress(2, 3, "running")
+        on_attempt(1, 3, "retrying", {"retry_triggers": [], "retry_delay_seconds": 1.0})
+        on_attempt(2, 3, "running")
+        on_window_progress(2, 3, "completed")
+        on_window_progress(3, 3, "running")
+        on_window_progress(3, 3, "completed")
+        return [{"start": 0.0, "end": 25.0, "theme": "Multi Hook", "transcript_quote": "Opening clutch"}]
+
+    with patch.object(jobs, "update_stage", side_effect=recording_update_stage), patch.object(
+        coordinator.hook_discovery_engine, "discover_from_transcript", side_effect=fake_multi_discover
+    ):
+        coordinator.run_full_analysis(
+            "gam-multi-1", url, "auto", force_reanalyze=True, content_mode="gaming"
+        )
+
+    multi_updates = [f for jid, f in analysis_updates if jid == "gam-multi-1"]
+    multi_details = [f.get("detail") for f in multi_updates]
+    assert "Scanning gaming window 1/3" in multi_details
+    assert "Scanned 1/3 gaming windows" in multi_details
+    assert "Retrying AI analysis (window 2/3)" in multi_details
+    assert "Scanning gaming window 3/3" in multi_details
+    scanned_1 = next(f for f in multi_updates if f.get("detail") == "Scanned 1/3 gaming windows")
+    assert scanned_1["is_estimated"] is False
+    assert scanned_1["percent"] > 0
+    assert all("completed_items" not in f and "total_items" not in f for f in multi_updates)
+    assert multi_updates[-1]["status"] == "completed"
+    assert multi_updates[-1]["percent"] == 100.0
+
+
+def test_gaming_late_vod_storyboard_sheet_reused_between_stage2_and_stage3(tmp_path):
+    import io
+    from PIL import Image
+    from core.asset_repository import AssetRepository
+    from core.audio_signal_analyzer import FakeAudioSignalAnalyzer
+    from core.genai_client import MockGenAIClient
+    from core.hook_discovery_engine import HookDiscoveryEngine
+    from core.preview_stream_cache import PreviewStreamCache
+    from core.storyboard_extractor import StoryboardExtractor
+    from core.youtube_client import MockYouTubeClient
+
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 90), (200, 80, 40)).save(buf, format="JPEG", quality=90)
+    sheet_bytes = buf.getvalue()
+    storyboards = [
+        {
+            "format_id": "sb0",
+            "width": 80,
+            "height": 45,
+            "rows": 2,
+            "columns": 2,
+            "fps": 4.0 / 625.0,
+            "fragments": [
+                {"url": f"https://sb.invalid/sb_{i}.jpg", "duration": 625.0}
+                for i in range(14)
+            ],
+        }
+    ]
+    video_id = "latevod1234"
+    url = f"https://youtube.com/watch?v={video_id}"
+    peaks = [
+        {
+            "time": 8400.0,
+            "start": 8385.0,
+            "end": 8415.0,
+            "score": 0.96,
+            "energy": 0.95,
+            "onset": 0.9,
+            "silence_to_spike": 0.9,
+            "kind": "silence_to_spike",
+        }
+    ]
+    yt = MockYouTubeClient(
+        mock_info={
+            "id": video_id,
+            "title": "145m Gaming VOD",
+            "channel": "LateStreamer",
+            "duration": 8700.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+            "storyboards": storyboards,
+        },
+        mock_transcript=[],
+        mock_low_bitrate_audio_bytes=b"cached-late-audio",
+    )
+    stream_cache = PreviewStreamCache(cache_dir=str(tmp_path / "stream_cache"))
+    adapter = FakeMediaAdapter(default_duration=8700.0)
+    transcoder = MediaTranscoder(adapter=adapter)
+    repo = AssetRepository(output_dir=str(tmp_path), youtube_client=yt, media_transcoder=transcoder)
+    jobs = InMemoryJobStore()
+    mock_ai = MockGenAIClient(
+        json.dumps([
+            {
+                "theme": "Late Sheet Clutch",
+                "start_id": 0,
+                "end_id": 0,
+                "virality_score": 95,
+                "virality_reason": "Late VOD spike verified via sheet 13.",
+            }
+        ])
+    )
+    sb_fetch_calls = []
+
+    def counting_sb_fetch(target_url: str) -> bytes:
+        sb_fetch_calls.append(target_url)
+        return sheet_bytes
+
+    sb_extractor = StoryboardExtractor(fetch_bytes=counting_sb_fetch)
+    engine = HookDiscoveryEngine(
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        genai_client=mock_ai,
+        media_transcoder=transcoder,
+        storyboard_extractor=sb_extractor,
+    )
+    coordinator = ClipWorkflowCoordinator(
+        job_store=jobs,
+        asset_repository=repo,
+        youtube_client=yt,
+        speech_transcriber=MagicMock(),
+        prompt_repository=MagicMock(),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+        hook_discovery_engine=engine,
+        preview_stream_cache=stream_cache,
+        audio_signal_analyzer=FakeAudioSignalAnalyzer(peaks=peaks),
+    )
+
+    jobs.create_job("gam-late-1", {"status": "queued", "url": url})
+    coordinator.run_full_analysis(
+        "gam-late-1",
+        url,
+        "auto",
+        force_reanalyze=False,
+        preset_id="gaming_all",
+        min_duration=5,
+        max_duration=60,
+        content_mode="gaming",
+    )
+    assert coordinator.get_job_summary("gam-late-1")["status"] == "ready"
+    assert sb_fetch_calls.count("https://sb.invalid/sb_13.jpg") == 1
 
 
 

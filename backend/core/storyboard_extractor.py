@@ -319,6 +319,113 @@ class StoryboardExtractor:
             if rgb_crop is not crop:
                 rgb_crop.close()
 
+    @staticmethod
+    def _crop_tile(img: "Image.Image", loc: StoryboardFrameLocation) -> Optional["Image.Image"]:
+        sheet_w, sheet_h = img.size
+        tile_w = min(loc.tile_width, sheet_w)
+        tile_h = min(loc.tile_height, sheet_h)
+        if tile_w <= 0 or tile_h <= 0:
+            return None
+        max_cols = max(1, sheet_w // tile_w)
+        max_rows = max(1, sheet_h // tile_h)
+        col = min(loc.col, max_cols - 1)
+        row = min(loc.row, max_rows - 1)
+        x0 = col * tile_w
+        y0 = row * tile_h
+        crop = img.crop((x0, y0, x0 + tile_w, y0 + tile_h))
+        if crop.width <= 0 or crop.height <= 0:
+            crop.close()
+            return None
+        return crop
+
+    def extract_frame_bytes(
+        self,
+        storyboards: Sequence[dict],
+        timestamps: Sequence[float],
+        *,
+        prefetched_sheets: Optional[Dict[str, bytes]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        quality: int = 75,
+        max_bytes_per_frame: int = 64 * 1024,
+        update_prefetched: bool = False,
+    ) -> Dict[float, bytes]:
+        """Slice requested timestamps from the best storyboard into bounded in-memory JPEG bytes."""
+        if not timestamps or max_bytes_per_frame <= 0:
+            return {}
+        if cancel_event is not None and cancel_event.is_set():
+            return {}
+
+        best_spec = self.pick_best_storyboard(storyboards)
+        if best_spec is None:
+            return {}
+
+        unique_timestamps: List[float] = []
+        seen: set[float] = set()
+        for raw_ts in timestamps:
+            if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)):
+                continue
+            ts = float(raw_ts)
+            if not math.isfinite(ts) or ts < 0.0 or ts in seen:
+                continue
+            seen.add(ts)
+            unique_timestamps.append(ts)
+
+        if not unique_timestamps:
+            return {}
+
+        located: List[Tuple[float, Optional[StoryboardFrameLocation]]] = [
+            (ts, self.locate_frame(best_spec, ts)) for ts in unique_timestamps
+        ]
+        needed_urls = [loc.fragment_url for _, loc in located if loc is not None]
+        sheets = self._download_sheets(
+            needed_urls,
+            existing=prefetched_sheets,
+            cancel_event=cancel_event,
+        )
+        if update_prefetched and prefetched_sheets is not None:
+            for sheet_url, raw_bytes in sheets.items():
+                if sheet_url not in prefetched_sheets:
+                    prefetched_sheets[sheet_url] = raw_bytes
+
+        decoded_cache: Dict[str, Optional["Image.Image"]] = {}
+        results: Dict[float, bytes] = {}
+        safe_quality = max(1, min(95, int(quality)))
+        try:
+            for ts, loc in located:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                if loc is None or loc.fragment_url not in sheets:
+                    continue
+                if loc.fragment_url not in decoded_cache:
+                    decoded_cache[loc.fragment_url] = self._decode_sheet_image(
+                        sheets[loc.fragment_url]
+                    )
+                img = decoded_cache[loc.fragment_url]
+                if img is None:
+                    continue
+                crop = self._crop_tile(img, loc)
+                if crop is None:
+                    continue
+                try:
+                    rgb_crop = crop if crop.mode == "RGB" else crop.convert("RGB")
+                    try:
+                        buf = io.BytesIO()
+                        rgb_crop.save(buf, format="JPEG", quality=safe_quality)
+                        payload = buf.getvalue()
+                        if 0 < len(payload) <= max_bytes_per_frame:
+                            results[ts] = payload
+                    finally:
+                        if rgb_crop is not crop:
+                            rgb_crop.close()
+                finally:
+                    crop.close()
+        finally:
+            for cached_img in decoded_cache.values():
+                if cached_img is not None:
+                    cached_img.close()
+
+        return results
+
     def extract_frames(
         self,
         storyboards: Sequence[dict],
@@ -354,20 +461,10 @@ class StoryboardExtractor:
                         decoded_cache[loc.fragment_url] = self._decode_sheet_image(sheets[loc.fragment_url])
                     img = decoded_cache[loc.fragment_url]
                     if img is not None:
-                        sheet_w, sheet_h = img.size
-                        tile_w = min(loc.tile_width, sheet_w)
-                        tile_h = min(loc.tile_height, sheet_h)
-                        if tile_w > 0 and tile_h > 0:
-                            max_cols = max(1, sheet_w // tile_w)
-                            max_rows = max(1, sheet_h // tile_h)
-                            col = min(loc.col, max_cols - 1)
-                            row = min(loc.row, max_rows - 1)
-                            x0 = col * tile_w
-                            y0 = row * tile_h
-                            crop = img.crop((x0, y0, x0 + tile_w, y0 + tile_h))
+                        crop = self._crop_tile(img, loc)
+                        if crop is not None:
                             try:
-                                if crop.width > 0 and crop.height > 0:
-                                    success = self._write_jpeg_atomically(crop, out_path, base_dir=base_dir)
+                                success = self._write_jpeg_atomically(crop, out_path, base_dir=base_dir)
                             finally:
                                 crop.close()
 

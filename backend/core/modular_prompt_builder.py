@@ -1,6 +1,6 @@
 import html
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.content_modes import (
     CONTENT_MODE_GAMING,
@@ -195,6 +195,36 @@ class ModularCompositePromptBuilder:
             return None
         return max(2, int(round(video_duration / 210.0)))
 
+    @classmethod
+    def _build_coverage_instruction(
+        cls,
+        *,
+        auto_hooks: bool,
+        num_hooks: int,
+        duration_ref: Optional[float],
+        subject: str,
+        duration_label: str,
+    ) -> str:
+        soft_floor = cls._compute_soft_hook_floor(duration_ref)
+        if not auto_hooks:
+            return (
+                f"Scan the ENTIRE {subject} chronologically from start to finish and find {num_hooks} "
+                "distinct standalone hooks distributed across the timeline."
+            )
+        lines = [
+            f"Scan the ENTIRE {subject} chronologically and extract EVERY standalone hook worth clipping (virality_score >= 70): standout peaks (90-100) AND strong secondary moments (70-89). Scan beginning, middle, and end evenly — do not stop early.",
+        ]
+        if soft_floor is not None and duration_ref is not None:
+            duration_mins = duration_ref / 60.0
+            lines.append(
+                f"COVERAGE SANITY CHECK: For a ~{duration_mins:.1f}-minute {duration_label}, a thorough chronological scan typically uncovers at least {soft_floor}+ hooks — with NO upper cap. If more strong moments exist, return ALL of them; skip slow or repetitive parts rather than inventing weak filler."
+            )
+        else:
+            lines.append(
+                "Return EVERY genuinely strong standalone hook across the timeline with NO upper cap — do not stop early, and skip weak filler."
+            )
+        return "\n".join(lines)
+
     @staticmethod
     def _format_sweet_spot(min_duration: int, max_duration: int) -> str:
         """Format target clip sweet spot dynamically from configured bounds."""
@@ -217,6 +247,8 @@ class ModularCompositePromptBuilder:
         content_mode: str = DEFAULT_CONTENT_MODE,
         signal_summary: Optional[str] = None,
         has_transcript: bool = True,
+        scan_window: Optional[Tuple[int, int, float, float]] = None,
+        multimodal_peek_count: int = 0,
     ) -> str:
         """
         Build the complete composite prompt.
@@ -239,26 +271,13 @@ class ModularCompositePromptBuilder:
             )
 
         # 1. Quantity & Chronological Coverage instruction
-        soft_floor = self._compute_soft_hook_floor(video_duration)
-        if auto_hooks:
-            coverage_lines = [
-                "Scan the ENTIRE transcript chronologically and extract EVERY standalone hook worth clipping (virality_score >= 70): standout peaks (90-100) AND strong secondary moments (70-89). Scan beginning, middle, and end evenly — do not stop early.",
-            ]
-            if soft_floor is not None and video_duration is not None:
-                duration_mins = video_duration / 60.0
-                coverage_lines.append(
-                    f"COVERAGE SANITY CHECK: For a ~{duration_mins:.1f}-minute video, a thorough chronological scan typically uncovers at least {soft_floor}+ hooks — with NO upper cap. If more strong moments exist, return ALL of them; skip slow or repetitive parts rather than inventing weak filler."
-                )
-            else:
-                coverage_lines.append(
-                    "Return EVERY genuinely strong standalone hook across the timeline with NO upper cap — do not stop early, and skip weak filler."
-                )
-            hook_count_instruction = "\n".join(coverage_lines)
-        else:
-            hook_count_instruction = (
-                f"Scan the ENTIRE transcript chronologically from start to finish and find {num_hooks} "
-                "distinct standalone hooks distributed across the timeline."
-            )
+        hook_count_instruction = self._build_coverage_instruction(
+            auto_hooks=auto_hooks,
+            num_hooks=num_hooks,
+            duration_ref=video_duration,
+            subject="transcript",
+            duration_label="video",
+        )
 
         # 2. Topic Focus Directive
         topic_directive = ""
@@ -277,11 +296,37 @@ Prioritize transcript segments discussing this topic or directly related themes 
 
         # 4. Assemble Composite Prompt
         if resolved_mode == CONTENT_MODE_GAMING:
-            gaming_coverage = (
-                hook_count_instruction.replace("transcript", "fused timeline")
-                if auto_hooks
-                else f"Scan the ENTIRE fused timeline chronologically from start to finish and find {num_hooks} distinct standalone hooks distributed across the timeline."
+            window_span: Optional[float] = None
+            is_multi_window = scan_window is not None and scan_window[1] > 1
+            if is_multi_window and scan_window is not None:
+                window_span = max(0.0, float(scan_window[3]) - float(scan_window[2]))
+            duration_ref = window_span if (is_multi_window and window_span is not None) else video_duration
+            gaming_coverage = self._build_coverage_instruction(
+                auto_hooks=auto_hooks,
+                num_hooks=num_hooks,
+                duration_ref=duration_ref,
+                subject="fused timeline",
+                duration_label="window" if is_multi_window else "video",
             )
+
+            if is_multi_window and scan_window is not None:
+                win_idx, win_total, win_start, win_end = scan_window
+                total_note = f" (of {video_duration:.1f}s total VOD)" if video_duration else ""
+                gaming_duration_clause = (
+                    f"\nSCAN WINDOW ({win_idx}/{win_total}): This prompt covers {win_start:.1f}s to {win_end:.1f}s{total_note}. "
+                    f"ALL selected entries MUST fall inside this window; adjacent windows overlap slightly to protect seam moments."
+                )
+            else:
+                gaming_duration_clause = video_duration_clause
+
+            multimodal_block = ""
+            if multimodal_peek_count > 0:
+                multimodal_block = f"""
+MULTIMODAL PEEK EVIDENCE ({multimodal_peek_count} attached):
+Inline audio snippets and/or storyboard JPEG frames are attached for top candidate spikes with missing or sparse captions. Each peek is labeled with its exact `[#ID]` entry.
+1. Use the attached audio energy/emotion and visual frames to confirm genuine hype, clutches, fails, or reactions and reject false-positive noise spikes.
+2. Refine `start_id` and `end_id` boundaries based on what you actually hear and see, and ground `"virality_reason"` in the concrete audio/visual evidence.
+"""
             signal_overview_block = (
                 f"\nSIGNAL OVERVIEW:\n{signal_summary.strip()}\n"
                 if signal_summary and signal_summary.strip()
@@ -314,7 +359,7 @@ MULTI-SIGNAL TIMELINE GUIDE:
 2. `[AUDIO_PEAK score (kind, energy, onset, spike)]` marks acoustic bursts, shouting, laughter, jumpscares, or silence-to-spike eruptions.
 3. `[MOST_REPLAYED value]` marks YouTube audience replay spikes indicating standout moments.
 4. `--- CHAPTER [start-end]: Title ---` provides section context and does NOT have a `#ID` — never cite chapter markers as IDs.
-
+{multimodal_block}
 GAMING MOMENT COMPLETION RULE (CRITICAL — SETUP, CLIMAX & PAYOFF):
 1. INCLUDE SETUP & PAYOFF: Start just before the setup or tension ramp and end after the climax and immediate reaction land — never cut mid-play or mid-laugh.
 2. NO SPOKEN DIALOGUE IS REQUIRED: If an `[AUDIO_PEAK]` or `[MOST_REPLAYED]` spike carries the highlight (even labeled `(no captions)`), select it confidently.
@@ -324,7 +369,7 @@ SEGMENT ID & DURATION RULES:
 Timeline entries follow `[#ID | start-end] ...`.
 1. `start_id` and `end_id` MUST be exact integer `#ID` values taken directly from those entries (`0 <= start_id <= end_id`). Never invent IDs or output raw timestamps.
 2. DURATION RANGE: The span of EACH hook (from entry `start_id` to entry `end_id`) MUST BE BETWEEN {min_duration} AND {max_duration} SECONDS. Clips under {min_duration}s are invalid — extend to include setup/payoff or skip.
-3. SWEET SPOT: Aim for {sweet_spot} when a play lands cleanly, allowing up to {max_duration} seconds when a continuous sequence genuinely needs it.{video_duration_clause}
+3. SWEET SPOT: Aim for {sweet_spot} when a play lands cleanly, allowing up to {max_duration} seconds when a continuous sequence genuinely needs it.{gaming_duration_clause}
 
 LANGUAGE & BILINGUAL RULES:
 1. Write `"theme"` in the original language spoken (or English if the timeline has no captions). Never translate non-English topics into English.

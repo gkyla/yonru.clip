@@ -2080,6 +2080,52 @@ class MediaTranscoder:
         ])
         return output_wav_path
 
+    def extract_audio_snippet_bytes(
+        self,
+        media_path: str,
+        start_time: float,
+        duration: float = 5.0,
+        *,
+        sample_rate: int = 8000,
+        max_bytes: int = 256 * 1024,
+    ) -> Optional[bytes]:
+        """Extract a bounded mono PCM WAV snippet around start_time and return raw bytes."""
+        if not isinstance(media_path, str) or not media_path or not os.path.isfile(media_path):
+            return None
+        if isinstance(start_time, bool) or not isinstance(start_time, (int, float)) or not math.isfinite(start_time):
+            return None
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0.0:
+            return None
+        if sample_rate <= 0 or max_bytes <= 0:
+            return None
+
+        safe_start = max(0.0, float(start_time))
+        safe_dur = max(0.5, min(12.0, float(duration)))
+        try:
+            with tempfile.TemporaryDirectory(prefix="yonru_audio_peek_") as tmpdir:
+                out_wav = os.path.join(tmpdir, "snippet.wav")
+                self.run_ffmpeg([
+                    "-y",
+                    "-nostdin",
+                    "-ss", f"{safe_start:.3f}",
+                    "-i", media_path,
+                    "-t", f"{safe_dur:.3f}",
+                    "-vn",
+                    "-acodec", "pcm_s16le",
+                    "-ar", str(int(sample_rate)),
+                    "-ac", "1",
+                    out_wav,
+                ])
+                if not os.path.isfile(out_wav):
+                    return None
+                with open(out_wav, "rb") as f:
+                    data = f.read()
+                if 0 < len(data) <= max_bytes:
+                    return data
+                return None
+        except Exception:
+            return None
+
     @staticmethod
     def _decode_data_audio_uri_to_temp(data_uri: str) -> Optional[str]:
         parsed = parse_data_audio_uri(data_uri)

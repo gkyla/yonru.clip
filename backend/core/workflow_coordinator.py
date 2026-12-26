@@ -2130,6 +2130,35 @@ class ClipWorkflowCoordinator:
         if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0:
             discovery_video_info = {"duration": float(raw_dur)}
 
+        analysis_audio_path: Optional[str] = None
+        if is_gaming:
+            info_dict: Dict[str, Any] = dict(discovery_video_info) if discovery_video_info else {}
+            raw_sb = (
+                video_info.get("storyboards")
+                or (cached_video.get("storyboards") if isinstance(cached_video, dict) else None)
+                or (early_valid_info.get("storyboards") if isinstance(early_valid_info, dict) else None)
+            )
+            if isinstance(raw_sb, list) and len(raw_sb) > 0:
+                info_dict["storyboards"] = raw_sb
+            local_file = video_info.get("file_path")
+            if self._has_local_source_file(local_file):
+                info_dict["file_path"] = local_file
+                analysis_audio_path = local_file
+            else:
+                cache_obj = self._get_preview_stream_cache()
+                get_audio_fn = (
+                    getattr(cache_obj, "get_analysis_audio_path", None)
+                    if cache_obj is not None
+                    else None
+                )
+                video_id = self._resolve_video_id_from_job(self.jobs.get_job(job_id), video_info)
+                if video_id and callable(get_audio_fn):
+                    cached_audio = get_audio_fn(video_id)
+                    if isinstance(cached_audio, str) and cached_audio:
+                        analysis_audio_path = cached_audio
+            if info_dict:
+                discovery_video_info = info_dict
+
         est_analysis = self._estimate_analysis_seconds(
             transcript_segments,
             raw_dur,
@@ -2159,6 +2188,9 @@ class ClipWorkflowCoordinator:
 
         analysis_cancel_event = threading.Event()
         analysis_lock = threading.Lock()
+        analysis_started = time.time()
+        active_window: Optional[Tuple[int, int]] = None
+        completed_windows = 0
 
         def on_analysis_attempt(
             attempt: int,
@@ -2166,48 +2198,113 @@ class ClipWorkflowCoordinator:
             state: str,
             retry_info: Optional[Dict[str, Any]] = None,
         ) -> None:
-            if state == "retrying":
-                next_attempt = min(max_attempts, attempt + 1)
-                stage_fields: Dict[str, Any] = {
-                    "status": "active",
-                    "attempt": next_attempt,
-                    "max_attempts": max_attempts,
-                    "detail": "Retrying AI analysis",
-                    "retry_delay_seconds": (
-                        retry_info.get("retry_delay_seconds")
-                        if retry_info is not None
-                        else None
-                    ),
-                }
-            else:
-                msg = (
-                    "Retrying AI analysis"
-                    if attempt > 1
-                    else "Analyzing transcript for hooks"
-                )
-                stage_fields = {
-                    "status": "active",
-                    "attempt": attempt,
-                    "max_attempts": max_attempts,
-                    "detail": msg,
-                    "retry_delay_seconds": None,
-                }
-            if retry_info is not None:
-                raw_triggers = retry_info.get("retry_triggers")
-                if isinstance(raw_triggers, list):
-                    stage_fields["retry_triggers"] = [
-                        dict(item) for item in raw_triggers if isinstance(item, dict)
-                    ]
-                stage_fields["retry_timeout_capped"] = bool(
-                    retry_info.get("retry_timeout_capped", False)
-                )
-                stage_fields["thinking_level_stepped_down"] = bool(
-                    retry_info.get("thinking_level_stepped_down", False)
-                )
             with analysis_lock:
                 if analysis_cancel_event.is_set():
                     return
+                if state == "retrying":
+                    next_attempt = min(max_attempts, attempt + 1)
+                    retry_msg = (
+                        f"Retrying AI analysis (window {active_window[0]}/{active_window[1]})"
+                        if active_window is not None
+                        else "Retrying AI analysis"
+                    )
+                    stage_fields: Dict[str, Any] = {
+                        "status": "active",
+                        "attempt": next_attempt,
+                        "max_attempts": max_attempts,
+                        "detail": retry_msg,
+                        "retry_delay_seconds": (
+                            retry_info.get("retry_delay_seconds")
+                            if retry_info is not None
+                            else None
+                        ),
+                    }
+                else:
+                    if attempt > 1:
+                        msg = (
+                            f"Retrying AI analysis (window {active_window[0]}/{active_window[1]})"
+                            if active_window is not None
+                            else "Retrying AI analysis"
+                        )
+                    else:
+                        msg = (
+                            f"Scanning gaming window {active_window[0]}/{active_window[1]}"
+                            if active_window is not None
+                            else analysis_detail
+                        )
+                    stage_fields = {
+                        "status": "active",
+                        "attempt": attempt,
+                        "max_attempts": max_attempts,
+                        "detail": msg,
+                        "retry_delay_seconds": None,
+                    }
+                if retry_info is not None:
+                    raw_triggers = retry_info.get("retry_triggers")
+                    if isinstance(raw_triggers, list):
+                        stage_fields["retry_triggers"] = [
+                            dict(item) for item in raw_triggers if isinstance(item, dict)
+                        ]
+                    stage_fields["retry_timeout_capped"] = bool(
+                        retry_info.get("retry_timeout_capped", False)
+                    )
+                    stage_fields["thinking_level_stepped_down"] = bool(
+                        retry_info.get("thinking_level_stepped_down", False)
+                    )
                 self.jobs.update_stage(job_id, "analysis", **stage_fields)
+
+        def on_window_progress(
+            window_idx: int,
+            total_windows: int,
+            state: str,
+        ) -> None:
+            nonlocal active_window, completed_windows
+            with analysis_lock:
+                if analysis_cancel_event.is_set() or total_windows <= 1:
+                    return
+                if state == "running":
+                    active_window = (window_idx, total_windows)
+                    stage_fields: Dict[str, Any] = {
+                        "status": "active",
+                        "detail": f"Scanning gaming window {window_idx}/{total_windows}",
+                        "attempt": 1,
+                        "max_attempts": 3,
+                        "retry_triggers": [],
+                        "retry_delay_seconds": None,
+                        "retry_timeout_capped": False,
+                        "thinking_level_stepped_down": False,
+                    }
+                    if completed_windows > 0:
+                        stage_fields["percent"] = min(
+                            99.0, (float(completed_windows) / float(total_windows)) * 100.0
+                        )
+                        stage_fields["is_estimated"] = False
+                    self.jobs.update_stage(job_id, "analysis", **stage_fields)
+                elif state == "completed":
+                    completed_windows = max(completed_windows, min(total_windows, window_idx))
+                    elapsed = max(0.05, time.time() - analysis_started)
+                    remaining = max(0, total_windows - completed_windows)
+                    pct = min(99.0, (float(completed_windows) / float(total_windows)) * 100.0)
+                    eta = (
+                        0.0
+                        if remaining == 0
+                        else (elapsed / float(completed_windows)) * float(remaining)
+                    )
+                    self.jobs.update_stage(
+                        job_id,
+                        "analysis",
+                        status="active",
+                        percent=pct,
+                        eta_seconds=eta,
+                        is_estimated=False,
+                        attempt=1,
+                        max_attempts=3,
+                        retry_triggers=[],
+                        retry_delay_seconds=None,
+                        retry_timeout_capped=False,
+                        thinking_level_stepped_down=False,
+                        detail=f"Scanned {completed_windows}/{total_windows} gaming windows",
+                    )
 
         discover_kwargs: Dict[str, Any] = {
             "video_info": discovery_video_info,
@@ -2218,13 +2315,25 @@ class ClipWorkflowCoordinator:
             self.hook_discovery_engine.discover_from_transcript, "discovery_signals"
         ):
             discover_kwargs["discovery_signals"] = discovery_signals
+        if analysis_audio_path and self._accepts_kwarg(
+            self.hook_discovery_engine.discover_from_transcript, "analysis_audio_path"
+        ):
+            discover_kwargs["analysis_audio_path"] = analysis_audio_path
         if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "on_attempt"):
             discover_kwargs["on_attempt"] = on_analysis_attempt
+        if is_gaming and self._accepts_kwarg(
+            self.hook_discovery_engine.discover_from_transcript, "on_window_progress"
+        ):
+            discover_kwargs["on_window_progress"] = on_window_progress
         if self._accepts_kwarg(self.hook_discovery_engine.discover_from_transcript, "cancel_event"):
             discover_kwargs["cancel_event"] = analysis_cancel_event
 
         storyboard_extractor = getattr(self.hook_discovery_engine, "storyboard_extractor", None)
-        storyboards = video_info.get("storyboards")
+        storyboards = (
+            discovery_video_info.get("storyboards")
+            if isinstance(discovery_video_info, dict) and discovery_video_info.get("storyboards")
+            else video_info.get("storyboards")
+        )
         best_sb_spec = (
             storyboard_extractor.pick_best_storyboard(storyboards)
             if storyboard_extractor is not None
@@ -2250,7 +2359,29 @@ class ClipWorkflowCoordinator:
         prefetched_sheets: Dict[str, bytes] = {}
         raw_hooks: List[Dict[str, Any]] = []
 
-        if best_sb_spec is not None:
+        if is_gaming and best_sb_spec is not None:
+            prefetched_sheets = _safe_prefetch_storyboards()
+            if self._accepts_kwarg(
+                self.hook_discovery_engine.discover_from_transcript,
+                "prefetched_storyboard_sheets",
+            ):
+                discover_kwargs["prefetched_storyboard_sheets"] = prefetched_sheets
+            try:
+                raw_hooks = self.hook_discovery_engine.discover_from_transcript(
+                    transcript_segments,
+                    **discover_kwargs,
+                )
+            except Exception as exc:
+                analysis_cancel_event.set()
+                if not isinstance(exc, HookDiscoveryCancelledError):
+                    self.jobs.update_stage(
+                        job_id,
+                        "analysis",
+                        status="error",
+                        detail=str(exc) or "Hook discovery failed",
+                    )
+                raise
+        elif best_sb_spec is not None:
             executor = ThreadPoolExecutor(max_workers=2)
             discover_future = executor.submit(
                 self.hook_discovery_engine.discover_from_transcript,

@@ -6,7 +6,7 @@ import time
 import inspect
 import threading
 import uuid
-from typing import Optional, List, Dict, Any, Callable, Set, Tuple
+from typing import Optional, List, Dict, Any, Callable, Sequence, Set, Tuple
 from dataclasses import dataclass
 
 from core.content_modes import (
@@ -17,11 +17,20 @@ from core.content_modes import (
 from core.discovery_signals import (
     build_fused_gaming_timeline,
     compute_signal_badges,
+    deduplicate_windowed_hooks,
     normalize_discovery_signals,
     normalize_signal_badges,
+    partition_fused_gaming_timeline,
+    spans_exceed_overlap_ratio,
+)
+from core.gaming_multimodal_peeks import (
+    GamingMultimodalPeekBuilder,
+    assign_peeks_to_windows,
+    select_multimodal_peek_candidates,
 )
 from core.genai_client import (
     GenAIClient,
+    GenAIContentPart,
     GeminiGenAIClient,
     extract_valid_gemini_keys,
     get_hook_discovery_response_schema,
@@ -424,6 +433,7 @@ class HookDiscoveryEngine:
         temperature: float,
         thinking_level: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
+        content_parts: Optional[Sequence[GenAIContentPart]] = None,
     ) -> str:
         """Call client.generate_json while staying compatible with 2-arg client doubles."""
         kwargs: Dict[str, Any] = {}
@@ -440,6 +450,8 @@ class HookDiscoveryEngine:
             kwargs["thinking_level"] = thinking_level
         if accepts_kwargs or "cancel_event" in params:
             kwargs["cancel_event"] = cancel_event
+        if content_parts and (accepts_kwargs or "content_parts" in params):
+            kwargs["content_parts"] = list(content_parts)
         generate_fn: Any = client.generate_json
         return generate_fn(prompt, model_name, **kwargs)
 
@@ -530,12 +542,13 @@ class HookDiscoveryEngine:
                 if ex_start is None or ex_end is None or ex_end <= ex_start:
                     continue
 
-                overlap = min(cand_end, ex_end) - max(cand_start, ex_start)
-                if overlap <= 0.0:
-                    continue
-
-                shorter_dur = min(cand_end - cand_start, ex_end - ex_start)
-                if shorter_dur > 0.0 and (overlap / shorter_dur) > max_overlap_ratio:
+                if spans_exceed_overlap_ratio(
+                    cand_start,
+                    cand_end,
+                    ex_start,
+                    ex_end,
+                    max_overlap_ratio=max_overlap_ratio,
+                ):
                     is_duplicate = True
                     break
 
@@ -689,111 +702,23 @@ class HookDiscoveryEngine:
             resolved["transcript_quote"] = ""
         return resolved
 
-    def discover_from_transcript(
+    def _run_discovery_request(
         self,
-        transcript_segments: list,
-        video_info: Optional[dict] = None,
-        options: Optional[HookDiscoveryOptions] = None,
-        grouped_segments: Optional[list] = None,
+        *,
+        prompt: str,
+        timeline_entries: list,
+        grouped_segments: list,
+        is_gaming: bool,
+        active_model: str,
+        client: GenAIClient,
+        effective_min_dur: float,
+        effective_max_dur: float,
+        effective_video_duration: Optional[float],
+        discovery_signals: Optional[Dict[str, Any]],
         on_attempt: Optional[Callable[..., None]] = None,
         cancel_event: Optional[threading.Event] = None,
-        discovery_signals: Optional[Dict[str, Any]] = None,
+        content_parts: Optional[Sequence[GenAIContentPart]] = None,
     ) -> List[Dict[str, Any]]:
-        """Direct AI hook discovery from speech transcripts or fused gaming Discovery Signals."""
-        if cancel_event is not None and cancel_event.is_set():
-            raise HookDiscoveryCancelledError("Hook discovery cancelled.")
-
-        opts = options or HookDiscoveryOptions()
-        resolved_mode = normalize_content_mode(opts.content_mode)
-        is_gaming = resolved_mode == CONTENT_MODE_GAMING
-
-        active_model = self.get_active_model_name()
-        client = self.client
-        if not client:
-            print("[hook-discovery-engine] No GenAI client or GEMINI_API_KEY available.")
-            raise missing_api_key_error(active_model)
-
-        grouped_segments = (
-            grouped_segments
-            if grouped_segments is not None
-            else self._group_words_into_sentences(transcript_segments)
-        )
-        effective_video_duration = self._resolve_effective_duration(video_info, grouped_segments)
-        signal_summary: Optional[str] = None
-        has_transcript = bool(grouped_segments)
-
-        if is_gaming:
-            fused = build_fused_gaming_timeline(
-                grouped_segments,
-                discovery_signals,
-                video_duration=effective_video_duration,
-                min_duration=opts.min_duration,
-                max_duration=opts.max_duration,
-            )
-            timeline_entries: list = fused.entries
-            transcript_text = fused.timeline_text
-            signal_summary = fused.signal_summary
-            has_transcript = fused.has_transcript
-            if effective_video_duration is None:
-                effective_video_duration = fused.effective_duration
-            if not timeline_entries:
-                print("[hook-discovery-engine] No gaming transcript or discovery signals available; skipping LLM call.")
-                return []
-        else:
-            timeline_entries = grouped_segments
-            transcript_lines = []
-            for idx, s in enumerate(grouped_segments):
-                start = float(s["start"])
-                dur = float(s["duration"])
-                transcript_lines.append(f"[#{idx} | {start:.2f}s-{start + dur:.2f}s] {s['text']}")
-            transcript_text = ("\n".join(transcript_lines) + "\n") if transcript_lines else ""
-
-        print(
-            f"[hook-discovery-engine] Requesting analysis for {len(transcript_segments)} "
-            f"transcript segments into {len(timeline_entries)} timeline entries "
-            f"(content_mode={resolved_mode}, mode={opts.extraction_mode}, preset={opts.preset_id}, auto={opts.auto_hooks}, num={opts.num_hooks})..."
-        )
-
-        custom_archetype = None
-        if opts.extraction_mode == "custom" and opts.prompt_file:
-            custom_archetype = self.repository.get_prompt_text(opts.prompt_file)
-            if custom_archetype is None:
-                print(f"[hook-discovery-engine] Failed to load prompt file {opts.prompt_file} via repository, falling back to preset builder")
-
-        build_kwargs: Dict[str, Any] = {
-            "transcript_text": transcript_text,
-            "preset_id": opts.preset_id,
-            "custom_archetype": custom_archetype,
-            "focus_topic": opts.focus_topic,
-            "min_duration": opts.min_duration,
-            "max_duration": opts.max_duration,
-            "num_hooks": opts.num_hooks,
-            "auto_hooks": True,
-            "video_duration": effective_video_duration,
-            "content_mode": resolved_mode,
-        }
-        if is_gaming:
-            try:
-                builder_params = inspect.signature(self.modular_builder.build_prompt).parameters
-            except (TypeError, ValueError):
-                builder_params = {}
-            builder_accepts_kwargs = any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in builder_params.values()
-            )
-            if builder_accepts_kwargs or "signal_summary" in builder_params:
-                build_kwargs["signal_summary"] = signal_summary
-            if builder_accepts_kwargs or "has_transcript" in builder_params:
-                build_kwargs["has_transcript"] = has_transcript
-
-        prompt = self.modular_builder.build_prompt(**build_kwargs)
-
-        effective_min_dur = (
-            0.0
-            if (effective_video_duration is not None and effective_video_duration < float(opts.min_duration))
-            else float(opts.min_duration)
-        )
-        effective_max_dur = max(float(opts.max_duration), effective_min_dur)
-
         max_retries = 3
         effective_max_retries = max_retries
         configured_thinking_level = self.get_active_thinking_level(active_model)
@@ -878,6 +803,7 @@ class HookDiscoveryEngine:
                     temperature=0.2,
                     thinking_level=current_thinking_level,
                     cancel_event=cancel_event,
+                    content_parts=content_parts,
                 )
                 if cancel_event is not None and cancel_event.is_set():
                     raise HookDiscoveryCancelledError("Hook discovery cancelled.")
@@ -928,16 +854,7 @@ class HookDiscoveryEngine:
                         self._safe_float(h.get("start")) or 0.0,
                     )
                 )
-                deduped_hooks = self._deduplicate_overlapping_hooks(resolved_hooks, max_overlap_ratio=0.20)
-                dropped = len(resolved_hooks) - len(deduped_hooks)
-                if dropped:
-                    print(
-                        f"[hook-discovery-engine] Discovered {len(deduped_hooks)} hooks from transcript "
-                        f"({dropped} overlapping duplicate(s) removed)."
-                    )
-                else:
-                    print(f"[hook-discovery-engine] Successfully discovered {len(deduped_hooks)} hooks from transcript.")
-                return deduped_hooks
+                return self._deduplicate_overlapping_hooks(resolved_hooks, max_overlap_ratio=0.20)
             except Exception as e:
                 if isinstance(e, HookDiscoveryCancelledError):
                     raise
@@ -1015,6 +932,268 @@ class HookDiscoveryEngine:
             raise last_error
         raise invalid_response_error(active_model)
 
+    def discover_from_transcript(
+        self,
+        transcript_segments: list,
+        video_info: Optional[dict] = None,
+        options: Optional[HookDiscoveryOptions] = None,
+        grouped_segments: Optional[list] = None,
+        on_attempt: Optional[Callable[..., None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        discovery_signals: Optional[Dict[str, Any]] = None,
+        analysis_audio_path: Optional[str] = None,
+        prefetched_storyboard_sheets: Optional[Dict[str, bytes]] = None,
+        on_window_progress: Optional[Callable[[int, int, str], None]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Direct AI hook discovery from speech transcripts or fused gaming Discovery Signals."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise HookDiscoveryCancelledError("Hook discovery cancelled.")
+
+        opts = options or HookDiscoveryOptions()
+        resolved_mode = normalize_content_mode(opts.content_mode)
+        is_gaming = resolved_mode == CONTENT_MODE_GAMING
+
+        active_model = self.get_active_model_name()
+        client = self.client
+        if not client:
+            print("[hook-discovery-engine] No GenAI client or GEMINI_API_KEY available.")
+            raise missing_api_key_error(active_model)
+
+        grouped_segments = (
+            grouped_segments
+            if grouped_segments is not None
+            else self._group_words_into_sentences(transcript_segments)
+        )
+        effective_video_duration = self._resolve_effective_duration(video_info, grouped_segments)
+        signal_summary: Optional[str] = None
+        has_transcript = bool(grouped_segments)
+        fused = None
+
+        if is_gaming:
+            fused = build_fused_gaming_timeline(
+                grouped_segments,
+                discovery_signals,
+                video_duration=effective_video_duration,
+                min_duration=opts.min_duration,
+                max_duration=opts.max_duration,
+            )
+            timeline_entries: list = fused.entries
+            transcript_text = fused.timeline_text
+            signal_summary = fused.signal_summary
+            has_transcript = fused.has_transcript
+            if effective_video_duration is None:
+                effective_video_duration = fused.effective_duration
+            if not timeline_entries:
+                print("[hook-discovery-engine] No gaming transcript or discovery signals available; skipping LLM call.")
+                return []
+        else:
+            timeline_entries = grouped_segments
+            transcript_lines = []
+            for idx, s in enumerate(grouped_segments):
+                start = float(s["start"])
+                dur = float(s["duration"])
+                transcript_lines.append(f"[#{idx} | {start:.2f}s-{start + dur:.2f}s] {s['text']}")
+            transcript_text = ("\n".join(transcript_lines) + "\n") if transcript_lines else ""
+
+        print(
+            f"[hook-discovery-engine] Requesting analysis for {len(transcript_segments)} "
+            f"transcript segments into {len(timeline_entries)} timeline entries "
+            f"(content_mode={resolved_mode}, mode={opts.extraction_mode}, preset={opts.preset_id}, auto={opts.auto_hooks}, num={opts.num_hooks})..."
+        )
+
+        custom_archetype = None
+        if opts.extraction_mode == "custom" and opts.prompt_file:
+            custom_archetype = self.repository.get_prompt_text(opts.prompt_file)
+            if custom_archetype is None:
+                print(f"[hook-discovery-engine] Failed to load prompt file {opts.prompt_file} via repository, falling back to preset builder")
+
+        effective_min_dur = (
+            0.0
+            if (effective_video_duration is not None and effective_video_duration < float(opts.min_duration))
+            else float(opts.min_duration)
+        )
+        effective_max_dur = max(float(opts.max_duration), effective_min_dur)
+
+        try:
+            builder_params = inspect.signature(self.modular_builder.build_prompt).parameters
+        except (TypeError, ValueError):
+            builder_params = {}
+        builder_accepts_kwargs = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in builder_params.values()
+        )
+
+        def _build_prompt_for(
+            text: str,
+            *,
+            scan_window: Optional[Tuple[int, int, float, float]] = None,
+            multimodal_peek_count: int = 0,
+        ) -> str:
+            build_kwargs: Dict[str, Any] = {
+                "transcript_text": text,
+                "preset_id": opts.preset_id,
+                "custom_archetype": custom_archetype,
+                "focus_topic": opts.focus_topic,
+                "min_duration": opts.min_duration,
+                "max_duration": opts.max_duration,
+                "num_hooks": opts.num_hooks,
+                "auto_hooks": True,
+                "video_duration": effective_video_duration,
+                "content_mode": resolved_mode,
+            }
+            if is_gaming:
+                if builder_accepts_kwargs or "signal_summary" in builder_params:
+                    build_kwargs["signal_summary"] = signal_summary
+                if builder_accepts_kwargs or "has_transcript" in builder_params:
+                    build_kwargs["has_transcript"] = has_transcript
+                if scan_window is not None and (builder_accepts_kwargs or "scan_window" in builder_params):
+                    build_kwargs["scan_window"] = scan_window
+                if multimodal_peek_count > 0 and (
+                    builder_accepts_kwargs or "multimodal_peek_count" in builder_params
+                ):
+                    build_kwargs["multimodal_peek_count"] = multimodal_peek_count
+            return self.modular_builder.build_prompt(**build_kwargs)
+
+        if is_gaming and fused is not None:
+            windows = partition_fused_gaming_timeline(
+                fused,
+                video_duration=effective_video_duration,
+                max_hook_duration=effective_max_dur,
+            )
+            audio_source_path: Optional[str] = None
+            if (
+                isinstance(analysis_audio_path, str)
+                and analysis_audio_path
+                and os.path.isfile(analysis_audio_path)
+            ):
+                audio_source_path = analysis_audio_path
+            elif isinstance(video_info, dict):
+                local_file = video_info.get("file_path")
+                if isinstance(local_file, str) and local_file and os.path.isfile(local_file):
+                    audio_source_path = local_file
+
+            raw_storyboards = video_info.get("storyboards") if isinstance(video_info, dict) else None
+            storyboards = (
+                raw_storyboards
+                if isinstance(raw_storyboards, list) and len(raw_storyboards) > 0
+                else None
+            )
+            peek_builder = GamingMultimodalPeekBuilder(
+                self.transcoder,
+                self.storyboard_extractor,
+            )
+            peeks_by_window: Dict[int, List[Tuple[int, Any]]] = {}
+            preextracted_frame_bytes: Optional[Dict[float, bytes]] = None
+            if audio_source_path or storyboards:
+                peek_candidates = select_multimodal_peek_candidates(
+                    fused,
+                    grouped_segments,
+                    max_peeks=peek_builder.max_peeks,
+                )
+                if peek_candidates:
+                    peeks_by_window = assign_peeks_to_windows(
+                        peek_candidates,
+                        windows,
+                        total_duration=effective_video_duration,
+                    )
+                    if storyboards:
+                        preextracted_frame_bytes = peek_builder.prefetch_frame_bytes(
+                            peek_candidates,
+                            storyboards=storyboards,
+                            prefetched_storyboard_sheets=prefetched_storyboard_sheets,
+                            cancel_event=cancel_event,
+                        )
+
+            is_multi_window = len(windows) > 1
+            windowed_candidates: List[Tuple[Dict[str, Any], float, float]] = []
+            single_window_hooks: List[Dict[str, Any]] = []
+
+            def _notify_window_progress(win_idx: int, win_total: int, state: str) -> None:
+                if on_window_progress is None or not is_multi_window:
+                    return
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                try:
+                    on_window_progress(win_idx, win_total, state)
+                except Exception as exc:
+                    print(f"[hook-discovery-engine] Window progress callback error: {exc}")
+
+            for window in windows:
+                if not window.entries:
+                    _notify_window_progress(window.index, window.total, "completed")
+                    continue
+                _notify_window_progress(window.index, window.total, "running")
+                window_peeks = peek_builder.build_window_peeks(
+                    peeks_by_window.get(window.index, ()),
+                    audio_source_path=audio_source_path,
+                    storyboards=storyboards,
+                    preextracted_frame_bytes=preextracted_frame_bytes,
+                    video_duration=effective_video_duration,
+                    cancel_event=cancel_event,
+                )
+                window_prompt = _build_prompt_for(
+                    window.timeline_text if is_multi_window else transcript_text,
+                    scan_window=(
+                        (window.index, window.total, window.start, window.end)
+                        if is_multi_window
+                        else None
+                    ),
+                    multimodal_peek_count=window_peeks.peek_count,
+                )
+                window_hooks = self._run_discovery_request(
+                    prompt=window_prompt,
+                    timeline_entries=window.entries if is_multi_window else timeline_entries,
+                    grouped_segments=grouped_segments,
+                    is_gaming=True,
+                    active_model=active_model,
+                    client=client,
+                    effective_min_dur=effective_min_dur,
+                    effective_max_dur=effective_max_dur,
+                    effective_video_duration=effective_video_duration,
+                    discovery_signals=discovery_signals,
+                    on_attempt=on_attempt,
+                    cancel_event=cancel_event,
+                    content_parts=window_peeks.content_parts or None,
+                )
+                _notify_window_progress(window.index, window.total, "completed")
+                if is_multi_window:
+                    for hook in window_hooks:
+                        windowed_candidates.append((hook, window.start, window.end))
+                else:
+                    single_window_hooks = window_hooks
+
+            if is_multi_window:
+                deduped = deduplicate_windowed_hooks(
+                    windowed_candidates,
+                    total_duration=effective_video_duration,
+                    max_overlap_ratio=0.20,
+                )
+                print(
+                    f"[hook-discovery-engine] Successfully discovered {len(deduped)} hooks "
+                    f"across {len(windows)} gaming scan windows."
+                )
+                return deduped
+
+            print(f"[hook-discovery-engine] Successfully discovered {len(single_window_hooks)} hooks from transcript.")
+            return single_window_hooks
+
+        prompt = _build_prompt_for(transcript_text)
+        deduped_hooks = self._run_discovery_request(
+            prompt=prompt,
+            timeline_entries=timeline_entries,
+            grouped_segments=grouped_segments,
+            is_gaming=is_gaming,
+            active_model=active_model,
+            client=client,
+            effective_min_dur=effective_min_dur,
+            effective_max_dur=effective_max_dur,
+            effective_video_duration=effective_video_duration,
+            discovery_signals=discovery_signals,
+            on_attempt=on_attempt,
+            cancel_event=cancel_event,
+        )
+        print(f"[hook-discovery-engine] Successfully discovered {len(deduped_hooks)} hooks from transcript.")
+        return deduped_hooks
+
     def finalize_discovered_hooks(
         self,
         raw_hooks: list,
@@ -1077,6 +1256,7 @@ class HookDiscoveryEngine:
         options: Optional[HookDiscoveryOptions] = None,
         force_reanalyze: bool = False,
         discovery_signals: Optional[Dict[str, Any]] = None,
+        analysis_audio_path: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Primary high-leverage entry point for hook discovery and persistence."""
         cache_path = self._get_cache_path(video_info)
@@ -1117,6 +1297,7 @@ class HookDiscoveryEngine:
             options=opts,
             grouped_segments=grouped_segments,
             discovery_signals=discovery_signals,
+            analysis_audio_path=analysis_audio_path,
         )
         return self.finalize_discovered_hooks(
             raw_hooks,
