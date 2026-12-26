@@ -609,6 +609,7 @@ export interface JobApiResponse {
   status: string;
   folder_name?: string;
   fps?: number;
+  source_facecam_box?: FacecamBox | null;
   error?: string;
   error_detail?: PipelineErrorDetail | null;
   download_percent?: number;

@@ -500,6 +500,30 @@ class JobStore(ABC):
                     updated += 1
             return updated
 
+    def sync_source_facecam_box(
+        self, folder_name: str, facecam_box: Optional[Dict[str, float]]
+    ) -> int:
+        """Update and persist video_info.facecam_box on jobs belonging to a source folder."""
+        if not folder_name:
+            return 0
+        target_video_id = _extract_video_id_from_folder(folder_name)
+        with self.lock:
+            now = float(self._clock())
+            updated = 0
+            for job_id, job in self._jobs.items():
+                if not isinstance(job, dict):
+                    continue
+                if _job_matches_source(job, folder_name, target_video_id):
+                    vinfo = job.get("video_info")
+                    if isinstance(vinfo, dict):
+                        vinfo["facecam_box"] = (
+                            dict(facecam_box) if facecam_box is not None else None
+                        )
+                        job["updated_at"] = now
+                        self._persist_job(job_id, job)
+                        updated += 1
+            return updated
+
     def prune_expired(self) -> int:
         """Remove expired or overflow terminal jobs while preserving all active jobs."""
         with self.lock:

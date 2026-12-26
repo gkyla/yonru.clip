@@ -61,6 +61,7 @@ class _SourceCatalogEntry:
     heatmap: List[Dict[str, Any]] = field(default_factory=list)
     chapters: List[Dict[str, Any]] = field(default_factory=list)
     facecam_box: Optional[Dict[str, float]] = None
+    facecam_box_checked: bool = False
 
     @property
     def fingerprint(self) -> Tuple[Optional[str], int, int, Optional[Tuple[int, int]], bool, bool, bool]:
@@ -115,6 +116,11 @@ class AssetStore(ABC):
     def get_source_facecam_box(self, folder_name: str) -> Optional[Dict[str, float]]:
         """Return the persisted normalized facecam_box for a cached source folder."""
         return None
+
+    def get_source_facecam_state(self, folder_name: str) -> Tuple[bool, Optional[Dict[str, float]]]:
+        """Return (checked, facecam_box) so callers can distinguish unchecked vs no-cam sources."""
+        box = self.get_source_facecam_box(folder_name)
+        return (box is not None, box)
 
     def set_source_facecam_box(
         self, folder_name: str, facecam_box: Optional[Dict[str, Any]]
@@ -316,6 +322,14 @@ class AssetRepository(AssetStore):
         if not title:
             title = cls._parse_folder_fallback_title(folder_name, video_id)
 
+        facecam_box = normalize_facecam_box(
+            raw_meta.get("facecam_box") if isinstance(raw_meta, dict) else None
+        )
+        facecam_box_checked = (
+            bool(raw_meta.get("facecam_box_checked")) or facecam_box is not None
+            if isinstance(raw_meta, dict)
+            else False
+        )
         return {
             "title": str(title),
             "channel": str(channel),
@@ -330,9 +344,8 @@ class AssetRepository(AssetStore):
             "chapters": normalize_chapters(
                 raw_meta.get("chapters") if isinstance(raw_meta, dict) else None
             ),
-            "facecam_box": normalize_facecam_box(
-                raw_meta.get("facecam_box") if isinstance(raw_meta, dict) else None
-            ),
+            "facecam_box": facecam_box,
+            "facecam_box_checked": facecam_box_checked,
         }
 
     @staticmethod
@@ -665,6 +678,7 @@ class AssetRepository(AssetStore):
             heatmap=meta["heatmap"],
             chapters=meta["chapters"],
             facecam_box=meta["facecam_box"],
+            facecam_box_checked=meta["facecam_box_checked"],
         )
         with self._index_lock:
             self._index_catalog_entry_locked(entry, fallback_video_id=fallback_video_id)
@@ -1617,6 +1631,17 @@ class AssetRepository(AssetStore):
         existing_meta = self._read_source_metadata(src_path) or {}
         return normalize_facecam_box(existing_meta.get("facecam_box"))
 
+    def get_source_facecam_state(self, folder_name: str) -> Tuple[bool, Optional[Dict[str, float]]]:
+        """Read (checked, facecam_box) from a source folder's metadata.json."""
+        src_path = self._resolve_safe_source_folder(folder_name)
+        if not os.path.isdir(src_path):
+            raise FileNotFoundError(f"Source video folder not found: {folder_name}")
+
+        existing_meta = self._read_source_metadata(src_path) or {}
+        box = normalize_facecam_box(existing_meta.get("facecam_box"))
+        checked = bool(existing_meta.get("facecam_box_checked")) or box is not None
+        return (checked, box)
+
     def set_source_facecam_box(
         self, folder_name: str, facecam_box: Optional[Dict[str, Any]]
     ) -> Optional[Dict[str, float]]:
@@ -1631,6 +1656,7 @@ class AssetRepository(AssetStore):
             updated_meta = {k: v for k, v in existing_meta.items() if k != "facecam_box"}
         else:
             updated_meta = {**existing_meta, "facecam_box": validated}
+        updated_meta["facecam_box_checked"] = True
         if self._write_source_metadata(src_path, updated_meta) is None:
             raise OSError(f"Failed to persist facecam_box for {folder_name}")
         self.invalidate_catalog(folder_name)
@@ -1791,6 +1817,15 @@ class MockAssetStore(AssetStore):
                 return normalize_facecam_box(video.get("facecam_box"))
         raise FileNotFoundError(f"Source video folder not found: {folder_name}")
 
+    def get_source_facecam_state(self, folder_name: str) -> Tuple[bool, Optional[Dict[str, float]]]:
+        self.calls.append(("get_source_facecam_state", folder_name))
+        for video in self.cached_videos:
+            if video.get("folder_name") == folder_name:
+                box = normalize_facecam_box(video.get("facecam_box"))
+                checked = bool(video.get("facecam_box_checked")) or box is not None
+                return (checked, box)
+        raise FileNotFoundError(f"Source video folder not found: {folder_name}")
+
     def set_source_facecam_box(
         self, folder_name: str, facecam_box: Optional[Dict[str, Any]]
     ) -> Optional[Dict[str, float]]:
@@ -1799,6 +1834,7 @@ class MockAssetStore(AssetStore):
         for video in self.cached_videos:
             if video.get("folder_name") == folder_name:
                 video["facecam_box"] = validated
+                video["facecam_box_checked"] = True
                 return validated
         raise FileNotFoundError(f"Source video folder not found: {folder_name}")
 

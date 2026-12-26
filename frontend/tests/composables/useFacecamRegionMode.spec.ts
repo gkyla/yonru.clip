@@ -31,6 +31,8 @@ function resetFacecamTestState() {
   useState<boolean>('facecamRegionEditMode', () => false).value = false;
   useState<FacecamBox | null>('facecamRegionDraft', () => null).value = null;
   useState<string | null>('facecamRegionSaveError', () => null).value = null;
+  useState<boolean>('isRedetectingFacecamBox', () => false).value = false;
+  useState<string | null>('facecamRegionNotice', () => null).value = null;
 }
 
 describe('useFacecamRegionMode', () => {
@@ -271,5 +273,71 @@ describe('useFacecamRegionMode', () => {
     } finally {
       scope.stop();
     }
+  });
+
+  it('re-detects facecam region, updates source and draft, handles empty detection, and handles errors', async () => {
+    const detectedBox: FacecamBox = { x: 0.04, y: 0.05, w: 0.24, h: 0.24 };
+    const fetchSpy = vi.fn(async (_url: string, _opts?: unknown) => ({
+      status: 'ok',
+      folder_name: 'Game_VOD_redetect',
+      facecam_box: detectedBox,
+      detected: true
+    })) as unknown as HttpFetcher & ReturnType<typeof vi.fn>;
+
+    const mode = useFacecamRegionMode({ fetcher: fetchSpy });
+    useState<VideoLayoutMode>('videoLayout').value = 'gaming_split';
+    useState<string | null>('folderName').value = 'Game_VOD_redetect';
+    useState<string | null>('clipId').value = '0_12_ace';
+    useState<FacecamBox | null>('facecamBox').value = {
+      x: 0.7,
+      y: 0.7,
+      w: 0.25,
+      h: 0.25
+    };
+
+    mode.enterFacecamRegionMode(1920, 1080);
+
+    // 1. Positive detection updates sourceFacecamBox, clears per-clip override, updates draft, and sets notice
+    const pos = await mode.redetectFacecamRegion(1920, 1080);
+    expect(pos).toEqual(detectedBox);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '/api/cached/Game_VOD_redetect/facecam-box/redetect'
+      ),
+      expect.objectContaining({
+        method: 'POST',
+        body: { clip_id: '0_12_ace' }
+      })
+    );
+    expect(mode.sourceFacecamBox.value).toEqual(detectedBox);
+    expect(useState<FacecamBox | null>('facecamBox').value).toBeNull();
+    expect(mode.facecamRegionDraft.value).toEqual(detectedBox);
+    expect(mode.facecamRegionNotice.value).toContain('Detected facecam region');
+    expect(mode.facecamRegionSaveError.value).toBeNull();
+
+    // 2. Empty detection clears sourceFacecamBox, preserves existing draft, and shows actionable notice
+    fetchSpy.mockResolvedValueOnce({
+      status: 'ok',
+      folder_name: 'Game_VOD_redetect',
+      facecam_box: null,
+      detected: false
+    });
+    const draftBeforeEmpty = { ...mode.facecamRegionDraft.value! };
+    const neg = await mode.redetectFacecamRegion(1920, 1080);
+    expect(neg).toBeNull();
+    expect(mode.sourceFacecamBox.value).toBeNull();
+    expect(mode.facecamRegionDraft.value).toEqual(draftBeforeEmpty);
+    expect(mode.facecamRegionNotice.value).toContain(
+      'No corner facecam detected'
+    );
+    expect(mode.facecamRegionSaveError.value).toBeNull();
+
+    // 3. Failed request sets error without closing overlay
+    fetchSpy.mockRejectedValueOnce(new Error('Detector crashed'));
+    const failed = await mode.redetectFacecamRegion(1920, 1080);
+    expect(failed).toBeNull();
+    expect(mode.facecamRegionEditMode.value).toBe(true);
+    expect(mode.facecamRegionSaveError.value).toContain('Detector crashed');
+    expect(mode.isRedetectingFacecamBox.value).toBe(false);
   });
 });

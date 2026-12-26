@@ -1,11 +1,15 @@
 // @vitest-environment nuxt
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import FacecamRegionOverlay from '../../app/components/editor/FacecamRegionOverlay.vue';
 import { useClipperState } from '../../app/composables/useClipperState';
 
 enableAutoUnmount(afterEach);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('FacecamRegionOverlay', () => {
   beforeEach(() => {
@@ -259,5 +263,115 @@ describe('FacecamRegionOverlay', () => {
     expect(resizedNw.x + resizedNw.w).toBeCloseTo(anchorRight, 4);
     expect(resizedNw.y + resizedNw.h).toBeCloseTo(anchorBottom, 4);
     expect(resizedNw.h / resizedNw.w).toBeCloseTo(0.75, 3);
+  });
+
+  it('renders Re-detect control with loading state, notice banner, live announcement, and no em dashes', async () => {
+    const state = useClipperState();
+    let resolveRedetect!: (
+      val: { x: number; y: number; w: number; h: number } | null
+    ) => void;
+    const redetectSpy = vi
+      .spyOn(state, 'redetectFacecamRegion')
+      .mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveRedetect = resolve;
+          })
+      );
+
+    const wrapper = mountOverlay();
+    const redetectBtn = wrapper.find('[data-testid="facecam-redetect-btn"]');
+    expect(redetectBtn.exists()).toBe(true);
+    expect(redetectBtn.text()).toContain('Re-detect');
+
+    await redetectBtn.trigger('click');
+    state.isRedetectingFacecamBox.value = true;
+    await nextTick();
+    expect(redetectSpy).toHaveBeenCalledWith(1920, 1080);
+    expect(redetectBtn.attributes('aria-busy')).toBe('true');
+    expect(redetectBtn.attributes('disabled')).toBeDefined();
+    expect(redetectBtn.text()).toContain('Detecting...');
+
+    state.isRedetectingFacecamBox.value = false;
+    state.facecamRegionNotice.value =
+      'No corner facecam detected. Drag the frame or pick a corner preset.';
+    resolveRedetect(null);
+    await flushPromises();
+    await nextTick();
+
+    const notice = wrapper.find('[data-testid="facecam-redetect-notice"]');
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain('No corner facecam detected');
+    expect(wrapper.find('[aria-live="polite"]').text()).toContain(
+      'No corner facecam detected'
+    );
+    expect(wrapper.text()).not.toContain('—');
+    redetectSpy.mockRestore();
+  });
+
+  it('wires Re-detect button end-to-end through $fetch without spying out redetectFacecamRegion', async () => {
+    const state = useClipperState();
+    const detectedBox = { x: 0.72, y: 0.71, w: 0.26, h: 0.26 };
+    state.clipId.value = '0_12_ace';
+    state.facecamBox.value = { x: 0.7, y: 0.7, w: 0.25, h: 0.25 };
+    state.enterFacecamRegionMode(1920, 1080);
+
+    let resolveFetch!: (val: {
+      status: string;
+      folder_name: string;
+      facecam_box: { x: number; y: number; w: number; h: number };
+      detected: boolean;
+    }) => void;
+    const fetchSpy = vi.fn(
+      () =>
+        new Promise<{
+          status: string;
+          folder_name: string;
+          facecam_box: { x: number; y: number; w: number; h: number };
+          detected: boolean;
+        }>(resolve => {
+          resolveFetch = resolve;
+        })
+    );
+    vi.stubGlobal('$fetch', fetchSpy);
+
+    const wrapper = mountOverlay();
+    const redetectBtn = wrapper.find('[data-testid="facecam-redetect-btn"]');
+    await redetectBtn.trigger('click');
+    await nextTick();
+
+    expect(redetectBtn.attributes('aria-busy')).toBe('true');
+    expect(redetectBtn.attributes('disabled')).toBeDefined();
+    expect(redetectBtn.text()).toContain('Detecting...');
+
+    resolveFetch({
+      status: 'ok',
+      folder_name: 'Gaming_VOD_12345678901',
+      facecam_box: detectedBox,
+      detected: true
+    });
+    await flushPromises();
+    await nextTick();
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '/api/cached/Gaming_VOD_12345678901/facecam-box/redetect'
+      ),
+      expect.objectContaining({
+        method: 'POST',
+        body: { clip_id: '0_12_ace' }
+      })
+    );
+    expect(state.sourceFacecamBox.value).toEqual(detectedBox);
+    expect(state.facecamBox.value).toBeNull();
+    expect(state.facecamRegionDraft.value).toEqual(detectedBox);
+
+    const notice = wrapper.find('[data-testid="facecam-redetect-notice"]');
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain('Detected facecam region');
+    expect(wrapper.find('[aria-live="polite"]').text()).toContain(
+      'Facecam region updated from auto-detection'
+    );
+    expect(wrapper.text()).not.toContain('—');
   });
 });

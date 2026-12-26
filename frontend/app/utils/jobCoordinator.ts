@@ -903,6 +903,12 @@ export class IngestionJobCoordinator {
                 duration: res.clip.duration,
                 hooks: res.hooks,
                 savedHooks: res.saved_hooks,
+                sourceFacecamBox:
+                  res.source_facecam_box !== undefined
+                    ? res.source_facecam_box
+                    : res.video?.facecam_box !== undefined
+                      ? res.video.facecam_box
+                      : null,
                 replacedClipId: res.replaced_clip_id ?? null,
                 history: res.history ?? null,
                 clip: res.clip

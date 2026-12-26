@@ -176,6 +176,29 @@
               @mouseleave="isHoveringSubtitles = false"
             >
               <div
+                v-if="visibleSegments.length === 0"
+                data-testid="empty-transcript-state"
+                class="flex flex-col items-center justify-center text-center px-6 py-12 gap-2.5"
+              >
+                <div
+                  class="w-10 h-10 rounded-full border border-white/10 bg-white/[0.04] flex items-center justify-center text-slate-300"
+                >
+                  <Icon
+                    name="ri:volume-mute-line"
+                    aria-hidden="true"
+                    class="text-lg"
+                  />
+                </div>
+                <p class="text-sm font-semibold text-slate-100">
+                  No spoken words in this clip
+                </p>
+                <p class="text-xs text-slate-400 max-w-[300px] leading-relaxed">
+                  This clip has no detected speech. You can still adjust layout,
+                  timeline audio, or cover framing and export normally.
+                </p>
+              </div>
+
+              <div
                 v-for="(seg, i) in visibleSegments"
                 :id="`seg-${i}`"
                 :key="i"

@@ -473,7 +473,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     if (bundle.clipId) clipId.value = bundle.clipId;
     if (bundle.assetUrl) videoUrl.value = bundle.assetUrl;
 
-    if (bundle.transcript && bundle.transcript.length > 0) {
+    if (Array.isArray(bundle.transcript)) {
       fullTranscript.value = bundle.transcript;
     }
 

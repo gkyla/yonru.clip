@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 import inspect
 import threading
 import anyio
-from fastapi import FastAPI, BackgroundTasks, HTTPException, Request, UploadFile, File, Form
+from fastapi import FastAPI, Body, BackgroundTasks, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -63,6 +63,7 @@ async def lifespan(_app: FastAPI):
             ("render_engine", lambda: render_engine.terminate_all() if hasattr(render_engine, "terminate_all") else None),
             ("speech_transcriber", lambda: speech_transcriber.unload_all()),
             ("face_tracker", lambda: face_tracker.close() if hasattr(face_tracker, "close") else None),
+            ("facecam_detector", lambda: facecam_detector.close() if hasattr(facecam_detector, "close") else None),
         )
         for name, step in cleanup_steps:
             try:
@@ -161,6 +162,9 @@ media_transcoder = MediaTranscoder(
 from core.face_tracker import FaceTracker
 face_tracker = FaceTracker()
 
+from core.facecam_detector import FacecamDetector
+facecam_detector = FacecamDetector()
+
 from core.media_library import (
     DuplicateHandlingMode,
     MAX_IMAGE_FILE_BYTES,
@@ -217,6 +221,7 @@ workflow_coordinator = ClipWorkflowCoordinator(
     stream_proxy=stream_proxy,
     audio_signal_analyzer=audio_signal_analyzer,
     preview_stream_cache=stream_cache,
+    facecam_detector=facecam_detector,
 )
 
 
@@ -897,6 +902,10 @@ def get_source_facecam_box(folder_name: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class RedetectFacecamRequest(BaseModel):
+    clip_id: Optional[str] = None
+
+
 @app.put("/api/cached/{folder_name}/facecam-box")
 def update_source_facecam_box(folder_name: str, payload: dict):
     """Validate and persist (or clear with null) facecam_box on a cached source video."""
@@ -904,11 +913,31 @@ def update_source_facecam_box(folder_name: str, payload: dict):
         raise HTTPException(status_code=400, detail="Payload must include 'facecam_box'.")
     try:
         saved = asset_repository.set_source_facecam_box(folder_name, payload["facecam_box"])
+        jobs.sync_source_facecam_box(folder_name, saved)
         return {
             "status": "ok",
             "folder_name": folder_name,
             "facecam_box": saved,
         }
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/cached/{folder_name}/facecam-box/redetect")
+def redetect_source_facecam_box(
+    folder_name: str,
+    req: Optional[RedetectFacecamRequest] = Body(default=None),
+):
+    """Re-run FacecamDetector for a cached source video and persist the normalized region."""
+    try:
+        return workflow_coordinator.redetect_source_facecam(
+            folder_name,
+            clip_id=req.clip_id if req is not None else None,
+        )
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
