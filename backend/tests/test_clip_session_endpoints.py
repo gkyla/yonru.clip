@@ -209,7 +209,8 @@ def test_load_ready_clip_endpoint_returns_unified_session_and_saved_hooks(client
     })
     assert res.status_code == 200
     data = res.json()
-    assert set(data.keys()) == {"job_id", "status", "clip", "hooks", "saved_hooks", "fps", "session"}
+    assert set(data.keys()) == {"job_id", "status", "clip", "hooks", "saved_hooks", "source_facecam_box", "fps", "session"}
+    assert data["source_facecam_box"] is None
     assert data["status"] == "ready"
     assert data["saved_hooks"] == [{"id": "saved-1", "theme": "Saved Hook"}]
     assert data["session"]["folder_name"] == folder_name

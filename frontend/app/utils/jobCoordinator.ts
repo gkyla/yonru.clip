@@ -111,6 +111,7 @@ export interface HydratedClipBundle {
   status?: string;
   transcript: TranscriptSegment[];
   styleSettings: Partial<SubtitleStyleSettings>;
+  sourceFacecamBox?: import('../types/clipper').FacecamBox | null;
   cropMap: Array<{ time: number; x: number }>;
   timelineTracks: TimelineTrack[];
   thumbnailConfig: ThumbnailConfig | null;
@@ -1105,6 +1106,7 @@ export class IngestionJobCoordinator {
       duration?: number;
       hooks?: Hook[];
       savedHooks?: Hook[];
+      sourceFacecamBox?: import('../types/clipper').FacecamBox | null;
       replacedClipId?: string | null;
       history?: {
         undo_stack?: HistorySnapshot[];
@@ -1151,6 +1153,7 @@ export class IngestionJobCoordinator {
       status: meta.status,
       transcript,
       styleSettings,
+      sourceFacecamBox: meta.sourceFacecamBox ?? null,
       cropMap,
       timelineTracks,
       thumbnailConfig: session?.cover_config ?? null,
@@ -1193,6 +1196,7 @@ export class IngestionJobCoordinator {
       };
       hooks?: Hook[];
       saved_hooks?: Hook[];
+      source_facecam_box?: import('../types/clipper').FacecamBox | null;
       history?: {
         undo_stack?: HistorySnapshot[];
         redo_stack?: HistorySnapshot[];
@@ -1217,6 +1221,7 @@ export class IngestionJobCoordinator {
       duration: res?.clip?.duration,
       hooks: res?.hooks,
       savedHooks: res?.saved_hooks,
+      sourceFacecamBox: res?.source_facecam_box ?? null,
       history: res?.history,
       clip: res?.clip
     });

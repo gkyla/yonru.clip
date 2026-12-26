@@ -24,6 +24,10 @@ export {
   CensoredAudioIndex,
   createTimelineFramingIndex,
   computeViewportFraming,
+  clampGamingSplitRatio,
+  normalizeGameplayMode,
+  clampGameplayPanX,
+  normalizeFacecamBox,
   createCropMapIndex,
   getOrCreateCropMapIndex,
   createTimelineSegmentIndex,
@@ -37,6 +41,11 @@ export {
   mergeCensoredSegments,
   indexTimelineTextLayers
 } from './TimelineFramingIndex';
+export {
+  blitVideoFrameToCanvas,
+  computeGamingSplitGeometry
+} from './compositorBlit';
+export type { DestRect, GamingSplitGeometry } from './compositorBlit';
 export type {
   CompositorViewport,
   ViewportFramingParams,

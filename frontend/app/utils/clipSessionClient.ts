@@ -3,6 +3,7 @@ import type {
   ClipSessionAck,
   ClipSessionData,
   ClipSessionPatch,
+  FacecamBox,
   SubtitleStyleSettings
 } from '../types/clipper';
 
@@ -108,6 +109,44 @@ export async function saveDefaultStyleSettings(
   );
 }
 
+export interface SourceFacecamBoxResponse {
+  status: string;
+  folder_name: string;
+  facecam_box: FacecamBox | null;
+}
+
+export async function loadSourceFacecamBox(
+  folderName: string,
+  options?: ClipSessionClientOptions
+): Promise<FacecamBox | null> {
+  const apiBase = options?.apiBase ?? resolveApiBase();
+  const url = `${apiBase}/api/cached/${encodeURIComponent(folderName)}/facecam-box`;
+  const res = await executeSessionFetch<SourceFacecamBoxResponse>(
+    url,
+    undefined,
+    options?.fetcher
+  );
+  return res.facecam_box ?? null;
+}
+
+export async function saveSourceFacecamBox(
+  folderName: string,
+  facecamBox: FacecamBox | null,
+  options?: ClipSessionClientOptions
+): Promise<FacecamBox | null> {
+  const apiBase = options?.apiBase ?? resolveApiBase();
+  const url = `${apiBase}/api/cached/${encodeURIComponent(folderName)}/facecam-box`;
+  const res = await executeSessionFetch<SourceFacecamBoxResponse>(
+    url,
+    {
+      method: 'PUT',
+      body: { facecam_box: facecamBox }
+    },
+    options?.fetcher
+  );
+  return res.facecam_box ?? null;
+}
+
 /**
  * Client adapter bound to a fixed apiBase and HttpFetcher.
  */
@@ -145,6 +184,23 @@ export class ClipSessionClient {
     settings: SubtitleStyleSettings
   ): Promise<unknown> {
     return saveDefaultStyleSettings(settings, {
+      apiBase: this.apiBase,
+      fetcher: this.fetcher
+    });
+  }
+
+  public loadSourceFacecamBox(folderName: string): Promise<FacecamBox | null> {
+    return loadSourceFacecamBox(folderName, {
+      apiBase: this.apiBase,
+      fetcher: this.fetcher
+    });
+  }
+
+  public saveSourceFacecamBox(
+    folderName: string,
+    facecamBox: FacecamBox | null
+  ): Promise<FacecamBox | null> {
+    return saveSourceFacecamBox(folderName, facecamBox, {
       apiBase: this.apiBase,
       fetcher: this.fetcher
     });

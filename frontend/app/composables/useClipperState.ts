@@ -21,6 +21,7 @@ import { useAudioLibrary } from './useAudioLibrary';
 import { useImageLibrary } from './useImageLibrary';
 import { useReleaseUpdates } from './useReleaseUpdates';
 import { useSplitFramingMode } from './useSplitFramingMode';
+import { useFacecamRegionMode } from './useFacecamRegionMode';
 import {
   useWorkspaceShell,
   getWorkspaceShellSubComposables,
@@ -35,7 +36,8 @@ import type {
   CachedVideo,
   LastAccessedClip,
   TranscriptSegment,
-  CropMapPoint
+  CropMapPoint,
+  VideoLayoutMode
 } from '../types/clipper';
 
 export const FONT_OPTIONS = fontsManifest.fonts.map(
@@ -89,6 +91,7 @@ function createClipperState() {
   const thumbnailState = coverState;
   const subtitleStyle = useSubtitleStyle();
   const splitFraming = useSplitFramingMode({ bindAutoExitWatchers: true });
+  const facecamRegion = useFacecamRegionMode({ bindAutoExitWatchers: true });
   const audioLib = useAudioLibrary(notifier);
   const imageLib = useImageLibrary(notifier);
 
@@ -349,7 +352,7 @@ function createClipperState() {
   // Settings
   const youtubeUrl = useState<string>('youtubeUrl', () => '');
   const language = useState<string>('language', () => 'auto');
-  const videoLayout = useState<'vertical' | 'landscape'>(
+  const videoLayout = useState<VideoLayoutMode>(
     'videoLayout',
     () => 'vertical'
   );
@@ -514,6 +517,7 @@ function createClipperState() {
       pipelineStartedAt
     });
     splitFraming.exitSplitFramingMode();
+    facecamRegion.resetSourceFacecamState();
     resetThumbnailState();
   }
 
@@ -617,6 +621,20 @@ function createClipperState() {
     youtubeUrl,
     language,
     videoLayout,
+    gamingSplitRatio: subtitleStyle.gamingSplitRatio,
+    gameplayMode: subtitleStyle.gameplayMode,
+    gameplayPanX: subtitleStyle.gameplayPanX,
+    facecamBox: subtitleStyle.facecamBox,
+    sourceFacecamBox: facecamRegion.sourceFacecamBox,
+    effectiveFacecamBox: facecamRegion.effectiveFacecamBox,
+    hasClipFacecamOverride: facecamRegion.hasClipFacecamOverride,
+    facecamRegionEditMode: facecamRegion.facecamRegionEditMode,
+    facecamRegionDraft: facecamRegion.facecamRegionDraft,
+    facecamRegionSaveScope: facecamRegion.facecamRegionSaveScope,
+    isSavingSourceFacecamBox: facecamRegion.isSavingSourceFacecamBox,
+    facecamRegionSaveError: facecamRegion.facecamRegionSaveError,
+    facecamRegionHudPosition: facecamRegion.facecamRegionHudPosition,
+    activeCornerPreset: facecamRegion.activeCornerPreset,
     landscapeBackground,
     landscapeBlurRadius,
     landscapeDarkness,
@@ -852,6 +870,18 @@ function createClipperState() {
     resetSplitFraming: splitFraming.resetSplitFraming,
     setSplitFramingHudPosition: splitFraming.setSplitFramingHudPosition,
     resetSplitFramingHudPosition: splitFraming.resetSplitFramingHudPosition,
+    refreshSourceFacecamBox: facecamRegion.refreshSourceFacecamBox,
+    enterFacecamRegionMode: facecamRegion.enterFacecamRegionMode,
+    updateFacecamRegionDraft: facecamRegion.updateFacecamRegionDraft,
+    moveFacecamRegionDraft: facecamRegion.moveFacecamRegionDraft,
+    resizeFacecamRegionDraft: facecamRegion.resizeFacecamRegionDraft,
+    applyFacecamCornerPreset: facecamRegion.applyFacecamCornerPreset,
+    setFacecamRegionSaveScope: facecamRegion.setFacecamRegionSaveScope,
+    saveFacecamRegion: facecamRegion.saveFacecamRegion,
+    cancelFacecamRegionMode: facecamRegion.cancelFacecamRegionMode,
+    resetClipFacecamToSource: facecamRegion.resetClipFacecamToSource,
+    setFacecamRegionHudPosition: facecamRegion.setFacecamRegionHudPosition,
+    resetFacecamRegionHudPosition: facecamRegion.resetFacecamRegionHudPosition,
 
     // Canonical Cover Slide API
     coverEnabled,

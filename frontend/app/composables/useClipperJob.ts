@@ -38,6 +38,8 @@ import type {
   ContentMode,
   CoverPanelTab,
   CropMapPoint,
+  FacecamBox,
+  GameplayMode,
   Hook,
   HookExtractOptions,
   ImageLibraryItem,
@@ -46,6 +48,7 @@ import type {
   TranscriptSegment,
   ThumbnailTextOverlay,
   SubtitleStyleSettings,
+  VideoLayoutMode,
   HookExtractionMode,
   HookIntentPreset,
   CachedVideo,
@@ -208,9 +211,25 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   const startSafetyBuffer = useState<number>('startSafetyBuffer', () => 2.0);
 
   // Subtitle positions / styling
-  const videoLayout = useState<'vertical' | 'landscape'>(
+  const videoLayout = useState<VideoLayoutMode>(
     'videoLayout',
     () => 'vertical'
+  );
+  const gamingSplitRatio = useState<number>('gamingSplitRatio', () => 0.35);
+  const gameplayMode = useState<GameplayMode>('gameplayMode', () => 'fill');
+  const gameplayPanX = useState<number>('gameplayPanX', () => 50);
+  const facecamBox = useState<FacecamBox | null>('facecamBox', () => null);
+  const sourceFacecamBox = useState<FacecamBox | null>(
+    'sourceFacecamBox',
+    () => null
+  );
+  const hydratedSourceFacecamFolder = useState<string | null>(
+    'hydratedSourceFacecamFolder',
+    () => null
+  );
+  const autoAdaptiveSubtitles = useState<boolean>(
+    'autoAdaptiveSubtitles',
+    () => true
   );
   const landscapeBackground = useState<'black' | 'blur'>(
     'landscapeBackground',
@@ -307,6 +326,15 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
 
   function applySubtitleStyles(styles: Partial<SubtitleStyleSettings>) {
     if (styles.videoLayout) videoLayout.value = styles.videoLayout;
+    if (styles.gamingSplitRatio !== undefined)
+      gamingSplitRatio.value = styles.gamingSplitRatio;
+    if (styles.gameplayMode) gameplayMode.value = styles.gameplayMode;
+    if (styles.gameplayPanX !== undefined)
+      gameplayPanX.value = styles.gameplayPanX;
+    if (styles.facecamBox !== undefined)
+      facecamBox.value = styles.facecamBox ?? null;
+    if (styles.autoAdaptiveSubtitles !== undefined)
+      autoAdaptiveSubtitles.value = styles.autoAdaptiveSubtitles;
     if (styles.landscapeBackground)
       landscapeBackground.value = styles.landscapeBackground;
     if (styles.landscapeBlurRadius !== undefined)
@@ -434,6 +462,11 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   }
 
   function applyHydratedClipBundle(bundle: HydratedClipBundle) {
+    if (bundle.sourceFacecamBox !== undefined) {
+      sourceFacecamBox.value = bundle.sourceFacecamBox ?? null;
+      hydratedSourceFacecamFolder.value =
+        bundle.folderName ?? folderName.value ?? null;
+    }
     if (bundle.videoFps) videoFps.value = bundle.videoFps;
     if (bundle.videoDuration) videoDuration.value = bundle.videoDuration;
     if (bundle.folderName) folderName.value = bundle.folderName;
@@ -1164,6 +1197,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     renderStatus.value = 'idle';
     fullTranscript.value = [];
     cropMap.value = markRaw([]);
+    facecamBox.value = null;
 
     resetTimelineTracksState();
     resetThumbnailState(true);

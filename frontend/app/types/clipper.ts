@@ -1,5 +1,20 @@
-import type { AnimationType, ImageCropRect } from '@yonru/remotion';
-export type { AnimationType, ImageCropRect };
+import type {
+  AnimationType,
+  FacecamBox,
+  GameplayMode,
+  ImageCropRect,
+  VideoLayoutMode
+} from '@yonru/remotion';
+export type {
+  AnimationType,
+  FacecamBox,
+  GameplayMode,
+  ImageCropRect,
+  VideoLayoutMode
+};
+
+export type FacecamCornerPreset = 'tl' | 'tr' | 'bl' | 'br';
+export type FacecamSaveScope = 'source' | 'clip';
 
 export type ContentMode = 'podcast' | 'gaming';
 export type HookIntentPreset =
@@ -96,6 +111,7 @@ export interface CachedVideo {
   has_heatmap?: boolean;
   has_local_video?: boolean;
   content_mode?: ContentMode;
+  facecam_box?: FacecamBox | null;
   fps?: number;
   asset_url?: string;
   thumbnail?: string;
@@ -298,7 +314,11 @@ export interface SplitFramingHudPosition {
 }
 
 export interface SubtitleStyleSettings {
-  videoLayout?: 'vertical' | 'landscape';
+  videoLayout?: VideoLayoutMode;
+  gamingSplitRatio?: number;
+  gameplayMode?: GameplayMode;
+  gameplayPanX?: number;
+  facecamBox?: FacecamBox | null;
   landscapeBackground?: 'black' | 'blur';
   landscapeBlurRadius?: number;
   landscapeDarkness?: number;
@@ -606,6 +626,7 @@ export interface JobApiResponse {
     has_heatmap?: boolean;
     has_local_video?: boolean;
     content_mode?: ContentMode;
+    facecam_box?: FacecamBox | null;
     asset_url?: string | null;
     folder_name?: string;
   };

@@ -8,7 +8,7 @@
         <span>Video Layout Mode</span>
         <Icon name="ri:aspect-ratio-line" class="text-slate-400" />
       </h2>
-      <div class="grid grid-cols-2 gap-1.5">
+      <div class="grid grid-cols-3 gap-1.5">
         <button
           v-for="option in VIDEO_LAYOUT_OPTIONS"
           :key="option.id"
@@ -29,14 +29,182 @@
       </div>
     </div>
 
-    <!-- Landscape Background Treatment (Landscape Only) -->
+    <!-- Gaming Split Controls (Gaming Split Only) -->
     <Transition
       :css="false"
       @enter="onCropEnter"
       @after-enter="onCropAfterEnter"
       @leave="onCropLeave"
     >
-      <div v-if="state.videoLayout?.value === 'landscape'" class="space-y-3">
+      <div v-if="state.videoLayout?.value === 'gaming_split'" class="space-y-3">
+        <hr class="border-surface-border/40" />
+
+        <!-- Split Ratio Slider -->
+        <div
+          class="bg-surface-dark/50 border border-surface-border rounded-xl p-2.5 space-y-1.5"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <label
+              for="gaming-split-ratio-slider"
+              class="text-[9px] uppercase tracking-wider font-bold text-slate-400"
+            >
+              Split Ratio
+            </label>
+            <span
+              data-testid="gaming-split-ratio-readout"
+              class="font-mono-numbers text-[10px] font-bold text-accent-500 bg-accent-500/10 px-1.5 py-0.5 rounded"
+              >{{ gamingSplitRatioLabel }}</span
+            >
+          </div>
+          <input
+            id="gaming-split-ratio-slider"
+            data-testid="gaming-split-ratio-slider"
+            type="range"
+            min="30"
+            max="50"
+            step="1"
+            :value="gamingSplitRatioPercent"
+            :aria-valuetext="`Facecam ${gamingSplitRatioPercent} percent, gameplay ${100 - gamingSplitRatioPercent} percent`"
+            class="w-full h-1 bg-surface-border rounded-lg appearance-none cursor-pointer accent-accent-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
+            @input="onGamingSplitRatioInput"
+          />
+          <div
+            class="flex justify-between text-[8px] text-slate-500 mono font-bold"
+          >
+            <span>30/70</span>
+            <span>35/65</span>
+            <span>50/50</span>
+          </div>
+        </div>
+
+        <!-- Gameplay Fill / Fit Toggle -->
+        <div>
+          <h2
+            class="text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-1.5 flex items-center justify-between"
+          >
+            <span>Gameplay Framing</span>
+            <Icon name="ri:gamepad-line" class="text-slate-400" />
+          </h2>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button
+              v-for="option in GAMEPLAY_MODE_OPTIONS"
+              :key="option.id"
+              type="button"
+              :data-testid="`gameplay-mode-${option.id}-btn`"
+              :aria-pressed="
+                isModeOptionActive('gameplayMode', option.id, 'fill')
+              "
+              :class="getModeTileClasses('gameplayMode', option.id, 'fill')"
+              @click="selectModeOption('gameplayMode', option.id)"
+            >
+              <Icon
+                :name="option.icon"
+                aria-hidden="true"
+                class="text-base shrink-0"
+              />
+              <span>{{ option.label }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Gameplay Horizontal Pan (Fill mode only) -->
+        <div
+          v-if="(state.gameplayMode?.value || 'fill') === 'fill'"
+          class="bg-surface-dark/50 border border-surface-border rounded-xl p-2.5 space-y-1"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <label
+              for="gaming-pan-x-slider"
+              class="text-[9px] uppercase tracking-wider font-bold text-slate-400"
+            >
+              Gameplay Pan
+            </label>
+            <span
+              class="font-mono-numbers text-[10px] font-bold text-accent-500"
+              >{{ Math.round(state.gameplayPanX?.value ?? 50) }}%</span
+            >
+          </div>
+          <input
+            v-if="state.gameplayPanX"
+            id="gaming-pan-x-slider"
+            v-model.number="state.gameplayPanX.value"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            :aria-valuetext="`Gameplay horizontal pan ${Math.round(state.gameplayPanX?.value ?? 50)} percent`"
+            class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
+          />
+          <div
+            class="flex justify-between text-[8px] text-slate-500 mt-0.5 mono font-bold"
+          >
+            <span>LEFT</span>
+            <span>CENTER</span>
+            <span>RIGHT</span>
+          </div>
+        </div>
+
+        <!-- Facecam Region Summary Card -->
+        <div
+          data-testid="facecam-region-summary-card"
+          class="bg-surface-dark/70 border border-surface-border p-2.5 space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-white">
+              Facecam Region
+            </span>
+            <span
+              class="text-[11px] font-medium"
+              :class="
+                hasClipFacecamOverride ? 'text-accent-400' : 'text-slate-400'
+              "
+            >
+              {{ hasClipFacecamOverride ? 'Clip override' : 'From source' }}
+            </span>
+          </div>
+          <p class="text-[11px] font-mono-numbers text-slate-300">
+            {{ facecamSummaryLabel }}
+          </p>
+          <div class="flex items-center gap-1.5 pt-0.5">
+            <button
+              type="button"
+              data-testid="edit-facecam-region-btn"
+              class="flex-1 cursor-pointer py-1.5 px-2.5 text-xs font-semibold border transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+              :class="
+                isFacecamRegionEditing
+                  ? 'bg-surface-panel border-accent-500 text-accent-400 hover:bg-surface-card'
+                  : 'bg-accent-500 border-accent-500 text-surface-dark hover:bg-accent-400 active:bg-accent-600'
+              "
+              @click="handleEditFacecamRegion"
+            >
+              {{
+                isFacecamRegionEditing
+                  ? 'Editing Region'
+                  : 'Edit Facecam Region'
+              }}
+            </button>
+            <button
+              v-if="hasClipFacecamOverride"
+              type="button"
+              data-testid="reset-facecam-override-btn"
+              class="cursor-pointer py-1.5 px-2.5 text-xs font-medium border border-surface-border bg-surface-card text-slate-300 hover:text-white hover:border-white/30 active:bg-surface-panel transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+              @click="handleResetFacecamOverride"
+            >
+              Use Source
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- Landscape Background Treatment (Landscape or Gaming Split Fit) -->
+    <Transition
+      :css="false"
+      @enter="onCropEnter"
+      @after-enter="onCropAfterEnter"
+      @leave="onCropLeave"
+    >
+      <div v-if="showBackgroundTreatment" class="space-y-3">
         <hr class="border-surface-border/40" />
         <div>
           <h2
@@ -443,11 +611,7 @@
           </button>
         </div>
         <p class="text-[10.5px] text-slate-400 leading-tight">
-          {{
-            (state.autoAdaptiveSubtitles?.value ?? true)
-              ? 'Automatically positions to center when in split mode.'
-              : 'Fixed to custom position presets regardless of video framing.'
-          }}
+          {{ autoAdaptiveSubtitleHint }}
         </p>
       </div>
 
@@ -480,6 +644,7 @@
 
 <script setup>
 import { computed, useAttrs } from 'vue';
+import { clampGamingSplitRatio } from '@yonru/remotion';
 import { useClipperState } from '../../composables/useClipperState';
 import {
   areSplitZoomsEqual,
@@ -523,7 +688,13 @@ const MODE_TILE_INACTIVE_CLASS =
 
 const VIDEO_LAYOUT_OPTIONS = [
   { id: 'vertical', label: 'Vertical (9:16)', icon: 'ri:smartphone-line' },
-  { id: 'landscape', label: 'Landscape (Fit)', icon: 'ri:tv-2-line' }
+  { id: 'landscape', label: 'Landscape (Fit)', icon: 'ri:tv-2-line' },
+  { id: 'gaming_split', label: 'Gaming Split', icon: 'ri:layout-top-2-line' }
+];
+
+const GAMEPLAY_MODE_OPTIONS = [
+  { id: 'fill', label: 'Fill Frame', icon: 'ri:fullscreen-line' },
+  { id: 'fit', label: 'Fit (16:9)', icon: 'ri:aspect-ratio-line' }
 ];
 
 const CROP_MODE_OPTIONS = [
@@ -606,6 +777,72 @@ const splitZoomSummaryLabel = computed(() => {
 const isSplitFramingActive = computed(() =>
   Boolean(state?.splitFramingMode?.value)
 );
+
+const showBackgroundTreatment = computed(() => {
+  const layout = state?.videoLayout?.value || 'vertical';
+  if (layout === 'landscape') return true;
+  if (layout === 'gaming_split') {
+    return (state?.gameplayMode?.value || 'fill') === 'fit';
+  }
+  return false;
+});
+
+const gamingSplitRatioPercent = computed(() =>
+  Math.round(clampGamingSplitRatio(state?.gamingSplitRatio?.value) * 100)
+);
+
+const gamingSplitRatioLabel = computed(
+  () =>
+    `${gamingSplitRatioPercent.value}/${100 - gamingSplitRatioPercent.value}`
+);
+
+function onGamingSplitRatioInput(event) {
+  const target = event?.target;
+  const pct = Number(target?.value);
+  if (!Number.isFinite(pct) || !state?.gamingSplitRatio) return;
+  state.gamingSplitRatio.value = clampGamingSplitRatio(Math.round(pct) / 100);
+}
+
+const hasClipFacecamOverride = computed(() =>
+  Boolean(state?.hasClipFacecamOverride?.value ?? state?.facecamBox?.value)
+);
+
+const isFacecamRegionEditing = computed(() =>
+  Boolean(state?.facecamRegionEditMode?.value)
+);
+
+const facecamSummaryLabel = computed(() => {
+  const box =
+    state?.effectiveFacecamBox?.value ??
+    state?.facecamBox?.value ??
+    state?.sourceFacecamBox?.value;
+  if (!box) {
+    return 'Default corner box';
+  }
+  return `${Math.round(box.w * 100)}% wide at (${Math.round(box.x * 100)}%, ${Math.round(box.y * 100)}%)`;
+});
+
+const autoAdaptiveSubtitleHint = computed(() => {
+  if (!(state?.autoAdaptiveSubtitles?.value ?? true)) {
+    return 'Fixed to custom position presets regardless of video framing.';
+  }
+  if (state?.videoLayout?.value === 'gaming_split') {
+    return 'Automatically anchors subtitles on the Gaming Split seam.';
+  }
+  return 'Automatically positions to center when in split mode.';
+});
+
+function handleEditFacecamRegion() {
+  if (isFacecamRegionEditing.value) {
+    state?.cancelFacecamRegionMode?.();
+    return;
+  }
+  state?.enterFacecamRegionMode?.();
+}
+
+function handleResetFacecamOverride() {
+  state?.resetClipFacecamToSource?.();
+}
 
 function toggleSplitFramingMode() {
   if (isSplitFramingActive.value) {

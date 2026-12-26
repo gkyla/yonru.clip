@@ -72,10 +72,45 @@ const AdaptiveSubtitleLayer: React.FC<AdaptiveSubtitleLayerProps> = ({
   }
 
   const activeMediaTime = segmentIndex.resolveMediaTime(mainVideoFrame);
-  const isSplit = autoAdaptiveSubtitles
-    ? framingIndex.isSplitAt(activeMediaTime)
-    : false;
-  const useCenterSeam = isSplit && autoAdaptiveSubtitles;
+  const seamRatio = autoAdaptiveSubtitles
+    ? framingIndex.getSubtitleSeamRatio(activeMediaTime)
+    : null;
+  const useCenterSeam = seamRatio !== null && Math.abs(seamRatio - 0.5) < 0.0001;
+
+  if (seamRatio !== null && !useCenterSeam) {
+    return (
+      <AbsoluteFill
+        data-subtitle-seam-ratio={seamRatio.toFixed(4)}
+        style={{
+          pointerEvents: 'none',
+          zIndex: 20
+        }}
+      >
+        <div
+          data-testid="seam-anchored-subtitles"
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: `${seamRatio * 100}%`,
+            transform: 'translateY(-50%)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center'
+          }}
+        >
+          <AnimatedSubtitles
+            words={words}
+            wordTimings={wordTimings}
+            subtitleIndex={subtitleIndex}
+            currentTime={activeMediaTime}
+            showDebug={showDebug}
+            style={subtitleStyle}
+          />
+        </div>
+      </AbsoluteFill>
+    );
+  }
 
   return (
     <AbsoluteFill
@@ -493,6 +528,10 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   cropMap = [],
   position,
   videoLayout = 'vertical',
+  gamingSplitRatio,
+  gameplayMode,
+  gameplayPanX,
+  facecamBox,
   landscapeBackground = 'black',
   landscapeBlurRadius = 25,
   landscapeDarkness = 35,
@@ -624,7 +663,11 @@ export const YonruClip: React.FC<YonruClipProps> = ({
         splitOffsetYTop,
         splitOffsetXBottom,
         splitOffsetYBottom,
-        isLandscape: videoLayout === 'landscape',
+        videoLayout,
+        gamingSplitRatio,
+        gameplayMode,
+        gameplayPanX,
+        facecamBox,
         sourceWidth,
         sourceHeight
       }),
@@ -640,6 +683,13 @@ export const YonruClip: React.FC<YonruClipProps> = ({
       splitOffsetXBottom,
       splitOffsetYBottom,
       videoLayout,
+      gamingSplitRatio,
+      gameplayMode,
+      gameplayPanX,
+      facecamBox?.x,
+      facecamBox?.y,
+      facecamBox?.w,
+      facecamBox?.h,
       sourceWidth,
       sourceHeight
     ]

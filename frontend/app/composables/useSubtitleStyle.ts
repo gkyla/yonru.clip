@@ -9,7 +9,17 @@ import {
   SUBTITLE_PRESETS,
   type SubtitlePreset
 } from '../constants/subtitlePresets';
-import type { SubtitleStyleSettings, CropMapPoint } from '../types/clipper';
+import type {
+  CropMapPoint,
+  FacecamBox,
+  GameplayMode,
+  SubtitleStyleSettings,
+  VideoLayoutMode
+} from '../types/clipper';
+import {
+  GAMEPLAY_PAN_X_DEFAULT,
+  GAMING_SPLIT_RATIO_DEFAULT
+} from '@yonru/remotion';
 import { resolveApiBase } from '../utils/apiBase';
 import { saveDefaultStyleSettings as saveDefaultStyleSettingsRequest } from '../utils/clipSessionClient';
 
@@ -18,10 +28,23 @@ export const useSubtitleStyle = () => {
   const coordinator = new SubtitleStyleCoordinator();
 
   // Reactive state using Nuxt useState keys for cross-component reactivity
-  const videoLayout = useState<'vertical' | 'landscape'>(
+  const videoLayout = useState<VideoLayoutMode>(
     'videoLayout',
     () => DEFAULT_SUBTITLE_STYLES.videoLayout ?? 'vertical'
   );
+  const gamingSplitRatio = useState<number>(
+    'gamingSplitRatio',
+    () => DEFAULT_SUBTITLE_STYLES.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT
+  );
+  const gameplayMode = useState<GameplayMode>(
+    'gameplayMode',
+    () => DEFAULT_SUBTITLE_STYLES.gameplayMode ?? 'fill'
+  );
+  const gameplayPanX = useState<number>(
+    'gameplayPanX',
+    () => DEFAULT_SUBTITLE_STYLES.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT
+  );
+  const facecamBox = useState<FacecamBox | null>('facecamBox', () => null);
   const landscapeBackground = useState<'black' | 'blur'>(
     'landscapeBackground',
     () => DEFAULT_SUBTITLE_STYLES.landscapeBackground ?? 'black'
@@ -165,6 +188,10 @@ export const useSubtitleStyle = () => {
   function getStyleSnapshot(): SubtitleStyleSettings {
     return {
       videoLayout: videoLayout.value,
+      gamingSplitRatio: gamingSplitRatio.value,
+      gameplayMode: gameplayMode.value,
+      gameplayPanX: gameplayPanX.value,
+      facecamBox: facecamBox.value,
       landscapeBackground: landscapeBackground.value,
       landscapeBlurRadius: landscapeBlurRadius.value,
       landscapeDarkness: landscapeDarkness.value,
@@ -206,6 +233,14 @@ export const useSubtitleStyle = () => {
 
     if (merged.videoLayout !== undefined)
       videoLayout.value = merged.videoLayout;
+    if (merged.gamingSplitRatio !== undefined)
+      gamingSplitRatio.value = merged.gamingSplitRatio;
+    if (merged.gameplayMode !== undefined)
+      gameplayMode.value = merged.gameplayMode;
+    if (merged.gameplayPanX !== undefined)
+      gameplayPanX.value = merged.gameplayPanX;
+    if (settings.facecamBox !== undefined)
+      facecamBox.value = merged.facecamBox ?? null;
     if (merged.landscapeBackground !== undefined)
       landscapeBackground.value = merged.landscapeBackground;
     if (merged.landscapeBlurRadius !== undefined)
@@ -317,7 +352,8 @@ export const useSubtitleStyle = () => {
 
   async function saveDefaultStyleSettings(): Promise<void> {
     try {
-      await saveDefaultStyleSettingsRequest(getStyleSnapshot(), {
+      const { facecamBox: _omitted, ...globalDefaults } = getStyleSnapshot();
+      await saveDefaultStyleSettingsRequest(globalDefaults, {
         apiBase: API_BASE
       });
     } catch (e) {
@@ -328,6 +364,10 @@ export const useSubtitleStyle = () => {
   return {
     // Reactive properties
     videoLayout,
+    gamingSplitRatio,
+    gameplayMode,
+    gameplayPanX,
+    facecamBox,
     landscapeBackground,
     landscapeBlurRadius,
     landscapeDarkness,

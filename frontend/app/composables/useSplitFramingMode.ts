@@ -12,7 +12,8 @@ import type {
   SplitFramingSnapshot,
   SplitFramingTarget,
   TimelineTrack,
-  TimelineTrackItem
+  TimelineTrackItem,
+  VideoLayoutMode
 } from '../types/clipper';
 
 export const SPLIT_ZOOM_MIN = 1.0;
@@ -60,7 +61,7 @@ export const useSplitFramingMode = (options: SplitFramingModeOptions = {}) => {
     () => null
   );
 
-  const videoLayout = useState<'vertical' | 'landscape'>(
+  const videoLayout = useState<VideoLayoutMode>(
     'videoLayout',
     () => 'vertical'
   );
@@ -156,7 +157,7 @@ export const useSplitFramingMode = (options: SplitFramingModeOptions = {}) => {
   );
 
   function canEnterSplitFraming(): boolean {
-    if (videoLayout.value === 'landscape') return false;
+    if (videoLayout.value !== 'vertical') return false;
     if (cropMode.value !== 'face_tracking') return false;
     if (isSwitchingClip.value) return false;
     if (renderStatus.value === 'rendering' || Boolean(outputUrl.value)) {
@@ -354,7 +355,7 @@ export const useSplitFramingMode = (options: SplitFramingModeOptions = {}) => {
       () => {
         if (!splitFramingMode.value) return;
         const shouldExit =
-          videoLayout.value === 'landscape' ||
+          videoLayout.value !== 'vertical' ||
           cropMode.value !== 'face_tracking' ||
           !hasSplitFramingInCropMap(cropMap.value) ||
           coverEditMode.value ||
