@@ -40,13 +40,13 @@
         :style="scrimRightStyle"
       ></div>
 
-      <!-- Locked 16:9 Focal Frame Drag Box -->
+      <!-- Flexible Focal Frame Drag Box -->
       <div
         ref="boxRef"
         data-testid="facecam-region-box"
         role="application"
         tabindex="0"
-        aria-label="Facecam region selector. Drag or use arrow keys to move. Press plus or minus to resize. Press Escape to cancel."
+        aria-label="Facecam region selector. Drag or use arrow keys to move. Press plus or minus to resize. Hold Shift on a corner handle to preserve ratio. Press Escape to cancel."
         class="absolute border border-accent-500 touch-none select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-400"
         :class="activeDragMode === 'move' ? 'cursor-grabbing' : 'cursor-grab'"
         :style="boxStyle"
@@ -54,8 +54,18 @@
         @pointermove="onBoxPointerMove"
         @pointerup="endBoxDrag"
         @pointercancel="endBoxDrag"
+        @lostpointercapture="endBoxDrag"
         @keydown="onBoxKeydown"
       >
+        <!-- Subtle inner dashed guide showing exact center cover-crop for the active top pane -->
+        <div
+          v-if="paneCropGuide"
+          data-testid="facecam-pane-crop-guide"
+          aria-hidden="true"
+          class="absolute border border-dashed border-white/75 shadow-[0_0_0_1px_rgba(9,9,11,0.65)] pointer-events-none"
+          :style="paneCropGuideStyle"
+        ></div>
+
         <!-- Focal Frame corner L-brackets -->
         <span
           aria-hidden="true"
@@ -75,12 +85,14 @@
         ></span>
 
         <span
-          class="absolute top-1 left-1 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-[#09090B]/90 text-accent-400 border border-accent-500/60 pointer-events-none"
+          data-testid="facecam-ratio-badge"
+          class="absolute px-1.5 py-0.5 text-[9px] font-bold font-mono-numbers whitespace-nowrap bg-[#09090B]/90 text-accent-400 border border-accent-500/60 pointer-events-none"
+          :class="draft.y >= 0.08 ? '-top-5 left-0' : 'top-1 left-1'"
         >
-          16:9 Cam
+          {{ aspectBadgeLabel }}
         </span>
 
-        <!-- Corner Resize Handles (pointer-capture, locked 16:9 pixel aspect) -->
+        <!-- Corner Resize Handles (freeform by default, Shift or preset locks aspect) -->
         <button
           v-for="handle in CORNER_HANDLES"
           :key="handle.id"
@@ -93,6 +105,23 @@
           @pointermove.stop="onBoxPointerMove"
           @pointerup.stop="endBoxDrag"
           @pointercancel.stop="endBoxDrag"
+          @lostpointercapture.stop="endBoxDrag"
+        ></button>
+
+        <!-- Edge Resize Handles (1-axis resize; switches locked presets to Free) -->
+        <button
+          v-for="handle in EDGE_HANDLES"
+          :key="handle.id"
+          type="button"
+          :data-testid="`facecam-handle-${handle.id}`"
+          :aria-label="`Resize facecam region from ${handle.label} edge`"
+          class="absolute bg-accent-500 border border-[#09090B] touch-none select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          :class="[handle.sizeClass, handle.positionClass, handle.cursorClass]"
+          @pointerdown.stop="startBoxDrag($event, handle.id)"
+          @pointermove.stop="onBoxPointerMove"
+          @pointerup.stop="endBoxDrag"
+          @pointercancel.stop="endBoxDrag"
+          @lostpointercapture.stop="endBoxDrag"
         ></button>
       </div>
     </div>
@@ -196,11 +225,94 @@
             </div>
           </div>
 
-          <!-- Size Slider + Nudge Controls (WCAG 2.2 AA single-pointer alternative) -->
-          <div class="flex items-center gap-2">
+          <!-- Aspect Ratio Presets -->
+          <div class="flex items-center justify-between gap-2">
+            <span
+              class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold shrink-0"
+            >
+              Aspect
+            </span>
+            <div
+              role="group"
+              aria-label="Aspect ratio presets"
+              class="flex items-center gap-1 flex-1 min-w-0"
+            >
+              <button
+                v-for="preset in ASPECT_PRESETS"
+                :key="preset.id"
+                type="button"
+                :data-testid="`facecam-aspect-${preset.testId}`"
+                :aria-pressed="aspectPreset === preset.id"
+                class="cursor-pointer flex-1 min-w-0 py-1 px-1 text-[10px] font-semibold whitespace-nowrap border transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                :class="
+                  aspectPreset === preset.id
+                    ? 'bg-accent-500 border-accent-500 text-surface-dark'
+                    : 'bg-surface-card border-surface-border text-slate-300 hover:text-white hover:border-white/30'
+                "
+                @click="selectAspectPreset(preset.id, preset.label)"
+              >
+                {{ preset.label }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Dimension Sliders (WCAG 2.2 AA single-pointer alternative) -->
+          <div v-if="aspectPreset === 'free'" class="space-y-1.5">
+            <div class="flex items-center gap-2">
+              <label
+                for="facecam-width-slider"
+                class="text-[11px] text-slate-300 font-medium w-10 shrink-0"
+              >
+                Width
+              </label>
+              <input
+                id="facecam-width-slider"
+                data-testid="facecam-width-slider"
+                type="range"
+                :min="Math.round(FACECAM_MIN_WIDTH * 100)"
+                :max="Math.round(FACECAM_MAX_WIDTH * 100)"
+                step="1"
+                :value="Math.round(draft.w * 100)"
+                :aria-valuetext="`Facecam width ${Math.round(draft.w * 100)} percent`"
+                class="flex-1 h-1.5 bg-surface-border accent-accent-500 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                @input="onDimensionSliderInput('w', $event)"
+              />
+              <span
+                class="font-mono-numbers text-[11px] font-semibold text-accent-400 w-9 text-right shrink-0"
+              >
+                {{ Math.round(draft.w * 100) }}%
+              </span>
+            </div>
+            <div class="flex items-center gap-2">
+              <label
+                for="facecam-height-slider"
+                class="text-[11px] text-slate-300 font-medium w-10 shrink-0"
+              >
+                Height
+              </label>
+              <input
+                id="facecam-height-slider"
+                data-testid="facecam-height-slider"
+                type="range"
+                :min="Math.round(FACECAM_MIN_HEIGHT * 100)"
+                :max="Math.round(FACECAM_MAX_HEIGHT * 100)"
+                step="1"
+                :value="Math.round(draft.h * 100)"
+                :aria-valuetext="`Facecam height ${Math.round(draft.h * 100)} percent`"
+                class="flex-1 h-1.5 bg-surface-border accent-accent-500 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                @input="onDimensionSliderInput('h', $event)"
+              />
+              <span
+                class="font-mono-numbers text-[11px] font-semibold text-accent-400 w-9 text-right shrink-0"
+              >
+                {{ Math.round(draft.h * 100) }}%
+              </span>
+            </div>
+          </div>
+          <div v-else class="flex items-center gap-2">
             <label
               for="facecam-size-slider"
-              class="text-[11px] text-slate-300 font-medium shrink-0"
+              class="text-[11px] text-slate-300 font-medium w-10 shrink-0"
             >
               Size
             </label>
@@ -208,8 +320,8 @@
               id="facecam-size-slider"
               data-testid="facecam-size-slider"
               type="range"
-              :min="Math.round(FACECAM_MIN_WIDTH * 100)"
-              :max="Math.round(FACECAM_MAX_WIDTH * 100)"
+              :min="lockedSizeMinPct"
+              :max="lockedSizeMaxPct"
               step="1"
               :value="Math.round(draft.w * 100)"
               :aria-valuetext="`Facecam width ${Math.round(draft.w * 100)} percent`"
@@ -397,21 +509,34 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { DEFAULT_FACECAM_BOX } from '@yonru/remotion';
+import {
+  DEFAULT_FACECAM_BOX,
+  GAMING_SPLIT_RATIO_DEFAULT
+} from '@yonru/remotion';
 import { useClipperState } from '../../composables/useClipperState';
 import { useDraggableHud } from '../../composables/useDraggableHud';
 import {
+  FACECAM_MAX_HEIGHT,
   FACECAM_MAX_WIDTH,
+  FACECAM_MIN_HEIGHT,
   FACECAM_MIN_WIDTH,
-  FACECAM_TARGET_ASPECT,
   areFacecamBoxesEqual,
-  buildCornerPresetFacecamBox,
   clampFacecamBox,
-  computeFacecamHeightForWidth
+  computeFacecamPaneCropGuide,
+  computeFacecamPixelAspect,
+  computeFacecamWidthBoundsForAspect,
+  formatFacecamAspectLabel,
+  isFacecamEdgeHandle,
+  resizeFacecamBoxByHandle,
+  resolveFacecamPresetPixelAspect
 } from '../../composables/useFacecamRegionMode';
 import type {
+  FacecamAspectPreset,
   FacecamBox,
+  FacecamCornerHandle,
   FacecamCornerPreset,
+  FacecamDragMode,
+  FacecamEdgeHandle,
   FacecamSaveScope
 } from '../../types/clipper';
 
@@ -419,8 +544,6 @@ interface Props {
   sourceWidth?: number;
   sourceHeight?: number;
 }
-
-type DragHandleId = 'move' | 'nw' | 'ne' | 'sw' | 'se';
 
 const props = withDefaults(defineProps<Props>(), {
   sourceWidth: 1920,
@@ -445,8 +568,20 @@ const CORNER_PRESETS: ReadonlyArray<{
   { id: 'br', label: 'BR', name: 'bottom right' }
 ];
 
+const ASPECT_PRESETS: ReadonlyArray<{
+  id: FacecamAspectPreset;
+  label: string;
+  testId: string;
+}> = [
+  { id: 'free', label: 'Free', testId: 'free' },
+  { id: 'pane', label: 'Match Pane', testId: 'pane' },
+  { id: '16:9', label: '16:9', testId: '16-9' },
+  { id: '4:3', label: '4:3', testId: '4-3' },
+  { id: '1:1', label: '1:1', testId: '1-1' }
+];
+
 const CORNER_HANDLES: ReadonlyArray<{
-  id: Exclude<DragHandleId, 'move'>;
+  id: FacecamCornerHandle;
   label: string;
   positionClass: string;
   cursorClass: string;
@@ -477,11 +612,99 @@ const CORNER_HANDLES: ReadonlyArray<{
   }
 ];
 
+const EDGE_HANDLES: ReadonlyArray<{
+  id: FacecamEdgeHandle;
+  label: string;
+  sizeClass: string;
+  positionClass: string;
+  cursorClass: string;
+}> = [
+  {
+    id: 'n',
+    label: 'top',
+    sizeClass: 'w-6 h-2',
+    positionClass: '-top-1 left-1/2 -translate-x-1/2',
+    cursorClass: 'cursor-ns-resize'
+  },
+  {
+    id: 's',
+    label: 'bottom',
+    sizeClass: 'w-6 h-2',
+    positionClass: '-bottom-1 left-1/2 -translate-x-1/2',
+    cursorClass: 'cursor-ns-resize'
+  },
+  {
+    id: 'w',
+    label: 'left',
+    sizeClass: 'w-2 h-6',
+    positionClass: 'top-1/2 -left-1 -translate-y-1/2',
+    cursorClass: 'cursor-ew-resize'
+  },
+  {
+    id: 'e',
+    label: 'right',
+    sizeClass: 'w-2 h-6',
+    positionClass: 'top-1/2 -right-1 -translate-y-1/2',
+    cursorClass: 'cursor-ew-resize'
+  }
+];
+
 const draft = computed<FacecamBox>(
   () =>
     state.facecamRegionDraft?.value ??
     state.effectiveFacecamBox?.value ??
     DEFAULT_FACECAM_BOX
+);
+
+const aspectPreset = computed<FacecamAspectPreset>(
+  () => state.facecamRegionAspectPreset?.value ?? 'free'
+);
+const gamingSplitRatio = computed<number>(
+  () => state.gamingSplitRatio?.value ?? GAMING_SPLIT_RATIO_DEFAULT
+);
+const activeLockedPixelAspect = computed<number | null>(() =>
+  resolveFacecamPresetPixelAspect(aspectPreset.value, gamingSplitRatio.value)
+);
+const aspectBadgeLabel = computed<string>(() =>
+  formatFacecamAspectLabel(draft.value, props.sourceWidth, props.sourceHeight)
+);
+const paneCropGuide = computed(() =>
+  computeFacecamPaneCropGuide(
+    draft.value,
+    gamingSplitRatio.value,
+    props.sourceWidth,
+    props.sourceHeight
+  )
+);
+const paneCropGuideStyle = computed(() => {
+  const guide = paneCropGuide.value;
+  if (!guide) return {};
+  return {
+    left: `${guide.leftPct.toFixed(4)}%`,
+    top: `${guide.topPct.toFixed(4)}%`,
+    width: `${guide.widthPct.toFixed(4)}%`,
+    height: `${guide.heightPct.toFixed(4)}%`
+  };
+});
+const lockedSizeBounds = computed(() => {
+  if (activeLockedPixelAspect.value === null) {
+    return {
+      minW: FACECAM_MIN_WIDTH,
+      maxW: FACECAM_MAX_WIDTH,
+      aspectFactor: 1
+    };
+  }
+  return computeFacecamWidthBoundsForAspect(
+    activeLockedPixelAspect.value,
+    props.sourceWidth,
+    props.sourceHeight
+  );
+});
+const lockedSizeMinPct = computed(() =>
+  Math.ceil(lockedSizeBounds.value.minW * 100)
+);
+const lockedSizeMaxPct = computed(() =>
+  Math.floor(lockedSizeBounds.value.maxW * 100)
 );
 
 const saveScope = computed<FacecamSaveScope>(
@@ -502,33 +725,25 @@ const noticeMessage = computed<string | null>(
 );
 
 watch(
-  [() => props.sourceWidth, () => props.sourceHeight],
+  [() => props.sourceWidth, () => props.sourceHeight, gamingSplitRatio],
   ([srcW, srcH]) => {
     const currentDraft = state.facecamRegionDraft?.value;
     if (!state.facecamRegionEditMode?.value || !currentDraft) return;
-    const clamped = clampFacecamBox(currentDraft, srcW, srcH);
+    if (aspectPreset.value === 'pane') {
+      state.setFacecamAspectPreset?.('pane', srcW, srcH);
+      return;
+    }
+    const lockedAspect = activeLockedPixelAspect.value;
+    const clamped = clampFacecamBox(currentDraft, srcW, srcH, lockedAspect);
     if (!areFacecamBoxesEqual(currentDraft, clamped, 0.0001)) {
-      state.updateFacecamRegionDraft?.(clamped, srcW, srcH);
+      state.updateFacecamRegionDraft?.(clamped, srcW, srcH, lockedAspect);
     }
   },
   { immediate: true }
 );
-const activeCorner = computed<FacecamCornerPreset | null>(() => {
-  const current = draft.value;
-  const corners: FacecamCornerPreset[] = ['tl', 'tr', 'bl', 'br'];
-  for (const corner of corners) {
-    const preset = buildCornerPresetFacecamBox(
-      corner,
-      current.w,
-      props.sourceWidth,
-      props.sourceHeight
-    );
-    if (areFacecamBoxesEqual(current, preset)) {
-      return corner;
-    }
-  }
-  return null;
-});
+const activeCorner = computed<FacecamCornerPreset | null>(
+  () => state.activeCornerPreset?.value ?? null
+);
 
 const stageRectPercent = computed(() => {
   const srcW = props.sourceWidth > 0 ? props.sourceWidth : 1920;
@@ -593,10 +808,10 @@ const {
   position: computed(() => state.facecamRegionHudPosition?.value ?? null),
   setPosition: pos => state.setFacecamRegionHudPosition?.(pos),
   resetPosition: () => state.resetFacecamRegionHudPosition?.(),
-  reclampTriggers: [saveError, noticeMessage, saveScope]
+  reclampTriggers: [saveError, noticeMessage, saveScope, aspectPreset]
 });
 
-const activeDragMode = ref<DragHandleId | null>(null);
+const activeDragMode = ref<FacecamDragMode | null>(null);
 let activePointerId: number | null = null;
 let dragStartX = 0;
 let dragStartY = 0;
@@ -608,7 +823,7 @@ function announce(message: string) {
   liveAnnouncement.value = message;
 }
 
-function startBoxDrag(event: PointerEvent, mode: DragHandleId) {
+function startBoxDrag(event: PointerEvent, mode: FacecamDragMode) {
   if (event.button !== 0) return;
   const stageEl = stageRef.value;
   if (!stageEl) return;
@@ -637,8 +852,9 @@ function onBoxPointerMove(event: PointerEvent) {
   const dy = (event.clientY - dragStartY) / dragStageHeight;
   const srcW = props.sourceWidth;
   const srcH = props.sourceHeight;
+  const mode = activeDragMode.value;
 
-  if (activeDragMode.value === 'move') {
+  if (mode === 'move') {
     state.updateFacecamRegionDraft?.(
       {
         x: dragStartBox.x + dx,
@@ -647,43 +863,45 @@ function onBoxPointerMove(event: PointerEvent) {
         h: dragStartBox.h
       },
       srcW,
-      srcH
+      srcH,
+      null
     );
     return;
   }
 
-  const mode = activeDragMode.value;
-  const isRight = mode === 'ne' || mode === 'se';
-  const isBottom = mode === 'sw' || mode === 'se';
-  const anchorX = isRight ? dragStartBox.x : dragStartBox.x + dragStartBox.w;
-  const anchorY = isBottom ? dragStartBox.y : dragStartBox.y + dragStartBox.h;
-  const safeSrcW = srcW > 0 ? srcW : 1920;
-  const safeSrcH = srcH > 0 ? srcH : 1080;
-  const aspectFactor = safeSrcW / safeSrcH / FACECAM_TARGET_ASPECT;
-  const maxWByX = isRight ? 1 - anchorX : anchorX;
-  const maxHByY = isBottom ? 1 - anchorY : anchorY;
-  const maxWByY = aspectFactor > 0 ? maxHByY / aspectFactor : 1;
-  const edgeMaxW = Math.max(
-    FACECAM_MIN_WIDTH,
-    Math.min(FACECAM_MAX_WIDTH, maxWByX, maxWByY)
-  );
-  const deltaFromX = isRight ? dx : -dx;
-  const deltaFromY =
-    aspectFactor > 0 ? (isBottom ? dy : -dy) / aspectFactor : 0;
-  const dominantDelta =
-    Math.abs(deltaFromX) >= Math.abs(deltaFromY) ? deltaFromX : deltaFromY;
-  const nextW = dragStartBox.w + dominantDelta;
-  const clampedW = Math.max(FACECAM_MIN_WIDTH, Math.min(edgeMaxW, nextW));
-  const clampedH = computeFacecamHeightForWidth(clampedW, srcW, srcH);
+  if (isFacecamEdgeHandle(mode)) {
+    if (dx === 0 && dy === 0) return;
+    if (aspectPreset.value !== 'free') {
+      state.setFacecamAspectPreset?.('free', srcW, srcH);
+    }
+    const nextBox = resizeFacecamBoxByHandle({
+      startBox: dragStartBox,
+      handle: mode,
+      dx,
+      dy,
+      sourceWidth: srcW,
+      sourceHeight: srcH,
+      lockedPixelAspect: null
+    });
+    state.updateFacecamRegionDraft?.(nextBox, srcW, srcH, null);
+    return;
+  }
 
-  const nextX = isRight ? anchorX : anchorX - clampedW;
-  const nextY = isBottom ? anchorY : anchorY - clampedH;
-
-  state.updateFacecamRegionDraft?.(
-    { x: nextX, y: nextY, w: clampedW, h: clampedH },
-    srcW,
-    srcH
-  );
+  const lockedAspect =
+    activeLockedPixelAspect.value ??
+    (event.shiftKey
+      ? computeFacecamPixelAspect(dragStartBox, srcW, srcH)
+      : null);
+  const nextBox = resizeFacecamBoxByHandle({
+    startBox: dragStartBox,
+    handle: mode,
+    dx,
+    dy,
+    sourceWidth: srcW,
+    sourceHeight: srcH,
+    lockedPixelAspect: lockedAspect
+  });
+  state.updateFacecamRegionDraft?.(nextBox, srcW, srcH, lockedAspect);
 }
 
 function endBoxDrag(event: PointerEvent) {
@@ -740,6 +958,25 @@ function snapCorner(corner: FacecamCornerPreset, label: string) {
     props.sourceHeight
   );
   announce(`Facecam snapped to ${label} corner`);
+}
+
+function selectAspectPreset(preset: FacecamAspectPreset, label: string) {
+  state.setFacecamAspectPreset?.(preset, props.sourceWidth, props.sourceHeight);
+  announce(`Aspect ratio set to ${label}`);
+}
+
+function onDimensionSliderInput(axis: 'w' | 'h', event: Event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+  const pct = Number(input.value);
+  if (!Number.isFinite(pct)) return;
+  state.resizeFacecamRegionDimensions?.(
+    axis === 'w' ? { w: pct / 100 } : { h: pct / 100 },
+    props.sourceWidth,
+    props.sourceHeight
+  );
+  const label = axis === 'w' ? 'width' : 'height';
+  announce(`Facecam ${label} set to ${Math.round(pct)} percent`);
 }
 
 function onSizeSliderInput(event: Event) {

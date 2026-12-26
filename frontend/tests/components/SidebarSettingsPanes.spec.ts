@@ -499,7 +499,13 @@ describe('SidebarSettings Extracted Panes', () => {
       mockState.gamingSplitRatio.value = 0.35;
       mockState.gameplayMode.value = 'fill';
       mockState.gameplayPanX.value = 50;
-      mockState.facecamBox.value = { x: 0.72, y: 0.04, w: 0.24, h: 0.24 };
+      mockState.facecamBox.value = { x: 0.72, y: 0.04, w: 0.14, h: 0.26 };
+      mockState.effectiveFacecamBox.value = {
+        x: 0.72,
+        y: 0.04,
+        w: 0.14,
+        h: 0.26
+      };
       mockState.hasClipFacecamOverride.value = true;
 
       const wrapper = mount(CanvasLayoutPane, {
@@ -526,6 +532,7 @@ describe('SidebarSettings Extracted Panes', () => {
         '[data-testid="facecam-region-summary-card"]'
       );
       expect(summaryCard.exists()).toBe(true);
+      expect(summaryCard.text()).toContain('14% × 26% at (72%, 4%)');
       await wrapper
         .find('[data-testid="edit-facecam-region-btn"]')
         .trigger('click');

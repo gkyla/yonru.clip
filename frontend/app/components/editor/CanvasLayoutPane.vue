@@ -819,7 +819,7 @@ const facecamSummaryLabel = computed(() => {
   if (!box) {
     return 'Default corner box';
   }
-  return `${Math.round(box.w * 100)}% wide at (${Math.round(box.x * 100)}%, ${Math.round(box.y * 100)}%)`;
+  return `${Math.round(box.w * 100)}% × ${Math.round(box.h * 100)}% at (${Math.round(box.x * 100)}%, ${Math.round(box.y * 100)}%)`;
 });
 
 const autoAdaptiveSubtitleHint = computed(() => {

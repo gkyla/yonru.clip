@@ -607,4 +607,76 @@ describe('Gaming Split compositor and seam-anchored subtitles', () => {
       container.remove();
     }
   });
+
+  it('center cover-crops non-16:9 corner facecam boxes strictly inside bounds across split ratios and 21:9 sources', () => {
+    const cases = [
+      {
+        label: '1:1 small top-left corner on 16:9',
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        facecamBox: { x: 0, y: 0.01, w: 0.09, h: 0.16 }
+      },
+      {
+        label: '4:3 top-right corner on 16:9',
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        facecamBox: { x: 0.8, y: 0.02, w: 0.2, h: 0.2667 }
+      },
+      {
+        label: 'narrow corner cam on 21:9 ultrawide',
+        sourceWidth: 2560,
+        sourceHeight: 1080,
+        facecamBox: { x: 0.01, y: 0.02, w: 0.12, h: 0.22 }
+      }
+    ];
+
+    for (const c of cases) {
+      for (const ratio of [0.3, 0.35, 0.5]) {
+        const framingIndex = createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: ratio,
+          gameplayMode: 'fill',
+          facecamBox: c.facecamBox,
+          sourceWidth: c.sourceWidth,
+          sourceHeight: c.sourceHeight
+        });
+
+        const geom = computeGamingSplitGeometry(
+          c.sourceWidth,
+          c.sourceHeight,
+          framingIndex.viewport
+        );
+        const boxSx = c.facecamBox.x * c.sourceWidth;
+        const boxSy = c.facecamBox.y * c.sourceHeight;
+        const boxSw = c.facecamBox.w * c.sourceWidth;
+        const boxSh = c.facecamBox.h * c.sourceHeight;
+        const { sx, sy, sw, sh } = geom.facecamSourceRect;
+
+        expect(sx, `${c.label} @ ${ratio}`).toBeGreaterThanOrEqual(
+          boxSx - 1e-6
+        );
+        expect(sy, `${c.label} @ ${ratio}`).toBeGreaterThanOrEqual(
+          boxSy - 1e-6
+        );
+        expect(sx + sw, `${c.label} @ ${ratio}`).toBeLessThanOrEqual(
+          boxSx + boxSw + 1e-6
+        );
+        expect(sy + sh, `${c.label} @ ${ratio}`).toBeLessThanOrEqual(
+          boxSy + boxSh + 1e-6
+        );
+        expect(sx + sw / 2, `${c.label} @ ${ratio}`).toBeCloseTo(
+          boxSx + boxSw / 2,
+          4
+        );
+        expect(sy + sh / 2, `${c.label} @ ${ratio}`).toBeCloseTo(
+          boxSy + boxSh / 2,
+          4
+        );
+        expect(sw / sh, `${c.label} @ ${ratio}`).toBeCloseTo(
+          1080 / geom.topPaneH,
+          4
+        );
+      }
+    }
+  });
 });

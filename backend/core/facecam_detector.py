@@ -12,6 +12,64 @@ from core.facecam_region import validate_facecam_box
 
 CornerQuadrant = Literal["tl", "tr", "bl", "br"]
 
+MIN_FACECAM_BOX_W = 0.08
+MIN_FACECAM_BOX_H = 0.08
+MAX_FACECAM_BOX_W = 0.40
+MAX_FACECAM_BOX_H = 0.45
+MIN_FACECAM_PIXEL_ASPECT = 1.0
+DEFAULT_TOP_PANE_ASPECT = 1080.0 / round(1920.0 * 0.35)
+
+_CORNER_CROP_REGIONS: Dict[CornerQuadrant, Tuple[float, float, float, float]] = {
+    "tl": (0.0, 0.0, 0.40, 0.45),
+    "tr": (0.60, 0.0, 0.40, 0.45),
+    "bl": (0.0, 0.55, 0.40, 0.45),
+    "br": (0.60, 0.55, 0.40, 0.45),
+}
+
+
+def _crop_frame_to_region(
+    frame: SampledFrame, region: Tuple[float, float, float, float]
+) -> Optional[Tuple[SampledFrame, Tuple[float, float, float, float]]]:
+    img = frame.image
+    if img is None:
+        return None
+    shape = getattr(img, "shape", None)
+    if shape is None or len(shape) < 2:
+        return None
+    img_h = int(shape[0])
+    img_w = int(shape[1])
+    if img_w <= 1 or img_h <= 1:
+        return None
+
+    rx, ry, rw, rh = region
+    x0 = max(0, min(img_w - 1, int(round(rx * img_w))))
+    y0 = max(0, min(img_h - 1, int(round(ry * img_h))))
+    x1 = max(x0 + 1, min(img_w, int(round((rx + rw) * img_w))))
+    y1 = max(y0 + 1, min(img_h, int(round((ry + rh) * img_h))))
+    if x1 <= x0 or y1 <= y0:
+        return None
+
+    try:
+        cropped = img[y0:y1, x0:x1]
+    except (TypeError, IndexError):
+        return None
+
+    crop_w = x1 - x0
+    crop_h = y1 - y0
+    actual_region = (
+        x0 / float(img_w),
+        y0 / float(img_h),
+        crop_w / float(img_w),
+        crop_h / float(img_h),
+    )
+    cropped_frame = SampledFrame(
+        timestamp=frame.timestamp,
+        width=crop_w,
+        height=crop_h,
+        image=cropped,
+    )
+    return cropped_frame, actual_region
+
 
 @dataclass(frozen=True)
 class FaceBoundingBox:
@@ -160,7 +218,7 @@ class FaceBoxDetectorSeam(ABC):
 class MediaPipeFaceBoxDetector(FaceBoxDetectorSeam):
     """Lazy-initialized MediaPipe face bounding box detector."""
 
-    def __init__(self, min_detection_confidence: float = 0.4, max_width: int = 640):
+    def __init__(self, min_detection_confidence: float = 0.4, max_width: int = 960):
         self.min_detection_confidence = min_detection_confidence
         self.max_width = max_width
         self._lock = threading.Lock()
@@ -353,6 +411,10 @@ class FacecamDetector(AbstractFacecamDetector):
         min_hits: int = 3,
         min_confidence: float = 0.4,
         target_aspect: float = 16.0 / 9.0,
+        min_pixel_aspect: float = MIN_FACECAM_PIXEL_ASPECT,
+        stage2_min_confidence: float = 0.55,
+        stage2_min_persistence_ratio: float = 0.60,
+        stage2_min_hits: int = 4,
     ):
         self.frame_sampler: FrameSamplerSeam = frame_sampler or OpenCVFrameSampler()
         self.face_detector: FaceBoxDetectorSeam = face_detector or MediaPipeFaceBoxDetector(
@@ -363,20 +425,32 @@ class FacecamDetector(AbstractFacecamDetector):
         self.min_hits = max(1, int(min_hits))
         self.min_confidence = min_confidence
         self.target_aspect = target_aspect if target_aspect > 0 else (16.0 / 9.0)
+        self.max_pixel_aspect = self.target_aspect
+        self.min_pixel_aspect = (
+            min(min_pixel_aspect, self.max_pixel_aspect)
+            if min_pixel_aspect > 0
+            else MIN_FACECAM_PIXEL_ASPECT
+        )
+        self.stage2_min_confidence = stage2_min_confidence
+        self.stage2_min_persistence_ratio = stage2_min_persistence_ratio
+        self.stage2_min_hits = max(1, int(stage2_min_hits))
 
-    def _is_valid_corner_face(self, box: FaceBoundingBox) -> Optional[CornerQuadrant]:
+    def _is_valid_corner_face(
+        self, box: FaceBoundingBox, min_confidence: Optional[float] = None
+    ) -> Optional[CornerQuadrant]:
         if not all(
             math.isfinite(v) for v in (box.x, box.y, box.w, box.h, box.confidence)
         ):
             return None
-        if box.confidence < self.min_confidence:
+        conf_threshold = self.min_confidence if min_confidence is None else min_confidence
+        if box.confidence < conf_threshold:
             return None
         if box.x < 0.0 or box.y < 0.0 or box.x >= 1.0 or box.y >= 1.0:
             return None
         if box.w <= 0.0 or box.h <= 0.0 or box.x + box.w > 1.0001 or box.y + box.h > 1.0001:
             return None
         # Reject tiny HUD/minimap portraits and oversized cutscene close-ups.
-        if not (0.025 <= box.w <= 0.28 and 0.04 <= box.h <= 0.42):
+        if not (0.018 <= box.w <= 0.28 and 0.03 <= box.h <= 0.42):
             return None
         return _assign_corner_quadrant(box)
 
@@ -422,17 +496,41 @@ class FacecamDetector(AbstractFacecamDetector):
             item.height > 0 for item in cluster
         ) else 1080.0
 
-        aspect_factor = (src_w / src_h) / self.target_aspect
-        if not math.isfinite(aspect_factor) or aspect_factor <= 0.0:
-            aspect_factor = 1.0
+        src_aspect = src_w / src_h
+        if not math.isfinite(src_aspect) or src_aspect <= 0.0:
+            src_aspect = 16.0 / 9.0
 
-        raw_w = max(med_w * 3.0, (med_h * 2.2) / aspect_factor)
-        max_w = min(0.40, 1.0 / aspect_factor)
-        w = max(0.16, min(max_w, raw_w))
-        h = min(1.0, w * aspect_factor)
+        # Edge-aware symmetric horizontal width so very-corner faces stay centered.
+        desired_w = med_w * 3.0
+        dist_x = min(med_cx, 1.0 - med_cx)
+        symmetric_max_w = 2.0 * dist_x
+        face_min_w = min(1.0, max(MIN_FACECAM_BOX_W, med_w * 1.35))
+        max_w = min(
+            MAX_FACECAM_BOX_W,
+            (MAX_FACECAM_BOX_H * self.max_pixel_aspect) / src_aspect,
+            1.0,
+        )
+        effective_min_w = min(face_min_w, max_w)
+        w = max(effective_min_w, min(max_w, min(desired_w, symmetric_max_w)))
 
+        # Independent height bounded to pixel aspect [min_pixel_aspect, max_pixel_aspect]
+        # and kept safe for central cover-cropping into the default 35/65 upper pane.
+        min_h_by_aspect = (w * src_aspect) / self.max_pixel_aspect
+        max_h_by_aspect = (w * src_aspect) / self.min_pixel_aspect
+        visible_h = min(max_h_by_aspect, (w * src_aspect) / DEFAULT_TOP_PANE_ASPECT)
+        safe_top_h = visible_h + 2.0 * max(0.0, med_y)
+        safe_bottom_h = visible_h + 2.0 * max(0.0, 1.0 - (med_y + med_h))
+        h_upper = min(MAX_FACECAM_BOX_H, max_h_by_aspect, 1.0)
+        h_lower = min(h_upper, max(MIN_FACECAM_BOX_H, min_h_by_aspect, med_h * 1.2))
+        h_edge_cap = max(h_lower, min(h_upper, safe_top_h, safe_bottom_h))
+        desired_h = med_h * 2.2
+        h = min(1.0, max(h_lower, min(h_edge_cap, desired_h)))
+
+        # Center horizontally on the face and vertically within the default pane's visible slice.
         x = med_cx - w * 0.50
-        y = med_cy - h * 0.38
+        actual_visible_h = min(h, (w * src_aspect) / DEFAULT_TOP_PANE_ASPECT)
+        trim = max(0.0, (h - actual_visible_h) / 2.0)
+        y = med_cy - 0.50 * h + 0.06 * actual_visible_h
         x = max(0.0, min(1.0 - w, x))
         y = max(0.0, min(1.0 - h, y))
 
@@ -440,15 +538,59 @@ class FacecamDetector(AbstractFacecamDetector):
             x = max(0.0, med_x - 0.01)
         if med_x + med_w > x + w:
             x = min(1.0 - w, med_x + med_w - w + 0.01)
+        if med_y < y + trim:
+            y = max(0.0, med_y - trim)
+        elif med_y + med_h > y + h - trim:
+            y = min(1.0 - h, med_y + med_h - (h - trim))
+
+        x = max(0.0, min(1.0 - w, x))
+        y = max(0.0, min(1.0 - h, y))
+
         if med_y < y:
-            y = max(0.0, med_y - 0.01)
+            y = max(0.0, med_y)
         if med_y + med_h > y + h:
-            y = min(1.0 - h, med_y + med_h - h + 0.01)
+            y = min(1.0 - h, med_y + med_h - h)
 
         x = max(0.0, min(1.0 - w, x))
         y = max(0.0, min(1.0 - h, y))
 
         return validate_facecam_box({"x": x, "y": y, "w": w, "h": h})
+
+    def _select_best_cluster(
+        self,
+        by_quadrant: Dict[CornerQuadrant, List[_CandidateObservation]],
+        num_frames: int,
+        *,
+        min_persistence_ratio: float,
+        min_hits: int,
+        max_std_cx: float,
+        max_std_cy: float,
+    ) -> Optional[List[_CandidateObservation]]:
+        required_hits = max(
+            1,
+            min(num_frames, max(min_hits, math.ceil(num_frames * min_persistence_ratio))),
+        )
+
+        best_key: Optional[Tuple[int, float, float]] = None
+        best_cluster: Optional[List[_CandidateObservation]] = None
+
+        for quadrant_obs in by_quadrant.values():
+            if not quadrant_obs:
+                continue
+            for cluster in self._build_corner_clusters(quadrant_obs):
+                if len(cluster) < required_hits:
+                    continue
+                std_cx = _population_std([item.box.cx for item in cluster])
+                std_cy = _population_std([item.box.cy for item in cluster])
+                if std_cx > max_std_cx or std_cy > max_std_cy:
+                    continue
+                mean_conf = sum(item.box.confidence for item in cluster) / float(len(cluster))
+                score_key = (len(cluster), -(std_cx + std_cy), mean_conf)
+                if best_key is None or score_key > best_key:
+                    best_key = score_key
+                    best_cluster = cluster
+
+        return best_cluster
 
     def detect_facecam(self, video_path: str) -> Optional[Dict[str, float]]:
         limit = max(1, int(self.max_frames))
@@ -477,34 +619,74 @@ class FacecamDetector(AbstractFacecamDetector):
                         )
                     )
 
-        required_hits = max(
-            1,
-            min(len(frames), max(self.min_hits, math.ceil(len(frames) * self.min_persistence_ratio))),
+        best_cluster = self._select_best_cluster(
+            by_quadrant,
+            len(frames),
+            min_persistence_ratio=self.min_persistence_ratio,
+            min_hits=self.min_hits,
+            max_std_cx=0.035,
+            max_std_cy=0.04,
         )
+        if best_cluster is not None:
+            return self._build_facecam_box(best_cluster)
 
-        best_key: Optional[Tuple[int, float, float]] = None
-        best_cluster: Optional[List[_CandidateObservation]] = None
+        # Stage 2: 4-corner quadrant zoom fallback for small webcams missed full-frame.
+        stage2_by_quadrant: Dict[CornerQuadrant, List[_CandidateObservation]] = {
+            "tl": [],
+            "tr": [],
+            "bl": [],
+            "br": [],
+        }
+        stage2_frame_count = 0
 
-        for quadrant_obs in by_quadrant.values():
-            if not quadrant_obs:
-                continue
-            for cluster in self._build_corner_clusters(quadrant_obs):
-                if len(cluster) < required_hits:
+        for frame_idx, frame in enumerate(frames):
+            cropped_any = False
+            for quadrant, region in _CORNER_CROP_REGIONS.items():
+                cropped_result = _crop_frame_to_region(frame, region)
+                if cropped_result is None:
                     continue
-                std_cx = _population_std([item.box.cx for item in cluster])
-                std_cy = _population_std([item.box.cy for item in cluster])
-                if std_cx > 0.035 or std_cy > 0.04:
-                    continue
-                mean_conf = sum(item.box.confidence for item in cluster) / float(len(cluster))
-                score_key = (len(cluster), -(std_cx + std_cy), mean_conf)
-                if best_key is None or score_key > best_key:
-                    best_key = score_key
-                    best_cluster = cluster
+                cropped_any = True
+                cropped_frame, (rx, ry, rw, rh) = cropped_result
+                faces = self.face_detector.detect_faces(cropped_frame)
+                for box in faces:
+                    remapped_box = FaceBoundingBox(
+                        x=rx + box.x * rw,
+                        y=ry + box.y * rh,
+                        w=box.w * rw,
+                        h=box.h * rh,
+                        confidence=box.confidence,
+                    )
+                    detected_quadrant = self._is_valid_corner_face(
+                        remapped_box,
+                        min_confidence=self.stage2_min_confidence,
+                    )
+                    if detected_quadrant == quadrant:
+                        stage2_by_quadrant[quadrant].append(
+                            _CandidateObservation(
+                                frame_idx=frame_idx,
+                                box=remapped_box,
+                                width=frame.width if frame.width > 0 else 1920,
+                                height=frame.height if frame.height > 0 else 1080,
+                            )
+                        )
+            if cropped_any:
+                stage2_frame_count += 1
 
-        if best_cluster is None:
+        if stage2_frame_count == 0:
             return None
 
-        return self._build_facecam_box(best_cluster)
+        stage2_cluster = self._select_best_cluster(
+            stage2_by_quadrant,
+            stage2_frame_count,
+            min_persistence_ratio=self.stage2_min_persistence_ratio,
+            min_hits=self.stage2_min_hits,
+            max_std_cx=0.03,
+            max_std_cy=0.035,
+        )
+        if stage2_cluster is None:
+            return None
+
+        return self._build_facecam_box(stage2_cluster)
 
     def close(self) -> None:
         self.face_detector.close()

@@ -14,7 +14,29 @@ export type {
 };
 
 export type FacecamCornerPreset = 'tl' | 'tr' | 'bl' | 'br';
+export type FacecamAspectPreset = 'free' | 'pane' | '16:9' | '4:3' | '1:1';
 export type FacecamSaveScope = 'source' | 'clip';
+export type FacecamCornerHandle = 'nw' | 'ne' | 'sw' | 'se';
+export type FacecamEdgeHandle = 'n' | 's' | 'e' | 'w';
+export type FacecamResizeHandle = FacecamCornerHandle | FacecamEdgeHandle;
+export type FacecamDragMode = 'move' | FacecamResizeHandle;
+
+export interface FacecamHandleResizeParams {
+  startBox: FacecamBox;
+  handle: FacecamResizeHandle;
+  dx: number;
+  dy: number;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  lockedPixelAspect?: number | null;
+}
+
+export interface FacecamPaneCropGuide {
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+}
 
 export type ContentMode = 'podcast' | 'gaming';
 export type HookIntentPreset =

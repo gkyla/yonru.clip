@@ -7,8 +7,14 @@ import {
   buildCornerPresetFacecamBox,
   clampFacecamBox,
   computeFacecamHeightForWidth,
+  computeFacecamPaneCropGuide,
+  computeFacecamPixelAspect,
+  computeGamingTopPaneAspect,
+  formatFacecamAspectLabel,
+  resizeFacecamBoxByHandle,
   useFacecamRegionMode
 } from '../../app/composables/useFacecamRegionMode';
+import type { FacecamAspectPreset } from '../../app/types/clipper';
 import type { HttpFetcher } from '../../app/utils/clipSessionClient';
 import type { TimelineTrackItem } from '../../app/types/clipper';
 
@@ -30,6 +36,11 @@ function resetFacecamTestState() {
   useState<string | null>('outputUrl', () => null).value = null;
   useState<boolean>('facecamRegionEditMode', () => false).value = false;
   useState<FacecamBox | null>('facecamRegionDraft', () => null).value = null;
+  useState<FacecamAspectPreset>(
+    'facecamRegionAspectPreset',
+    () => 'free'
+  ).value = 'free';
+  useState<number>('gamingSplitRatio', () => 0.35).value = 0.35;
   useState<string | null>('facecamRegionSaveError', () => null).value = null;
   useState<boolean>('isRedetectingFacecamBox', () => false).value = false;
   useState<string | null>('facecamRegionNotice', () => null).value = null;
@@ -40,35 +51,179 @@ describe('useFacecamRegionMode', () => {
     resetFacecamTestState();
   });
 
-  it('locks 16:9 pixel ratio for 16:9 and non-16:9 sources and clamps strictly inside [0..1]', () => {
+  it('supports freeform [0.08..0.75]x[0.08..0.85] clamping, optional aspect locking, and flush corner snaps preserving size', () => {
     expect(computeFacecamHeightForWidth(0.25, 1920, 1080)).toBeCloseTo(0.25, 4);
     // On a 4:3 source (1440x1080), a 16:9 region has height = w * (4/3) / (16/9) = w * 0.75
     expect(computeFacecamHeightForWidth(0.4, 1440, 1080)).toBeCloseTo(0.3, 4);
 
-    const clamped = clampFacecamBox(
-      { x: 0.9, y: 0.85, w: 0.3, h: 0.3 },
+    // Freeform clamping preserves independent width and height down to 0.08
+    const freeBox = clampFacecamBox(
+      { x: 0.9, y: 0.85, w: 0.14, h: 0.24 },
       1920,
       1080
     );
-    expect(clamped.x + clamped.w).toBeLessThanOrEqual(1);
-    expect(clamped.y + clamped.h).toBeLessThanOrEqual(1);
-    expect(clamped.x).toBeGreaterThanOrEqual(0);
-    expect(clamped.y).toBeGreaterThanOrEqual(0);
-    expect(clamped.w).toBeCloseTo(clamped.h, 3);
+    expect(freeBox.w).toBeCloseTo(0.14, 4);
+    expect(freeBox.h).toBeCloseTo(0.24, 4);
+    expect(freeBox.x + freeBox.w).toBeLessThanOrEqual(1);
+    expect(freeBox.y + freeBox.h).toBeLessThanOrEqual(1);
 
-    const tl = buildCornerPresetFacecamBox('tl', 0.25, 1920, 1080);
-    const tr = buildCornerPresetFacecamBox('tr', 0.25, 1920, 1080);
-    const bl = buildCornerPresetFacecamBox('bl', 0.25, 1920, 1080);
-    const br = buildCornerPresetFacecamBox('br', 0.25, 1920, 1080);
+    const tinyFree = clampFacecamBox(
+      { x: 0, y: 0, w: 0.03, h: 0.04 },
+      1920,
+      1080
+    );
+    expect(tinyFree.w).toBe(0.08);
+    expect(tinyFree.h).toBe(0.08);
 
-    expect(tl.x).toBeLessThan(0.05);
-    expect(tl.y).toBeLessThan(0.05);
-    expect(tr.x + tr.w).toBeGreaterThan(0.95);
-    expect(tr.y).toBeLessThan(0.05);
-    expect(bl.x).toBeLessThan(0.05);
-    expect(bl.y + bl.h).toBeGreaterThan(0.95);
-    expect(br.x + br.w).toBeGreaterThan(0.95);
-    expect(br.y + br.h).toBeGreaterThan(0.95);
+    // Explicit pixel aspect lock enforces 16:9
+    const locked = clampFacecamBox(
+      { x: 0.9, y: 0.85, w: 0.3, h: 0.5 },
+      1920,
+      1080,
+      16 / 9
+    );
+    expect(locked.w).toBeCloseTo(locked.h, 3);
+    expect(locked.x + locked.w).toBeLessThanOrEqual(1);
+    expect(locked.y + locked.h).toBeLessThanOrEqual(1);
+
+    // Flush corner snaps preserve custom non-16:9 width and height
+    const tl = buildCornerPresetFacecamBox(
+      'tl',
+      { w: 0.12, h: 0.22 },
+      1920,
+      1080
+    );
+    const tr = buildCornerPresetFacecamBox(
+      'tr',
+      { w: 0.12, h: 0.22 },
+      1920,
+      1080
+    );
+    const bl = buildCornerPresetFacecamBox(
+      'bl',
+      { w: 0.12, h: 0.22 },
+      1920,
+      1080
+    );
+    const br = buildCornerPresetFacecamBox(
+      'br',
+      { w: 0.12, h: 0.22 },
+      1920,
+      1080
+    );
+
+    expect(tl).toEqual({ x: 0, y: 0, w: 0.12, h: 0.22 });
+    expect(tr).toEqual({ x: 0.88, y: 0, w: 0.12, h: 0.22 });
+    expect(bl).toEqual({ x: 0, y: 0.78, w: 0.12, h: 0.22 });
+    expect(br).toEqual({ x: 0.88, y: 0.78, w: 0.12, h: 0.22 });
+  });
+
+  it('formats live aspect labels and computes inner dashed Pane Crop Guide matching compositor cover-crop', () => {
+    expect(
+      formatFacecamAspectLabel({ x: 0, y: 0, w: 0.25, h: 0.25 }, 1920, 1080)
+    ).toBe('16:9');
+    expect(
+      formatFacecamAspectLabel({ x: 0, y: 0, w: 0.18, h: 0.32 }, 1920, 1080)
+    ).toBe('1:1');
+    expect(
+      formatFacecamAspectLabel({ x: 0, y: 0, w: 0.2, h: 0.2667 }, 1920, 1080)
+    ).toBe('4:3');
+
+    const topAspect = computeGamingTopPaneAspect(0.35);
+    expect(topAspect).toBeCloseTo(1080 / 672, 4);
+
+    // Matching top pane aspect -> no inner guide
+    const paneMatchedW = 0.2;
+    const paneMatchedH = computeFacecamHeightForWidth(
+      paneMatchedW,
+      1920,
+      1080,
+      topAspect
+    );
+    expect(
+      computeFacecamPaneCropGuide(
+        { x: 0, y: 0, w: paneMatchedW, h: paneMatchedH },
+        0.35,
+        1920,
+        1080
+      )
+    ).toBeNull();
+
+    // Tall 1:1 box trims top and bottom symmetrically
+    const squareGuide = computeFacecamPaneCropGuide(
+      { x: 0, y: 0, w: 0.18, h: 0.32 },
+      0.35,
+      1920,
+      1080
+    );
+    expect(squareGuide).not.toBeNull();
+    expect(squareGuide!.leftPct).toBeCloseTo(0, 2);
+    expect(squareGuide!.widthPct).toBeCloseTo(100, 2);
+    expect(squareGuide!.topPct).toBeGreaterThan(15);
+    expect(squareGuide!.heightPct).toBeCloseTo(
+      100 - squareGuide!.topPct * 2,
+      2
+    );
+
+    // Wide 16:9 box trims left and right symmetrically
+    const wideGuide = computeFacecamPaneCropGuide(
+      { x: 0, y: 0, w: 0.25, h: 0.25 },
+      0.35,
+      1920,
+      1080
+    );
+    expect(wideGuide).not.toBeNull();
+    expect(wideGuide!.topPct).toBeCloseTo(0, 2);
+    expect(wideGuide!.heightPct).toBeCloseTo(100, 2);
+    expect(wideGuide!.leftPct).toBeGreaterThan(3);
+    expect(wideGuide!.widthPct).toBeCloseTo(100 - wideGuide!.leftPct * 2, 2);
+  });
+
+  it('switches aspect presets around center, resizes independently in Free mode, and preserves non-16:9 redetect boxes', async () => {
+    const non16x9Box: FacecamBox = { x: 0.0, y: 0.01, w: 0.12, h: 0.18 };
+    const fetchSpy = vi.fn(async () => ({
+      status: 'ok',
+      folder_name: 'Game_VOD_flex',
+      facecam_box: non16x9Box,
+      detected: true
+    })) as unknown as HttpFetcher & ReturnType<typeof vi.fn>;
+
+    const mode = useFacecamRegionMode({ fetcher: fetchSpy });
+    useState<VideoLayoutMode>('videoLayout').value = 'gaming_split';
+    useState<string | null>('folderName').value = 'Game_VOD_flex';
+    useState<FacecamBox | null>('sourceFacecamBox').value = non16x9Box;
+    useState<number>('gamingSplitRatio').value = 0.35;
+
+    mode.enterFacecamRegionMode(1920, 1080);
+    expect(mode.facecamRegionAspectPreset.value).toBe('free');
+    expect(mode.facecamRegionDraft.value).toEqual(non16x9Box);
+
+    // Independent resize switches/keeps Free mode
+    mode.resizeFacecamRegionDimensions({ w: 0.16 }, 1920, 1080);
+    expect(mode.facecamRegionDraft.value!.w).toBeCloseTo(0.16, 4);
+    expect(mode.facecamRegionDraft.value!.h).toBeCloseTo(0.18, 4);
+
+    // Proportional resize in Free mode keeps current pixel aspect
+    const ratioBefore =
+      (mode.facecamRegionDraft.value!.w * 1920) /
+      (mode.facecamRegionDraft.value!.h * 1080);
+    mode.resizeFacecamRegionDraft(0.2, 1920, 1080);
+    const ratioAfter =
+      (mode.facecamRegionDraft.value!.w * 1920) /
+      (mode.facecamRegionDraft.value!.h * 1080);
+    expect(ratioAfter).toBeCloseTo(ratioBefore, 2);
+
+    // Locking to 1:1 reframes around center and enforces square pixel ratio
+    mode.setFacecamAspectPreset('1:1', 1920, 1080);
+    expect(mode.facecamRegionAspectPreset.value).toBe('1:1');
+    const square = mode.facecamRegionDraft.value!;
+    expect((square.w * 1920) / (square.h * 1080)).toBeCloseTo(1, 2);
+
+    // Redetect resets preset back to free and preserves non-16:9 box
+    const redetected = await mode.redetectFacecamRegion(1920, 1080);
+    expect(redetected).toEqual(non16x9Box);
+    expect(mode.facecamRegionAspectPreset.value).toBe('free');
+    expect(mode.facecamRegionDraft.value).toEqual(non16x9Box);
   });
 
   it('pauses playback on enter, clears selection, seeds from source box, and rolls back on cancel', () => {
@@ -339,5 +494,73 @@ describe('useFacecamRegionMode', () => {
     expect(mode.facecamRegionEditMode.value).toBe(true);
     expect(mode.facecamRegionSaveError.value).toContain('Detector crashed');
     expect(mode.isRedetectingFacecamBox.value).toBe(false);
+  });
+
+  it('resizes boxes cleanly via resizeFacecamBoxByHandle across edge, freeform, locked, and tight-edge cases', () => {
+    const startBox: FacecamBox = { x: 0.2, y: 0.2, w: 0.2, h: 0.2 };
+
+    // Edge handles resize one axis while pinning the opposite edge and respecting bounds
+    expect(
+      resizeFacecamBoxByHandle({ startBox, handle: 'e', dx: 0.9, dy: 0.2 })
+    ).toEqual({ x: 0.2, y: 0.2, w: 0.75, h: 0.2 });
+    expect(
+      resizeFacecamBoxByHandle({ startBox, handle: 'w', dx: -0.5, dy: -0.2 })
+    ).toEqual({ x: 0, y: 0.2, w: 0.4, h: 0.2 });
+    expect(
+      resizeFacecamBoxByHandle({ startBox, handle: 's', dx: 0.2, dy: 0.9 })
+    ).toEqual({ x: 0.2, y: 0.2, w: 0.2, h: 0.8 });
+    expect(
+      resizeFacecamBoxByHandle({ startBox, handle: 'n', dx: -0.2, dy: -0.5 })
+    ).toEqual({ x: 0.2, y: 0, w: 0.2, h: 0.4 });
+
+    // Freeform corner handles pin the opposite corner and resize axes independently
+    expect(
+      resizeFacecamBoxByHandle({ startBox, handle: 'nw', dx: -0.05, dy: 0.04 })
+    ).toEqual({ x: 0.15, y: 0.24, w: 0.25, h: 0.16 });
+    expect(
+      resizeFacecamBoxByHandle({ startBox, handle: 'se', dx: 0.1, dy: -0.05 })
+    ).toEqual({ x: 0.2, y: 0.2, w: 0.3, h: 0.15 });
+
+    // Locked corner handle on 1440x1080 dragged past top-left keeps bottom-right pinned and h/w = 0.75
+    const lockedNw = resizeFacecamBoxByHandle({
+      startBox: { x: 0.1, y: 0.1, w: 0.25, h: 0.1875 },
+      handle: 'nw',
+      dx: -0.5,
+      dy: -0.5,
+      sourceWidth: 1440,
+      sourceHeight: 1080,
+      lockedPixelAspect: 16 / 9
+    });
+    expect(lockedNw.x).toBeGreaterThanOrEqual(0);
+    expect(lockedNw.y).toBeGreaterThanOrEqual(0);
+    expect(lockedNw.x + lockedNw.w).toBeCloseTo(0.35, 4);
+    expect(lockedNw.y + lockedNw.h).toBeCloseTo(0.2875, 4);
+    expect(lockedNw.h / lockedNw.w).toBeCloseTo(0.75, 3);
+
+    // Narrow flush corner box stays pinned when dragged nw with locked pixel aspect
+    const narrowBox: FacecamBox = { x: 0, y: 0, w: 0.08, h: 0.3 };
+    expect(
+      resizeFacecamBoxByHandle({
+        startBox: narrowBox,
+        handle: 'nw',
+        dx: -0.1,
+        dy: -0.1,
+        lockedPixelAspect: computeFacecamPixelAspect(narrowBox, 1920, 1080)
+      })
+    ).toEqual(narrowBox);
+
+    // Tight-Y box where maxWByY < minW keeps non-tight anchorX pinned without drifting
+    const tightY = resizeFacecamBoxByHandle({
+      startBox: { x: 0.02, y: 0, w: 0.08, h: 0.1 },
+      handle: 'nw',
+      dx: -0.05,
+      dy: -0.05,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      lockedPixelAspect: 1
+    });
+    expect(tightY.x + tightY.w).toBeCloseTo(0.1, 4);
+    expect(tightY.y).toBe(0);
+    expect(tightY.w).toBeGreaterThanOrEqual(0.08);
   });
 });
