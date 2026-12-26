@@ -4,7 +4,8 @@ import time
 import json
 import re
 import threading
-from typing import TYPE_CHECKING, Optional, List, Dict, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Optional, List, Dict, Any, Sequence
 from abc import ABC, abstractmethod
 from core.gemini_models import (
     DEFAULT_GEMINI_THINKING_LEVEL,
@@ -121,6 +122,61 @@ def sanitize_gemini_api_key_config(raw_config: Optional[str]) -> str:
 
     parts = [k.strip() for k in stripped.split(",") if k.strip() and not is_placeholder_api_key(k)]
     return ",".join(parts) if parts else ""
+
+
+@dataclass(frozen=True)
+class GenAIContentPart:
+    """Provider-agnostic text or inline binary content part for multimodal prompts."""
+
+    text: Optional[str] = None
+    data: Optional[bytes] = None
+    mime_type: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        has_text = self.text is not None
+        has_media = self.data is not None or self.mime_type is not None
+        if has_text == has_media:
+            raise ValueError(
+                "GenAIContentPart requires exactly one of text or (data, mime_type)."
+            )
+        if not has_text:
+            if not isinstance(self.data, bytes) or len(self.data) == 0:
+                raise ValueError("GenAIContentPart inline data must be non-empty bytes.")
+            if not isinstance(self.mime_type, str) or not self.mime_type.strip():
+                raise ValueError("GenAIContentPart mime_type must be a non-empty string.")
+
+    @classmethod
+    def from_text(cls, text: str) -> "GenAIContentPart":
+        return cls(text=text)
+
+    @classmethod
+    def from_bytes(cls, data: bytes, mime_type: str) -> "GenAIContentPart":
+        return cls(data=data, mime_type=mime_type)
+
+
+def build_genai_contents(
+    prompt: str,
+    content_parts: Optional[Sequence[GenAIContentPart]] = None,
+) -> Any:
+    """Return raw prompt string for text-only calls or types.Content for multimodal calls."""
+    if not content_parts:
+        return prompt
+
+    from google.genai import types
+
+    sdk_parts: List[types.Part] = []
+    if prompt:
+        sdk_parts.append(types.Part.from_text(text=prompt))
+    for part in content_parts:
+        if part.text is not None:
+            sdk_parts.append(types.Part.from_text(text=part.text))
+        else:
+            raw_data = part.data
+            raw_mime = part.mime_type
+            if raw_data is None or raw_mime is None:
+                raise ValueError("GenAIContentPart inline data and mime_type are required.")
+            sdk_parts.append(types.Part.from_bytes(data=raw_data, mime_type=raw_mime.strip()))
+    return types.Content(role="user", parts=sdk_parts)
 
 
 class GenAIClient(ABC):
@@ -322,6 +378,7 @@ class GeminiGenAIClient(GenAIClient):
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
+        content_parts: Optional[Sequence[GenAIContentPart]] = None,
     ) -> str:
         _raise_if_cancelled(cancel_event)
 
@@ -363,6 +420,7 @@ class GeminiGenAIClient(GenAIClient):
             types.AutomaticFunctionCallingConfig(disable=True)
         )
         config = types.GenerateContentConfig(**config_kwargs)
+        contents = build_genai_contents(prompt, content_parts)
 
         last_exception = None
         for key in active_keys:
@@ -374,7 +432,7 @@ class GeminiGenAIClient(GenAIClient):
                 client = _create_genai_client(api_key=key)
                 stream = client.models.generate_content_stream(
                     model=model_name,
-                    contents=prompt,
+                    contents=contents,
                     config=config,
                 )
                 chunks: List[str] = []
@@ -452,14 +510,22 @@ class GeminiGenAIClient(GenAIClient):
 
 
 class MockGenAIClient(GenAIClient):
-    def __init__(self, mock_response: str = "[]"):
+    def __init__(
+        self,
+        mock_response: str = "[]",
+        responses: Optional[Sequence[str]] = None,
+    ):
         self.mock_response = mock_response
+        self._responses: Optional[List[str]] = list(responses) if responses is not None else None
+        self._call_index: int = 0
         self.last_prompt: Optional[str] = None
         self.last_model_name: Optional[str] = None
         self.last_response_schema: Optional[Any] = None
         self.last_temperature: Optional[float] = None
         self.last_thinking_level: Optional[str] = None
         self.last_cancel_event: Optional[threading.Event] = None
+        self.last_content_parts: Optional[List[GenAIContentPart]] = None
+        self.calls: List[Dict[str, Any]] = []
 
     def generate_json(
         self,
@@ -469,11 +535,27 @@ class MockGenAIClient(GenAIClient):
         temperature: Optional[float] = None,
         thinking_level: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
+        content_parts: Optional[Sequence[GenAIContentPart]] = None,
     ) -> str:
+        recorded_parts = list(content_parts) if content_parts else None
         self.last_prompt = prompt
         self.last_model_name = model_name
         self.last_response_schema = response_schema
         self.last_temperature = temperature
         self.last_thinking_level = thinking_level
         self.last_cancel_event = cancel_event
+        self.last_content_parts = recorded_parts
+        self.calls.append({
+            "prompt": prompt,
+            "model_name": model_name,
+            "response_schema": response_schema,
+            "temperature": temperature,
+            "thinking_level": thinking_level,
+            "cancel_event": cancel_event,
+            "content_parts": recorded_parts,
+        })
+        if self._responses:
+            idx = min(self._call_index, len(self._responses) - 1)
+            self._call_index += 1
+            return self._responses[idx]
         return self.mock_response

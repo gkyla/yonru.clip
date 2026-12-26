@@ -2699,6 +2699,710 @@ def test_gaming_discovery_with_no_signals_and_no_transcript_skips_llm_call(fake_
     assert mock_ai.last_prompt is None
 
 
+def test_gaming_vod_over_90m_scans_overlapping_windows_and_dedups_seams_deterministically(fake_transcoder):
+    from core.discovery_signals import deduplicate_windowed_hooks
+
+    # 3-hour (10800s) VOD -> 4 windows: [0,3000], [2700,5700], [5400,8400], [8100,10800]
+    signals = {
+        "content_mode": "gaming",
+        "audio_peaks": [
+            {"time": 400.0, "start": 385.0, "end": 415.0, "score": 0.90, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"},
+            # Seam 1 ([2700, 3000]): near right cut of W1 (30s margin), interior in W2 (210s margin)
+            {"time": 2940.0, "start": 2925.0, "end": 2955.0, "score": 0.88, "energy": 0.88, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"},
+            {"time": 6000.0, "start": 5985.0, "end": 6015.0, "score": 0.91, "energy": 0.91, "onset": 0.8, "silence_to_spike": 0.8, "kind": "silence_to_spike"},
+            # Seam 3 ([8100, 8400]): higher score in W3 should beat lower score in W4
+            {"time": 8250.0, "start": 8235.0, "end": 8265.0, "score": 0.87, "energy": 0.87, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sustained_peak"},
+            {"time": 10200.0, "start": 10185.0, "end": 10215.0, "score": 0.93, "energy": 0.93, "onset": 0.9, "silence_to_spike": 0.8, "kind": "sudden_spike"},
+        ],
+        "audio_analyzed": True,
+        "transcript_checked": True,
+    }
+    responses = [
+        # W1 entries: #0=400s, #1=2940s
+        json.dumps([
+            {"theme": "Early Play", "start_id": 0, "end_id": 0, "virality_score": 90, "virality_reason": "Early highlight."},
+            {"theme": "Seam 1 Edge Clip", "start_id": 1, "end_id": 1, "virality_score": 85, "virality_reason": "Near window edge."},
+        ]),
+        # W2 entries: #0=2940s
+        json.dumps([
+            {"theme": "Seam 1 Interior Win", "start_id": 0, "end_id": 0, "virality_score": 85, "virality_reason": "Better interior context."},
+        ]),
+        # W3 entries: #0=6000s, #1=8250s
+        json.dumps([
+            {"theme": "Mid Clutch", "start_id": 0, "end_id": 0, "virality_score": 91, "virality_reason": "Mid VOD standout."},
+            {"theme": "Seam 3 High Score", "start_id": 1, "end_id": 1, "virality_score": 92, "virality_reason": "Higher score wins."},
+        ]),
+        # W4 entries: #0=8250s, #1=10200s
+        json.dumps([
+            {"theme": "Seam 3 Low Score", "start_id": 0, "end_id": 0, "virality_score": 80, "virality_reason": "Lower duplicate."},
+            {"theme": "Late Finale", "start_id": 1, "end_id": 1, "virality_score": 94, "virality_reason": "Late VOD win."},
+        ]),
+    ]
+    mock_ai = MockGenAIClient(responses=responses)
+    engine = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=mock_ai,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    opts = HookDiscoveryOptions(preset_id="gaming_all", content_mode="gaming", min_duration=5, max_duration=60)
+    hooks = engine.discover_from_transcript(
+        [],
+        video_info={"duration": 10800.0},
+        options=opts,
+        discovery_signals=signals,
+    )
+
+    assert len(mock_ai.calls) == 4
+    for idx in range(1, 5):
+        assert f"SCAN WINDOW ({idx}/4)" in mock_ai.calls[idx - 1]["prompt"]
+        assert "[#0 |" in mock_ai.calls[idx - 1]["prompt"]
+
+    themes = [h["theme"] for h in hooks]
+    assert themes == [
+        "Late Finale",
+        "Seam 3 High Score",
+        "Mid Clutch",
+        "Early Play",
+        "Seam 1 Interior Win",
+    ]
+    for hook in hooks:
+        assert "_window_start" not in hook
+        assert "_window_end" not in hook
+        assert "_seam_margin" not in hook
+
+    # Direct determinism check: reversed window order produces identical output
+    sample_candidates = [
+        ({"theme": "Seam 1 Edge Clip", "start": 2925.0, "end": 2955.0, "virality_score": 85}, 0.0, 3000.0),
+        ({"theme": "Seam 1 Interior Win", "start": 2925.0, "end": 2955.0, "virality_score": 85}, 2700.0, 5700.0),
+        ({"theme": "Seam 3 High Score", "start": 8235.0, "end": 8265.0, "virality_score": 92}, 5400.0, 8400.0),
+        ({"theme": "Seam 3 Low Score", "start": 8235.0, "end": 8265.0, "virality_score": 80}, 8100.0, 10800.0),
+    ]
+    forward = deduplicate_windowed_hooks(sample_candidates, total_duration=10800.0)
+    reversed_out = deduplicate_windowed_hooks(list(reversed(sample_candidates)), total_duration=10800.0)
+    assert forward == reversed_out
+
+
+def test_gaming_90m_exact_and_podcast_over_90m_stay_single_pass(fake_transcoder):
+    signals_90m = {
+        "content_mode": "gaming",
+        "audio_peaks": [
+            {"time": 120.0, "start": 105.0, "end": 135.0, "score": 0.9, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"}
+        ],
+        "audio_analyzed": True,
+        "transcript_checked": True,
+    }
+    mock_gaming = MockGenAIClient(
+        json.dumps([{"theme": "Exact 90m", "start_id": 0, "end_id": 0, "virality_score": 88, "virality_reason": "Single pass."}])
+    )
+    engine_gaming = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=mock_gaming,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    hooks = engine_gaming.discover_from_transcript(
+        [],
+        video_info={"duration": 5400.0},
+        options=HookDiscoveryOptions(preset_id="gaming_all", content_mode="gaming", min_duration=5, max_duration=60),
+        discovery_signals=signals_90m,
+    )
+    assert len(mock_gaming.calls) == 1
+    assert "SCAN WINDOW" not in mock_gaming.calls[0]["prompt"]
+    assert len(hooks) == 1
+
+    # >90m Podcast / Talk stays single-pass text discovery
+    mock_podcast = MockGenAIClient(
+        json.dumps([{"theme": "Long Podcast Hook", "start_id": 0, "end_id": 0, "virality_score": 90, "virality_reason": "Great story."}])
+    )
+    engine_podcast = HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=mock_podcast,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    pod_hooks = engine_podcast.discover_from_transcript(
+        [{"start": 0.0, "duration": 40.0, "text": "Opening story from a three hour podcast episode."}],
+        video_info={"duration": 10800.0},
+        options=HookDiscoveryOptions(preset_id="auto", content_mode="podcast", min_duration=30, max_duration=180),
+    )
+    assert len(mock_podcast.calls) == 1
+    assert "SCAN WINDOW" not in mock_podcast.calls[0]["prompt"]
+    assert len(pod_hooks) == 1
+
+
+def _make_storyboard_spec_and_fetcher(duration_s: float = 200.0):
+    import io
+    from PIL import Image
+
+    canvas = Image.new("RGB", (160, 90), (20, 120, 220))
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=90)
+    sheet_bytes = buf.getvalue()
+    storyboards = [
+        {
+            "format_id": "sb0",
+            "width": 80,
+            "height": 45,
+            "rows": 2,
+            "columns": 2,
+            "fps": 4.0 / max(duration_s, 4.0),
+            "fragments": [{"url": "https://sb.invalid/mm_sheet.jpg", "duration": max(duration_s, 4.0)}],
+        }
+    ]
+    return storyboards, (lambda _url: sheet_bytes)
+
+
+def test_gaming_multimodal_peeks_trigger_on_captionless_and_sparse_but_skip_rich_captions(tmp_path):
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+    from core.storyboard_extractor import StoryboardExtractor
+
+    audio_file = tmp_path / "analysis_audio.m4a"
+    audio_file.write_bytes(b"low-bitrate-audio")
+    storyboards, sb_fetch = _make_storyboard_spec_and_fetcher(240.0)
+
+    adapter = FakeMediaAdapter()
+    transcoder = MediaTranscoder(adapter=adapter)
+    sb_extractor = StoryboardExtractor(fetch_bytes=sb_fetch)
+    opts = HookDiscoveryOptions(preset_id="gaming_all", content_mode="gaming", min_duration=5, max_duration=60)
+
+    # 1. Captionless gaming video attaches [text label, audio/wav, image/jpeg]
+    captionless_signals = {
+        "content_mode": "gaming",
+        "audio_peaks": [
+            {"time": 36.0, "start": 34.0, "end": 39.0, "score": 0.95, "energy": 0.95, "onset": 0.9, "silence_to_spike": 0.9, "kind": "silence_to_spike"}
+        ],
+        "audio_analyzed": True,
+        "transcript_checked": True,
+    }
+    mock_cap = MockGenAIClient(
+        json.dumps([{"theme": "Verified Scream Clutch", "start_id": 0, "end_id": 0, "virality_score": 96, "virality_reason": "Audio erupts into screaming over final kill frame."}])
+    )
+    engine_cap = HookDiscoveryEngine(
+        media_transcoder=transcoder,
+        genai_client=mock_cap,
+        storyboard_extractor=sb_extractor,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    hooks = engine_cap.discover_from_transcript(
+        [],
+        video_info={"duration": 240.0, "storyboards": storyboards},
+        options=opts,
+        discovery_signals=captionless_signals,
+        analysis_audio_path=str(audio_file),
+    )
+    assert len(hooks) == 1
+    assert hooks[0]["virality_reason"] == "Audio erupts into screaming over final kill frame."
+    assert "MULTIMODAL PEEK EVIDENCE" in (mock_cap.last_prompt or "")
+    parts = mock_cap.last_content_parts
+    assert parts is not None
+    assert parts[0].text is not None and "#0" in parts[0].text
+    assert any(p.mime_type == "audio/wav" for p in parts)
+    assert any(p.mime_type == "image/jpeg" for p in parts)
+
+    # 2. Mixed captions: sparse spike ("bro! [Music]") IS peeked, dense spike (>=6 spoken words) is NOT
+    adapter.calls.clear()
+    mixed_signals = {
+        "content_mode": "gaming",
+        "audio_peaks": [
+            {"time": 30.0, "start": 28.0, "end": 32.0, "score": 0.92, "energy": 0.9, "onset": 0.85, "silence_to_spike": 0.8, "kind": "sudden_spike"},
+            {"time": 120.0, "start": 118.0, "end": 122.0, "score": 0.90, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"},
+        ],
+        "audio_analyzed": True,
+        "transcript_checked": False,
+    }
+    mixed_transcript = [
+        {"start": 29.0, "duration": 2.0, "text": "bro! [Music]"},
+        {"start": 115.0, "duration": 10.0, "text": "Wait right here I am flanking behind the enemy team now."},
+    ]
+    mock_mixed = MockGenAIClient("[]")
+    engine_mixed = HookDiscoveryEngine(
+        media_transcoder=transcoder,
+        genai_client=mock_mixed,
+        storyboard_extractor=sb_extractor,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    engine_mixed.discover_from_transcript(
+        mixed_transcript,
+        video_info={"duration": 240.0, "storyboards": storyboards},
+        options=opts,
+        discovery_signals=mixed_signals,
+        analysis_audio_path=str(audio_file),
+    )
+    mixed_parts = mock_mixed.last_content_parts
+    assert mixed_parts is not None
+    label_texts = [p.text for p in mixed_parts if p.text is not None]
+    assert len(label_texts) == 1
+    assert "#0" in label_texts[0]
+    assert "#1" not in label_texts[0]
+    assert len([c for c in adapter.calls if c[0] == "run_ffmpeg"]) == 1
+
+    # 3. Richly captioned gaming video skips peeks completely
+    adapter.calls.clear()
+    rich_transcript = [
+        {"start": 25.0, "duration": 10.0, "text": "Look at this insane smoke push I am setting up right now."},
+        {"start": 115.0, "duration": 10.0, "text": "Wait right here I am flanking behind the enemy team now."},
+    ]
+    mock_rich = MockGenAIClient("[]")
+    engine_rich = HookDiscoveryEngine(
+        media_transcoder=transcoder,
+        genai_client=mock_rich,
+        storyboard_extractor=sb_extractor,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    engine_rich.discover_from_transcript(
+        rich_transcript,
+        video_info={"duration": 240.0, "storyboards": storyboards},
+        options=opts,
+        discovery_signals=mixed_signals,
+        analysis_audio_path=str(audio_file),
+    )
+    assert mock_rich.last_content_parts is None
+    assert adapter.calls == []
+
+
+def test_gaming_multimodal_peeks_cap_at_18_across_single_and_multi_window_scans(tmp_path):
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+    from core.storyboard_extractor import StoryboardExtractor
+
+    audio_file = tmp_path / "analysis_audio.m4a"
+    audio_file.write_bytes(b"low-bitrate-audio")
+    storyboards, sb_fetch = _make_storyboard_spec_and_fetcher(10800.0)
+    opts = HookDiscoveryOptions(preset_id="gaming_all", content_mode="gaming", min_duration=5, max_duration=60)
+
+    # 1. Single-window with 35 spikes -> capped at 18 highest-salience spikes chronologically
+    single_peaks = [
+        {
+            "time": float(40 + i * 50),
+            "start": float(35 + i * 50),
+            "end": float(45 + i * 50),
+            "score": round(0.50 + (i * 0.014), 4),
+            "energy": 0.8,
+            "onset": 0.8,
+            "silence_to_spike": 0.8,
+            "kind": "sudden_spike",
+        }
+        for i in range(35)
+    ]
+    adapter_single = FakeMediaAdapter()
+    mock_single = MockGenAIClient("[]")
+    engine_single = HookDiscoveryEngine(
+        media_transcoder=MediaTranscoder(adapter=adapter_single),
+        genai_client=mock_single,
+        storyboard_extractor=StoryboardExtractor(fetch_bytes=sb_fetch),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    engine_single.discover_from_transcript(
+        [],
+        video_info={"duration": 2000.0, "storyboards": storyboards},
+        options=opts,
+        discovery_signals={"content_mode": "gaming", "audio_peaks": single_peaks, "audio_analyzed": True},
+        analysis_audio_path=str(audio_file),
+    )
+    single_labels = [p.text for p in (mock_single.last_content_parts or []) if p.text is not None]
+    assert len(single_labels) == 18
+    assert len([c for c in adapter_single.calls if c[0] == "run_ffmpeg"]) == 18
+    # Highest-salience 18 spikes are indices 17..34 (#17..#34 chronologically)
+    assert "#17" in single_labels[0]
+    assert "#34" in single_labels[-1]
+
+    # 2. Multi-window (3h = 10800s) with 45 spikes including overlap seams -> <= 18 total, no overlap duplicate peeks
+    multi_peaks = []
+    for i in range(42):
+        t = 120.0 + i * 240.0
+        multi_peaks.append({
+            "time": t,
+            "start": t - 5.0,
+            "end": t + 5.0,
+            "score": round(0.50 + (i % 15) * 0.03, 4),
+            "energy": 0.8,
+            "onset": 0.8,
+            "silence_to_spike": 0.8,
+            "kind": "sudden_spike",
+        })
+    # Add 3 high-salience spikes strictly inside overlap seams
+    for seam_t in (2850.0, 5550.0, 8250.0):
+        multi_peaks.append({
+            "time": seam_t,
+            "start": seam_t - 5.0,
+            "end": seam_t + 5.0,
+            "score": 0.99,
+            "energy": 0.99,
+            "onset": 0.99,
+            "silence_to_spike": 0.99,
+            "kind": "silence_to_spike",
+        })
+
+    multi_fetch_calls = []
+
+    def counting_sb_fetch(url: str) -> bytes:
+        multi_fetch_calls.append(url)
+        return sb_fetch(url)
+
+    adapter_multi = FakeMediaAdapter()
+    mock_multi = MockGenAIClient("[]")
+    engine_multi = HookDiscoveryEngine(
+        media_transcoder=MediaTranscoder(adapter=adapter_multi),
+        genai_client=mock_multi,
+        storyboard_extractor=StoryboardExtractor(fetch_bytes=counting_sb_fetch),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    )
+    engine_multi.discover_from_transcript(
+        [],
+        video_info={"duration": 10800.0, "storyboards": storyboards},
+        options=opts,
+        discovery_signals={"content_mode": "gaming", "audio_peaks": multi_peaks, "audio_analyzed": True},
+        analysis_audio_path=str(audio_file),
+    )
+    assert len(mock_multi.calls) == 4
+    assert multi_fetch_calls == ["https://sb.invalid/mm_sheet.jpg"]
+    import re
+
+    total_peeks = 0
+    seen_timestamps = set()
+    for call in mock_multi.calls:
+        call_labels = [p.text for p in (call["content_parts"] or []) if p.text is not None]
+        total_peeks += len(call_labels)
+        for lbl in call_labels:
+            # Verify cited local #ID exists in this window's prompt
+            m_id = re.search(r"#(\d+)", lbl)
+            assert m_id is not None
+            assert f"[#{m_id.group(1)} |" in call["prompt"]
+            m_ts = re.search(r"@\s*(\d+\.\d+)s", lbl)
+            assert m_ts is not None
+            assert m_ts.group(1) not in seen_timestamps
+            seen_timestamps.add(m_ts.group(1))
+    assert total_peeks == 18
+    assert len([c for c in adapter_multi.calls if c[0] == "run_ffmpeg"]) == 18
+
+
+def test_gaming_multimodal_peeks_degrade_gracefully_and_preserve_retry_and_cancel(tmp_path):
+    from core.gemini_errors import HookDiscoveryCancelledError
+    from core.media_transcoder import FakeMediaAdapter, MediaTranscoder
+    from core.storyboard_extractor import StoryboardExtractor
+
+    audio_file = tmp_path / "analysis_audio.m4a"
+    audio_file.write_bytes(b"low-bitrate-audio")
+    storyboards, sb_fetch = _make_storyboard_spec_and_fetcher(120.0)
+    signals = {
+        "content_mode": "gaming",
+        "audio_peaks": [
+            {"time": 30.0, "start": 25.0, "end": 35.0, "score": 0.94, "energy": 0.9, "onset": 0.9, "silence_to_spike": 0.8, "kind": "sudden_spike"}
+        ],
+        "audio_analyzed": True,
+    }
+    opts = HookDiscoveryOptions(preset_id="gaming_all", content_mode="gaming", min_duration=5, max_duration=60)
+    transcoder = MediaTranscoder(adapter=FakeMediaAdapter())
+    sb_extractor = StoryboardExtractor(fetch_bytes=sb_fetch)
+
+    # Audio-only
+    mock_audio = MockGenAIClient("[]")
+    HookDiscoveryEngine(
+        media_transcoder=transcoder,
+        genai_client=mock_audio,
+        storyboard_extractor=sb_extractor,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    ).discover_from_transcript([], video_info={"duration": 120.0}, options=opts, discovery_signals=signals, analysis_audio_path=str(audio_file))
+    assert mock_audio.last_content_parts is not None
+    assert {p.mime_type for p in mock_audio.last_content_parts if p.mime_type} == {"audio/wav"}
+
+    # Storyboard-only
+    mock_sb = MockGenAIClient("[]")
+    HookDiscoveryEngine(
+        media_transcoder=transcoder,
+        genai_client=mock_sb,
+        storyboard_extractor=sb_extractor,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    ).discover_from_transcript([], video_info={"duration": 120.0, "storyboards": storyboards}, options=opts, discovery_signals=signals)
+    assert mock_sb.last_content_parts is not None
+    assert {p.mime_type for p in mock_sb.last_content_parts if p.mime_type} == {"image/jpeg"}
+
+    # Neither available -> text-only
+    mock_none = MockGenAIClient("[]")
+    HookDiscoveryEngine(
+        media_transcoder=transcoder,
+        genai_client=mock_none,
+        storyboard_extractor=sb_extractor,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    ).discover_from_transcript([], video_info={"duration": 120.0}, options=opts, discovery_signals=signals)
+    assert mock_none.last_content_parts is None
+
+    # 504 timeout on multimodal gaming scan still steps down MEDIUM -> LOW (max 2 attempts) with same parts
+    class StepDownMMClient(GenAIClient):
+        def __init__(self):
+            self.calls = []
+
+        def generate_json(self, prompt, model_name, response_schema=None, temperature=None, thinking_level=None, cancel_event=None, content_parts=None):
+            self.calls.append((thinking_level, content_parts))
+            if len(self.calls) == 1:
+                raise MockAPIError("504 DEADLINE_EXCEEDED", 504)
+            return json.dumps([{"theme": "Recovered MM", "start_id": 0, "end_id": 0, "virality_score": 90, "virality_reason": "Recovered after step-down."}])
+
+    mm_retry_client = StepDownMMClient()
+    hooks = HookDiscoveryEngine(
+        media_transcoder=transcoder,
+        genai_client=mm_retry_client,
+        storyboard_extractor=sb_extractor,
+        model_name="gemini-4-hydrogen",
+        sleep_fn=lambda _: None,
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    ).discover_from_transcript(
+        [],
+        video_info={"duration": 120.0, "storyboards": storyboards},
+        options=opts,
+        discovery_signals=signals,
+        analysis_audio_path=str(audio_file),
+    )
+    assert len(hooks) == 1
+    assert [c[0] for c in mm_retry_client.calls] == ["MEDIUM", "LOW"]
+    assert mm_retry_client.calls[0][1] is not None
+    assert mm_retry_client.calls[0][1] == mm_retry_client.calls[1][1]
+
+    # Cancel event during peek extraction raises HookDiscoveryCancelledError before calling Gemini
+    import threading
+
+    cancel_ev = threading.Event()
+    def cancel_on_ffmpeg(_args):
+        cancel_ev.set()
+
+    mock_cancelled = MockGenAIClient("[]")
+    with pytest.raises(HookDiscoveryCancelledError):
+        HookDiscoveryEngine(
+            media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter(ffmpeg_side_effect=cancel_on_ffmpeg)),
+            genai_client=mock_cancelled,
+            storyboard_extractor=sb_extractor,
+            config_store={"GEMINI_API_KEY": "fake-key"},
+        ).discover_from_transcript(
+            [],
+            video_info={"duration": 120.0, "storyboards": storyboards},
+            options=opts,
+            discovery_signals=signals,
+            analysis_audio_path=str(audio_file),
+            cancel_event=cancel_ev,
+        )
+    assert mock_cancelled.calls == []
+
+
+def test_spans_exceed_overlap_ratio_boundaries():
+    from core.discovery_signals import spans_exceed_overlap_ratio
+
+    assert spans_exceed_overlap_ratio(0.0, 10.0, 8.0, 18.0, max_overlap_ratio=0.20) is False
+    assert spans_exceed_overlap_ratio(0.0, 10.0, 7.9, 18.0, max_overlap_ratio=0.20) is True
+    assert spans_exceed_overlap_ratio(0.0, 10.0, 12.0, 20.0, max_overlap_ratio=0.20) is False
+    assert spans_exceed_overlap_ratio(5.0, 5.0, 0.0, 10.0, max_overlap_ratio=0.20) is False
+    assert spans_exceed_overlap_ratio(10.0, 5.0, 0.0, 10.0, max_overlap_ratio=0.20) is False
+
+
+def test_partition_fused_gaming_timeline_merges_short_tail():
+    from core.discovery_signals import build_fused_gaming_timeline, partition_fused_gaming_timeline
+
+    # 145-min VOD (8700s): 5-min tail merges into window 3
+    fused_145 = build_fused_gaming_timeline(
+        [],
+        {
+            "content_mode": "gaming",
+            "audio_peaks": [
+                {"time": 8600.0, "start": 8590.0, "end": 8610.0, "score": 0.9, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.8, "kind": "sudden_spike"},
+            ],
+            "audio_analyzed": True,
+        },
+        video_duration=8700.0,
+    )
+    windows_145 = partition_fused_gaming_timeline(fused_145, video_duration=8700.0)
+    assert [(w.start, w.end) for w in windows_145] == [
+        (0.0, 3000.0),
+        (2700.0, 5700.0),
+        (5400.0, 8700.0),
+    ]
+    assert windows_145[2].index == 3 and windows_145[2].total == 3
+    assert len(windows_145[2].entries) == 1
+    assert windows_145[2].entries[0]["start"] >= 8550.0
+
+    # 155-min VOD (9300s): 15-min tail gets its own 4th window
+    fused_155 = build_fused_gaming_timeline([], None, video_duration=9300.0)
+    windows_155 = partition_fused_gaming_timeline(fused_155, video_duration=9300.0)
+    assert [(w.start, w.end) for w in windows_155] == [
+        (0.0, 3000.0),
+        (2700.0, 5700.0),
+        (5400.0, 8400.0),
+        (8100.0, 9300.0),
+    ]
+
+
+def test_select_multimodal_peek_candidates_centers_on_apex_and_checks_own_speech():
+    from core.discovery_signals import FusedGamingTimeline
+    from core.gaming_multimodal_peeks import select_multimodal_peek_candidates
+
+    entries = [
+        # Wide signal cluster: speech at [2, 10] is far from apex=50 -> MUST peek
+        {
+            "kind": "signal",
+            "start": 0.0,
+            "end": 55.0,
+            "duration": 55.0,
+            "text": "",
+            "audio_peak": {"time": 50.0, "score": 0.90, "kind": "sudden_spike"},
+            "heatmap_hotspot": None,
+        },
+        # Wide signal cluster: speech at [105, 112] is within +-8s of apex=110 -> MUST skip
+        {
+            "kind": "signal",
+            "start": 60.0,
+            "end": 115.0,
+            "duration": 55.0,
+            "text": "",
+            "audio_peak": {"time": 110.0, "score": 0.91, "kind": "sudden_spike"},
+            "heatmap_hotspot": None,
+        },
+        # Speech entry with >= 6 own spoken words -> MUST skip
+        {
+            "kind": "speech",
+            "start": 200.0,
+            "end": 206.0,
+            "duration": 6.0,
+            "text": "This is already plenty of spoken commentary here",
+            "audio_peak": {"time": 203.0, "score": 0.92, "kind": "sudden_spike"},
+            "heatmap_hotspot": None,
+        },
+        # Speech entry with sparse own text + non-speech tag -> MUST peek
+        {
+            "kind": "speech",
+            "start": 300.0,
+            "end": 302.0,
+            "duration": 2.0,
+            "text": "bro! [Music]",
+            "audio_peak": {"time": 301.0, "score": 0.93, "kind": "sudden_spike"},
+            "heatmap_hotspot": None,
+        },
+    ]
+    grouped_speech = [
+        {"start": 2.0, "duration": 8.0, "text": "Early chatter far away from the big fight."},
+        {"start": 105.0, "duration": 7.0, "text": "Callout happening right as the spike hits."},
+        {"start": 300.0, "duration": 2.0, "text": "bro! [Music]"},
+    ]
+    fused = FusedGamingTimeline(
+        entries=entries,
+        timeline_text="",
+        signal_summary="",
+        has_transcript=True,
+        effective_duration=400.0,
+    )
+    selected = select_multimodal_peek_candidates(fused, grouped_speech)
+    assert [c.global_entry_index for c in selected] == [0, 3]
+    assert selected[0].nearby_word_count == 0
+    assert selected[1].nearby_word_count == 1
+
+
+def test_gaming_multimodal_peek_builder_enforces_payload_byte_budget(tmp_path):
+    from core.gaming_multimodal_peeks import (
+        GamingMultimodalPeekBuilder,
+        MAX_MULTIMODAL_PAYLOAD_BYTES,
+        MultimodalPeekCandidate,
+    )
+    from core.media_transcoder import MediaTranscoder
+    from core.storyboard_extractor import StoryboardExtractor
+
+    assert MAX_MULTIMODAL_PAYLOAD_BYTES == 6 * 1024 * 1024
+
+    audio_file = tmp_path / "audio.m4a"
+    audio_file.write_bytes(b"src")
+
+    class StubTranscoder(MediaTranscoder):
+        def extract_audio_snippet_bytes(self, media_path, start_time, duration=5.0, *, sample_rate=8000, max_bytes=256 * 1024):
+            return b"A" * 100
+
+    class StubStoryboard(StoryboardExtractor):
+        def extract_frame_bytes(self, storyboards, timestamps, *, prefetched_sheets=None, cancel_event=None, quality=75, max_bytes_per_frame=64 * 1024, update_prefetched=False):
+            return {float(ts): b"J" * 40 for ts in timestamps}
+
+    default_builder = GamingMultimodalPeekBuilder(StubTranscoder(), StubStoryboard())
+    assert default_builder.max_payload_bytes == MAX_MULTIMODAL_PAYLOAD_BYTES
+
+    tight_builder = GamingMultimodalPeekBuilder(
+        StubTranscoder(),
+        StubStoryboard(),
+        max_payload_bytes=320,
+    )
+    assigned = [
+        (
+            idx,
+            MultimodalPeekCandidate(
+                global_entry_index=idx,
+                start=float(idx * 20),
+                end=float(idx * 20 + 10),
+                apex=float(idx * 20 + 5),
+                salience=0.95 - idx * 0.01,
+                audio_peak={"time": float(idx * 20 + 5), "score": 0.9, "kind": "sudden_spike"},
+                heatmap_hotspot=None,
+                nearby_word_count=0,
+            ),
+        )
+        for idx in range(5)
+    ]
+    res = tight_builder.build_window_peeks(
+        assigned,
+        audio_source_path=str(audio_file),
+        storyboards=[{"width": 80, "height": 45, "rows": 1, "columns": 1, "fps": 1.0, "fragments": [{"url": "https://sb.invalid/x.jpg"}]}],
+    )
+    binary_parts = [p for p in res.content_parts if p.data is not None]
+    text_parts = [p for p in res.content_parts if p.text is not None]
+    total_bytes = sum(len(p.data) for p in binary_parts if p.data is not None)
+    assert total_bytes <= 320
+    assert total_bytes == 320
+    assert res.peek_count == len(text_parts) == 3
+    for i, part in enumerate(res.content_parts):
+        if part.text is not None:
+            assert i + 1 < len(res.content_parts)
+            assert res.content_parts[i + 1].data is not None
+
+
+def test_gaming_on_window_progress_multi_and_single_window(fake_transcoder):
+    multi_signals = {
+        "content_mode": "gaming",
+        "audio_peaks": [
+            {"time": 400.0, "start": 385.0, "end": 415.0, "score": 0.9, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"},
+            {"time": 3500.0, "start": 3485.0, "end": 3515.0, "score": 0.9, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"},
+            {"time": 6500.0, "start": 6485.0, "end": 6515.0, "score": 0.9, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"},
+            {"time": 9500.0, "start": 9485.0, "end": 9515.0, "score": 0.9, "energy": 0.9, "onset": 0.8, "silence_to_spike": 0.7, "kind": "sudden_spike"},
+        ],
+        "audio_analyzed": True,
+    }
+    opts = HookDiscoveryOptions(preset_id="gaming_all", content_mode="gaming", min_duration=5, max_duration=60)
+    multi_events = []
+    HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=MockGenAIClient("[]"),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    ).discover_from_transcript(
+        [],
+        video_info={"duration": 10800.0},
+        options=opts,
+        discovery_signals=multi_signals,
+        on_window_progress=lambda idx, total, state: multi_events.append((idx, total, state)),
+    )
+    assert multi_events == [
+        (1, 4, "running"),
+        (1, 4, "completed"),
+        (2, 4, "running"),
+        (2, 4, "completed"),
+        (3, 4, "running"),
+        (3, 4, "completed"),
+        (4, 4, "running"),
+        (4, 4, "completed"),
+    ]
+
+    single_events = []
+    HookDiscoveryEngine(
+        media_transcoder=fake_transcoder,
+        genai_client=MockGenAIClient("[]"),
+        config_store={"GEMINI_API_KEY": "fake-key"},
+    ).discover_from_transcript(
+        [],
+        video_info={"duration": 5400.0},
+        options=opts,
+        discovery_signals=multi_signals,
+        on_window_progress=lambda idx, total, state: single_events.append((idx, total, state)),
+    )
+    assert single_events == []
+
+
 
 
 

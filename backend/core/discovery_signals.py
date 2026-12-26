@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.content_modes import DEFAULT_CONTENT_MODE, normalize_content_mode
@@ -11,6 +11,32 @@ CANONICAL_SIGNAL_BADGES: Tuple[str, ...] = ("audio_peak", "most_replayed", "chap
 VALID_PEAK_KINDS: frozenset[str] = frozenset(
     {"silence_to_spike", "sudden_spike", "sustained_peak"}
 )
+LONG_VOD_WINDOW_THRESHOLD_SECONDS: float = 90.0 * 60.0
+LONG_VOD_WINDOW_DURATION_SECONDS: float = 50.0 * 60.0
+LONG_VOD_WINDOW_OVERLAP_SECONDS: float = 5.0 * 60.0
+SEAM_INTERIOR_MARGIN_CAP_SECONDS: float = 300.0
+
+
+def compute_window_seam_margin(
+    span_start: float,
+    span_end: float,
+    win_start: float,
+    win_end: float,
+    *,
+    total_duration: Optional[float] = None,
+) -> float:
+    """Return distance (capped at SEAM_INTERIOR_MARGIN_CAP_SECONDS) from nearest internal window seam."""
+    left_margin = (
+        SEAM_INTERIOR_MARGIN_CAP_SECONDS
+        if win_start <= 0.0
+        else min(SEAM_INTERIOR_MARGIN_CAP_SECONDS, max(0.0, span_start - win_start))
+    )
+    right_margin = (
+        SEAM_INTERIOR_MARGIN_CAP_SECONDS
+        if (total_duration is not None and win_end >= total_duration - 1e-3)
+        else min(SEAM_INTERIOR_MARGIN_CAP_SECONDS, max(0.0, win_end - span_end))
+    )
+    return min(left_margin, right_margin)
 
 
 @dataclass(frozen=True)
@@ -20,6 +46,18 @@ class FusedGamingTimeline:
     signal_summary: str
     has_transcript: bool
     effective_duration: Optional[float]
+    chapters: List[Dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class GamingScanWindow:
+    index: int
+    total: int
+    start: float
+    end: float
+    entries: List[Dict[str, Any]]
+    entry_global_indices: Tuple[int, ...]
+    timeline_text: str
 
 
 def _finite_float(value: Any) -> Optional[float]:
@@ -515,6 +553,29 @@ def build_fused_gaming_timeline(
 
     entries.sort(key=lambda entry: (entry["start"], entry["end"]))
 
+    timeline_text = _format_fused_timeline_text(entries, chapters)
+    summary_parts = [
+        f"Speech captions: {len(speech_spans)} segments"
+        if speech_spans
+        else "Speech captions: none (captionless video)",
+        f"Audio peaks: {len(audio_peaks)}",
+        f"Most Replayed hotspots: {len(hotspots)}",
+        f"Chapters: {len(chapters)}",
+    ]
+    return FusedGamingTimeline(
+        entries=entries,
+        timeline_text=timeline_text,
+        signal_summary="; ".join(summary_parts),
+        has_transcript=bool(speech_spans),
+        effective_duration=effective_duration,
+        chapters=chapters,
+    )
+
+
+def _format_fused_timeline_text(
+    entries: Sequence[Dict[str, Any]],
+    chapters: Sequence[Dict[str, Any]],
+) -> str:
     lines: List[str] = []
     chapter_idx = 0
     for idx, entry in enumerate(entries):
@@ -569,22 +630,176 @@ def build_fused_gaming_timeline(
         )
         chapter_idx += 1
 
-    timeline_text = ("\n".join(lines) + "\n") if lines else ""
-    summary_parts = [
-        f"Speech captions: {len(speech_spans)} segments"
-        if speech_spans
-        else "Speech captions: none (captionless video)",
-        f"Audio peaks: {len(audio_peaks)}",
-        f"Most Replayed hotspots: {len(hotspots)}",
-        f"Chapters: {len(chapters)}",
-    ]
-    return FusedGamingTimeline(
-        entries=entries,
-        timeline_text=timeline_text,
-        signal_summary="; ".join(summary_parts),
-        has_transcript=bool(speech_spans),
-        effective_duration=effective_duration,
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def partition_fused_gaming_timeline(
+    fused: FusedGamingTimeline,
+    *,
+    video_duration: Optional[float] = None,
+    max_hook_duration: float = 60.0,
+    threshold_seconds: float = LONG_VOD_WINDOW_THRESHOLD_SECONDS,
+    window_duration_seconds: float = LONG_VOD_WINDOW_DURATION_SECONDS,
+    overlap_seconds: float = LONG_VOD_WINDOW_OVERLAP_SECONDS,
+) -> List[GamingScanWindow]:
+    """Return a single window for <=90m VODs or overlapping chronological windows for >90m VODs."""
+    resolved_duration = _finite_float(video_duration)
+    if resolved_duration is None or resolved_duration <= 0.0:
+        resolved_duration = fused.effective_duration
+
+    if resolved_duration is None or resolved_duration <= float(threshold_seconds):
+        return [
+            GamingScanWindow(
+                index=1,
+                total=1,
+                start=0.0,
+                end=round(resolved_duration, 3) if resolved_duration is not None else 0.0,
+                entries=list(fused.entries),
+                entry_global_indices=tuple(range(len(fused.entries))),
+                timeline_text=fused.timeline_text,
+            )
+        ]
+
+    win_len = max(60.0, float(window_duration_seconds))
+    effective_overlap = min(
+        win_len * 0.4,
+        max(float(overlap_seconds), float(max_hook_duration) * 2.0),
     )
+    step = max(60.0, win_len - effective_overlap)
+    min_tail = max(effective_overlap * 2.0, 600.0)
+
+    bounds: List[Tuple[float, float]] = []
+    cursor = 0.0
+    while cursor < resolved_duration:
+        w_start = cursor
+        w_end = min(resolved_duration, w_start + win_len)
+        if 0.0 < (resolved_duration - w_end) < min_tail:
+            w_end = resolved_duration
+            bounds.append((round(w_start, 3), round(w_end, 3)))
+            break
+        bounds.append((round(w_start, 3), round(w_end, 3)))
+        if w_end >= resolved_duration:
+            break
+        cursor += step
+
+    total = len(bounds)
+    windows: List[GamingScanWindow] = []
+    for idx, (w_start, w_end) in enumerate(bounds, start=1):
+        win_entries: List[Dict[str, Any]] = []
+        global_indices: List[int] = []
+        for g_idx, entry in enumerate(fused.entries):
+            e_start = float(entry["start"])
+            e_end = float(entry["end"])
+            overlaps = (
+                (e_end > w_start and e_start < w_end)
+                if e_end > e_start
+                else (w_start <= e_start <= w_end)
+            )
+            if overlaps:
+                win_entries.append(entry)
+                global_indices.append(g_idx)
+
+        win_chapters = [
+            chap
+            for chap in fused.chapters
+            if (
+                (chap["end_time"] > w_start and chap["start_time"] < w_end)
+                if chap["end_time"] > chap["start_time"]
+                else (w_start <= chap["start_time"] <= w_end)
+            )
+        ]
+        windows.append(
+            GamingScanWindow(
+                index=idx,
+                total=total,
+                start=w_start,
+                end=w_end,
+                entries=win_entries,
+                entry_global_indices=tuple(global_indices),
+                timeline_text=_format_fused_timeline_text(win_entries, win_chapters),
+            )
+        )
+    return windows
+
+
+def spans_exceed_overlap_ratio(
+    start_a: float,
+    end_a: float,
+    start_b: float,
+    end_b: float,
+    *,
+    max_overlap_ratio: float = 0.20,
+) -> bool:
+    """Return True when two valid [start, end] spans overlap by more than max_overlap_ratio of the shorter span."""
+    if end_a <= start_a or end_b <= start_b:
+        return False
+    overlap = min(end_a, end_b) - max(start_a, start_b)
+    if overlap <= 0.0:
+        return False
+    shorter = min(end_a - start_a, end_b - start_b)
+    return shorter > 0.0 and (overlap / shorter) > max_overlap_ratio
+
+
+def deduplicate_windowed_hooks(
+    windowed_candidates: Sequence[Tuple[Dict[str, Any], float, float]],
+    *,
+    total_duration: Optional[float] = None,
+    max_overlap_ratio: float = 0.20,
+) -> List[Dict[str, Any]]:
+    """Deterministically deduplicate overlapping hooks across scan window seams."""
+    scored: List[Tuple[Tuple[Any, ...], Dict[str, Any], float, float]] = []
+    for hook, raw_win_start, raw_win_end in windowed_candidates:
+        h_start = _finite_float(hook.get("start"))
+        h_end = _finite_float(hook.get("end"))
+        if h_start is None or h_end is None or h_end <= h_start:
+            continue
+        dur = h_end - h_start
+        win_start = float(raw_win_start)
+        win_end = float(raw_win_end)
+        seam_margin = compute_window_seam_margin(
+            h_start,
+            h_end,
+            win_start,
+            win_end,
+            total_duration=total_duration,
+        )
+        score = int(round(_finite_float(hook.get("virality_score")) or 0.0))
+        sort_key = (
+            -score,
+            -round(seam_margin, 2),
+            -round(dur, 2),
+            round(h_start, 2),
+            round(h_end, 2),
+            str(hook.get("theme", "")),
+        )
+        scored.append((sort_key, dict(hook), h_start, h_end))
+
+    scored.sort(key=lambda item: item[0])
+
+    kept: List[Tuple[Dict[str, Any], float, float]] = []
+    for _, candidate, cand_start, cand_end in scored:
+        is_duplicate = False
+        for _, ex_start, ex_end in kept:
+            if spans_exceed_overlap_ratio(
+                cand_start,
+                cand_end,
+                ex_start,
+                ex_end,
+                max_overlap_ratio=max_overlap_ratio,
+            ):
+                is_duplicate = True
+                break
+        if not is_duplicate:
+            kept.append((candidate, cand_start, cand_end))
+
+    kept.sort(
+        key=lambda item: (
+            -int(round(_finite_float(item[0].get("virality_score")) or 0.0)),
+            item[1],
+            item[2],
+        )
+    )
+    return [item[0] for item in kept]
 
 
 def compute_signal_badges(

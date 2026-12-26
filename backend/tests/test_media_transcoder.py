@@ -1070,6 +1070,51 @@ def test_extract_frames_from_stream_continues_all_tasks_when_abort_disabled(tmp_
     assert list(tmp_path.glob("*.tmp.jpg")) == []
 
 
+def test_extract_audio_snippet_bytes_bounds_args_and_handles_failures(tmp_path):
+    media_file = tmp_path / "analysis_audio.m4a"
+    media_file.write_bytes(b"fake-audio-input")
+
+    captured_temp_paths = []
+
+    def inspect_temp(args):
+        out_path = args[-1]
+        captured_temp_paths.append(out_path)
+
+    adapter = FakeMediaAdapter(ffmpeg_side_effect=inspect_temp)
+    transcoder = MediaTranscoder(adapter=adapter)
+
+    snippet = transcoder.extract_audio_snippet_bytes(str(media_file), start_time=34.0, duration=5.0)
+    assert snippet == b"mock-media-output"
+    assert len(captured_temp_paths) == 1
+    assert not os.path.exists(captured_temp_paths[0])
+
+    ff_args = [args for name, args in adapter.calls if name == "run_ffmpeg"][-1]
+    assert ff_args[ff_args.index("-ss") + 1] == "34.000"
+    assert ff_args[ff_args.index("-i") + 1] == str(media_file)
+    assert ff_args[ff_args.index("-t") + 1] == "5.000"
+    assert "-vn" in ff_args
+    assert ff_args[ff_args.index("-acodec") + 1] == "pcm_s16le"
+    assert ff_args[ff_args.index("-ar") + 1] == "8000"
+    assert ff_args[ff_args.index("-ac") + 1] == "1"
+
+    # Negative start clamps to 0.000 and oversized duration clamps to 12.000
+    assert transcoder.extract_audio_snippet_bytes(str(media_file), start_time=-3.5, duration=30.0) == b"mock-media-output"
+    clamped_args = [args for name, args in adapter.calls if name == "run_ffmpeg"][-1]
+    assert clamped_args[clamped_args.index("-ss") + 1] == "0.000"
+    assert clamped_args[clamped_args.index("-t") + 1] == "12.000"
+
+    # Missing file, non-positive duration, max_bytes overflow, and adapter failure return None cleanly
+    assert transcoder.extract_audio_snippet_bytes(str(tmp_path / "missing.m4a"), 0.0, 5.0) is None
+    assert transcoder.extract_audio_snippet_bytes(str(media_file), 0.0, 0.0) is None
+    assert transcoder.extract_audio_snippet_bytes(str(media_file), 0.0, 5.0, max_bytes=4) is None
+
+    failing_adapter = FakeMediaAdapter(
+        ffmpeg_side_effect=lambda _args: (_ for _ in ()).throw(RuntimeError("ffmpeg boom"))
+    )
+    failing_transcoder = MediaTranscoder(adapter=failing_adapter)
+    assert failing_transcoder.extract_audio_snippet_bytes(str(media_file), 1.0, 5.0) is None
+
+
 
 
 

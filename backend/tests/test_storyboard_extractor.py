@@ -309,3 +309,99 @@ def test_storyboard_extractor_handles_corrupt_bytes_and_rgba_png_sheets(tmp_path
     with Image.open(rgba_out) as img:
         assert img.mode == "RGB"
         assert img.size == (tile_w, tile_h)
+
+
+def test_storyboard_extractor_extract_frame_bytes_crops_dedupes_and_handles_failures(tmp_path):
+    tile_w, tile_h = 80, 45
+    sheet0 = _encode_grid_sheet(
+        tile_w,
+        tile_h,
+        2,
+        2,
+        {
+            (0, 0): (220, 20, 20),   # [0, 5) red
+            (0, 1): (20, 220, 20),   # [5, 10) green
+            (1, 0): (20, 20, 220),   # [10, 15) blue
+            (1, 1): (220, 220, 20),  # [15, 20) yellow
+        },
+    )
+    storyboards = [
+        {
+            "format_id": "sb0",
+            "width": tile_w,
+            "height": tile_h,
+            "rows": 2,
+            "columns": 2,
+            "fps": 0.2,
+            "fragments": [
+                {"url": "https://sb.invalid/bytes_0.jpg", "duration": 20.0},
+                {"url": "https://sb.invalid/bytes_fail.jpg", "duration": 20.0},
+            ],
+        }
+    ]
+    fetch_calls = []
+
+    def fake_fetch(url: str) -> bytes:
+        fetch_calls.append(url)
+        if url.endswith("bytes_0.jpg"):
+            return sheet0
+        raise RuntimeError("CDN 404")
+
+    extractor = StoryboardExtractor(fetch_bytes=fake_fetch)
+    frames = extractor.extract_frame_bytes(storyboards, [1.0, 6.0, 1.0, 25.0])
+    assert list(frames.keys()) == [1.0, 6.0]
+    assert fetch_calls.count("https://sb.invalid/bytes_0.jpg") == 1
+    assert frames[1.0] != frames[6.0]
+
+    with Image.open(io.BytesIO(frames[1.0])) as img0, Image.open(io.BytesIO(frames[6.0])) as img1:
+        assert img0.size == (tile_w, tile_h)
+        assert img1.size == (tile_w, tile_h)
+        px0 = img0.getpixel((40, 22))
+        px1 = img1.getpixel((40, 22))
+        assert isinstance(px0, tuple) and isinstance(px1, tuple)
+        assert px0[0] > 180 and px0[1] < 60
+        assert px1[1] > 180 and px1[0] < 60
+
+    # Prefetched sheets trigger zero extra fetches
+    fetch_calls.clear()
+    prefetched_frames = extractor.extract_frame_bytes(
+        storyboards,
+        [11.0],
+        prefetched_sheets={"https://sb.invalid/bytes_0.jpg": sheet0},
+    )
+    assert fetch_calls == []
+    assert 11.0 in prefetched_frames
+
+    # Tiny byte budget skips oversized frames gracefully without raising
+    assert (
+        extractor.extract_frame_bytes(
+            storyboards,
+            [1.0],
+            prefetched_sheets={"https://sb.invalid/bytes_0.jpg": sheet0},
+            max_bytes_per_frame=10,
+        )
+        == {}
+    )
+
+    # update_prefetched defaults to False; when True, newly fetched sheets are saved for reuse
+    cache = {}
+    fetch_calls.clear()
+    extractor.extract_frame_bytes(storyboards, [1.0], prefetched_sheets=cache)
+    assert cache == {}
+
+    extractor.extract_frame_bytes(
+        storyboards,
+        [1.0],
+        prefetched_sheets=cache,
+        update_prefetched=True,
+    )
+    assert "https://sb.invalid/bytes_0.jpg" in cache
+
+    fetch_calls.clear()
+    out_thumb = str(tmp_path / "reused_sheet.jpg")
+    assert extractor.extract_frames(
+        storyboards,
+        [(6.0, out_thumb)],
+        prefetched_sheets=cache,
+    ) == {out_thumb: True}
+    assert fetch_calls == []

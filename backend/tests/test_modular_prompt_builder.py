@@ -389,6 +389,45 @@ def test_gaming_prompt_uses_multi_signal_moment_completion_and_leaves_podcast_un
     assert '"end_id" (integer)' in gaming_prompt
 
 
+def test_gaming_prompt_supports_scan_window_and_multimodal_peek_guidance_only_in_gaming():
+    builder = ModularCompositePromptBuilder()
+    podcast_base = builder.build_prompt(
+        transcript_text="[#0 | 0.00s-10.00s] Podcast talk",
+        preset_id="auto",
+        content_mode="podcast",
+        video_duration=10800.0,
+    )
+    podcast_extra = builder.build_prompt(
+        transcript_text="[#0 | 0.00s-10.00s] Podcast talk",
+        preset_id="auto",
+        content_mode="podcast",
+        video_duration=10800.0,
+        scan_window=(2, 4, 2700.0, 5700.0),
+        multimodal_peek_count=6,
+    )
+    assert podcast_extra == podcast_base
+    assert "SCAN WINDOW" not in podcast_base
+    assert "MULTIMODAL PEEK EVIDENCE" not in podcast_base
+
+    gaming_windowed = builder.build_prompt(
+        transcript_text="[#0 | 2750.00s-2780.00s] [AUDIO_PEAK 0.90] sudden spike peak (no captions)\n",
+        preset_id="gaming_all",
+        content_mode="gaming",
+        min_duration=5,
+        max_duration=60,
+        video_duration=10800.0,
+        scan_window=(2, 4, 2700.0, 5700.0),
+        multimodal_peek_count=6,
+    )
+    assert "SCAN WINDOW (2/4)" in gaming_windowed
+    assert "2700.0s to 5700.0s" in gaming_windowed
+    assert "0 and 3000" not in gaming_windowed
+    assert "0 and 10800" not in gaming_windowed
+    assert "at least 14+ hooks" in gaming_windowed
+    assert "MULTIMODAL PEEK EVIDENCE" in gaming_windowed
+    assert "6" in gaming_windowed
+
+
 
 
 
