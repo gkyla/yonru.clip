@@ -161,7 +161,7 @@
 
         <!-- Crop guide lines (Vertical only) -->
         <div
-          v-if="state?.videoLayout?.value !== 'landscape'"
+          v-if="(state?.videoLayout?.value || 'vertical') === 'vertical'"
           class="absolute inset-0 pointer-events-none z-10"
         >
           <div
@@ -219,12 +219,15 @@
           class="absolute inset-0 z-[45]"
           :class="
             !state.splitFramingMode?.value &&
+            !state.facecamRegionEditMode?.value &&
             (activeTextItems.length > 0 || activeImageItems.length > 0)
               ? 'pointer-events-auto'
               : 'pointer-events-none'
           "
           :style="
-            !state.splitFramingMode?.value && isRotatingImage
+            !state.splitFramingMode?.value &&
+            !state.facecamRegionEditMode?.value &&
+            isRotatingImage
               ? { cursor: ROTATE_CURSOR }
               : undefined
           "
@@ -410,7 +413,7 @@
           state.videoUrl.value &&
           !state.outputUrl?.value &&
           !state.isSwitchingClip?.value &&
-          state?.videoLayout?.value !== 'landscape' &&
+          (state?.videoLayout?.value || 'vertical') === 'vertical' &&
           !state.thumbnailEditMode.value &&
           !isInThumbnailWindow &&
           !isSplitFramingOverlayVisible
@@ -455,6 +458,38 @@
             MANUAL PAN • {{ Math.round(state.cropPercentX.value) }}%
           </span>
         </div>
+      </div>
+
+      <!-- Gaming Split Trigger Pill (above Konva hitboxes) -->
+      <div
+        v-if="
+          state.videoUrl.value &&
+          !state.outputUrl?.value &&
+          !state.isSwitchingClip?.value &&
+          state?.videoLayout?.value === 'gaming_split' &&
+          !state.thumbnailEditMode.value &&
+          !isInThumbnailWindow &&
+          !isFacecamRegionOverlayVisible
+        "
+        class="absolute bottom-16 left-1/2 -translate-x-1/2 z-[46] pointer-events-none flex flex-col items-center gap-2"
+      >
+        <button
+          type="button"
+          data-testid="enter-facecam-region-pill"
+          class="pointer-events-auto cursor-pointer bg-black/85 hover:bg-[#09090B] active:bg-surface-panel px-8 py-4 rounded-full border-[3px] border-accent-500/70 hover:border-accent-500 active:border-accent-400 text-[28px] font-sans font-semibold text-white flex items-center gap-4 shadow-xl transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-accent-500"
+          @mousedown.stop
+          @touchstart.stop
+          @click="state.enterFacecamRegionMode?.(sourceWidth, sourceHeight)"
+        >
+          <Icon
+            name="ri:layout-top-2-line"
+            aria-hidden="true"
+            class="text-accent-500 text-[34px]"
+          />
+          <span>Gaming Split</span>
+          <span aria-hidden="true" class="w-[2px] h-7 bg-white/25"></span>
+          <span class="text-accent-400 font-bold">Edit Facecam</span>
+        </button>
       </div>
 
       <!-- Thumbnail Preview Mode (active in edit mode OR during thumbnail time window) -->
@@ -772,6 +807,13 @@
       :is-current-split="isSplitActive && !isInThumbnailWindow"
     />
 
+    <!-- Unscaled Gaming Split Facecam Region Editor Overlay -->
+    <FacecamRegionOverlay
+      v-if="isFacecamRegionOverlayVisible"
+      :source-width="sourceWidth"
+      :source-height="sourceHeight"
+    />
+
     <!-- Clip Switch Transition (scoped strictly to Video Preview canvas) -->
     <Transition name="clip-switch-curtain">
       <div
@@ -842,6 +884,7 @@ import TikTokSafeZoneOverlay from './preview/TikTokSafeZoneOverlay.vue';
 import ReelsSafeZoneOverlay from './preview/ReelsSafeZoneOverlay.vue';
 import YouTubeShortsSafeZoneOverlay from './preview/YouTubeShortsSafeZoneOverlay.vue';
 import SplitFramingOverlay from './editor/SplitFramingOverlay.vue';
+import FacecamRegionOverlay from './editor/FacecamRegionOverlay.vue';
 import StudioPlaybackControlDeck from './shared/StudioPlaybackControlDeck.vue';
 
 const state = useClipperState();
@@ -1981,8 +2024,18 @@ const isSplitFramingOverlayVisible = computed(
     !state?.outputUrl?.value &&
     !state?.isSwitchingClip?.value &&
     !state?.thumbnailEditMode?.value &&
-    state?.videoLayout?.value !== 'landscape' &&
+    (state?.videoLayout?.value || 'vertical') === 'vertical' &&
     state?.cropMode?.value === 'face_tracking'
+);
+
+const isFacecamRegionOverlayVisible = computed(
+  () =>
+    Boolean(state?.facecamRegionEditMode?.value) &&
+    Boolean(state?.videoUrl?.value) &&
+    !state?.outputUrl?.value &&
+    !state?.isSwitchingClip?.value &&
+    !state?.thumbnailEditMode?.value &&
+    state?.videoLayout?.value === 'gaming_split'
 );
 
 function handleCanvasWheel(e: WheelEvent) {
@@ -2000,7 +2053,15 @@ function handleCanvasWheel(e: WheelEvent) {
 }
 
 const canDragCanvas = computed(() => {
-  if (state?.videoLayout?.value === 'landscape') return false;
+  const layout = state?.videoLayout?.value || 'vertical';
+  if (layout === 'landscape') return false;
+  if (layout === 'gaming_split') {
+    return (
+      (state?.gameplayMode?.value || 'fill') === 'fill' &&
+      !isFacecamRegionOverlayVisible.value &&
+      !isInThumbnailWindow.value
+    );
+  }
   if (state?.cropMode?.value === 'manual') return true;
   if (state?.cropMode?.value === 'face_tracking') {
     return (

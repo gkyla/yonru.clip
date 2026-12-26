@@ -499,7 +499,12 @@ describe('TimelineFramingIndex module', () => {
         sourceHeight: 1080
       });
       expect(landscape16x9.viewport).toEqual({
+        videoLayout: 'landscape',
         isLandscape: true,
+        gamingSplitRatio: 0.35,
+        gameplayMode: 'fill',
+        gameplayPanX: 50,
+        facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
         panelHeight: 960,
@@ -515,7 +520,12 @@ describe('TimelineFramingIndex module', () => {
         sourceHeight: 1920
       });
       expect(portrait9x16.viewport).toEqual({
+        videoLayout: 'vertical',
         isLandscape: false,
+        gamingSplitRatio: 0.35,
+        gameplayMode: 'fill',
+        gameplayPanX: 50,
+        facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
         panelHeight: 960,
@@ -529,7 +539,12 @@ describe('TimelineFramingIndex module', () => {
         isLandscape: false
       });
       expect(missingVertical.viewport).toEqual({
+        videoLayout: 'vertical',
         isLandscape: false,
+        gamingSplitRatio: 0.35,
+        gameplayMode: 'fill',
+        gameplayPanX: 50,
+        facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
         panelHeight: 960,
@@ -543,7 +558,12 @@ describe('TimelineFramingIndex module', () => {
         isLandscape: true
       });
       expect(missingLandscape.viewport).toEqual({
+        videoLayout: 'landscape',
         isLandscape: true,
+        gamingSplitRatio: 0.35,
+        gameplayMode: 'fill',
+        gameplayPanX: 50,
+        facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
         panelHeight: 960,

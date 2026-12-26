@@ -3,6 +3,7 @@
 import { markRaw, nextTick } from 'vue';
 import type {
   ClipSessionActivationTarget,
+  FacecamBox,
   Hook,
   TranscriptSegment,
   CropMapPoint,
@@ -213,6 +214,10 @@ export const useClipEditorSession = (
   const autoAdaptiveSubtitles =
     subtitleStyle?.autoAdaptiveSubtitles ??
     useState<boolean>('autoAdaptiveSubtitles', () => true);
+  const sourceFacecamBox = useState<FacecamBox | null>(
+    'sourceFacecamBox',
+    () => null
+  );
   const isSessionSaving = useState<boolean>('isSessionSaving', () => false);
   const isPlaying = useState<boolean>('isPlaying', () => false);
 
@@ -662,10 +667,11 @@ export const useClipEditorSession = (
 
   async function saveDefaultStyleSettings() {
     try {
-      await saveDefaultStyleSettingsRequest(
-        subtitleStyle?.getStyleSnapshot?.() ?? {},
-        { apiBase: API_BASE }
-      );
+      const snapshot = subtitleStyle?.getStyleSnapshot?.() ?? {};
+      const { facecamBox: _omitted, ...globalDefaults } = snapshot;
+      await saveDefaultStyleSettingsRequest(globalDefaults, {
+        apiBase: API_BASE
+      });
     } catch {}
   }
 
@@ -699,6 +705,11 @@ export const useClipEditorSession = (
       outputName,
       fps: videoFps.value,
       videoLayout: subtitleStyle.videoLayout.value,
+      gamingSplitRatio: subtitleStyle.gamingSplitRatio?.value ?? 0.35,
+      gameplayMode: subtitleStyle.gameplayMode?.value ?? 'fill',
+      gameplayPanX: subtitleStyle.gameplayPanX?.value ?? 50,
+      facecamBox:
+        subtitleStyle.facecamBox?.value ?? sourceFacecamBox.value ?? null,
       cropMode: subtitleStyle.cropMode.value,
       cropPercentX: subtitleStyle.cropPercentX.value,
       splitZoomTop: subtitleStyle.splitZoomTop.value,

@@ -21,7 +21,12 @@ import {
   resolveTranscriptBaseOffset
 } from './timelineHelpers';
 import type { PlayerBridge, PlayerBridgeEvent } from './playerBridge';
-import type { TimelineTrackItem } from '../types/clipper';
+import type {
+  FacecamBox,
+  GameplayMode,
+  TimelineTrackItem
+} from '../types/clipper';
+import type { Ref } from 'vue';
 
 type ClipperState = ReturnType<typeof useClipperState>;
 
@@ -91,7 +96,14 @@ export type PreviewSessionSource = Pick<
       | 'timelineTrackRevisions'
       | 'transcriptRevision'
     >
-  >;
+  > & {
+    gamingSplitRatio?: Ref<number>;
+    gameplayMode?: Ref<GameplayMode>;
+    gameplayPanX?: Ref<number>;
+    facecamBox?: Ref<FacecamBox | null>;
+    sourceFacecamBox?: Ref<FacecamBox | null>;
+    facecamRegionEditMode?: Ref<boolean>;
+  };
 
 export interface PreviewProjectionOptions {
   scheduleFrame?: (cb: () => void) => number;
@@ -313,7 +325,8 @@ export function createPreviewProjection(
       () => session.videoUrl.value,
       () => session.outputUrl.value,
       () => session.subtitlesEnabled.value,
-      () => session.showIframeDebug.value
+      () => session.showIframeDebug.value,
+      () => Boolean(session.facecamRegionEditMode?.value)
     ],
     invalidation: 'clip',
     build() {
@@ -336,6 +349,7 @@ export function createPreviewProjection(
       return {
         videoPath,
         hideSubtitles:
+          Boolean(session.facecamRegionEditMode?.value) ||
           session.subtitlesEnabled.value === false ||
           (!!outputUrl && url === outputUrl),
         showDebug: session.showIframeDebug.value
@@ -509,6 +523,18 @@ export function createPreviewProjection(
       () => session.subtitleOffset.value,
       () => session.autoAdaptiveSubtitles.value,
       () => session.videoLayout.value,
+      () => session.gamingSplitRatio?.value,
+      () => session.gameplayMode?.value,
+      () => session.gameplayPanX?.value,
+      () => session.facecamBox?.value?.x,
+      () => session.facecamBox?.value?.y,
+      () => session.facecamBox?.value?.w,
+      () => session.facecamBox?.value?.h,
+      () => session.sourceFacecamBox?.value?.x,
+      () => session.sourceFacecamBox?.value?.y,
+      () => session.sourceFacecamBox?.value?.w,
+      () => session.sourceFacecamBox?.value?.h,
+      () => Boolean(session.facecamRegionEditMode?.value),
       () => session.landscapeBackground.value,
       () => session.landscapeBlurRadius.value,
       () => session.landscapeDarkness.value,
@@ -534,6 +560,11 @@ export function createPreviewProjection(
         subtitleOffset: session.subtitleOffset.value,
         autoAdaptiveSubtitles: session.autoAdaptiveSubtitles.value,
         videoLayout: session.videoLayout.value,
+        gamingSplitRatio: session.gamingSplitRatio?.value,
+        gameplayMode: session.gameplayMode?.value,
+        gameplayPanX: session.gameplayPanX?.value,
+        facecamBox:
+          session.facecamBox?.value ?? session.sourceFacecamBox?.value ?? null,
         landscapeBackground: session.landscapeBackground.value,
         landscapeBlurRadius: session.landscapeBlurRadius.value,
         landscapeDarkness: session.landscapeDarkness.value,
@@ -552,10 +583,17 @@ export function createPreviewProjection(
         subtitleBackgroundOpacity: session.subtitleBackgroundOpacity.value,
         subtitleWordSpacing: session.subtitleWordSpacing.value
       });
+      const isEditingFacecam = Boolean(session.facecamRegionEditMode?.value);
       return {
         position: bundle.position as YonruClipProps['position'],
-        videoLayout: bundle.videoLayout,
-        landscapeBackground: bundle.landscapeBackground,
+        videoLayout: isEditingFacecam ? 'landscape' : bundle.videoLayout,
+        gamingSplitRatio: bundle.gamingSplitRatio,
+        gameplayMode: bundle.gameplayMode,
+        gameplayPanX: bundle.gameplayPanX,
+        facecamBox: bundle.facecamBox,
+        landscapeBackground: isEditingFacecam
+          ? 'black'
+          : bundle.landscapeBackground,
         landscapeBlurRadius: bundle.landscapeBlurRadius,
         landscapeDarkness: bundle.landscapeDarkness,
         subtitleOffset: bundle.subtitleOffset,

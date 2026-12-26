@@ -15,6 +15,12 @@ import time
 import uuid
 from typing import Any, Callable, Dict, Generator, List, Literal, Optional, Set, Tuple
 
+from core.facecam_region import (
+    normalize_facecam_box,
+    normalize_gameplay_mode,
+    normalize_gameplay_pan_x,
+    normalize_gaming_split_ratio,
+)
 from core.hardware_profiler import (
     HardwareProfiler,
     HostHardwareMetrics,
@@ -762,6 +768,22 @@ class RenderComposition:
         self.crop_center_x = crop_center_x
         self.video_layout = kwargs.get("video_layout", "vertical")
         sub_style = kwargs.get("subtitle_style") or {}
+        raw_split_ratio = kwargs.get("gaming_split_ratio")
+        if raw_split_ratio is None:
+            raw_split_ratio = sub_style.get("gamingSplitRatio")
+        self.gaming_split_ratio = normalize_gaming_split_ratio(raw_split_ratio)
+        raw_gameplay_mode = kwargs.get("gameplay_mode")
+        if raw_gameplay_mode is None:
+            raw_gameplay_mode = sub_style.get("gameplayMode")
+        self.gameplay_mode = normalize_gameplay_mode(raw_gameplay_mode)
+        raw_gameplay_pan_x = kwargs.get("gameplay_pan_x")
+        if raw_gameplay_pan_x is None:
+            raw_gameplay_pan_x = sub_style.get("gameplayPanX")
+        self.gameplay_pan_x = normalize_gameplay_pan_x(raw_gameplay_pan_x)
+        raw_facecam_box = kwargs.get("facecam_box")
+        if raw_facecam_box is None:
+            raw_facecam_box = sub_style.get("facecamBox")
+        self.facecam_box = normalize_facecam_box(raw_facecam_box)
         self.landscape_background = kwargs.get("landscape_background") or sub_style.get("landscapeBackground") or "black"
         self.landscape_blur_radius = kwargs.get("landscape_blur_radius") or sub_style.get("landscapeBlurRadius") or 25
         self.landscape_darkness = kwargs.get("landscape_darkness") if kwargs.get("landscape_darkness") is not None else sub_style.get("landscapeDarkness", 35)
@@ -1365,6 +1387,10 @@ class StagedRenderContext:
                 "cropMap": self.comp.crop_center_x if isinstance(self.comp.crop_center_x, list) else [],
                 "position": self.comp.position,
                 "videoLayout": self.comp.video_layout,
+                "gamingSplitRatio": self.comp.gaming_split_ratio,
+                "gameplayMode": self.comp.gameplay_mode,
+                "gameplayPanX": self.comp.gameplay_pan_x,
+                "facecamBox": self.comp.facecam_box,
                 "landscapeBackground": self.comp.landscape_background,
                 "landscapeBlurRadius": self.comp.landscape_blur_radius,
                 "landscapeDarkness": self.comp.landscape_darkness,
@@ -1467,11 +1493,13 @@ class RenderEngine(ABC):
         face_tracker: Optional[Any] = None,
         subtitle_engine: Optional[Any] = None,
         clip_session_store: Optional[Any] = None,
+        asset_repository: Optional[Any] = None,
     ):
         self.media_transcoder = media_transcoder
         self.face_tracker = face_tracker
         self.subtitle_engine = subtitle_engine
         self.clip_session_store = clip_session_store
+        self.asset_repository = asset_repository
 
     @abstractmethod
     def _render_comp(self, comp: RenderComposition, out_filename: str) -> Optional[str]:
@@ -1710,8 +1738,12 @@ class RenderEngine(ABC):
 
         source_width = w if w > 0 else 1920
         source_height = h if h > 0 else 1080
+        video_layout = getattr(req, "video_layout", "vertical") or "vertical"
 
-        if req.face_tracking:
+        if video_layout == "gaming_split":
+            # Gaming Split uses a static Facecam Region instead of full-frame face tracking (ADR-0052).
+            crop_x = int(source_width / 2)
+        elif req.face_tracking:
             if artifacts is not None and self.clip_session_store is not None:
                 crop_x = self.clip_session_store.ensure_crop_map(
                     artifacts.folder_name,
@@ -1815,10 +1847,33 @@ class RenderEngine(ABC):
             else req.subtitle_highlight_mode
         )
 
+        resolved_facecam_box = normalize_facecam_box(getattr(req, "facecam_box", None))
+        if resolved_facecam_box is None and video_layout == "gaming_split":
+            video_info = job.get("video_info") or {}
+            source_folder = (
+                (artifacts.folder_name if artifacts is not None else None)
+                or folder_name
+                or (video_info.get("folder_name") if isinstance(video_info, dict) else None)
+            )
+            active_asset_repo = asset_repository or getattr(self, "asset_repository", None)
+            if source_folder and active_asset_repo is not None and hasattr(active_asset_repo, "get_source_facecam_box"):
+                try:
+                    resolved_facecam_box = normalize_facecam_box(
+                        active_asset_repo.get_source_facecam_box(source_folder)
+                    )
+                except (FileNotFoundError, ValueError, OSError):
+                    resolved_facecam_box = None
+            if resolved_facecam_box is None and isinstance(video_info, dict):
+                resolved_facecam_box = normalize_facecam_box(video_info.get("facecam_box"))
+
         return RenderComposition(
             original_video=video_path,
             crop_center_x=crop_x or 960,
-            video_layout=getattr(req, "video_layout", "vertical") or "vertical",
+            video_layout=video_layout,
+            gaming_split_ratio=getattr(req, "gaming_split_ratio", None),
+            gameplay_mode=getattr(req, "gameplay_mode", None),
+            gameplay_pan_x=getattr(req, "gameplay_pan_x", None),
+            facecam_box=resolved_facecam_box,
             landscape_background=getattr(req, "landscape_background", "black") or "black",
             landscape_blur_radius=getattr(req, "landscape_blur_radius", 25) or 25,
             landscape_darkness=getattr(req, "landscape_darkness", 35) if getattr(req, "landscape_darkness", None) is not None else 35,
@@ -1886,12 +1941,14 @@ class RenderPipelineCoordinator(RenderEngine):
         hardware_profiler: Optional[HardwareProfiler] = None,
         tool_runtime_resolver: Optional[ToolRuntimeResolver] = None,
         media_library: Optional[WorkspaceMediaLibrary] = None,
+        asset_repository: Optional[Any] = None,
     ):
         super().__init__(
             media_transcoder=media_transcoder,
             face_tracker=face_tracker,
             subtitle_engine=subtitle_engine,
             clip_session_store=clip_session_store,
+            asset_repository=asset_repository,
         )
         self.output_dir = output_dir
         self.remotion_dir = os.path.abspath(

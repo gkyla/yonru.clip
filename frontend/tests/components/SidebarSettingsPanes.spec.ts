@@ -44,6 +44,23 @@ function createMockState() {
     autoAdaptiveSubtitles: ref(true),
     subtitleBackgroundOpacity: ref(0.8),
     videoLayout: ref('vertical'),
+    gamingSplitRatio: ref(0.35),
+    gameplayMode: ref('fill'),
+    gameplayPanX: ref(50),
+    facecamBox: ref<{ x: number; y: number; w: number; h: number } | null>(
+      null
+    ),
+    sourceFacecamBox: ref<{
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    } | null>({ x: 0.02, y: 0.02, w: 0.25, h: 0.25 }),
+    effectiveFacecamBox: ref({ x: 0.02, y: 0.02, w: 0.25, h: 0.25 }),
+    hasClipFacecamOverride: ref(false),
+    facecamRegionEditMode: ref(false),
+    enterFacecamRegionMode: vi.fn(),
+    resetClipFacecamToSource: vi.fn(),
     landscapeBackground: ref('black'),
     landscapeBlurRadius: ref(25),
     landscapeDarkness: ref(35),
@@ -421,17 +438,18 @@ describe('SidebarSettings Extracted Panes', () => {
       return section!.findAll('button');
     }
 
-    it('renders Video Layout Mode as 2-row stacked tiles with updated icons and aria-pressed state', async () => {
+    it('renders Video Layout Mode as 3 stacked tiles including Gaming Split with aria-pressed state', async () => {
       const wrapper = mount(CanvasLayoutPane, {
         props: { state: mockState },
         global: { stubs: { Icon: true, NuxtIcon: true } }
       });
 
       const layoutButtons = getSectionButtons(wrapper, 'Video Layout Mode');
-      expect(layoutButtons.length).toBe(2);
+      expect(layoutButtons.length).toBe(3);
 
       const verticalBtn = layoutButtons[0]!;
       const landscapeBtn = layoutButtons[1]!;
+      const gamingBtn = layoutButtons[2]!;
 
       expect(verticalBtn.text().trim()).toBe('Vertical (9:16)');
       expect(verticalBtn.attributes('type')).toBe('button');
@@ -456,12 +474,76 @@ describe('SidebarSettings Extracted Panes', () => {
       expect(landscapeIcon.exists()).toBe(true);
       expect(landscapeIcon.attributes('aria-hidden')).toBe('true');
 
+      expect(gamingBtn.text().trim()).toBe('Gaming Split');
+      expect(gamingBtn.attributes('type')).toBe('button');
+      expect(gamingBtn.attributes('aria-pressed')).toBe('false');
+      const gamingIcon = gamingBtn.find('[name="ri:layout-top-2-line"]');
+      expect(gamingIcon.exists()).toBe(true);
+      expect(gamingIcon.attributes('aria-hidden')).toBe('true');
+
+      await gamingBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.videoLayout.value).toBe('gaming_split');
+      expect(gamingBtn.attributes('aria-pressed')).toBe('true');
+
       await landscapeBtn.trigger('click');
       await wrapper.vm.$nextTick();
 
       expect(mockState.videoLayout.value).toBe('landscape');
       expect(verticalBtn.attributes('aria-pressed')).toBe('false');
       expect(landscapeBtn.attributes('aria-pressed')).toBe('true');
+    });
+
+    it('renders Gaming Split controls, switches Fill/Fit, shows Background Treatment in Fit, and exposes Facecam Region actions', async () => {
+      mockState.videoLayout.value = 'gaming_split';
+      mockState.gamingSplitRatio.value = 0.35;
+      mockState.gameplayMode.value = 'fill';
+      mockState.gameplayPanX.value = 50;
+      mockState.facecamBox.value = { x: 0.72, y: 0.04, w: 0.24, h: 0.24 };
+      mockState.hasClipFacecamOverride.value = true;
+
+      const wrapper = mount(CanvasLayoutPane, {
+        props: { state: mockState },
+        global: { stubs: { Icon: true, NuxtIcon: true } }
+      });
+
+      const ratioSlider = wrapper.find('#gaming-split-ratio-slider');
+      expect(ratioSlider.exists()).toBe(true);
+      expect(wrapper.text()).toContain('35/65');
+      await ratioSlider.setValue('45');
+      expect(mockState.gamingSplitRatio.value).toBeCloseTo(0.45, 2);
+
+      // Fill mode shows Horizontal Pan and hides Background Treatment
+      expect(wrapper.find('#gaming-pan-x-slider').exists()).toBe(true);
+      expect(wrapper.text()).not.toContain('Background Treatment');
+
+      // Auto-Adaptive copy reflects Gaming Split seam without em dashes
+      expect(wrapper.text()).toContain('Gaming Split seam');
+      expect(wrapper.text()).not.toContain('—');
+
+      // Facecam Region summary card + edit + reset override
+      const summaryCard = wrapper.find(
+        '[data-testid="facecam-region-summary-card"]'
+      );
+      expect(summaryCard.exists()).toBe(true);
+      await wrapper
+        .find('[data-testid="edit-facecam-region-btn"]')
+        .trigger('click');
+      expect(mockState.enterFacecamRegionMode).toHaveBeenCalledTimes(1);
+
+      await wrapper
+        .find('[data-testid="reset-facecam-override-btn"]')
+        .trigger('click');
+      expect(mockState.resetClipFacecamToSource).toHaveBeenCalledTimes(1);
+
+      // Switch to Fit -> shows Background Treatment and hides Horizontal Pan
+      const fitBtn = wrapper.find('[data-testid="gameplay-mode-fit-btn"]');
+      expect(fitBtn.exists()).toBe(true);
+      await fitBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.gameplayMode.value).toBe('fit');
+      expect(wrapper.find('#gaming-pan-x-slider').exists()).toBe(false);
+      expect(wrapper.text()).toContain('Background Treatment');
     });
 
     it('renders Crop Mode as 2-row stacked tiles with body-scan and expand-left-right icons', async () => {
@@ -561,8 +643,8 @@ describe('SidebarSettings Extracted Panes', () => {
       });
 
       expect(wrapper.text()).toContain('Video Layout Mode');
-      const layoutButtons = wrapper.findAll('.grid.grid-cols-2 button');
-      expect(layoutButtons.length).toBeGreaterThanOrEqual(2);
+      const layoutButtons = wrapper.findAll('.grid.grid-cols-3 button');
+      expect(layoutButtons.length).toBeGreaterThanOrEqual(3);
 
       // Click Landscape
       await layoutButtons[1]!.trigger('click');

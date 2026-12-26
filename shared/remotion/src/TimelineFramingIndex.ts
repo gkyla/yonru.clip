@@ -1,6 +1,91 @@
-import type { CropMapEntry, ImageCropRect, SubtitleWord } from './types';
+import {
+  GAMEPLAY_PAN_X_DEFAULT,
+  GAMEPLAY_PAN_X_MAX,
+  GAMEPLAY_PAN_X_MIN,
+  GAMING_SPLIT_RATIO_DEFAULT,
+  GAMING_SPLIT_RATIO_MAX,
+  GAMING_SPLIT_RATIO_MIN,
+  type CropMapEntry,
+  type FacecamBox,
+  type GameplayMode,
+  type ImageCropRect,
+  type SubtitleWord,
+  type VideoLayoutMode
+} from './types';
 
-export type { CropMapEntry };
+export type { CropMapEntry, FacecamBox, GameplayMode, VideoLayoutMode };
+
+export function clampGamingSplitRatio(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return GAMING_SPLIT_RATIO_DEFAULT;
+  }
+  const clamped = Math.max(
+    GAMING_SPLIT_RATIO_MIN,
+    Math.min(GAMING_SPLIT_RATIO_MAX, value)
+  );
+  return Math.round(clamped * 100) / 100;
+}
+
+export function normalizeGameplayMode(value: unknown): GameplayMode {
+  return value === 'fit' ? 'fit' : 'fill';
+}
+
+export function clampGameplayPanX(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return GAMEPLAY_PAN_X_DEFAULT;
+  }
+  return Math.max(GAMEPLAY_PAN_X_MIN, Math.min(GAMEPLAY_PAN_X_MAX, value));
+}
+
+export function normalizeFacecamBox(value: unknown): FacecamBox | null {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const candidate = value as Record<string, unknown>;
+  const { x, y, w, h } = candidate;
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof w !== 'number' ||
+    typeof h !== 'number'
+  ) {
+    return null;
+  }
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h)
+  ) {
+    return null;
+  }
+  const eps = 1e-6;
+  if (
+    x < -eps ||
+    y < -eps ||
+    w <= 0 ||
+    h <= 0 ||
+    w > 1 + eps ||
+    h > 1 + eps ||
+    x + w > 1 + eps ||
+    y + h > 1 + eps
+  ) {
+    return null;
+  }
+  const safeX = Math.max(0, Math.min(1, x));
+  const safeY = Math.max(0, Math.min(1, y));
+  const safeW = Math.max(0, Math.min(1 - safeX, w));
+  const safeH = Math.max(0, Math.min(1 - safeY, h));
+  if (safeW <= 0 || safeH <= 0) {
+    return null;
+  }
+  return {
+    x: Math.round(safeX * 10000) / 10000,
+    y: Math.round(safeY * 10000) / 10000,
+    w: Math.round(safeW * 10000) / 10000,
+    h: Math.round(safeH * 10000) / 10000
+  };
+}
 
 export const CROP_TIME_EPSILON = 0.001;
 const WORD_TIMING_EPSILON = 0.05;
@@ -44,7 +129,12 @@ export interface CropSplitWindow {
 }
 
 export interface CompositorViewport {
+  readonly videoLayout: VideoLayoutMode;
   readonly isLandscape: boolean;
+  readonly gamingSplitRatio: number;
+  readonly gameplayMode: GameplayMode;
+  readonly gameplayPanX: number;
+  readonly facecamBox: FacecamBox | null;
   readonly containerWidth: number;
   readonly containerHeight: number;
   readonly panelHeight: number;
@@ -66,7 +156,12 @@ export interface ViewportFramingParams {
   splitOffsetYTop?: number;
   splitOffsetXBottom?: number;
   splitOffsetYBottom?: number;
-  isLandscape: boolean;
+  videoLayout?: VideoLayoutMode;
+  isLandscape?: boolean;
+  gamingSplitRatio?: number;
+  gameplayMode?: GameplayMode;
+  gameplayPanX?: number;
+  facecamBox?: FacecamBox | null;
   sourceWidth?: number;
   sourceHeight?: number;
   rawSourceW?: number;
@@ -1167,6 +1262,13 @@ function isPositiveFinite(value: number | undefined): value is number {
 function resolveCompositorViewport(
   params: ViewportFramingParams
 ): CompositorViewport {
+  const videoLayout: VideoLayoutMode =
+    params.videoLayout ?? (params.isLandscape ? 'landscape' : 'vertical');
+  const isLandscape = videoLayout === 'landscape';
+  const gamingSplitRatio = clampGamingSplitRatio(params.gamingSplitRatio);
+  const gameplayMode = normalizeGameplayMode(params.gameplayMode);
+  const gameplayPanX = clampGameplayPanX(params.gameplayPanX);
+  const facecamBox = normalizeFacecamBox(params.facecamBox);
   const containerWidth = params.CONTAINER_W ?? 1080;
   const containerHeight = params.CONTAINER_H ?? 1920;
   const panelHeight = params.PANEL_H ?? containerHeight / 2;
@@ -1178,20 +1280,25 @@ function resolveCompositorViewport(
   const validSourceH = isPositiveFinite(params.sourceHeight)
     ? params.sourceHeight
     : undefined;
-  const sourceWidth = validSourceW ?? (params.isLandscape ? 1080 : 1920);
+  const sourceWidth = validSourceW ?? (isLandscape ? 1080 : 1920);
   const sourceHeight =
     validSourceH ?? (validSourceW ? Math.round((validSourceW * 9) / 16) : 1080);
   const videoAspect =
     validSourceW && validSourceH ? validSourceW / validSourceH : 16 / 9;
   const videoDisplayWidth =
     params.videoDisplayW ??
-    (params.isLandscape ? containerWidth : containerHeight * videoAspect);
+    (isLandscape ? containerWidth : containerHeight * videoAspect);
   const videoDisplayHeight =
     params.videoDisplayH ??
-    (params.isLandscape ? containerWidth / videoAspect : containerHeight);
+    (isLandscape ? containerWidth / videoAspect : containerHeight);
 
   return {
-    isLandscape: params.isLandscape,
+    videoLayout,
+    isLandscape,
+    gamingSplitRatio,
+    gameplayMode,
+    gameplayPanX,
+    facecamBox,
     containerWidth,
     containerHeight,
     panelHeight,
@@ -1455,14 +1562,24 @@ export class TimelineFramingIndex {
   }
 
   isSplitAt(targetTime: number): boolean {
-    if (this.constants.isLandscape || !this.hasCropMap) {
+    if (this.viewport.videoLayout !== 'vertical' || !this.hasCropMap) {
       return false;
     }
     return this.cropIndex.isSplitAt(targetTime);
   }
 
+  getSubtitleSeamRatio(targetTime: number): number | null {
+    if (this.viewport.videoLayout === 'gaming_split') {
+      return this.viewport.gamingSplitRatio;
+    }
+    if (this.isSplitAt(targetTime)) {
+      return 0.5;
+    }
+    return null;
+  }
+
   computeFraming(targetTime: number): ViewportFramingResult {
-    if (this.constants.isLandscape || !this.hasCropMap) {
+    if (this.viewport.videoLayout !== 'vertical' || !this.hasCropMap) {
       return this.staticResult;
     }
     return resolveFramingWithIndex(targetTime, this.cropIndex, this.constants);

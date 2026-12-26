@@ -9,6 +9,12 @@ import tempfile
 import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Dict, Any, FrozenSet, List, Set, Tuple, cast
+from core.facecam_region import (
+    normalize_facecam_box,
+    normalize_gameplay_mode,
+    normalize_gameplay_pan_x,
+    normalize_gaming_split_ratio,
+)
 from core.media_library import MediaKind, WorkspaceMediaLibrary
 from core.media_transcoder import MediaSpecs, MediaTranscoder, MediaProcessAdapter, parse_data_audio_uri
 
@@ -240,11 +246,31 @@ class ClipSessionStore:
 
     @staticmethod
     def _sanitize_style_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
-        """Strip clip-specific cropMap keyframes and retired global volume from style settings (ADR-0008, ADR-0041)."""
-        return {
+        """Strip clip-specific cropMap keyframes and retired global volume, and normalize Gaming Split fields when present."""
+        cleaned: Dict[str, Any] = {
             key: value
             for key, value in settings.items()
             if key not in ("cropMap", "crop_map", "volume")
+        }
+        if "gamingSplitRatio" in cleaned:
+            cleaned["gamingSplitRatio"] = normalize_gaming_split_ratio(
+                cleaned["gamingSplitRatio"]
+            )
+        if "gameplayMode" in cleaned:
+            cleaned["gameplayMode"] = normalize_gameplay_mode(cleaned["gameplayMode"])
+        if "gameplayPanX" in cleaned:
+            cleaned["gameplayPanX"] = normalize_gameplay_pan_x(cleaned["gameplayPanX"])
+        if "facecamBox" in cleaned:
+            cleaned["facecamBox"] = normalize_facecam_box(cleaned["facecamBox"])
+        return cleaned
+
+    @classmethod
+    def _sanitize_default_style_settings(cls, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Sanitize global default style settings and strip source-specific facecamBox."""
+        return {
+            key: value
+            for key, value in cls._sanitize_style_settings(data).items()
+            if key != "facecamBox"
         }
 
     @staticmethod
@@ -381,7 +407,7 @@ class ClipSessionStore:
                     with open(default_style_path, "r", encoding="utf-8") as f:
                         loaded = json.load(f)
                         if isinstance(loaded, dict):
-                            style_data = self._sanitize_style_settings(loaded)
+                            style_data = self._sanitize_default_style_settings(loaded)
                 except Exception:
                     style_data = CANONICAL_DEFAULT_STYLE_SETTINGS
             self._atomic_write_json(clip_style_path, style_data)
@@ -556,9 +582,11 @@ class ClipSessionStore:
         style_settings: Dict[str, Any] = dict(CANONICAL_DEFAULT_STYLE_SETTINGS)
         default_style_path = os.path.join(self.output_dir, "default_style_settings.json")
         default_style = self._read_json(default_style_path, dict, None)
-        has_legacy_default_volume = isinstance(default_style, dict) and "volume" in default_style
-        if default_style:
-            style_settings.update(default_style)
+        has_stale_default_keys = isinstance(default_style, dict) and (
+            "volume" in default_style or "facecamBox" in default_style
+        )
+        if isinstance(default_style, dict) and default_style:
+            style_settings.update(self._sanitize_default_style_settings(default_style))
         clip_style_path = os.path.join(clip_dir, "style_settings.json")
         clip_style = self._read_json(clip_style_path, dict, None)
         has_legacy_clip_volume = isinstance(clip_style, dict) and "volume" in clip_style
@@ -585,8 +613,10 @@ class ClipSessionStore:
 
         if has_legacy_clip_volume and isinstance(clip_style, dict):
             self._atomic_write_json(clip_style_path, self._sanitize_style_settings(clip_style))
-        if has_legacy_default_volume and isinstance(default_style, dict):
-            self._atomic_write_json(default_style_path, self._sanitize_style_settings(default_style))
+        if has_stale_default_keys and isinstance(default_style, dict):
+            self._atomic_write_json(
+                default_style_path, self._sanitize_default_style_settings(default_style)
+            )
 
         # 4. History (auto-extract legacy inline data:audio/... URIs if present)
         history_path = os.path.join(clip_dir, "history.json")
@@ -1698,8 +1728,8 @@ class ClipSessionStore:
                 with open(default_style_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, dict):
-                    cleaned = self._sanitize_style_settings(data)
-                    if "volume" in data:
+                    cleaned = self._sanitize_default_style_settings(data)
+                    if "volume" in data or "facecamBox" in data:
                         try:
                             self._atomic_write_json(default_style_path, cleaned)
                         except Exception:
@@ -1710,14 +1740,13 @@ class ClipSessionStore:
         return dict(CANONICAL_DEFAULT_STYLE_SETTINGS)
 
     def save_default_style_settings(self, settings: Dict[str, Any]) -> bool:
-        """Atomically saves global default style settings."""
+        """Atomically saves global default style settings, stripping source-specific facecamBox."""
         default_style_path = os.path.join(self.output_dir, "default_style_settings.json")
         try:
-            clean_settings = (
-                self._sanitize_style_settings(settings)
-                if isinstance(settings, dict)
-                else settings
-            )
+            if isinstance(settings, dict):
+                clean_settings = self._sanitize_default_style_settings(settings)
+            else:
+                clean_settings = settings
             self._atomic_write_json(default_style_path, clean_settings)
             return True
         except Exception:

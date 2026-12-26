@@ -306,4 +306,51 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     expect(state.splitOffsetXTop.value).toBe(0);
     expect(state.splitOffsetYTop.value).toBe(0);
   });
+
+  it('pans gameplayPanX horizontally when dragging the lower pane in gaming_split fill mode only', () => {
+    const previewScale = ref(1.0);
+    const maxOffset = ref(1000);
+    const hasActiveTextItems = ref(false);
+    const mockContainer = createMockContainer();
+
+    const state = useClipperState();
+    state.videoLayout.value = 'gaming_split';
+    state.gamingSplitRatio.value = 0.35;
+    state.gameplayMode.value = 'fill';
+    state.gameplayPanX.value = 50;
+    state.facecamRegionEditMode.value = false;
+
+    const { startDrag, onDrag, stopDrag, isDragging } = useCropDrag(
+      previewScale,
+      maxOffset,
+      hasActiveTextItems,
+      mockContainer
+    );
+
+    // Upper facecam pane (y=100 < 350) must not drag gameplay pan
+    startDrag({ clientX: 200, clientY: 100 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+
+    // Lower gameplay pane (y=600 >= 350) drags gameplayPanX horizontally and clamps [0..100]
+    startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
+    expect(isDragging.value).toBe(true);
+    onDrag({ clientX: 100, clientY: 600 } as MouseEvent);
+    expect(state.gameplayPanX.value).toBeGreaterThan(50);
+    onDrag({ clientX: -5000, clientY: 600 } as MouseEvent);
+    expect(state.gameplayPanX.value).toBe(100);
+    onDrag({ clientX: 5000, clientY: 600 } as MouseEvent);
+    expect(state.gameplayPanX.value).toBe(0);
+    stopDrag();
+
+    // Fit mode disables gameplay panning
+    state.gameplayMode.value = 'fit';
+    startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+
+    // Editing facecam region disables gameplay panning
+    state.gameplayMode.value = 'fill';
+    state.facecamRegionEditMode.value = true;
+    startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+  });
 });

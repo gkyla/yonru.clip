@@ -38,6 +38,8 @@ describe('VideoPreview Component', () => {
     state.cropMode.value = 'face_tracking';
     state.cropMap.value = [];
     state.splitFramingMode.value = false;
+    state.facecamRegionEditMode.value = false;
+    state.facecamRegionDraft.value = null;
     state.splitFramingTarget.value = 'both';
     state.splitZoomTop.value = 1.0;
     state.splitZoomBottom.value = 1.0;
@@ -2106,6 +2108,52 @@ describe('VideoPreview Component', () => {
     );
     expect(
       wrapper.find('[data-testid="enter-split-framing-pill"]').exists()
+    ).toBe(false);
+  });
+
+  it('shows enter-facecam-region-pill in gaming_split mode and opens FacecamRegionOverlay on click', async () => {
+    const state = useClipperState();
+    state.videoUrl.value = 'http://localhost:8000/sample.mp4';
+    state.videoLayout.value = 'gaming_split';
+    state.folderName.value = 'Gaming_VOD_12345678901';
+    useState<string | null>('hydratedSourceFacecamFolder', () => null).value =
+      'Gaming_VOD_12345678901';
+    state.sourceFacecamBox.value = { x: 0.02, y: 0.02, w: 0.25, h: 0.25 };
+    state.currentTime.value = 1;
+
+    const wrapper = mount(VideoPreview, {
+      attachTo: document.body,
+      global: {
+        stubs: {
+          Icon: true,
+          ClientOnly: { template: '<div><slot /></div>' },
+          RemotionPlayer: true,
+          Stage: true,
+          Layer: true,
+          Label: true,
+          Tag: true,
+          Text: true,
+          Rect: true,
+          Transformer: true
+        }
+      }
+    });
+
+    const triggerPill = wrapper.find(
+      '[data-testid="enter-facecam-region-pill"]'
+    );
+    expect(triggerPill.exists()).toBe(true);
+    expect(triggerPill.text()).toContain('Gaming Split');
+    expect(triggerPill.text()).toContain('Edit Facecam');
+
+    await triggerPill.trigger('click');
+    await nextTick();
+    expect(state.facecamRegionEditMode.value).toBe(true);
+    expect(
+      wrapper.find('[data-testid="facecam-region-overlay"]').exists()
+    ).toBe(true);
+    expect(
+      wrapper.find('[data-testid="enter-facecam-region-pill"]').exists()
     ).toBe(false);
   });
 

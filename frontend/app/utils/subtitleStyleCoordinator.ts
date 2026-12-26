@@ -1,4 +1,13 @@
-import type { SubtitleStyleSettings } from '../types/clipper';
+import type {
+  FacecamBox,
+  GameplayMode,
+  SubtitleStyleSettings,
+  VideoLayoutMode
+} from '../types/clipper';
+import {
+  GAMEPLAY_PAN_X_DEFAULT,
+  GAMING_SPLIT_RATIO_DEFAULT
+} from '@yonru/remotion';
 import {
   SUBTITLE_PRESETS,
   type SubtitlePreset
@@ -22,7 +31,11 @@ export interface RemotionSubtitleStyleProps {
 
 export interface RemotionStyleBundle {
   position: string;
-  videoLayout: 'vertical' | 'landscape';
+  videoLayout: VideoLayoutMode;
+  gamingSplitRatio: number;
+  gameplayMode: GameplayMode;
+  gameplayPanX: number;
+  facecamBox: FacecamBox | null;
   landscapeBackground: 'black' | 'blur';
   landscapeBlurRadius: number;
   landscapeDarkness: number;
@@ -34,6 +47,10 @@ export interface RemotionStyleBundle {
 
 export interface BackendRenderStylePayload {
   video_layout: string;
+  gaming_split_ratio: number;
+  gameplay_mode: GameplayMode;
+  gameplay_pan_x: number;
+  facecam_box: FacecamBox | null;
   landscape_background: string;
   landscape_blur_radius: number;
   landscape_darkness: number;
@@ -60,6 +77,10 @@ export interface BackendRenderStylePayload {
 
 export const DEFAULT_SUBTITLE_STYLES: SubtitleStyleSettings = {
   videoLayout: 'vertical',
+  gamingSplitRatio: GAMING_SPLIT_RATIO_DEFAULT,
+  gameplayMode: 'fill',
+  gameplayPanX: GAMEPLAY_PAN_X_DEFAULT,
+  facecamBox: null,
   landscapeBackground: 'black',
   landscapeBlurRadius: 25,
   landscapeDarkness: 35,
@@ -127,6 +148,19 @@ export class SubtitleStyleCoordinator {
 
     const merged: SubtitleStyleSettings = {
       videoLayout: overrides.videoLayout ?? base.videoLayout ?? 'vertical',
+      gamingSplitRatio:
+        overrides.gamingSplitRatio !== undefined
+          ? overrides.gamingSplitRatio
+          : (base.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT),
+      gameplayMode: overrides.gameplayMode ?? base.gameplayMode ?? 'fill',
+      gameplayPanX:
+        overrides.gameplayPanX !== undefined
+          ? overrides.gameplayPanX
+          : (base.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT),
+      facecamBox:
+        overrides.facecamBox !== undefined
+          ? overrides.facecamBox
+          : (base.facecamBox ?? null),
       landscapeBackground:
         overrides.landscapeBackground ?? base.landscapeBackground ?? 'black',
       landscapeBlurRadius:
@@ -306,6 +340,10 @@ export class SubtitleStyleCoordinator {
     return {
       position: settings.subtitlePosition || 'center',
       videoLayout: settings.videoLayout || 'vertical',
+      gamingSplitRatio: settings.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT,
+      gameplayMode: settings.gameplayMode || 'fill',
+      gameplayPanX: settings.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT,
+      facecamBox: settings.facecamBox ?? null,
       landscapeBackground: settings.landscapeBackground || 'black',
       landscapeBlurRadius: settings.landscapeBlurRadius ?? 25,
       landscapeDarkness: settings.landscapeDarkness ?? 35,
@@ -339,6 +377,11 @@ export class SubtitleStyleCoordinator {
     const subtitleMode = settings.subtitleMode || 'word';
     return {
       video_layout: settings.videoLayout || 'vertical',
+      gaming_split_ratio:
+        settings.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT,
+      gameplay_mode: settings.gameplayMode || 'fill',
+      gameplay_pan_x: settings.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT,
+      facecam_box: settings.facecamBox ?? null,
       landscape_background: settings.landscapeBackground || 'black',
       landscape_blur_radius: settings.landscapeBlurRadius ?? 25,
       landscape_darkness: settings.landscapeDarkness ?? 35,

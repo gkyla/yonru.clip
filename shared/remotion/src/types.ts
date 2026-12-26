@@ -113,6 +113,29 @@ export interface SubtitleStyle {
   wordSpacing?: number;
 }
 
+export type VideoLayoutMode = 'vertical' | 'landscape' | 'gaming_split';
+export type GameplayMode = 'fill' | 'fit';
+
+export interface FacecamBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const GAMING_SPLIT_RATIO_MIN = 0.3;
+export const GAMING_SPLIT_RATIO_MAX = 0.5;
+export const GAMING_SPLIT_RATIO_DEFAULT = 0.35;
+export const GAMEPLAY_PAN_X_MIN = 0;
+export const GAMEPLAY_PAN_X_MAX = 100;
+export const GAMEPLAY_PAN_X_DEFAULT = 50;
+export const DEFAULT_FACECAM_BOX: FacecamBox = {
+  x: 0.02,
+  y: 0.02,
+  w: 0.25,
+  h: 0.25
+};
+
 export interface YonruClipProps {
   videoPath: string;
   words: SubtitleWord[];
@@ -129,7 +152,11 @@ export interface YonruClipProps {
   splitOffsetYBottom?: number;
   cropMap?: CropMapEntry[];
   position: 'top' | 'center' | 'bottom';
-  videoLayout?: 'vertical' | 'landscape';
+  videoLayout?: VideoLayoutMode;
+  gamingSplitRatio?: number;
+  gameplayMode?: GameplayMode;
+  gameplayPanX?: number;
+  facecamBox?: FacecamBox | null;
   landscapeBackground?: 'black' | 'blur';
   landscapeBlurRadius?: number;
   landscapeDarkness?: number;

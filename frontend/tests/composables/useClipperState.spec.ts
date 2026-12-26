@@ -572,13 +572,25 @@ describe('useClipperState Composable', () => {
     state.cropMap.value = [{ time: 0, x: 540 }];
 
     await state.saveStyleSettings();
-    const clipStyleBody = mockFetch.mock.calls[0]?.[1]?.body?.style_settings;
+    const clipSessionPut = mockFetch.mock.calls.find(
+      ([url, opts]) =>
+        typeof url === 'string' &&
+        url.includes('/api/clip-session/folderNoLeak/clipNoLeak') &&
+        opts?.method === 'PUT'
+    );
+    const clipStyleBody = clipSessionPut?.[1]?.body?.style_settings;
     expect(clipStyleBody).toBeDefined();
     expect(clipStyleBody).not.toHaveProperty('cropMap');
 
     mockFetch.mockClear();
     await state.saveDefaultStyleSettings();
-    const defaultStyleBody = mockFetch.mock.calls[0]?.[1]?.body?.settings;
+    const defaultStylePut = mockFetch.mock.calls.find(
+      ([url, opts]) =>
+        typeof url === 'string' &&
+        url.includes('/api/default-style-settings') &&
+        opts?.method === 'PUT'
+    );
+    const defaultStyleBody = defaultStylePut?.[1]?.body?.settings;
     expect(defaultStyleBody).toBeDefined();
     expect(defaultStyleBody).not.toHaveProperty('cropMap');
   });

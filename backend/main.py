@@ -184,6 +184,7 @@ render_engine = RemotionRenderEngine(
     hardware_profiler=system_repository.hardware_profiler,
     tool_runtime_resolver=tool_runtime_resolver,
     media_library=media_library,
+    asset_repository=asset_repository,
 )
 
 speech_transcriber = FasterWhisperSpeechTranscriber(
@@ -256,6 +257,10 @@ class RenderRequest(BaseModel):
     job_id: str
     hook_index: int = 0
     video_layout: Optional[str] = "vertical"
+    gaming_split_ratio: Optional[float] = None
+    gameplay_mode: Optional[str] = None
+    gameplay_pan_x: Optional[float] = None
+    facecam_box: Optional[dict[str, Any]] = None
     landscape_background: Optional[str] = "black"
     landscape_blur_radius: Optional[int] = 25
     landscape_darkness: Optional[int] = 35
@@ -873,6 +878,44 @@ def remove_saved_hook(folder_name: str, hook_id: str):
     hooks = asset_repository.delete_saved_hook(folder_name, hook_id)
     return {"saved_hooks": hooks}
 
+
+@app.get("/api/cached/{folder_name}/facecam-box")
+def get_source_facecam_box(folder_name: str):
+    """Retrieve the persisted normalized facecam_box for a cached source video."""
+    try:
+        facecam_box = asset_repository.get_source_facecam_box(folder_name)
+        return {
+            "status": "ok",
+            "folder_name": folder_name,
+            "facecam_box": facecam_box,
+        }
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/api/cached/{folder_name}/facecam-box")
+def update_source_facecam_box(folder_name: str, payload: dict):
+    """Validate and persist (or clear with null) facecam_box on a cached source video."""
+    if not isinstance(payload, dict) or "facecam_box" not in payload:
+        raise HTTPException(status_code=400, detail="Payload must include 'facecam_box'.")
+    try:
+        saved = asset_repository.set_source_facecam_box(folder_name, payload["facecam_box"])
+        return {
+            "status": "ok",
+            "folder_name": folder_name,
+            "facecam_box": saved,
+        }
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 # --- Unified Clip Session Endpoints ---
 
 @app.get("/api/clip-session/{folder_name}/{clip_id}")
@@ -1096,6 +1139,7 @@ def load_ready_clip(req: LoadReadyClipRequest, background_tasks: BackgroundTasks
             "clip": res["job"]["clip"],
             "hooks": res["job"]["hooks"],
             "saved_hooks": res.get("saved_hooks", []),
+            "source_facecam_box": (res["job"].get("video_info") or {}).get("facecam_box"),
             "fps": res["job"]["fps"],
             "session": res["session"],
         }

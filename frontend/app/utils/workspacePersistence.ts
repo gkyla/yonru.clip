@@ -114,6 +114,10 @@ export interface DomainSubtitleStyleReactivityContext {
   subtitleMode?: Ref<string>;
   subtitlesEnabled?: Ref<boolean>;
   videoLayout?: Ref<string>;
+  gamingSplitRatio?: Ref<number>;
+  gameplayMode?: Ref<string>;
+  gameplayPanX?: Ref<number>;
+  facecamBox?: Ref<import('../types/clipper').FacecamBox | null>;
   landscapeBackground?: Ref<string>;
   landscapeBlurRadius?: Ref<number>;
   landscapeDarkness?: Ref<number>;
@@ -195,6 +199,10 @@ export interface WorkspaceReactivityContext {
   subtitleMode?: Ref<string>;
   subtitlesEnabled?: Ref<boolean>;
   videoLayout?: Ref<string>;
+  gamingSplitRatio?: Ref<number>;
+  gameplayMode?: Ref<string>;
+  gameplayPanX?: Ref<number>;
+  facecamBox?: Ref<import('../types/clipper').FacecamBox | null>;
   landscapeBackground?: Ref<string>;
   landscapeBlurRadius?: Ref<number>;
   landscapeDarkness?: Ref<number>;
@@ -334,6 +342,11 @@ export class WorkspacePersistenceCoordinator {
       subtitlesEnabled:
         ctx.subtitleStyle?.subtitlesEnabled ?? ctx.subtitlesEnabled,
       videoLayout: ctx.subtitleStyle?.videoLayout ?? ctx.videoLayout,
+      gamingSplitRatio:
+        ctx.subtitleStyle?.gamingSplitRatio ?? ctx.gamingSplitRatio,
+      gameplayMode: ctx.subtitleStyle?.gameplayMode ?? ctx.gameplayMode,
+      gameplayPanX: ctx.subtitleStyle?.gameplayPanX ?? ctx.gameplayPanX,
+      facecamBox: ctx.subtitleStyle?.facecamBox ?? ctx.facecamBox,
       landscapeBackground:
         ctx.subtitleStyle?.landscapeBackground ?? ctx.landscapeBackground,
       landscapeBlurRadius:
@@ -573,6 +586,10 @@ export class WorkspacePersistenceCoordinator {
           subtitleStyle.subtitleMode,
           subtitleStyle.subtitlesEnabled,
           subtitleStyle.videoLayout,
+          subtitleStyle.gamingSplitRatio,
+          subtitleStyle.gameplayMode,
+          subtitleStyle.gameplayPanX,
+          subtitleStyle.facecamBox,
           subtitleStyle.landscapeBackground,
           subtitleStyle.landscapeBlurRadius,
           subtitleStyle.landscapeDarkness,

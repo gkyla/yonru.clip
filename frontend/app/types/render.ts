@@ -3,7 +3,13 @@
  * Canonical types for the deep render export pipeline.
  */
 
-import type { TimelineTrack, CoverConfig } from './clipper';
+import type {
+  TimelineTrack,
+  CoverConfig,
+  FacecamBox,
+  GameplayMode,
+  VideoLayoutMode
+} from './clipper';
 import type { BackendRenderStylePayload } from '../utils/subtitleStyleCoordinator';
 import type { FlaggedSegment } from '../utils/safetyEngine';
 
@@ -23,7 +29,11 @@ export interface RenderSpec {
   hookIndex?: number;
   outputName?: string;
   fps?: number;
-  videoLayout?: 'vertical' | 'landscape';
+  videoLayout?: VideoLayoutMode;
+  gamingSplitRatio?: number;
+  gameplayMode?: GameplayMode;
+  gameplayPanX?: number;
+  facecamBox?: FacecamBox | null;
   landscapeBackground?: 'black' | 'blur';
   landscapeBlurRadius?: number;
   landscapeDarkness?: number;

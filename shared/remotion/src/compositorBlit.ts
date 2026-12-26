@@ -1,7 +1,12 @@
-import type {
-  CompositorViewport,
-  ViewportFramingResult
+import {
+  clampGameplayPanX,
+  clampGamingSplitRatio,
+  normalizeFacecamBox,
+  normalizeGameplayMode,
+  type CompositorViewport,
+  type ViewportFramingResult
 } from './TimelineFramingIndex';
+import { DEFAULT_FACECAM_BOX } from './types';
 
 export const LANDSCAPE_BLUR_SCALE_DIVISOR = 8;
 export const LANDSCAPE_BLUR_OVERSCAN = 1.08;
@@ -41,6 +46,89 @@ interface SourceRect {
   readonly sy: number;
   readonly sw: number;
   readonly sh: number;
+}
+
+export interface DestRect {
+  readonly dx: number;
+  readonly dy: number;
+  readonly dw: number;
+  readonly dh: number;
+}
+
+export interface GamingSplitGeometry {
+  readonly topPaneH: number;
+  readonly bottomPaneY: number;
+  readonly bottomPaneH: number;
+  readonly facecamSourceRect: SourceRect;
+  readonly gameplayRect:
+    | { readonly mode: 'fill'; readonly sourceRect: SourceRect }
+    | { readonly mode: 'fit'; readonly destRect: DestRect };
+}
+
+/**
+ * Compute Gaming Split pane bounds, aspect-safe upper facecam cover-crop strictly
+ * inside the normalized facecamBox, and lower gameplay fill/fit rectangles.
+ */
+export function computeGamingSplitGeometry(
+  sourceW: number,
+  sourceH: number,
+  viewport: CompositorViewport
+): GamingSplitGeometry {
+  const { containerWidth: width, containerHeight: height } = viewport;
+  const splitRatio = clampGamingSplitRatio(viewport.gamingSplitRatio);
+  const topPaneH = Math.max(1, Math.round(height * splitRatio));
+  const bottomPaneY = topPaneH;
+  const bottomPaneH = Math.max(1, height - topPaneH);
+
+  const box = normalizeFacecamBox(viewport.facecamBox) ?? DEFAULT_FACECAM_BOX;
+  const boxSx = Math.max(0, Math.min(sourceW, box.x * sourceW));
+  const boxSy = Math.max(0, Math.min(sourceH, box.y * sourceH));
+  const boxSw = Math.max(1, Math.min(sourceW - boxSx, box.w * sourceW));
+  const boxSh = Math.max(1, Math.min(sourceH - boxSy, box.h * sourceH));
+
+  // Center cover-crop strictly inside facecamBox so outer OBS borders never leak and aspect never stretches
+  const topAspect = width / topPaneH;
+  const boxAspect = boxSw / boxSh;
+  let camSw = boxSw;
+  let camSh = boxSh;
+  if (boxAspect > topAspect) {
+    camSw = boxSh * topAspect;
+  } else {
+    camSh = boxSw / topAspect;
+  }
+  const camSx = boxSx + (boxSw - camSw) / 2;
+  const camSy = boxSy + (boxSh - camSh) / 2;
+
+  const gameplayMode = normalizeGameplayMode(viewport.gameplayMode);
+  if (gameplayMode === 'fit') {
+    const containScale = Math.min(width / sourceW, bottomPaneH / sourceH);
+    const dw = sourceW * containScale;
+    const dh = sourceH * containScale;
+    const dx = (width - dw) / 2;
+    const dy = bottomPaneY + (bottomPaneH - dh) / 2;
+    return {
+      topPaneH,
+      bottomPaneY,
+      bottomPaneH,
+      facecamSourceRect: { sx: camSx, sy: camSy, sw: camSw, sh: camSh },
+      gameplayRect: { mode: 'fit', destRect: { dx, dy, dw, dh } }
+    };
+  }
+
+  const panX = clampGameplayPanX(viewport.gameplayPanX);
+  const coverScale = Math.max(width / sourceW, bottomPaneH / sourceH);
+  const sw = Math.min(sourceW, width / coverScale);
+  const sh = Math.min(sourceH, bottomPaneH / coverScale);
+  const sx = (panX / 100) * Math.max(0, sourceW - sw);
+  const sy = (sourceH - sh) / 2;
+
+  return {
+    topPaneH,
+    bottomPaneY,
+    bottomPaneH,
+    facecamSourceRect: { sx: camSx, sy: camSy, sw: camSw, sh: camSh },
+    gameplayRect: { mode: 'fill', sourceRect: { sx, sy, sw, sh } }
+  };
 }
 
 function resolveFallbackDimensions(
@@ -230,13 +318,70 @@ function computePanelSourceRect(
   return { sx, sy, sw, sh };
 }
 
-function fillBlack(
+function paintLandscapeBackground(
   ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  vW: number,
+  vH: number,
+  destY: number,
   width: number,
-  height: number
+  height: number,
+  landscapeBackground: 'black' | 'blur',
+  landscapeBlurRadius: number,
+  landscapeDarkness: number,
+  blurSurface?: BlitBlurSurface,
+  clipToRegion = false
 ): void {
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, width, height);
+  if (landscapeBackground !== 'blur' || !blurSurface) {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, destY, width, height);
+    return;
+  }
+
+  try {
+    const blurDraw = drawLandscapeBlurSurface(
+      blurSurface,
+      source,
+      width,
+      height,
+      vW,
+      vH,
+      landscapeBlurRadius
+    );
+    if (blurDraw) {
+      ctx.save();
+      if (clipToRegion) {
+        ctx.beginPath();
+        ctx.rect(0, destY, width, height);
+        ctx.clip();
+      }
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(
+        blurDraw.canvas,
+        0,
+        0,
+        blurDraw.spec.blurWidth,
+        blurDraw.spec.blurHeight,
+        0,
+        destY,
+        width,
+        height
+      );
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, destY, width, height);
+    }
+
+    const darkness = Math.max(0, Math.min(100, landscapeDarkness));
+    if (darkness > 0) {
+      ctx.fillStyle = `rgba(0, 0, 0, ${darkness / 100})`;
+      ctx.fillRect(0, destY, width, height);
+    }
+  } catch {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, destY, width, height);
+  }
 }
 
 function blitLandscapeFrame(
@@ -252,47 +397,20 @@ function blitLandscapeFrame(
 ): boolean {
   const { containerWidth: width, containerHeight: height } = viewport;
 
-  if (landscapeBackground === 'blur' && blurSurface) {
-    try {
-      const blurDraw = drawLandscapeBlurSurface(
-        blurSurface,
-        source,
-        width,
-        height,
-        vW,
-        vH,
-        landscapeBlurRadius
-      );
-      if (blurDraw) {
-        ctx.save();
-        ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(
-          blurDraw.canvas,
-          0,
-          0,
-          blurDraw.spec.blurWidth,
-          blurDraw.spec.blurHeight,
-          0,
-          0,
-          width,
-          height
-        );
-        ctx.restore();
-      } else {
-        fillBlack(ctx, width, height);
-      }
-
-      const darkness = Math.max(0, Math.min(100, landscapeDarkness));
-      if (darkness > 0) {
-        ctx.fillStyle = `rgba(0, 0, 0, ${darkness / 100})`;
-        ctx.fillRect(0, 0, width, height);
-      }
-    } catch {
-      fillBlack(ctx, width, height);
-    }
-  } else {
-    fillBlack(ctx, width, height);
-  }
+  paintLandscapeBackground(
+    ctx,
+    source,
+    vW,
+    vH,
+    0,
+    width,
+    height,
+    landscapeBackground,
+    landscapeBlurRadius,
+    landscapeDarkness,
+    blurSurface,
+    false
+  );
 
   const containScale = Math.min(width / vW, height / vH);
   const dw = vW * containScale;
@@ -308,9 +426,72 @@ function blitLandscapeFrame(
   }
 }
 
+function blitGamingSplitFrame(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  vW: number,
+  vH: number,
+  viewport: CompositorViewport,
+  landscapeBackground: 'black' | 'blur',
+  landscapeBlurRadius: number,
+  landscapeDarkness: number,
+  blurSurface?: BlitBlurSurface
+): boolean {
+  const { containerWidth: width } = viewport;
+  const geom = computeGamingSplitGeometry(vW, vH, viewport);
+  const { topPaneH, bottomPaneY, bottomPaneH, facecamSourceRect, gameplayRect } =
+    geom;
+
+  try {
+    // Upper Facecam pane
+    ctx.drawImage(
+      source,
+      facecamSourceRect.sx,
+      facecamSourceRect.sy,
+      facecamSourceRect.sw,
+      facecamSourceRect.sh,
+      0,
+      0,
+      width,
+      topPaneH
+    );
+
+    // Lower Gameplay pane
+    if (gameplayRect.mode === 'fit') {
+      paintLandscapeBackground(
+        ctx,
+        source,
+        vW,
+        vH,
+        bottomPaneY,
+        width,
+        bottomPaneH,
+        landscapeBackground,
+        landscapeBlurRadius,
+        landscapeDarkness,
+        blurSurface,
+        true
+      );
+
+      const { dx, dy, dw, dh } = gameplayRect.destRect;
+      ctx.drawImage(source, 0, 0, vW, vH, dx, dy, dw, dh);
+    } else {
+      const { sx, sy, sw, sh } = gameplayRect.sourceRect;
+      ctx.drawImage(source, sx, sy, sw, sh, 0, bottomPaneY, width, bottomPaneH);
+    }
+
+    // Crisp 2px horizontal seam divider matching Stacked Multi-Speaker Reframe
+    ctx.fillStyle = CENTER_SEAM_COLOR;
+    ctx.fillRect(0, topPaneH - 1, width, CENTER_SEAM_HEIGHT);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Render a single decoded video/image frame onto the unified Compositor Engine canvas,
- * covering Landscape Background Treatment, single-speaker framing, and Stacked Multi-Speaker Reframe.
+ * covering Gaming Split, Landscape Background Treatment, single-speaker framing, and Stacked Multi-Speaker Reframe.
  */
 export function blitVideoFrameToCanvas(params: BlitVideoFrameParams): boolean {
   const {
@@ -331,6 +512,20 @@ export function blitVideoFrameToCanvas(params: BlitVideoFrameParams): boolean {
   );
   if (vW <= 0 || vH <= 0) {
     return false;
+  }
+
+  if (viewport.videoLayout === 'gaming_split') {
+    return blitGamingSplitFrame(
+      ctx,
+      source,
+      vW,
+      vH,
+      viewport,
+      landscapeBackground,
+      landscapeBlurRadius,
+      landscapeDarkness,
+      blurSurface
+    );
   }
 
   if (viewport.isLandscape) {

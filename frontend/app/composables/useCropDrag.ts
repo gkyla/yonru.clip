@@ -1,5 +1,6 @@
 // useCropDrag.ts - Encapsulates crop dragging and bounds calculation logic
 import { ref } from 'vue';
+import { clampGamingSplitRatio } from '@yonru/remotion';
 import { useClipperState } from './useClipperState';
 import { clampSplitOffset } from './useSplitFramingMode';
 import { calculateCropPercent } from '../utils/cropHelpers';
@@ -23,7 +24,10 @@ export const useCropDrag = (
   const dragStartY = ref(0);
   const dragStartOffsetX = ref(0);
   const dragStartOffsetY = ref(0);
-  const dragTargetHalf = ref<'single' | 'top' | 'bottom'>('single');
+  const dragStartGameplayPanX = ref(50);
+  const dragTargetHalf = ref<'single' | 'top' | 'bottom' | 'gameplay'>(
+    'single'
+  );
 
   function getActiveMode(): 'single' | 'split' {
     if (!state.cropMap.value || state.cropMap.value.length === 0)
@@ -56,8 +60,36 @@ export const useCropDrag = (
     return resolveSplitPointerHalf(container.value, clientY);
   }
 
+  function isPointerInGamingLowerPane(clientY: number): boolean {
+    if (!container?.value) return false;
+    const rect = container.value.getBoundingClientRect();
+    if (rect.height <= 0) return false;
+    const splitRatio = clampGamingSplitRatio(state.gamingSplitRatio?.value);
+    return clientY >= rect.top + rect.height * splitRatio;
+  }
+
   function beginPointerDrag(clientX: number, clientY: number) {
     if (state.videoLayout?.value === 'landscape') return;
+
+    if (state.videoLayout?.value === 'gaming_split') {
+      if (state.facecamRegionEditMode?.value) return;
+      if ((state.gameplayMode?.value || 'fill') !== 'fill') return;
+      const selectedType = state.selectedTimelineItem.value?.type;
+      if (
+        (selectedType === 'text' || selectedType === 'image') &&
+        hasActiveOverlayItems.value
+      ) {
+        return;
+      }
+      if (!isPointerInGamingLowerPane(clientY)) return;
+
+      isDragging.value = true;
+      dragStartX.value = clientX;
+      dragStartY.value = clientY;
+      dragStartGameplayPanX.value = state.gameplayPanX?.value ?? 50;
+      dragTargetHalf.value = 'gameplay';
+      return;
+    }
 
     const isSplitFaceFraming =
       state.cropMode.value === 'face_tracking' &&
@@ -108,6 +140,20 @@ export const useCropDrag = (
     if (!isDragging.value) return;
     const dx = clientX - dragStartX.value;
     const dy = clientY - dragStartY.value;
+
+    if (dragTargetHalf.value === 'gameplay') {
+      const containerWidth =
+        container?.value?.getBoundingClientRect().width || 300;
+      const deltaPercent = (-dx / containerWidth) * 100;
+      const next = Math.max(
+        0,
+        Math.min(100, Math.round(dragStartGameplayPanX.value + deltaPercent))
+      );
+      if (state.gameplayPanX) {
+        state.gameplayPanX.value = next;
+      }
+      return;
+    }
 
     if (state.cropMode.value === 'face_tracking') {
       const newOffsetX = clampSplitOffset(

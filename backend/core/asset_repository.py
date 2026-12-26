@@ -22,6 +22,7 @@ from core.discovery_signals import (
     normalize_discovery_signals,
     normalize_heatmap,
 )
+from core.facecam_region import normalize_facecam_box, validate_facecam_box
 from core.youtube_client import YouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError
 from core.media_transcoder import MediaSpecs, MediaTranscoder
@@ -59,6 +60,7 @@ class _SourceCatalogEntry:
     content_mode: str = DEFAULT_CONTENT_MODE
     heatmap: List[Dict[str, Any]] = field(default_factory=list)
     chapters: List[Dict[str, Any]] = field(default_factory=list)
+    facecam_box: Optional[Dict[str, float]] = None
 
     @property
     def fingerprint(self) -> Tuple[Optional[str], int, int, Optional[Tuple[int, int]], bool, bool, bool]:
@@ -109,6 +111,16 @@ class AssetStore(ABC):
     def set_source_content_mode(self, folder_name: str, content_mode: str) -> Optional[str]:
         """Persist content_mode on a cached source folder's metadata."""
         return validate_content_mode(content_mode)
+
+    def get_source_facecam_box(self, folder_name: str) -> Optional[Dict[str, float]]:
+        """Return the persisted normalized facecam_box for a cached source folder."""
+        return None
+
+    def set_source_facecam_box(
+        self, folder_name: str, facecam_box: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, float]]:
+        """Validate and persist (or clear with None) facecam_box on a cached source folder."""
+        return None if facecam_box is None else validate_facecam_box(facecam_box)
 
     def load_discovery_signals(self, folder_name: str) -> Optional[Dict[str, Any]]:
         """Load persisted compact Discovery Signals for a cached source folder."""
@@ -317,6 +329,9 @@ class AssetRepository(AssetStore):
             ),
             "chapters": normalize_chapters(
                 raw_meta.get("chapters") if isinstance(raw_meta, dict) else None
+            ),
+            "facecam_box": normalize_facecam_box(
+                raw_meta.get("facecam_box") if isinstance(raw_meta, dict) else None
             ),
         }
 
@@ -649,6 +664,7 @@ class AssetRepository(AssetStore):
             content_mode=meta["content_mode"],
             heatmap=meta["heatmap"],
             chapters=meta["chapters"],
+            facecam_box=meta["facecam_box"],
         )
         with self._index_lock:
             self._index_catalog_entry_locked(entry, fallback_video_id=fallback_video_id)
@@ -722,6 +738,7 @@ class AssetRepository(AssetStore):
             "content_mode": entry.content_mode,
             "heatmap": list(entry.heatmap),
             "chapters": list(entry.chapters),
+            "facecam_box": dict(entry.facecam_box) if entry.facecam_box is not None else None,
         }
 
     def get_cached_video(self, url: str) -> Optional[dict]:
@@ -964,6 +981,7 @@ class AssetRepository(AssetStore):
                     "content_mode": resolved_mode,
                     "heatmap": list(resolved_heatmap),
                     "chapters": list(resolved_chapters),
+                    "facecam_box": normalize_facecam_box(updated_meta.get("facecam_box")),
                 }
             )
             if isinstance(info, dict) and isinstance(info.get("storyboards"), list):
@@ -1152,6 +1170,7 @@ class AssetRepository(AssetStore):
                 "hd_ready": (quality == "1080p"),
                 "heatmap": normalize_heatmap(updated_meta.get("heatmap")),
                 "chapters": normalize_chapters(updated_meta.get("chapters")),
+                "facecam_box": normalize_facecam_box(updated_meta.get("facecam_box")),
             }
 
     def _hydrate_cached_video_list_item(self, entry: _SourceCatalogEntry) -> dict:
@@ -1175,6 +1194,7 @@ class AssetRepository(AssetStore):
             "has_hooks": entry.has_hooks,
             "content_mode": entry.content_mode,
             "has_heatmap": len(entry.heatmap) > 0,
+            "facecam_box": dict(entry.facecam_box) if entry.facecam_box is not None else None,
         }
 
     def list_cached_video_ids(self) -> set[str]:
@@ -1278,12 +1298,22 @@ class AssetRepository(AssetStore):
 
     def _resolve_safe_source_folder(self, folder_name: str) -> str:
         """Validate folder_name and return its safe resolved path under source_dir."""
-        if not folder_name or not re.match(r"^[\w\s.\-\[\]]+$", folder_name) or ".." in folder_name:
+        reserved = {
+            "con", "prn", "aux", "nul",
+            *(f"com{i}" for i in range(1, 10)),
+            *(f"lpt{i}" for i in range(1, 10)),
+        }
+        if (
+            not folder_name
+            or not re.match(r"^[\w\s.\-\[\]]+$", folder_name)
+            or ".." in folder_name
+            or folder_name.strip().lower().split(".", 1)[0] in reserved
+        ):
             raise ValueError(f"Invalid or unsafe folder name: {folder_name}")
 
         base_src = os.path.realpath(self.source_dir)
         src_path = os.path.realpath(os.path.join(self.source_dir, folder_name))
-        if os.path.commonpath([base_src, src_path]) != base_src:
+        if os.path.commonpath([base_src, src_path]) != base_src or src_path == base_src:
             raise ValueError(f"Path traversal detected: {folder_name}")
         return src_path
 
@@ -1578,6 +1608,34 @@ class AssetRepository(AssetStore):
         self.invalidate_catalog(folder_name)
         return normalized
 
+    def get_source_facecam_box(self, folder_name: str) -> Optional[Dict[str, float]]:
+        """Read normalized facecam_box from a source folder's metadata.json."""
+        src_path = self._resolve_safe_source_folder(folder_name)
+        if not os.path.isdir(src_path):
+            raise FileNotFoundError(f"Source video folder not found: {folder_name}")
+
+        existing_meta = self._read_source_metadata(src_path) or {}
+        return normalize_facecam_box(existing_meta.get("facecam_box"))
+
+    def set_source_facecam_box(
+        self, folder_name: str, facecam_box: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, float]]:
+        """Validate and persist (or clear with None) facecam_box in metadata.json."""
+        src_path = self._resolve_safe_source_folder(folder_name)
+        if not os.path.isdir(src_path):
+            raise FileNotFoundError(f"Source video folder not found: {folder_name}")
+
+        validated = None if facecam_box is None else validate_facecam_box(facecam_box)
+        existing_meta = self._read_source_metadata(src_path) or {}
+        if validated is None:
+            updated_meta = {k: v for k, v in existing_meta.items() if k != "facecam_box"}
+        else:
+            updated_meta = {**existing_meta, "facecam_box": validated}
+        if self._write_source_metadata(src_path, updated_meta) is None:
+            raise OSError(f"Failed to persist facecam_box for {folder_name}")
+        self.invalidate_catalog(folder_name)
+        return validated
+
     def load_discovery_signals(self, folder_name: str) -> Optional[Dict[str, Any]]:
         """Read and normalize discovery_signals.json for a source folder, returning None if absent/corrupt."""
         signals_path = self._resolve_safe_source_file(folder_name, "discovery_signals.json")
@@ -1725,6 +1783,24 @@ class MockAssetStore(AssetStore):
                 video["content_mode"] = normalized
                 return normalized
         return None
+
+    def get_source_facecam_box(self, folder_name: str) -> Optional[Dict[str, float]]:
+        self.calls.append(("get_source_facecam_box", folder_name))
+        for video in self.cached_videos:
+            if video.get("folder_name") == folder_name:
+                return normalize_facecam_box(video.get("facecam_box"))
+        raise FileNotFoundError(f"Source video folder not found: {folder_name}")
+
+    def set_source_facecam_box(
+        self, folder_name: str, facecam_box: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, float]]:
+        validated = None if facecam_box is None else validate_facecam_box(facecam_box)
+        self.calls.append(("set_source_facecam_box", folder_name, validated))
+        for video in self.cached_videos:
+            if video.get("folder_name") == folder_name:
+                video["facecam_box"] = validated
+                return validated
+        raise FileNotFoundError(f"Source video folder not found: {folder_name}")
 
     def load_discovery_signals(self, folder_name: str) -> Optional[Dict[str, Any]]:
         self.calls.append(("load_discovery_signals", folder_name))
