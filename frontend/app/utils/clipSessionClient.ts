@@ -115,6 +115,10 @@ export interface SourceFacecamBoxResponse {
   facecam_box: FacecamBox | null;
 }
 
+export interface RedetectSourceFacecamBoxResponse extends SourceFacecamBoxResponse {
+  detected: boolean;
+}
+
 export async function loadSourceFacecamBox(
   folderName: string,
   options?: ClipSessionClientOptions
@@ -145,6 +149,29 @@ export async function saveSourceFacecamBox(
     options?.fetcher
   );
   return res.facecam_box ?? null;
+}
+
+export async function redetectSourceFacecamBox(
+  folderName: string,
+  options?: ClipSessionClientOptions & { clipId?: string | null }
+): Promise<RedetectSourceFacecamBoxResponse> {
+  const apiBase = options?.apiBase ?? resolveApiBase();
+  const url = `${apiBase}/api/cached/${encodeURIComponent(folderName)}/facecam-box/redetect`;
+  const body = options?.clipId ? { clip_id: options.clipId } : {};
+  const res = await executeSessionFetch<RedetectSourceFacecamBoxResponse>(
+    url,
+    {
+      method: 'POST',
+      body
+    },
+    options?.fetcher
+  );
+  return {
+    status: res.status,
+    folder_name: res.folder_name,
+    facecam_box: res.facecam_box ?? null,
+    detected: Boolean(res.detected && res.facecam_box)
+  };
 }
 
 /**
@@ -203,6 +230,17 @@ export class ClipSessionClient {
     return saveSourceFacecamBox(folderName, facecamBox, {
       apiBase: this.apiBase,
       fetcher: this.fetcher
+    });
+  }
+
+  public redetectSourceFacecamBox(
+    folderName: string,
+    clipId?: string | null
+  ): Promise<RedetectSourceFacecamBoxResponse> {
+    return redetectSourceFacecamBox(folderName, {
+      apiBase: this.apiBase,
+      fetcher: this.fetcher,
+      clipId
     });
   }
 }

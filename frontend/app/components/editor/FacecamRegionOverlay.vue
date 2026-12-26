@@ -337,27 +337,57 @@
             {{ saveError }}
           </p>
 
+          <!-- Detection Status Notice -->
+          <p
+            v-else-if="noticeMessage"
+            data-testid="facecam-redetect-notice"
+            role="status"
+            class="text-[11px] text-amber-200 bg-amber-950/50 border border-amber-500/40 px-2 py-1 leading-snug"
+          >
+            {{ noticeMessage }}
+          </p>
+
           <!-- Footer Actions -->
           <div
-            class="flex items-center justify-end gap-1.5 pt-1 border-t border-surface-border/70"
+            class="flex items-center justify-between gap-2 pt-1 border-t border-surface-border/70"
           >
             <button
               type="button"
-              data-testid="facecam-cancel-btn"
-              class="cursor-pointer px-2.5 py-1 text-[11px] font-medium border border-surface-border bg-surface-card text-slate-300 hover:text-white hover:border-white/30 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-              @click="handleCancel"
+              data-testid="facecam-redetect-btn"
+              :disabled="isRedetecting || isSaving || !canRedetect"
+              :aria-busy="isRedetecting"
+              class="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border border-surface-border bg-surface-card text-slate-200 hover:text-white hover:border-white/30 active:bg-surface-panel disabled:opacity-50 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+              @click="handleRedetect"
             >
-              Cancel
+              <Icon
+                :name="isRedetecting ? 'ri:loader-4-line' : 'ri:focus-3-line'"
+                aria-hidden="true"
+                class="text-xs shrink-0"
+                :class="{
+                  'animate-spin motion-reduce:animate-none': isRedetecting
+                }"
+              />
+              <span>{{ isRedetecting ? 'Detecting...' : 'Re-detect' }}</span>
             </button>
-            <button
-              type="button"
-              data-testid="facecam-save-btn"
-              :disabled="isSaving"
-              class="cursor-pointer px-3 py-1 text-[11px] font-semibold bg-accent-500 text-surface-dark hover:bg-accent-400 active:bg-accent-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-400"
-              @click="handleSave"
-            >
-              {{ isSaving ? 'Saving...' : 'Save' }}
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="facecam-cancel-btn"
+                class="cursor-pointer px-2.5 py-1 text-[11px] font-medium border border-surface-border bg-surface-card text-slate-300 hover:text-white hover:border-white/30 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                @click="handleCancel"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="facecam-save-btn"
+                :disabled="isSaving || isRedetecting"
+                class="cursor-pointer px-3 py-1 text-[11px] font-semibold bg-accent-500 text-surface-dark hover:bg-accent-400 active:bg-accent-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-400"
+                @click="handleSave"
+              >
+                {{ isSaving ? 'Saving...' : 'Save' }}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -460,8 +490,15 @@ const saveScope = computed<FacecamSaveScope>(
 const isSaving = computed<boolean>(() =>
   Boolean(state.isSavingSourceFacecamBox?.value)
 );
+const isRedetecting = computed<boolean>(() =>
+  Boolean(state.isRedetectingFacecamBox?.value)
+);
+const canRedetect = computed<boolean>(() => Boolean(state.folderName?.value));
 const saveError = computed<string | null>(
   () => state.facecamRegionSaveError?.value ?? null
+);
+const noticeMessage = computed<string | null>(
+  () => state.facecamRegionNotice?.value ?? null
 );
 
 watch(
@@ -556,7 +593,7 @@ const {
   position: computed(() => state.facecamRegionHudPosition?.value ?? null),
   setPosition: pos => state.setFacecamRegionHudPosition?.(pos),
   resetPosition: () => state.resetFacecamRegionHudPosition?.(),
-  reclampTriggers: [saveError, saveScope]
+  reclampTriggers: [saveError, noticeMessage, saveScope]
 });
 
 const activeDragMode = ref<DragHandleId | null>(null);
@@ -733,5 +770,19 @@ function handleCancel() {
 
 async function handleSave() {
   await state.saveFacecamRegion?.({ scope: saveScope.value });
+}
+
+async function handleRedetect() {
+  const detected = await state.redetectFacecamRegion?.(
+    props.sourceWidth,
+    props.sourceHeight
+  );
+  if (detected) {
+    announce('Facecam region updated from auto-detection');
+  } else if (state.facecamRegionSaveError?.value) {
+    announce('Facecam detection failed');
+  } else {
+    announce('No corner facecam detected');
+  }
 }
 </script>

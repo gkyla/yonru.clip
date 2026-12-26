@@ -16,6 +16,7 @@ import uuid
 from typing import Any, Callable, Dict, Generator, List, Literal, Optional, Set, Tuple
 
 from core.facecam_region import (
+    layout_uses_face_tracking,
     normalize_facecam_box,
     normalize_gameplay_mode,
     normalize_gameplay_pan_x,
@@ -1688,7 +1689,7 @@ class RenderEngine(ABC):
             else:
                 transcript_path = os.path.join(os.path.dirname(job["video_info"]["file_path"]), "transcript.json")
 
-        if req.transcript:
+        if req.transcript is not None:
             segments = req.transcript
         elif os.path.exists(transcript_path):
             with open(transcript_path, "r", encoding="utf-8") as f:
@@ -1740,8 +1741,8 @@ class RenderEngine(ABC):
         source_height = h if h > 0 else 1080
         video_layout = getattr(req, "video_layout", "vertical") or "vertical"
 
-        if video_layout == "gaming_split":
-            # Gaming Split uses a static Facecam Region instead of full-frame face tracking (ADR-0052).
+        if not layout_uses_face_tracking(video_layout):
+            # Gaming Split and Landscape Fit use fixed framing instead of full-frame face tracking (ADR-0052).
             crop_x = int(source_width / 2)
         elif req.face_tracking:
             if artifacts is not None and self.clip_session_store is not None:

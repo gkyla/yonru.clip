@@ -341,11 +341,15 @@ def test_run_local_cut_whisper_fails(mock_dependencies, tmp_path):
     assert coordinator.jobs[job_id]["status"] == "ready"
     assert coordinator.jobs[job_id]["clip_path"] == str(clip_file)
 
+    # Whisper exceptions must not persist an empty [] manifest so reopening retries Whisper
     transcript_path = clip_dir / "transcript.json"
-    assert transcript_path.exists()
-    with open(transcript_path, "r") as f:
-        saved_transcript = json.load(f)
-    assert saved_transcript == []
+    assert not transcript_path.exists()
+    assert (
+        coordinator.clip_session_store.get_clip_session(
+            "src_folder", "clip_10_30_fail", create_transcript=False
+        )["transcript"]
+        == []
+    )
 
 
 def test_run_local_cut_whisper_fails_fallback_to_global_transcript(mock_dependencies, tmp_path):
@@ -2501,8 +2505,8 @@ def test_load_ready_clip_backfills_media_specs_and_seeds_probe_cache(mock_depend
     assert cold_adapter.calls == []
 
 
-def test_load_ready_clip_discards_empty_transcript_via_session_store(mock_dependencies, tmp_path):
-    """load_ready_clip prunes empty transcript.json via discard_invalid_transcript and queues background cut."""
+def test_load_ready_clip_preserves_empty_zero_speech_transcript_and_prunes_corrupt(mock_dependencies, tmp_path):
+    """load_ready_clip preserves valid zero-speech transcript.json ([]) as ready while still pruning corrupt files."""
     clips_dir = tmp_path / "clips"
     sources_dir = tmp_path / "sources"
     clip_dir = clips_dir / "vid_empty_t" / "0_10_hook"
@@ -2540,9 +2544,19 @@ def test_load_ready_clip_discards_empty_transcript_via_session_store(mock_depend
 
     mock_bg = MagicMock()
     res = coordinator.load_ready_clip("vid_empty_t", "0_10_hook", background_tasks=mock_bg)
-    assert res["status"] == "queued"
+    assert res["status"] == "ready"
+    assert res["session"]["transcript"] == []
+    assert res["job"]["clip"]["transcript_quote"] == ""
+    assert transcript_path.exists()
+    mock_bg.add_task.assert_not_called()
+
+    # Corrupt transcript is still pruned and queues background transcription
+    transcript_path.write_text("CORRUPT{{{", encoding="utf-8")
+    mock_bg_corrupt = MagicMock()
+    res_corrupt = coordinator.load_ready_clip("vid_empty_t", "0_10_hook", background_tasks=mock_bg_corrupt)
+    assert res_corrupt["status"] == "queued"
     assert not transcript_path.exists()
-    mock_bg.add_task.assert_called_once()
+    mock_bg_corrupt.add_task.assert_called_once()
 
 
 def test_load_ready_clip_preserves_empty_theme_for_two_part_clip_id(mock_dependencies, tmp_path):
@@ -5600,6 +5614,341 @@ def test_gaming_late_vod_storyboard_sheet_reused_between_stage2_and_stage3(tmp_p
     )
     assert coordinator.get_job_summary("gam-late-1")["status"] == "ready"
     assert sb_fetch_calls.count("https://sb.invalid/sb_13.jpg") == 1
+
+
+def _make_fake_create_clip(store, clips_dir, folder_name):
+    def _fake_create_clip(video_path, start, end, theme=None, *, create_transcript=True, **kwargs):
+        cid = store.derive_clip_id(start, end, theme=theme)
+        cdir = clips_dir / folder_name / cid
+        cdir.mkdir(parents=True, exist_ok=True)
+        out = cdir / "video.mp4"
+        out.write_bytes(b"clip-mp4")
+        store.ensure_clip_defaults(
+            folder_name,
+            cid,
+            create_transcript=create_transcript,
+        )
+        return {
+            "file_path": str(out),
+            "asset_url": f"/assets/clips/{folder_name}/{cid}/video.mp4",
+            "thumbnail_url": f"/assets/clips/{folder_name}/{cid}/thumbnail.jpg",
+            "duration": end - start,
+            "clip_id": cid,
+            "folder_name": folder_name,
+            "start": start,
+            "end": end,
+            "theme": theme,
+        }
+
+    return _fake_create_clip
+
+
+def test_gaming_clips_skip_face_tracker_detect_once_and_inherit_source_facecam(
+    mock_dependencies, tmp_path
+):
+    """Gaming clips skip FaceTracker, detect facecam once on source, initialize 35/65 split, and cache for clip 2."""
+    from core.asset_repository import AssetRepository
+    from core.facecam_detector import MockFacecamDetector
+
+    output_dir = tmp_path / "temp_assets"
+    sources_dir = output_dir / "sources"
+    clips_dir = output_dir / "clips"
+    folder_name = "Gaming_VOD_abc12345678"
+    source_dir = sources_dir / folder_name
+    source_dir.mkdir(parents=True)
+    clips_dir.mkdir(parents=True)
+    full_mp4 = source_dir / "full.mp4"
+    full_mp4.write_bytes(b"source-mp4")
+    (source_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "video_id": "abc12345678",
+                "title": "Ranked Match",
+                "channel": "Streamer",
+                "content_mode": "gaming",
+                "added_at": 1700000000.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    detected_box = {"x": 0.02, "y": 0.04, "w": 0.25, "h": 0.25}
+    mock_detector = MockFacecamDetector(result=detected_box)
+    exploding_tracker = MagicMock()
+    exploding_tracker.analyze_video.side_effect = AssertionError(
+        "FaceTracker must never be called for gaming clips"
+    )
+    repo = AssetRepository(
+        output_dir=str(output_dir),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter(default_duration=120.0)),
+    )
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(output_dir),
+        face_tracker=exploding_tracker,
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter(default_duration=15.0)),
+    )
+    mock_dependencies["speech_transcriber"].transcribe.return_value = [
+        {"start": 0.0, "duration": 1.0, "text": "Clutch"}
+    ]
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=repo,
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=exploding_tracker,
+        clip_session_store=store,
+        facecam_detector=mock_detector,
+    )
+
+    _fake_create_clip = _make_fake_create_clip(store, clips_dir, folder_name)
+
+    job_id = "gaming-job-1"
+    coordinator.jobs.create_job(
+        job_id,
+        {
+            "status": "queued",
+            "full_video_path": str(full_mp4),
+            "video_info": {
+                "video_id": "abc12345678",
+                "folder_name": folder_name,
+                "folder_path": str(source_dir),
+                "file_path": str(full_mp4),
+                "content_mode": "gaming",
+                "fps": 30.0,
+            },
+        },
+    )
+
+    with patch.object(store, "create_clip", side_effect=_fake_create_clip), patch.object(
+        store, "extract_clip_audio", return_value="dummy.wav"
+    ):
+        coordinator.run_local_cut(job_id, 0.0, 12.0, theme="First Ace")
+        coordinator.run_local_cut(job_id, 20.0, 32.0, theme="Second Ace")
+
+    # FaceTracker never invoked; FacecamDetector ran exactly once for the whole source
+    exploding_tracker.analyze_video.assert_not_called()
+    assert len(mock_detector.calls) == 1
+    assert repo.get_source_facecam_state(folder_name) == (True, detected_box)
+
+    # Both clips initialized to Gaming Split (35/65, fill, seam-anchored subtitles, inheriting source box)
+    for cid in ("0_12_First_Ace", "20_32_Second_Ace"):
+        session = store.get_clip_session(folder_name, cid)
+        styles = session["style_settings"]
+        assert styles["videoLayout"] == "gaming_split"
+        assert styles["gamingSplitRatio"] == 0.35
+        assert styles["gameplayMode"] == "fill"
+        assert styles["gameplayPanX"] == 50.0
+        assert styles["autoAdaptiveSubtitles"] is True
+        assert styles["facecamBox"] is None
+
+    # Job summary projects source_facecam_box
+    summary = coordinator.get_job_summary(job_id)
+    assert summary["source_facecam_box"] == detected_box
+    assert summary["video"]["facecam_box"] == detected_box
+
+    # Reopening via load_ready_clip and provision_clip never invokes FaceTracker
+    ready_res = coordinator.load_ready_clip(folder_name, "0_12_First_Ace")
+    assert ready_res["status"] == "ready"
+    prov_res = coordinator.provision_clip(job_id, 0.0, 12.0, theme="First Ace")
+    assert prov_res["status"] == "ready"
+    exploding_tracker.analyze_video.assert_not_called()
+    assert len(mock_detector.calls) == 1
+
+
+def test_gaming_clips_no_facecam_cache_negative_and_fallback_to_landscape_with_zero_speech(
+    mock_dependencies, tmp_path
+):
+    """No-cam gaming clips cache negative result, fall back to Landscape (Fit), skip FaceTracker, and round-trip zero-speech []."""
+    from core.asset_repository import AssetRepository
+    from core.facecam_detector import MockFacecamDetector
+
+    output_dir = tmp_path / "temp_assets"
+    sources_dir = output_dir / "sources"
+    clips_dir = output_dir / "clips"
+    folder_name = "NoCam_Gaming_xyz12345678"
+    source_dir = sources_dir / folder_name
+    source_dir.mkdir(parents=True)
+    clips_dir.mkdir(parents=True)
+    full_mp4 = source_dir / "full.mp4"
+    full_mp4.write_bytes(b"source-mp4")
+    # Presence of auto-captions ([Music]) must NOT override Whisper's confirmed zero-speech []
+    (source_dir / "youtube-transcript.json").write_text(
+        json.dumps([{"start": 0.0, "duration": 5.0, "text": "[Music]"}]),
+        encoding="utf-8",
+    )
+    (source_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "video_id": "xyz12345678",
+                "title": "Silent Gameplay",
+                "channel": "NoCam",
+                "content_mode": "gaming",
+                "added_at": 1700000000.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    mock_detector = MockFacecamDetector(result=None)
+    exploding_tracker = MagicMock()
+    exploding_tracker.analyze_video.side_effect = AssertionError(
+        "FaceTracker must never be called for landscape gaming clips"
+    )
+    repo = AssetRepository(
+        output_dir=str(output_dir),
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter(default_duration=120.0)),
+    )
+    store = ClipSessionStore(
+        clips_dir=str(clips_dir),
+        output_dir=str(output_dir),
+        face_tracker=exploding_tracker,
+        media_transcoder=MediaTranscoder(adapter=FakeMediaAdapter(default_duration=12.0)),
+    )
+    # Zero spoken words returned by Whisper
+    mock_dependencies["speech_transcriber"].transcribe.return_value = []
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=repo,
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=exploding_tracker,
+        clip_session_store=store,
+        facecam_detector=mock_detector,
+    )
+
+    _fake_create_clip = _make_fake_create_clip(store, clips_dir, folder_name)
+
+    job_id = "nocam-job-1"
+    coordinator.jobs.create_job(
+        job_id,
+        {
+            "status": "queued",
+            "full_video_path": str(full_mp4),
+            "video_info": {
+                "video_id": "xyz12345678",
+                "folder_name": folder_name,
+                "folder_path": str(source_dir),
+                "file_path": str(full_mp4),
+                "content_mode": "gaming",
+                "fps": 30.0,
+            },
+        },
+    )
+
+    with patch.object(store, "create_clip", side_effect=_fake_create_clip), patch.object(
+        store, "extract_clip_audio", return_value="dummy.wav"
+    ):
+        coordinator.run_local_cut(job_id, 0.0, 10.0, theme="Goal One")
+        coordinator.run_local_cut(job_id, 15.0, 25.0, theme="Goal Two")
+
+    # Negative detection cached -> detector only ran once
+    assert len(mock_detector.calls) == 1
+    assert repo.get_source_facecam_state(folder_name) == (True, None)
+    exploding_tracker.analyze_video.assert_not_called()
+
+    # Both clips fell back to landscape and preserved valid zero-speech transcript []
+    for cid in ("0_10_Goal_One", "15_25_Goal_Two"):
+        t_path = clips_dir / folder_name / cid / "transcript.json"
+        assert t_path.exists()
+        assert json.loads(t_path.read_text(encoding="utf-8")) == []
+        session = store.get_clip_session(folder_name, cid)
+        assert session["style_settings"]["videoLayout"] == "landscape"
+
+    # Reopening zero-speech clip succeeds immediately without re-queuing Whisper
+    mock_bg = MagicMock()
+    reopened = coordinator.load_ready_clip(folder_name, "0_10_Goal_One", background_tasks=mock_bg)
+    assert reopened["status"] == "ready"
+    assert reopened["session"]["transcript"] == []
+    assert reopened["job"]["clip"]["transcript_quote"] == ""
+    mock_bg.add_task.assert_not_called()
+    exploding_tracker.analyze_video.assert_not_called()
+
+    # Replacing a clip when Whisper succeeds with [] does not raise RuntimeError
+    old_cid = "50_60_Old_Clip"
+    old_dir = clips_dir / folder_name / old_cid
+    old_dir.mkdir(parents=True)
+    (old_dir / "video.mp4").write_bytes(b"old")
+    with patch.object(store, "create_clip", side_effect=_fake_create_clip), patch.object(
+        store, "extract_clip_audio", return_value="dummy.wav"
+    ):
+        coordinator.run_local_cut(job_id, 30.0, 40.0, theme="Goal Three", replace_clip_id=old_cid)
+    assert coordinator.jobs.get_job(job_id)["status"] == "ready"
+    assert not old_dir.exists()
+
+
+def test_podcast_clip_still_calls_face_tracker_and_not_facecam_detector(
+    mock_dependencies, tmp_path
+):
+    """Podcast / Talk clips keep existing FaceTracker behavior and skip FacecamDetector."""
+    from core.facecam_detector import MockFacecamDetector
+
+    clips_dir = tmp_path / "clips"
+    clip_dir = clips_dir / "podcast_vid" / "0_10_Talk"
+    clip_dir.mkdir(parents=True)
+    clip_file = clip_dir / "video.mp4"
+    clip_file.write_bytes(b"clip")
+    full_mp4 = tmp_path / "full.mp4"
+    full_mp4.write_bytes(b"source")
+
+    mock_dependencies["asset_repository"].clips_dir = str(clips_dir)
+    mock_dependencies["asset_repository"].output_dir = str(tmp_path)
+    mock_dependencies["speech_transcriber"].transcribe.return_value = [
+        {"start": 0.0, "duration": 1.0, "text": "Hello"}
+    ]
+    mock_tracker = MagicMock()
+    mock_tracker.analyze_video.return_value = [{"time": 0.0, "x": 960}]
+    mock_detector = MockFacecamDetector(result={"x": 0.02, "y": 0.02, "w": 0.25, "h": 0.25})
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        face_tracker=mock_tracker,
+        facecam_detector=mock_detector,
+    )
+    job_id = "podcast-job-1"
+    coordinator.jobs.create_job(
+        job_id,
+        {
+            "status": "queued",
+            "full_video_path": str(full_mp4),
+            "video_info": {
+                "folder_name": "podcast_vid",
+                "content_mode": "podcast",
+                "fps": 30.0,
+            },
+        },
+    )
+    with patch.object(
+        coordinator.clip_session_store,
+        "create_clip",
+        return_value={
+            "file_path": str(clip_file),
+            "folder_name": "podcast_vid",
+            "clip_id": "0_10_Talk",
+            "duration": 10.0,
+            "start": 0.0,
+            "end": 10.0,
+        },
+    ), patch.object(
+        coordinator.clip_session_store,
+        "extract_clip_audio",
+        return_value="dummy.wav",
+    ):
+        coordinator.run_local_cut(job_id, 0.0, 10.0, theme="Talk")
+
+    mock_tracker.analyze_video.assert_called_once()
+    assert mock_detector.calls == []
 
 
 

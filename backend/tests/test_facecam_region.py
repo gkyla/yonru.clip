@@ -400,3 +400,214 @@ def test_get_clip_session_strips_stale_facecam_box_from_default_style_settings(
     assert "facecamBox" not in created_clip_style
     assert created_clip_style["gamingSplitRatio"] == 0.4
 
+
+def test_source_facecam_redetect_endpoint_persists_positive_and_negative_results(
+    env_with_temp_storage, monkeypatch
+):
+    from core.facecam_detector import MockFacecamDetector
+
+    client, repo, _, sources_dir, clips_dir, _ = env_with_temp_storage
+    folder_name = "Redetect_VOD_abc12345678"
+    folder_path = _create_source_folder(sources_dir, folder_name)
+    full_path = os.path.join(folder_path, "full.mp4")
+    with open(full_path, "wb") as f:
+        f.write(b"fake-video")
+
+    detected_box = {"x": 0.03, "y": 0.04, "w": 0.24, "h": 0.24}
+    mock_detector = MockFacecamDetector(results=[detected_box, None])
+    monkeypatch.setattr(main.workflow_coordinator, "facecam_detector", mock_detector)
+
+    # Initially unchecked and None
+    assert repo.get_source_facecam_state(folder_name) == (False, None)
+
+    # First POST detects and persists positive box
+    res_pos = client.post(f"/api/cached/{folder_name}/facecam-box/redetect")
+    assert res_pos.status_code == 200
+    assert res_pos.json() == {
+        "status": "ok",
+        "folder_name": folder_name,
+        "facecam_box": detected_box,
+        "detected": True,
+    }
+    assert mock_detector.calls == [full_path]
+    assert repo.get_source_facecam_state(folder_name) == (True, detected_box)
+    assert client.get(f"/api/cached/{folder_name}/facecam-box").json()["facecam_box"] == detected_box
+
+    # Second POST returns None -> clears saved box and keeps facecam_box_checked=True
+    res_neg = client.post(f"/api/cached/{folder_name}/facecam-box/redetect", json={})
+    assert res_neg.status_code == 200
+    assert res_neg.json() == {
+        "status": "ok",
+        "folder_name": folder_name,
+        "facecam_box": None,
+        "detected": False,
+    }
+    assert repo.get_source_facecam_state(folder_name) == (True, None)
+    assert client.get(f"/api/cached/{folder_name}/facecam-box").json()["facecam_box"] is None
+
+    # Metadata preserves existing keys and records facecam_box_checked
+    with open(os.path.join(folder_path, "metadata.json"), "r", encoding="utf-8") as f:
+        disk_meta = json.load(f)
+    assert disk_meta["title"] == "Test Gaming Stream"
+    assert disk_meta["facecam_box_checked"] is True
+    assert "facecam_box" not in disk_meta
+
+    # Stream-backed source (no full.mp4) falls back to existing Ready Clip video.mp4
+    os.remove(full_path)
+    clip_id = "0_12_clutch"
+    clip_dir = os.path.join(clips_dir, folder_name, clip_id)
+    os.makedirs(clip_dir, exist_ok=True)
+    clip_video = os.path.join(clip_dir, "video.mp4")
+    with open(clip_video, "wb") as f:
+        f.write(b"clip-video")
+    mock_detector_clip = MockFacecamDetector(result=detected_box)
+    monkeypatch.setattr(main.workflow_coordinator, "facecam_detector", mock_detector_clip)
+
+    res_clip = client.post(
+        f"/api/cached/{folder_name}/facecam-box/redetect",
+        json={"clip_id": clip_id},
+    )
+    assert res_clip.status_code == 200
+    assert res_clip.json()["detected"] is True
+    assert res_clip.json()["facecam_box"] == detected_box
+    assert mock_detector_clip.calls == [clip_video]
+
+    # Auto fallback without explicit clip_id when full.mp4 is absent
+    res_auto_clip = client.post(f"/api/cached/{folder_name}/facecam-box/redetect")
+    assert res_auto_clip.status_code == 200
+    assert mock_detector_clip.calls[-1] == clip_video
+
+
+def test_source_facecam_redetect_path_safety_and_missing_video(
+    env_with_temp_storage, monkeypatch
+):
+    from core.facecam_detector import MockFacecamDetector
+
+    client, _, _, sources_dir, _, _ = env_with_temp_storage
+    monkeypatch.setattr(
+        main.workflow_coordinator,
+        "facecam_detector",
+        MockFacecamDetector(result=None),
+    )
+
+    # Traversal / reserved folder names -> 400
+    for bad_folder in ("folder..", "nul", "con"):
+        assert client.post(f"/api/cached/{bad_folder}/facecam-box/redetect").status_code == 400
+
+    # Missing source folder -> 404
+    assert (
+        client.post("/api/cached/missing_vid_12345678901/facecam-box/redetect").status_code
+        == 404
+    )
+
+    # Existing source folder with no full.mp4 and no clip video.mp4 -> 404
+    folder_name = "Empty_VOD_xyz12345678"
+    _create_source_folder(sources_dir, folder_name)
+    assert client.post(f"/api/cached/{folder_name}/facecam-box/redetect").status_code == 404
+
+    # Traversal clip_id -> 400
+    res_bad_clip = client.post(
+        f"/api/cached/{folder_name}/facecam-box/redetect",
+        json={"clip_id": "../evil"},
+    )
+    assert res_bad_clip.status_code == 400
+
+
+def test_layout_uses_face_tracking_helper():
+    from core.facecam_region import layout_uses_face_tracking
+
+    assert layout_uses_face_tracking("vertical") is True
+    assert layout_uses_face_tracking(None) is True
+    assert layout_uses_face_tracking("gaming_split") is False
+    assert layout_uses_face_tracking("landscape") is False
+    assert layout_uses_face_tracking("  GAMING_SPLIT ") is False
+    assert layout_uses_face_tracking(" Landscape ") is False
+
+
+def test_clip_session_and_render_engine_skip_face_tracker_for_landscape_and_zero_speech(
+    env_with_temp_storage, tmp_path
+):
+    from types import SimpleNamespace
+    from core.render_engine import RemotionRenderEngine
+
+    client, _, store, _, clips_dir, _ = env_with_temp_storage
+
+    class ExplodingTracker:
+        def analyze_video(self, *args, **kwargs):
+            raise AssertionError("FaceTracker must be skipped in gaming_split and landscape modes")
+
+    store.face_tracker = ExplodingTracker()
+    folder_name = "Landscape_NoCam_12345678901"
+    clip_id = "0_10_silent"
+    clip_dir = os.path.join(clips_dir, folder_name, clip_id)
+    os.makedirs(clip_dir, exist_ok=True)
+    video_path = os.path.join(clip_dir, "video.mp4")
+    with open(video_path, "wb") as f:
+        f.write(b"mp4")
+    with open(os.path.join(clip_dir, "style_settings.json"), "w", encoding="utf-8") as f:
+        json.dump({"videoLayout": "landscape"}, f)
+    # Disk transcript has stale words, while req.transcript=[] explicitly overrides to zero speech
+    with open(os.path.join(clip_dir, "transcript.json"), "w", encoding="utf-8") as f:
+        json.dump([{"start": 0.0, "duration": 1.0, "text": "Stale"}], f)
+
+    res_get = client.get(f"/api/clip-session/{folder_name}/{clip_id}")
+    assert res_get.status_code == 200
+    assert res_get.json()["session"]["style_settings"]["videoLayout"] == "landscape"
+
+    engine = RemotionRenderEngine(
+        output_dir=str(tmp_path / "out"),
+        face_tracker=ExplodingTracker(),
+        clip_session_store=store,
+    )
+    job = {
+        "job_id": "landscape-job",
+        "clip_path": video_path,
+        "clip_duration": 10.0,
+        "video_info": {"folder_name": folder_name, "file_path": video_path},
+        "clip": {"transcript": []},
+        "fps": 30.0,
+    }
+    req = SimpleNamespace(
+        job_id="landscape-job",
+        hook_index=0,
+        video_layout="landscape",
+        gaming_split_ratio=0.35,
+        gameplay_mode="fill",
+        gameplay_pan_x=50.0,
+        facecam_box=None,
+        landscape_background="blur",
+        landscape_blur_radius=20,
+        landscape_darkness=40,
+        subtitle_position="bottom",
+        subtitle_offset=50,
+        auto_adaptive_subtitles=True,
+        font="Montserrat",
+        font_size=50,
+        face_tracking=True,
+        crop_percent_x=50.0,
+        subtitle_sync_offset=0.0,
+        subtitle_mode="word",
+        timeline_tracks=[],
+        subtitle_animation="pop",
+        subtitle_highlight_mode="color",
+        subtitle_highlight_color="#CFFF50",
+        subtitle_text_color="#FFFFFF",
+        subtitle_stroke_color="#000000",
+        subtitle_stroke_width=0.0,
+        subtitle_font_weight=900,
+        subtitle_text_transform="uppercase",
+        subtitle_background="none",
+        subtitle_background_opacity=0.7,
+        subtitle_word_spacing=0,
+        subtitles_enabled=True,
+        volume=1.0,
+        fps=30.0,
+        transcript=[],
+        output_name="landscape_zero_speech",
+        thumbnail_enabled=False,
+        audio_bleep_enabled=False,
+    )
+    comp = engine.compile_composition(job, req)
+    assert comp.video_layout == "landscape"
+    assert comp.words_data == []
+

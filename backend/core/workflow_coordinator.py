@@ -21,6 +21,7 @@ from core.discovery_signals import (
     normalize_discovery_signals,
     normalize_heatmap,
 )
+from core.facecam_region import normalize_facecam_box
 from core.gemini_errors import HookDiscoveryCancelledError, HookDiscoveryError, no_hooks_found_error
 from core.gemini_models import DEFAULT_GEMINI_MODEL, normalize_gemini_model
 from core.hook_discovery_engine import HookDiscoveryOptions
@@ -95,6 +96,7 @@ class ClipWorkflowCoordinator:
         stream_proxy=None,
         audio_signal_analyzer=None,
         preview_stream_cache=None,
+        facecam_detector=None,
     ):
         self.jobs = job_store
         self.asset_repository = asset_repository
@@ -103,6 +105,9 @@ class ClipWorkflowCoordinator:
         self.prompt_repository = prompt_repository
         self.config_store = config_store
         self.face_tracker = face_tracker
+        self.facecam_detector = facecam_detector
+        self._facecam_detect_locks_guard = threading.Lock()
+        self._facecam_detect_locks: Dict[str, threading.Lock] = {}
         self.stream_proxy = stream_proxy
         self.preview_stream_cache = (
             preview_stream_cache
@@ -443,6 +448,192 @@ class ClipWorkflowCoordinator:
         )
         return {"status": "ready", "crop_map": points}
 
+    def _get_facecam_detector(self) -> Any:
+        if self.facecam_detector is None:
+            from core.facecam_detector import FacecamDetector
+
+            self.facecam_detector = FacecamDetector()
+        return self.facecam_detector
+
+    def _get_facecam_detect_lock(self, folder_name: str) -> threading.Lock:
+        with self._facecam_detect_locks_guard:
+            lock = self._facecam_detect_locks.get(folder_name)
+            if lock is None:
+                lock = threading.Lock()
+                self._facecam_detect_locks[folder_name] = lock
+            return lock
+
+    def _sync_job_source_facecam_box(
+        self,
+        folder_name: str,
+        facecam_box: Optional[Dict[str, float]],
+        *,
+        job_id: Optional[str] = None,
+    ) -> None:
+        sync_fn = getattr(self.jobs, "sync_source_facecam_box", None)
+        if callable(sync_fn):
+            sync_fn(folder_name, facecam_box)
+        if job_id is not None:
+            job = self.jobs.get_job(job_id)
+            if isinstance(job, dict) and isinstance(job.get("video_info"), dict):
+                updated_vinfo = dict(job["video_info"])
+                updated_vinfo["facecam_box"] = (
+                    dict(facecam_box) if facecam_box is not None else None
+                )
+                self.jobs.update_job(job_id, video_info=updated_vinfo)
+
+    def _resolve_sample_video_for_facecam(
+        self, folder_name: str, clip_id: Optional[str] = None
+    ) -> str:
+        if clip_id is not None and clip_id.strip():
+            inspection = self.clip_session_store.inspect_clip(folder_name, clip_id)
+            if inspection.has_video:
+                return inspection.video_path
+
+        cached = self.asset_repository.get_cached_video_by_folder(folder_name)
+        if isinstance(cached, dict):
+            file_path = cached.get("file_path")
+            if isinstance(file_path, str) and os.path.isfile(file_path):
+                return file_path
+            folder_path = cached.get("folder_path")
+            if isinstance(folder_path, str) and folder_path:
+                full_candidate = os.path.join(folder_path, "full.mp4")
+                if os.path.isfile(full_candidate):
+                    return full_candidate
+
+        latest_clip_video = self.clip_session_store.find_latest_clip_video(folder_name)
+        if latest_clip_video:
+            return latest_clip_video
+
+        raise FileNotFoundError(
+            f"No local source or clip video found for facecam detection in '{folder_name}'."
+        )
+
+    def redetect_source_facecam(
+        self, folder_name: str, clip_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Re-run FacecamDetector on a source video (or clip fallback) and persist the result."""
+        self.asset_repository.get_source_facecam_box(folder_name)
+        sample_video = self._resolve_sample_video_for_facecam(folder_name, clip_id=clip_id)
+
+        with self._get_facecam_detect_lock(folder_name):
+            detected = self._get_facecam_detector().detect_facecam(sample_video)
+            saved = self.asset_repository.set_source_facecam_box(folder_name, detected)
+
+        self._sync_job_source_facecam_box(folder_name, saved)
+        return {
+            "status": "ok",
+            "folder_name": folder_name,
+            "facecam_box": saved,
+            "detected": saved is not None,
+        }
+
+    def _is_gaming_source(
+        self,
+        video_info: Optional[Dict[str, Any]] = None,
+        folder_name: Optional[str] = None,
+    ) -> bool:
+        mode = video_info.get("content_mode") if isinstance(video_info, dict) else None
+        if mode is None and folder_name:
+            get_cached = getattr(self.asset_repository, "get_cached_video_by_folder", None)
+            if callable(get_cached):
+                try:
+                    cached = get_cached(folder_name)
+                except Exception:
+                    cached = None
+                if isinstance(cached, dict):
+                    mode = cached.get("content_mode")
+        return normalize_content_mode(mode) == CONTENT_MODE_GAMING
+
+    def _has_clip_style_manifest(
+        self, folder_name: Optional[str], clip_id: Optional[str]
+    ) -> bool:
+        if not folder_name or not clip_id:
+            return False
+        try:
+            clip_dir = self.clip_session_store.resolve_clip_dir(folder_name, clip_id)
+        except ValueError:
+            return False
+        return os.path.exists(os.path.join(clip_dir, "style_settings.json"))
+
+    def _resolve_gaming_source_facecam(
+        self,
+        folder_name: str,
+        sample_video_path: str,
+        *,
+        job_id: Optional[str] = None,
+    ) -> Optional[Dict[str, float]]:
+        with self._get_facecam_detect_lock(folder_name):
+            checked = False
+            cached_box: Optional[Dict[str, float]] = None
+            get_state = getattr(self.asset_repository, "get_source_facecam_state", None)
+            if callable(get_state):
+                try:
+                    raw_state = get_state(folder_name)
+                    if isinstance(raw_state, tuple) and len(raw_state) == 2:
+                        checked = bool(raw_state[0])
+                        cached_box = normalize_facecam_box(raw_state[1])
+                except (FileNotFoundError, ValueError):
+                    checked = False
+                    cached_box = None
+            else:
+                get_box = getattr(self.asset_repository, "get_source_facecam_box", None)
+                if callable(get_box):
+                    try:
+                        cached_box = normalize_facecam_box(get_box(folder_name))
+                        checked = cached_box is not None
+                    except (FileNotFoundError, ValueError):
+                        checked = False
+                        cached_box = None
+
+            if checked:
+                self._sync_job_source_facecam_box(folder_name, cached_box, job_id=job_id)
+                return cached_box
+
+            try:
+                detected = self._get_facecam_detector().detect_facecam(sample_video_path)
+            except Exception as exc:
+                print(
+                    f"[facecam] Detection failed for {folder_name}, falling back to landscape: {exc}"
+                )
+                return None
+
+            saved = normalize_facecam_box(detected)
+            set_fn = getattr(self.asset_repository, "set_source_facecam_box", None)
+            if callable(set_fn):
+                try:
+                    saved = normalize_facecam_box(set_fn(folder_name, detected))
+                except (FileNotFoundError, OSError, ValueError) as exc:
+                    print(f"[facecam] Could not cache facecam box for {folder_name}: {exc}")
+            self._sync_job_source_facecam_box(folder_name, saved, job_id=job_id)
+            return saved
+
+    def _prepare_clip_layout_metadata(
+        self,
+        folder_name: str,
+        clip_id: str,
+        video_path: str,
+        *,
+        is_gaming: bool,
+        had_style_before: bool,
+        job_id: Optional[str] = None,
+    ) -> None:
+        if is_gaming:
+            resolved_box = self._resolve_gaming_source_facecam(
+                folder_name, video_path, job_id=job_id
+            )
+            if not had_style_before:
+                self.clip_session_store.initialize_gaming_clip_layout(
+                    folder_name, clip_id, resolved_box
+                )
+        else:
+            self.clip_session_store.ensure_crop_map(
+                folder_name,
+                clip_id,
+                video_path=video_path,
+                tracker=getattr(self, "face_tracker", None),
+            )
+
     def get_job_summary(self, job_id: str) -> Dict[str, Any]:
         """
         Return a lightweight JobStore poll projection for job status, video metadata, and cut clip summary.
@@ -471,6 +662,7 @@ class ClipWorkflowCoordinator:
                 else self._has_local_source_file(vinfo.get("file_path"))
             )
             video_id = self._resolve_video_id_from_job(job, vinfo)
+            source_facecam_box = normalize_facecam_box(vinfo.get("facecam_box"))
             response["video"] = {
                 "video_id": video_id,
                 "title": vinfo.get("title"),
@@ -484,7 +676,9 @@ class ClipWorkflowCoordinator:
                 "folder_name": folder_name,
                 "has_local_video": has_local_video,
                 "content_mode": normalize_content_mode(vinfo.get("content_mode")),
+                "facecam_box": source_facecam_box,
             }
+            response["source_facecam_box"] = source_facecam_box
             if folder_name is not None:
                 response["folder_name"] = folder_name
         elif job.get("clip_path"):
@@ -1350,13 +1544,17 @@ class ClipWorkflowCoordinator:
             )
 
             if inspection.has_video and inspection.has_valid_transcript:
-                print(f"[provision] Clip {clip_id} already ready on disk. Ensuring defaults and crop map...")
+                is_gaming = self._is_gaming_source(cached_info, folder_name)
+                had_style = self._has_clip_style_manifest(folder_name, clip_id)
+                print(f"[provision] Clip {clip_id} already ready on disk. Ensuring defaults...")
                 self.clip_session_store.ensure_clip_defaults(folder_name, clip_id)
-                self.clip_session_store.ensure_crop_map(
+                self._prepare_clip_layout_metadata(
                     folder_name,
                     clip_id,
-                    video_path=inspection.video_path,
-                    tracker=getattr(self, "face_tracker", None),
+                    inspection.video_path,
+                    is_gaming=is_gaming,
+                    had_style_before=had_style,
+                    job_id=job_id,
                 )
                 finalize_meta = self._finalize_clip_replacement_and_hook_bounds(
                     job_id,
@@ -1459,7 +1657,12 @@ class ClipWorkflowCoordinator:
         """
         Loads and initializes a job state from an existing ready clip on disk.
         """
-        inspection = self.clip_session_store.inspect_clip(folder_name, clip_id)
+        inspection = self.clip_session_store.inspect_clip(
+            folder_name,
+            clip_id,
+            validate_transcript=True,
+            prune_invalid_transcript=True,
+        )
         if not inspection.has_video:
             raise FileNotFoundError("Ready clip assets not found")
         clip_path = inspection.video_path
@@ -1471,21 +1674,38 @@ class ClipWorkflowCoordinator:
         start_time = inspection.start_time
         end_time = inspection.end_time
         theme = inspection.theme
+        is_gaming = self._is_gaming_source(video_info, folder_name)
+        is_transcript_valid = inspection.has_valid_transcript
 
-        # Load unified Clip Session once (heals defaults, migrates legacy cover/audio, computes crop_map)
-        session = self.clip_session_store.get_clip_session(folder_name, clip_id)
+        # Load unified Clip Session once (heals defaults, migrates legacy cover/audio, skips crop_map on gaming)
+        session_kwargs: Dict[str, Any] = {}
+        if is_gaming:
+            session_kwargs["ensure_crop_map"] = False
+        if not is_transcript_valid and self._accepts_kwarg(
+            self.clip_session_store.get_clip_session,
+            "create_transcript",
+            allow_var_keyword=False,
+        ):
+            session_kwargs["create_transcript"] = False
+        if inspection.transcript is not None and self._accepts_kwarg(
+            self.clip_session_store.get_clip_session,
+            "prefetched_transcript",
+            allow_var_keyword=False,
+        ):
+            session_kwargs["prefetched_transcript"] = inspection.transcript
+        session = self.clip_session_store.get_clip_session(
+            folder_name, clip_id, **session_kwargs
+        )
         transcript_data = session.get("transcript")
-        is_transcript_valid = False
         active_quote = "No transcript preview available."
         if isinstance(transcript_data, list) and len(transcript_data) > 0:
-            is_transcript_valid = True
             active_quote = " ".join(
                 [s.get("text", "") for s in transcript_data if isinstance(s, dict)]
             ).strip()
             if len(active_quote) > 1000:
                 active_quote = active_quote[:997] + "..."
-        else:
-            self.clip_session_store.discard_invalid_transcript(folder_name, clip_id)
+        elif is_transcript_valid:
+            active_quote = ""
 
         # Deterministic job_id
         import hashlib
@@ -2854,6 +3074,11 @@ class ClipWorkflowCoordinator:
                     self.clip_session_store.create_clip_from_streams,
                     "cancel_event",
                 )
+                accepts_stream_create_transcript = self._accepts_kwarg(
+                    self.clip_session_store.create_clip_from_streams,
+                    "create_transcript",
+                    allow_var_keyword=False,
+                )
                 for attempt_idx in range(2):
                     _raise_if_cancelled()
                     try:
@@ -2902,6 +3127,8 @@ class ClipWorkflowCoordinator:
                                         }
                                         if accepts_stream_cancel:
                                             stream_kwargs["cancel_event"] = active_cancel
+                                        if accepts_stream_create_transcript:
+                                            stream_kwargs["create_transcript"] = False
                                         return self.clip_session_store.create_clip_from_streams(
                                             folder_name,
                                             session.video_url,
@@ -2923,6 +3150,8 @@ class ClipWorkflowCoordinator:
                             }
                             if accepts_stream_cancel:
                                 direct_kwargs["cancel_event"] = active_cancel
+                            if accepts_stream_create_transcript:
+                                direct_kwargs["create_transcript"] = False
                             return self.clip_session_store.create_clip_from_streams(
                                 folder_name,
                                 video_track["url"],
@@ -2978,14 +3207,23 @@ class ClipWorkflowCoordinator:
                     if isinstance(downloaded_path, str) and downloaded_path
                     else temp_slice_path
                 )
+                create_clip_kwargs: Dict[str, Any] = {
+                    "theme": theme,
+                    "extract_audio": True,
+                    "folder_name": folder_name,
+                    "source_start_offset": 0.0,
+                }
+                if self._accepts_kwarg(
+                    self.clip_session_store.create_clip,
+                    "create_transcript",
+                    allow_var_keyword=False,
+                ):
+                    create_clip_kwargs["create_transcript"] = False
                 return self.clip_session_store.create_clip(
                     effective_path,
                     start_time,
                     end_time,
-                    theme=theme,
-                    extract_audio=True,
-                    folder_name=folder_name,
-                    source_start_offset=0.0,
+                    **create_clip_kwargs,
                 )
             finally:
                 cleanup_candidates = [temp_slice_path, f"{temp_slice_path}.part"]
@@ -3044,15 +3282,30 @@ class ClipWorkflowCoordinator:
             folder_name = self._resolve_folder_name(video_info_dict)
             source_dir = self._resolve_source_dir(video_info_dict, full_path=full_path)
 
+            expected_folder = folder_name or (
+                os.path.basename(os.path.dirname(full_path)) if isinstance(full_path, str) and full_path else None
+            )
+            had_style_before_cut = self._has_clip_style_manifest(
+                expected_folder, derived_clip_id
+            )
             clip: Optional[Dict[str, Any]] = None
             if self._has_local_source_file(full_path):
                 self.jobs.update_job(job_id, status="cutting", error=None, error_detail=None)
+                local_create_kwargs: Dict[str, Any] = {
+                    "theme": theme,
+                    "extract_audio": True,
+                }
+                if self._accepts_kwarg(
+                    self.clip_session_store.create_clip,
+                    "create_transcript",
+                    allow_var_keyword=False,
+                ):
+                    local_create_kwargs["create_transcript"] = False
                 clip = self.clip_session_store.create_clip(
                     full_path,
                     start_time,
                     end_time,
-                    theme=theme,
-                    extract_audio=True,
+                    **local_create_kwargs,
                 )
             else:
                 if not folder_name:
@@ -3076,9 +3329,23 @@ class ClipWorkflowCoordinator:
                     return
 
                 clip_id = self.clip_session_store.derive_clip_id(start_time, end_time, theme=theme)
+                expected_folder = folder_name
+                derived_clip_id = clip_id
+                had_style_before_cut = self._has_clip_style_manifest(
+                    folder_name, clip_id
+                )
                 existing_inspection = self.clip_session_store.inspect_clip(folder_name, clip_id)
                 if existing_inspection.has_video:
-                    self.clip_session_store.ensure_clip_defaults(folder_name, clip_id)
+                    ensure_kwargs: Dict[str, Any] = {}
+                    if self._accepts_kwarg(
+                        self.clip_session_store.ensure_clip_defaults,
+                        "create_transcript",
+                        allow_var_keyword=False,
+                    ):
+                        ensure_kwargs["create_transcript"] = False
+                    self.clip_session_store.ensure_clip_defaults(
+                        folder_name, clip_id, **ensure_kwargs
+                    )
                     duration = round(end_time - start_time, 2)
                     thumb_url = f"/assets/clips/{folder_name}/{clip_id}/thumbnail.jpg"
                     clip = {
@@ -3148,6 +3415,12 @@ class ClipWorkflowCoordinator:
                     resolved_folder = artifacts.folder_name
                     clip_id = artifacts.clip_id
 
+                if expected_folder != resolved_folder or derived_clip_id != clip_id:
+                    had_style_before_cut = self._has_clip_style_manifest(
+                        resolved_folder, clip_id
+                    )
+                is_gaming = self._is_gaming_source(video_info_dict, resolved_folder)
+
                 # Step 3: Use existing transcript if available (prevents overwriting manual edits)
                 inspection = self.clip_session_store.inspect_clip(
                     resolved_folder,
@@ -3160,11 +3433,13 @@ class ClipWorkflowCoordinator:
                     print(f"[transcribe] Reuse existing transcript at {inspection.transcript_path}")
 
                     self.clip_session_store.ensure_clip_defaults(resolved_folder, clip_id)
-                    self.clip_session_store.ensure_crop_map(
+                    self._prepare_clip_layout_metadata(
                         resolved_folder,
                         clip_id,
-                        video_path=clip["file_path"],
-                        tracker=getattr(self, "face_tracker", None),
+                        clip["file_path"],
+                        is_gaming=is_gaming,
+                        had_style_before=had_style_before_cut,
+                        job_id=job_id,
                     )
 
                     if self._is_job_cancelled(job_id):
@@ -3193,17 +3468,36 @@ class ClipWorkflowCoordinator:
                     return
 
                 self.jobs.update_job(job_id, status="transcribing")
-                self.clip_session_store.ensure_clip_defaults(resolved_folder, clip_id)
+                fresh_ensure_kwargs: Dict[str, Any] = {}
+                if self._accepts_kwarg(
+                    self.clip_session_store.ensure_clip_defaults,
+                    "create_transcript",
+                    allow_var_keyword=False,
+                ):
+                    fresh_ensure_kwargs["create_transcript"] = False
+                self.clip_session_store.ensure_clip_defaults(
+                    resolved_folder, clip_id, **fresh_ensure_kwargs
+                )
 
                 crop_error: Optional[Exception] = None
-                with ThreadPoolExecutor(max_workers=1) as crop_executor:
-                    crop_future = crop_executor.submit(
-                        self.clip_session_store.ensure_crop_map,
-                        resolved_folder,
-                        clip_id,
-                        video_path=clip["file_path"],
-                        tracker=getattr(self, "face_tracker", None),
-                    )
+                resolved_facecam_box: Optional[Dict[str, float]] = None
+                transcription_succeeded = False
+                with ThreadPoolExecutor(max_workers=1) as layout_executor:
+                    if is_gaming:
+                        layout_future = layout_executor.submit(
+                            self._resolve_gaming_source_facecam,
+                            resolved_folder,
+                            clip["file_path"],
+                            job_id=job_id,
+                        )
+                    else:
+                        layout_future = layout_executor.submit(
+                            self.clip_session_store.ensure_crop_map,
+                            resolved_folder,
+                            clip_id,
+                            video_path=clip["file_path"],
+                            tracker=getattr(self, "face_tracker", None),
+                        )
                     try:
                         precise_words = None
                         if not audio_missing:
@@ -3215,14 +3509,17 @@ class ClipWorkflowCoordinator:
                                         and os.path.basename(ephemeral_audio_path) != "audio_v2.wav"
                                     )
                                 print("[transcribe] Transcribing clip audio...")
-                                precise_words = self.speech_transcriber.transcribe(
+                                transcribed = self.speech_transcriber.transcribe(
                                     ephemeral_audio_path,
                                     model_size=whisper_model,
                                 )
+                                if isinstance(transcribed, list):
+                                    precise_words = transcribed
+                                    transcription_succeeded = True
                             except Exception as e:
                                 print(f"[transcribe] Whisper failed for clip, falling back to global: {e}")
 
-                        if not precise_words and source_dir:
+                        if not transcription_succeeded and not precise_words and source_dir:
                             global_transcript_path = os.path.join(source_dir, "youtube-transcript.json")
                             if os.path.exists(global_transcript_path):
                                 try:
@@ -3244,6 +3541,7 @@ class ClipWorkflowCoordinator:
                                         if fallback_words:
                                             print(f"[transcribe] Recovered {len(fallback_words)} segments from global transcript fallback")
                                             precise_words = fallback_words
+                                            transcription_succeeded = True
                                 except Exception as ge:
                                     print(f"[transcribe] Failed to parse global transcript fallback: {ge}")
 
@@ -3266,11 +3564,30 @@ class ClipWorkflowCoordinator:
                                 updated_clip["transcript_quote"] = c_quote
                                 self.jobs.update_job(job_id, clip=updated_clip)
                                 print(f"[transcribe] Updated in-memory clip quote for job {job_id}")
+                        elif transcription_succeeded or audio_missing:
+                            # Persist valid empty transcript [] for confirmed zero-speech clips
+                            self.clip_session_store.save_clip_session(
+                                resolved_folder, clip_id, {"transcript": []}
+                            )
+                            clip["transcript_quote"] = ""
+                            job = self.jobs.get_job(job_id)
+                            if job and isinstance(job.get("clip"), dict):
+                                updated_clip = dict(job["clip"])
+                                updated_clip["transcript_quote"] = ""
+                                self.jobs.update_job(job_id, clip=updated_clip)
                     finally:
                         try:
-                            crop_future.result()
+                            layout_result = layout_future.result()
+                            if is_gaming:
+                                resolved_facecam_box = normalize_facecam_box(layout_result)
                         except Exception as ce:
-                            crop_error = ce
+                            if not is_gaming:
+                                crop_error = ce
+
+                if is_gaming and not had_style_before_cut:
+                    self.clip_session_store.initialize_gaming_clip_layout(
+                        resolved_folder, clip_id, resolved_facecam_box
+                    )
 
                 if crop_error is not None:
                     raise crop_error
@@ -3278,7 +3595,12 @@ class ClipWorkflowCoordinator:
                 # Store full clip metadata (never overwrite cancelled jobs)
                 if self._is_job_cancelled(job_id):
                     return
-                if validated_replace_id and not audio_missing and not precise_words:
+                if (
+                    validated_replace_id
+                    and not audio_missing
+                    and not transcription_succeeded
+                    and not precise_words
+                ):
                     raise RuntimeError(
                         "Transcription produced no output; existing Ready Clip was preserved."
                     )

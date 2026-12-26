@@ -13,6 +13,7 @@ import type {
 import { resolveApiBase } from '../utils/apiBase';
 import {
   loadSourceFacecamBox,
+  redetectSourceFacecamBox,
   saveSourceFacecamBox,
   type HttpFetcher
 } from '../utils/clipSessionClient';
@@ -167,8 +168,16 @@ export const useFacecamRegionMode = (
     'isSavingSourceFacecamBox',
     () => false
   );
+  const isRedetectingFacecamBox = useState<boolean>(
+    'isRedetectingFacecamBox',
+    () => false
+  );
   const facecamRegionSaveError = useState<string | null>(
     'facecamRegionSaveError',
+    () => null
+  );
+  const facecamRegionNotice = useState<string | null>(
+    'facecamRegionNotice',
     () => null
   );
   const facecamRegionHudPosition = useState<SplitFramingHudPosition | null>(
@@ -265,6 +274,7 @@ export const useFacecamRegionMode = (
     isPlaying.value = false;
     selectedTimelineItem.value = null;
     facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
     facecamRegionSaveScope.value = 'source';
 
     const seed =
@@ -292,6 +302,7 @@ export const useFacecamRegionMode = (
     sourceHeight = 1080
   ): void {
     facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
     facecamRegionDraft.value = clampFacecamBox(next, sourceWidth, sourceHeight);
   }
 
@@ -344,6 +355,7 @@ export const useFacecamRegionMode = (
   ): void {
     const current = facecamRegionDraft.value ?? effectiveFacecamBox.value;
     facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
     facecamRegionDraft.value = buildCornerPresetFacecamBox(
       corner,
       current.w,
@@ -355,12 +367,70 @@ export const useFacecamRegionMode = (
   function setFacecamRegionSaveScope(scope: FacecamSaveScope): void {
     facecamRegionSaveScope.value = scope;
     facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
   }
 
   function cancelFacecamRegionMode(): void {
     facecamRegionEditMode.value = false;
     facecamRegionDraft.value = null;
     facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
+  }
+
+  async function redetectFacecamRegion(
+    sourceWidth = 1920,
+    sourceHeight = 1080
+  ): Promise<FacecamBox | null> {
+    if (isRedetectingFacecamBox.value || isSavingSourceFacecamBox.value) {
+      return null;
+    }
+    const targetFolder = folderName.value;
+    if (!targetFolder) {
+      facecamRegionSaveError.value =
+        'No parent source video is loaded to detect a facecam.';
+      return null;
+    }
+
+    const seq = ++sourceFetchSeq;
+    isRedetectingFacecamBox.value = true;
+    facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
+    try {
+      const res = await redetectSourceFacecamBox(targetFolder, {
+        clipId: clipId.value,
+        apiBase,
+        fetcher: options.fetcher
+      });
+      if (seq !== sourceFetchSeq || targetFolder !== folderName.value) {
+        return null;
+      }
+      if (res.facecam_box) {
+        sourceFacecamBox.value = res.facecam_box;
+        hydratedSourceFacecamFolder.value = targetFolder;
+        facecamBox.value = null;
+        facecamRegionDraft.value = clampFacecamBox(
+          { ...res.facecam_box },
+          sourceWidth,
+          sourceHeight
+        );
+        facecamRegionNotice.value =
+          'Detected facecam region and saved to the source video.';
+        return res.facecam_box;
+      }
+      sourceFacecamBox.value = null;
+      hydratedSourceFacecamFolder.value = targetFolder;
+      facecamRegionNotice.value =
+        'No corner facecam detected. Drag the frame or pick a corner preset.';
+      return null;
+    } catch (err: unknown) {
+      facecamRegionSaveError.value =
+        err instanceof Error
+          ? err.message
+          : 'Could not re-detect facecam region.';
+      return null;
+    } finally {
+      isRedetectingFacecamBox.value = false;
+    }
   }
 
   async function saveFacecamRegion(
@@ -374,6 +444,7 @@ export const useFacecamRegionMode = (
 
     const scope = saveOptions.scope ?? facecamRegionSaveScope.value;
     facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
 
     if (scope === 'clip') {
       facecamBox.value = { ...draft };
@@ -417,6 +488,7 @@ export const useFacecamRegionMode = (
   function resetClipFacecamToSource(): void {
     facecamBox.value = null;
     facecamRegionSaveError.value = null;
+    facecamRegionNotice.value = null;
   }
 
   function setFacecamRegionHudPosition(
@@ -500,7 +572,9 @@ export const useFacecamRegionMode = (
     facecamRegionDraft,
     facecamRegionSaveScope,
     isSavingSourceFacecamBox,
+    isRedetectingFacecamBox,
     facecamRegionSaveError,
+    facecamRegionNotice,
     facecamRegionHudPosition,
     sourceFacecamBox,
     effectiveFacecamBox,
@@ -513,6 +587,7 @@ export const useFacecamRegionMode = (
     resizeFacecamRegionDraft,
     applyFacecamCornerPreset,
     setFacecamRegionSaveScope,
+    redetectFacecamRegion,
     saveFacecamRegion,
     cancelFacecamRegionMode,
     resetClipFacecamToSource,

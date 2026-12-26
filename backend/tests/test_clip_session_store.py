@@ -1759,11 +1759,23 @@ def test_inspect_clip_and_discard_invalid_transcript():
         assert pruned.has_valid_transcript is False
         assert not os.path.exists(transcript_path)
 
-        # Empty list discarded via discard_invalid_transcript; valid transcript preserved
+        # Valid empty zero-speech list [] is preserved; malformed/non-dict JSON is discarded
         with open(transcript_path, "w", encoding="utf-8") as f:
             json.dump([], f)
-        assert store.discard_invalid_transcript("src_a", "10_25_best_hook") is True
-        assert not os.path.exists(transcript_path)
+        assert store.discard_invalid_transcript("src_a", "10_25_best_hook") is False
+        assert os.path.exists(transcript_path)
+        empty_valid = store.inspect_clip(
+            "src_a", "10_25_best_hook", validate_transcript=True, prune_invalid_transcript=True
+        )
+        assert empty_valid.has_transcript is True
+        assert empty_valid.has_valid_transcript is True
+        assert os.path.exists(transcript_path)
+
+        for bad_payload in ({"oops": 1}, [1, 2], "not-a-list"):
+            with open(transcript_path, "w", encoding="utf-8") as f:
+                json.dump(bad_payload, f)
+            assert store.discard_invalid_transcript("src_a", "10_25_best_hook") is True
+            assert not os.path.exists(transcript_path)
         assert store.discard_invalid_transcript("src_a", "10_25_best_hook") is False
 
         with open(transcript_path, "w", encoding="utf-8") as f:

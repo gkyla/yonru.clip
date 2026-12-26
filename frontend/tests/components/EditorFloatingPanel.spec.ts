@@ -274,4 +274,36 @@ describe('EditorFloatingPanel Gating & Local State Persistence', () => {
     expect(quoteScroll.classes()).toContain('custom-scrollbar');
     expect(quoteScroll.classes()).toContain('p-3');
   });
+
+  it('renders a clear empty state for zero-speech clips without errors or em dashes', async () => {
+    mockFullTranscript.value = [];
+    const wrapper = mount(EditorFloatingPanel, {
+      props: {
+        isPanelOpen: true,
+        editorTab: 'edit'
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          CoverEditor: true,
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+
+    await nextTick();
+    expect(wrapper.text()).toContain('0 Segments');
+    const emptyState = wrapper.find('[data-testid="empty-transcript-state"]');
+    expect(emptyState.exists()).toBe(true);
+    expect(emptyState.text()).toContain('No spoken words in this clip');
+    expect(emptyState.text()).not.toContain('—');
+
+    mockCurrentTime.value = 2.5;
+    await nextTick();
+    mockCurrentTime.value = 5.0;
+    await nextTick();
+    expect(
+      wrapper.find('[data-testid="empty-transcript-state"]').exists()
+    ).toBe(true);
+  });
 });

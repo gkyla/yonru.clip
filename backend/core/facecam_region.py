@@ -13,7 +13,16 @@ GAMEPLAY_PAN_X_MIN = 0.0
 GAMEPLAY_PAN_X_MAX = 100.0
 GAMEPLAY_PAN_X_DEFAULT = 50.0
 
+_FIXED_FRAMING_LAYOUTS = frozenset({"gaming_split", "landscape"})
+
 _EPSILON = 1e-6
+
+
+def layout_uses_face_tracking(video_layout: Any) -> bool:
+    """Return True when a clip layout uses full-frame face tracking (crop_map)."""
+    if isinstance(video_layout, str):
+        return video_layout.strip().lower() not in _FIXED_FRAMING_LAYOUTS
+    return True
 
 
 def _require_finite_number(value: Any, field_name: str) -> float:

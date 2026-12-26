@@ -10,6 +10,10 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Dict, Any, FrozenSet, List, Set, Tuple, cast
 from core.facecam_region import (
+    DEFAULT_GAMEPLAY_MODE,
+    GAMEPLAY_PAN_X_DEFAULT,
+    GAMING_SPLIT_RATIO_DEFAULT,
+    layout_uses_face_tracking,
     normalize_facecam_box,
     normalize_gameplay_mode,
     normalize_gameplay_pan_x,
@@ -68,6 +72,7 @@ class ClipInspection:
     theme: str
     has_valid_bounds: bool
     asset_url: Optional[str]
+    transcript: Optional[List[Any]] = None
 
 CANONICAL_DEFAULT_STYLE_SETTINGS: Dict[str, Any] = {
 
@@ -186,6 +191,46 @@ class ClipSessionStore:
             raise ValueError(f"Path traversal detected in filename: {filename}")
         clip_dir = self.resolve_clip_dir(folder_name, clip_id)
         return os.path.join(clip_dir, filename)
+
+    def find_latest_clip_video(self, folder_name: str) -> Optional[str]:
+        """Return the newest non-symlink Ready Clip video.mp4 under a validated source folder."""
+        if not folder_name:
+            raise ValueError("Folder name must not be empty")
+        self._validate_path_segment(folder_name, folder_name)
+        base = os.path.realpath(self.clips_dir)
+        source_clips_dir = os.path.realpath(os.path.join(self.clips_dir, folder_name))
+        try:
+            common = os.path.commonpath([base, source_clips_dir])
+        except ValueError:
+            raise ValueError(f"Path traversal detected: {folder_name}")
+        if common != base or source_clips_dir == base:
+            raise ValueError(f"Path traversal detected: {folder_name}")
+        if not os.path.isdir(source_clips_dir):
+            return None
+
+        candidates: List[Tuple[float, str, str]] = []
+        with os.scandir(source_clips_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                video_candidate = os.path.join(entry.path, "video.mp4")
+                if os.path.islink(video_candidate) or not os.path.isfile(video_candidate):
+                    continue
+                real_video = os.path.realpath(video_candidate)
+                try:
+                    if os.path.commonpath([source_clips_dir, real_video]) != source_clips_dir:
+                        continue
+                except ValueError:
+                    continue
+                try:
+                    mtime = os.path.getmtime(video_candidate)
+                except OSError:
+                    mtime = 0.0
+                candidates.append((mtime, entry.name, video_candidate))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+        return candidates[0][2]
 
     def resolve_clip_artifacts(
         self,
@@ -376,7 +421,9 @@ class ClipSessionStore:
                 except OSError:
                     pass
 
-    def ensure_clip_defaults(self, folder_name: str, clip_id: str) -> bool:
+    def ensure_clip_defaults(
+        self, folder_name: str, clip_id: str, *, create_transcript: bool = True
+    ) -> bool:
         """
         Auto-heals missing manifests (style_settings, cover_config, transcript,
         thumbnail) in the clip directory using canonical defaults.
@@ -439,9 +486,9 @@ class ClipSessionStore:
             except Exception:
                 pass
 
-        # 3. Transcript
+        # 3. Transcript (skipped when caller is about to run transcription on a new clip)
         clip_transcript_path = os.path.join(clip_dir, "transcript.json")
-        if not os.path.exists(clip_transcript_path):
+        if create_transcript and not os.path.exists(clip_transcript_path):
             self._atomic_write_json(clip_transcript_path, [])
             mutated = True
 
@@ -561,6 +608,8 @@ class ClipSessionStore:
         clip_id: str,
         *,
         ensure_crop_map: bool = True,
+        create_transcript: bool = True,
+        prefetched_transcript: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
         """
         Retrieves the canonical Clip Session aggregate (transcript, cascaded style settings,
@@ -571,12 +620,17 @@ class ClipSessionStore:
         if not os.path.exists(clip_dir):
             os.makedirs(clip_dir, exist_ok=True)
 
-        self.ensure_clip_defaults(folder_name, clip_id)
-
-        # 1. Transcript
-        transcript: List[Any] = self._read_json(
-            os.path.join(clip_dir, "transcript.json"), list, []
+        self.ensure_clip_defaults(
+            folder_name, clip_id, create_transcript=create_transcript
         )
+
+        # 1. Transcript (reuse validated list when prefetched by inspect_clip)
+        if prefetched_transcript is not None:
+            transcript: List[Any] = list(prefetched_transcript)
+        else:
+            transcript = self._read_json(
+                os.path.join(clip_dir, "transcript.json"), list, []
+            )
 
         # 2. Cascaded style settings: CANONICAL <- default_style_settings.json <- clip style_settings.json
         style_settings: Dict[str, Any] = dict(CANONICAL_DEFAULT_STYLE_SETTINGS)
@@ -657,9 +711,9 @@ class ClipSessionStore:
             except Exception:
                 pass
 
-        # 6. Crop map
+        # 6. Crop map (skip full-frame face tracking for Gaming Split and Landscape Fit layouts)
         has_video = os.path.exists(os.path.join(clip_dir, "video.mp4"))
-        if ensure_crop_map and has_video:
+        if ensure_crop_map and has_video and layout_uses_face_tracking(style_settings.get("videoLayout")):
             crop_map = self.ensure_crop_map(folder_name, clip_id)
         else:
             crop_map = self.get_crop_map(folder_name, clip_id)
@@ -858,6 +912,50 @@ class ClipSessionStore:
             return f"{int(start_time)}_{int(end_time)}_{safe_theme}"
         return f"{int(start_time)}_{int(end_time)}"
 
+    def initialize_gaming_clip_layout(
+        self,
+        folder_name: str,
+        clip_id: str,
+        facecam_box: Optional[Dict[str, float]],
+    ) -> Dict[str, Any]:
+        """Initialize a fresh Gaming clip to Gaming Split (35/65, fill) or Landscape (Fit)."""
+        clip_dir = self.resolve_clip_dir(folder_name, clip_id)
+        os.makedirs(clip_dir, exist_ok=True)
+        clip_style_path = os.path.join(clip_dir, "style_settings.json")
+
+        base: Dict[str, Any] = dict(CANONICAL_DEFAULT_STYLE_SETTINGS)
+        default_style = self._read_json(
+            os.path.join(self.output_dir, "default_style_settings.json"), dict, None
+        )
+        if isinstance(default_style, dict) and default_style:
+            base.update(self._sanitize_default_style_settings(default_style))
+        existing_style = self._read_json(clip_style_path, dict, None)
+        if isinstance(existing_style, dict) and existing_style:
+            base.update(existing_style)
+
+        if facecam_box is not None:
+            base.update(
+                {
+                    "videoLayout": "gaming_split",
+                    "gamingSplitRatio": GAMING_SPLIT_RATIO_DEFAULT,
+                    "gameplayMode": DEFAULT_GAMEPLAY_MODE,
+                    "gameplayPanX": GAMEPLAY_PAN_X_DEFAULT,
+                    "autoAdaptiveSubtitles": True,
+                    "facecamBox": None,
+                }
+            )
+        else:
+            base.update(
+                {
+                    "videoLayout": "landscape",
+                    "facecamBox": None,
+                }
+            )
+
+        sanitized = self._sanitize_style_settings(base)
+        self._atomic_write_json(clip_style_path, sanitized)
+        return sanitized
+
     def _finalize_clip_creation(
         self,
         folder_name: str,
@@ -866,6 +964,7 @@ class ClipSessionStore:
         theme: Optional[str],
         *,
         extract_audio: bool,
+        create_transcript: bool = True,
         run_extraction: Callable[[str, str, Optional[str]], Any],
     ) -> Dict[str, Any]:
         """Shared preparation, single-pass FFmpeg invocation, defaults, and cache invalidation."""
@@ -901,7 +1000,9 @@ class ClipSessionStore:
 
         with self._get_clip_creation_lock(folder_name, clip_id):
             if os.path.exists(out_path):
-                self.ensure_clip_defaults(folder_name, clip_id)
+                self.ensure_clip_defaults(
+                    folder_name, clip_id, create_transcript=create_transcript
+                )
                 return result
 
             tmp_token = uuid.uuid4().hex
@@ -921,7 +1022,9 @@ class ClipSessionStore:
                 if os.path.exists(tmp_thumb_path):
                     os.replace(tmp_thumb_path, thumb_path)
 
-                self.ensure_clip_defaults(folder_name, clip_id)
+                self.ensure_clip_defaults(
+                    folder_name, clip_id, create_transcript=create_transcript
+                )
                 self._invalidate_clip_specs_cache(folder_name, clip_id)
                 self.invalidate_ready_clips_cache(folder_name, clip_id)
 
@@ -958,6 +1061,7 @@ class ClipSessionStore:
         theme: Optional[str] = None,
         *,
         extract_audio: bool = False,
+        create_transcript: bool = True,
         folder_name: Optional[str] = None,
         source_start_offset: Optional[float] = None,
     ) -> Dict[str, Any]:
@@ -988,6 +1092,7 @@ class ClipSessionStore:
             end_time,
             theme,
             extract_audio=extract_audio,
+            create_transcript=create_transcript,
             run_extraction=lambda out_path, thumb_path, req_audio_path: self.transcoder.extract_clip_bundle(
                 video_path,
                 extract_start,
@@ -1010,6 +1115,7 @@ class ClipSessionStore:
         video_headers: Optional[Dict[str, str]] = None,
         audio_headers: Optional[Dict[str, str]] = None,
         extract_audio: bool = False,
+        create_transcript: bool = True,
         progress_callback: Optional[Callable[[float], None]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
@@ -1023,6 +1129,7 @@ class ClipSessionStore:
             end_time,
             theme,
             extract_audio=extract_audio,
+            create_transcript=create_transcript,
             run_extraction=lambda out_path, thumb_path, req_audio_path: self.transcoder.extract_clip_bundle_from_streams(
                 video_url,
                 start_time,
@@ -1240,15 +1347,21 @@ class ClipSessionStore:
         return probed
 
     @staticmethod
-    def _is_transcript_file_valid(transcript_path: str) -> bool:
+    def _read_validated_transcript(transcript_path: str) -> Tuple[bool, Optional[List[Any]]]:
         if not os.path.exists(transcript_path):
-            return False
+            return False, None
         try:
             with open(transcript_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return isinstance(data, list) and len(data) > 0
+            if isinstance(data, list) and all(isinstance(item, dict) for item in data):
+                return True, data
+            return False, None
         except Exception:
-            return False
+            return False, None
+
+    @staticmethod
+    def _is_transcript_file_valid(transcript_path: str) -> bool:
+        return ClipSessionStore._read_validated_transcript(transcript_path)[0]
 
     @staticmethod
     def _remove_file_quietly(path: str) -> bool:
@@ -1259,7 +1372,7 @@ class ClipSessionStore:
             return False
 
     def discard_invalid_transcript(self, folder_name: str, clip_id: str) -> bool:
-        """Delete transcript.json if it exists and is empty or invalid JSON."""
+        """Delete transcript.json if it exists and is corrupt, unreadable, or malformed JSON."""
         transcript_path = self._resolve_clip_path(folder_name, clip_id, "transcript.json")
         if not os.path.exists(transcript_path) or self._is_transcript_file_valid(transcript_path):
             return False
@@ -1284,9 +1397,13 @@ class ClipSessionStore:
         has_video = os.path.exists(video_path)
         has_transcript = os.path.exists(transcript_path)
         has_valid_transcript = False
+        validated_transcript: Optional[List[Any]] = None
 
         if validate_transcript or prune_invalid_transcript:
-            has_valid_transcript = has_transcript and self._is_transcript_file_valid(transcript_path)
+            if has_transcript:
+                has_valid_transcript, validated_transcript = (
+                    self._read_validated_transcript(transcript_path)
+                )
             if prune_invalid_transcript and has_transcript and not has_valid_transcript:
                 if self._remove_file_quietly(transcript_path):
                     has_transcript = False
@@ -1310,6 +1427,7 @@ class ClipSessionStore:
             theme=theme,
             has_valid_bounds=has_valid_bounds,
             asset_url=f"/assets/clips/{folder_name}/{clip_id}/video.mp4" if has_video else None,
+            transcript=validated_transcript,
         )
 
     def invalidate_ready_clips_cache(
