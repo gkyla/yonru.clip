@@ -741,10 +741,10 @@
       >
         <!-- Vertical Guide Line -->
         <Transition
-          enter-active-class="transition-opacity duration-150 ease-out"
+          enter-active-class="transition-opacity duration-150 ease-out motion-reduce:transition-none"
           enter-from-class="opacity-0"
           enter-to-class="opacity-100"
-          leave-active-class="transition-opacity duration-150 ease-in"
+          leave-active-class="transition-opacity duration-150 ease-in motion-reduce:transition-none"
           leave-from-class="opacity-100"
           leave-to-class="opacity-0"
         >
@@ -771,10 +771,10 @@
 
         <!-- Horizontal Guide Line -->
         <Transition
-          enter-active-class="transition-opacity duration-150 ease-out"
+          enter-active-class="transition-opacity duration-150 ease-out motion-reduce:transition-none"
           enter-from-class="opacity-0"
           enter-to-class="opacity-100"
-          leave-active-class="transition-opacity duration-150 ease-in"
+          leave-active-class="transition-opacity duration-150 ease-in motion-reduce:transition-none"
           leave-from-class="opacity-100"
           leave-to-class="opacity-0"
         >
@@ -1335,7 +1335,8 @@ const cropState = useCropDrag(
   computed(
     () => activeTextItems.value.length > 0 || activeImageItems.value.length > 0
   ),
-  container
+  container,
+  { width: sourceWidth, height: sourceHeight }
 );
 const { isDragging, startDrag, onDrag, stopDrag, startDragTouch, onDragTouch } =
   cropState;
@@ -1521,6 +1522,12 @@ const stopPreviewMediaListener = preview.bridge.onMessage(event => {
     if (event.width > 0 && event.height > 0) {
       sourceWidth.value = event.width;
       sourceHeight.value = event.height;
+      if (state.videoSourceWidth) {
+        state.videoSourceWidth.value = event.width;
+      }
+      if (state.videoSourceHeight) {
+        state.videoSourceHeight.value = event.height;
+      }
     }
   } else if (
     event.type === 'REMOTION_MEDIA_READY' ||
@@ -2056,11 +2063,7 @@ const canDragCanvas = computed(() => {
   const layout = state?.videoLayout?.value || 'vertical';
   if (layout === 'landscape') return false;
   if (layout === 'gaming_split') {
-    return (
-      (state?.gameplayMode?.value || 'fill') === 'fill' &&
-      !isFacecamRegionOverlayVisible.value &&
-      !isInThumbnailWindow.value
-    );
+    return !isFacecamRegionOverlayVisible.value && !isInThumbnailWindow.value;
   }
   if (state?.cropMode?.value === 'manual') return true;
   if (state?.cropMode?.value === 'face_tracking') {

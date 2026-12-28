@@ -1,19 +1,34 @@
 import {
+  DEFAULT_FACECAM_BOX,
+  DEFAULT_FACECAM_MODE,
+  DEFAULT_FACECAM_POSITION,
   GAMEPLAY_PAN_X_DEFAULT,
   GAMEPLAY_PAN_X_MAX,
   GAMEPLAY_PAN_X_MIN,
   GAMING_SPLIT_RATIO_DEFAULT,
   GAMING_SPLIT_RATIO_MAX,
   GAMING_SPLIT_RATIO_MIN,
+  GAMING_VERTICAL_Y_DEFAULT,
+  GAMING_VERTICAL_Y_MAX,
+  GAMING_VERTICAL_Y_MIN,
   type CropMapEntry,
   type FacecamBox,
+  type FacecamMode,
+  type FacecamPosition,
   type GameplayMode,
   type ImageCropRect,
   type SubtitleWord,
   type VideoLayoutMode
 } from './types';
 
-export type { CropMapEntry, FacecamBox, GameplayMode, VideoLayoutMode };
+export type {
+  CropMapEntry,
+  FacecamBox,
+  FacecamMode,
+  FacecamPosition,
+  GameplayMode,
+  VideoLayoutMode
+};
 
 export function clampGamingSplitRatio(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -26,6 +41,14 @@ export function clampGamingSplitRatio(value: unknown): number {
   return Math.round(clamped * 100) / 100;
 }
 
+export function normalizeFacecamPosition(value: unknown): FacecamPosition {
+  return value === 'bottom' ? 'bottom' : DEFAULT_FACECAM_POSITION;
+}
+
+export function normalizeFacecamMode(value: unknown): FacecamMode {
+  return value === 'fit' ? 'fit' : DEFAULT_FACECAM_MODE;
+}
+
 export function normalizeGameplayMode(value: unknown): GameplayMode {
   return value === 'fit' ? 'fit' : 'fill';
 }
@@ -35,6 +58,390 @@ export function clampGameplayPanX(value: unknown): number {
     return GAMEPLAY_PAN_X_DEFAULT;
   }
   return Math.max(GAMEPLAY_PAN_X_MIN, Math.min(GAMEPLAY_PAN_X_MAX, value));
+}
+
+export interface GamingVerticalPair {
+  readonly facecamVerticalY: number | null;
+  readonly gameplayVerticalY: number | null;
+}
+
+export interface GamingVerticalMoveParams {
+  readonly facecamPosition: FacecamPosition;
+  readonly currentFacecamY: number | null | undefined;
+  readonly currentGameplayY: number | null | undefined;
+  readonly target: 'facecam' | 'gameplay';
+  readonly nextPercent: number;
+}
+
+export interface GamingFitVerticalOrder {
+  readonly facecamPct: number;
+  readonly gameplayPct: number;
+  readonly upperPct: number;
+  readonly lowerPct: number;
+}
+
+export interface SourceRect {
+  readonly sx: number;
+  readonly sy: number;
+  readonly sw: number;
+  readonly sh: number;
+}
+
+export interface DestRect {
+  readonly dx: number;
+  readonly dy: number;
+  readonly dw: number;
+  readonly dh: number;
+}
+
+export interface GamingFitVerticalMetrics {
+  readonly facecamPosition: FacecamPosition;
+  readonly facecamPaneH: number;
+  readonly gameplayPaneH: number;
+  readonly boxRect: SourceRect;
+  readonly facecamDestRect: DestRect;
+  readonly gameplayDestRect: DestRect;
+  readonly upperH: number;
+  readonly lowerH: number;
+  readonly freeSpace: number;
+  readonly upperPct: number;
+  readonly lowerPct: number;
+  readonly facecamPct: number;
+  readonly gameplayPct: number;
+  readonly verticalGap: number;
+  readonly seamY: number;
+  readonly drawSeam: boolean;
+  readonly subtitleSeamRatio: number;
+}
+
+export interface ReprojectGamingVerticalParams {
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+  readonly currentViewport: CompositorViewport;
+  readonly nextGamingSplitRatio?: number;
+  readonly nextFacecamMode?: FacecamMode;
+}
+
+export function resolveFacecamBoxSourceRect(
+  sourceW: number,
+  sourceH: number,
+  facecamBox: FacecamBox | null | undefined
+): SourceRect {
+  const safeSourceW = sourceW > 0 ? sourceW : 1920;
+  const safeSourceH = sourceH > 0 ? sourceH : 1080;
+  const box = normalizeFacecamBox(facecamBox) ?? DEFAULT_FACECAM_BOX;
+  const sx = Math.max(0, Math.min(safeSourceW, box.x * safeSourceW));
+  const sy = Math.max(0, Math.min(safeSourceH, box.y * safeSourceH));
+  const sw = Math.max(1, Math.min(safeSourceW - sx, box.w * safeSourceW));
+  const sh = Math.max(1, Math.min(safeSourceH - sy, box.h * safeSourceH));
+  return { sx, sy, sw, sh };
+}
+
+export function normalizeGamingVerticalY(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  const clamped = Math.max(
+    GAMING_VERTICAL_Y_MIN,
+    Math.min(GAMING_VERTICAL_Y_MAX, value)
+  );
+  return Math.round(clamped * 100) / 100;
+}
+
+export function resolveGamingFitVerticalOrder(
+  facecamPosition: FacecamPosition,
+  facecamVerticalY: number | null | undefined,
+  gameplayVerticalY: number | null | undefined
+): GamingFitVerticalOrder {
+  const pos = normalizeFacecamPosition(facecamPosition);
+  const normCam = normalizeGamingVerticalY(facecamVerticalY);
+  const normGame = normalizeGamingVerticalY(gameplayVerticalY);
+  if (normCam === null && normGame === null) {
+    return {
+      facecamPct: GAMING_VERTICAL_Y_DEFAULT,
+      gameplayPct: GAMING_VERTICAL_Y_DEFAULT,
+      upperPct: GAMING_VERTICAL_Y_DEFAULT,
+      lowerPct: GAMING_VERTICAL_Y_DEFAULT
+    };
+  }
+  const camSet = normCam !== null;
+  const gameSet = normGame !== null;
+  const rawCam = normCam ?? GAMING_VERTICAL_Y_DEFAULT;
+  const rawGame = normGame ?? GAMING_VERTICAL_Y_DEFAULT;
+  let upperPct = pos === 'bottom' ? rawGame : rawCam;
+  let lowerPct = pos === 'bottom' ? rawCam : rawGame;
+  const upperSet = pos === 'bottom' ? gameSet : camSet;
+  const lowerSet = pos === 'bottom' ? camSet : gameSet;
+
+  if (upperPct > lowerPct) {
+    if (upperSet && !lowerSet) {
+      lowerPct = upperPct;
+    } else if (lowerSet && !upperSet) {
+      upperPct = lowerPct;
+    } else {
+      const mid = Math.round(((upperPct + lowerPct) / 2) * 100) / 100;
+      upperPct = mid;
+      lowerPct = mid;
+    }
+  }
+
+  return {
+    facecamPct: pos === 'bottom' ? lowerPct : upperPct,
+    gameplayPct: pos === 'bottom' ? upperPct : lowerPct,
+    upperPct,
+    lowerPct
+  };
+}
+
+export function resolveGamingVerticalMove(
+  params: GamingVerticalMoveParams
+): GamingVerticalPair {
+  const pos = normalizeFacecamPosition(params.facecamPosition);
+  const current = resolveGamingFitVerticalOrder(
+    pos,
+    params.currentFacecamY,
+    params.currentGameplayY
+  );
+  const clampedNext =
+    normalizeGamingVerticalY(params.nextPercent) ?? GAMING_VERTICAL_Y_DEFAULT;
+  const isUpperTarget =
+    (pos === 'top' && params.target === 'facecam') ||
+    (pos === 'bottom' && params.target === 'gameplay');
+
+  let upperPct = current.upperPct;
+  let lowerPct = current.lowerPct;
+  if (isUpperTarget) {
+    upperPct = clampedNext;
+    lowerPct = Math.max(lowerPct, upperPct);
+  } else {
+    lowerPct = clampedNext;
+    upperPct = Math.min(upperPct, lowerPct);
+  }
+
+  return {
+    facecamVerticalY: pos === 'bottom' ? lowerPct : upperPct,
+    gameplayVerticalY: pos === 'bottom' ? upperPct : lowerPct
+  };
+}
+
+export function mirrorGamingVerticalPositions(
+  facecamVerticalY: number | null | undefined,
+  gameplayVerticalY: number | null | undefined
+): GamingVerticalPair {
+  const normCam = normalizeGamingVerticalY(facecamVerticalY);
+  const normGame = normalizeGamingVerticalY(gameplayVerticalY);
+  if (normCam === null && normGame === null) {
+    return { facecamVerticalY: null, gameplayVerticalY: null };
+  }
+  return {
+    facecamVerticalY: normGame ?? GAMING_VERTICAL_Y_DEFAULT,
+    gameplayVerticalY: normCam ?? GAMING_VERTICAL_Y_DEFAULT
+  };
+}
+
+export function isDefaultGamingVerticalPlacement(
+  facecamVerticalY: number | null | undefined,
+  gameplayVerticalY: number | null | undefined
+): boolean {
+  const normCam = normalizeGamingVerticalY(facecamVerticalY);
+  const normGame = normalizeGamingVerticalY(gameplayVerticalY);
+  if (normCam === null && normGame === null) return true;
+  const camVal = normCam ?? GAMING_VERTICAL_Y_DEFAULT;
+  const gameVal = normGame ?? GAMING_VERTICAL_Y_DEFAULT;
+  return (
+    Math.abs(camVal - GAMING_VERTICAL_Y_DEFAULT) < 0.05 &&
+    Math.abs(gameVal - GAMING_VERTICAL_Y_DEFAULT) < 0.05
+  );
+}
+
+/**
+ * Compute Gaming Split Fit-mode vertical frame bounds, actual rendered heights,
+ * push-on-contact non-overlapping positions, seam visibility, and subtitle midpoint.
+ */
+export function computeGamingFitVerticalMetrics(
+  sourceW: number,
+  sourceH: number,
+  viewport: CompositorViewport
+): GamingFitVerticalMetrics {
+  const { containerWidth: width, containerHeight: height } = viewport;
+  const safeSourceW = sourceW > 0 ? sourceW : 1920;
+  const safeSourceH = sourceH > 0 ? sourceH : 1080;
+  const splitRatio = clampGamingSplitRatio(viewport.gamingSplitRatio);
+  const facecamPosition = normalizeFacecamPosition(viewport.facecamPosition);
+  const facecamMode = normalizeFacecamMode(viewport.facecamMode);
+  const facecamPaneH = Math.max(1, Math.round(height * splitRatio));
+  const gameplayPaneH = Math.max(1, height - facecamPaneH);
+
+  const boxRect = resolveFacecamBoxSourceRect(
+    safeSourceW,
+    safeSourceH,
+    viewport.facecamBox
+  );
+  const { sx: boxSx, sy: boxSy, sw: boxSw, sh: boxSh } = boxRect;
+
+  let facecamDrawW = width;
+  let facecamDrawH = facecamPaneH;
+  let facecamDrawX = 0;
+  if (facecamMode === 'fit') {
+    const camScale = Math.min(width / boxSw, facecamPaneH / boxSh);
+    facecamDrawW = boxSw * camScale;
+    facecamDrawH = boxSh * camScale;
+    facecamDrawX = (width - facecamDrawW) / 2;
+  }
+
+  const gameScale = Math.min(width / safeSourceW, gameplayPaneH / safeSourceH);
+  const gameplayDrawW = safeSourceW * gameScale;
+  const gameplayDrawH = safeSourceH * gameScale;
+  const gameplayDrawX = (width - gameplayDrawW) / 2;
+
+  const upperH = facecamPosition === 'bottom' ? gameplayDrawH : facecamDrawH;
+  const lowerH = facecamPosition === 'bottom' ? facecamDrawH : gameplayDrawH;
+  const freeSpace = Math.max(0, height - upperH - lowerH);
+
+  const order = resolveGamingFitVerticalOrder(
+    facecamPosition,
+    viewport.facecamVerticalY,
+    viewport.gameplayVerticalY
+  );
+  const upperY = (order.upperPct / 100) * freeSpace;
+  const lowerY = upperH + (order.lowerPct / 100) * freeSpace;
+
+  const facecamDrawY = facecamPosition === 'bottom' ? lowerY : upperY;
+  const gameplayDrawY = facecamPosition === 'bottom' ? upperY : lowerY;
+
+  const upperBottom = upperY + upperH;
+  const lowerTop = lowerY;
+  const verticalGap = Math.max(0, lowerTop - upperBottom);
+  const seamY = (upperBottom + lowerTop) / 2;
+  const drawSeam = facecamMode === 'fill' && verticalGap <= 1;
+  const subtitleSeamRatio =
+    height > 0 ? Math.round((seamY / height) * 10000) / 10000 : 0.5;
+
+  return {
+    facecamPosition,
+    facecamPaneH,
+    gameplayPaneH,
+    boxRect,
+    facecamDestRect: {
+      dx: facecamDrawX,
+      dy: facecamDrawY,
+      dw: facecamDrawW,
+      dh: facecamDrawH
+    },
+    gameplayDestRect: {
+      dx: gameplayDrawX,
+      dy: gameplayDrawY,
+      dw: gameplayDrawW,
+      dh: gameplayDrawH
+    },
+    upperH,
+    lowerH,
+    freeSpace,
+    upperPct: order.upperPct,
+    lowerPct: order.lowerPct,
+    facecamPct: order.facecamPct,
+    gameplayPct: order.gameplayPct,
+    verticalGap,
+    seamY,
+    drawSeam,
+    subtitleSeamRatio
+  };
+}
+
+/**
+ * Re-project saved Gaming Split Fit vertical percentages after Split Ratio or
+ * Facecam Fill/Fit height changes so an uncontacted frame stays anchored at its
+ * pixel Y coordinate and height growth pushes on contact without leaving bounds.
+ */
+export function reprojectGamingVerticalPositions(
+  params: ReprojectGamingVerticalParams
+): GamingVerticalPair {
+  const {
+    sourceWidth,
+    sourceHeight,
+    currentViewport,
+    nextGamingSplitRatio,
+    nextFacecamMode
+  } = params;
+  const normCam = normalizeGamingVerticalY(currentViewport.facecamVerticalY);
+  const normGame = normalizeGamingVerticalY(currentViewport.gameplayVerticalY);
+  if (normCam === null && normGame === null) {
+    return { facecamVerticalY: null, gameplayVerticalY: null };
+  }
+
+  const prevMetrics = computeGamingFitVerticalMetrics(
+    sourceWidth,
+    sourceHeight,
+    currentViewport
+  );
+  const nextViewport: CompositorViewport = {
+    ...currentViewport,
+    gamingSplitRatio:
+      nextGamingSplitRatio !== undefined
+        ? clampGamingSplitRatio(nextGamingSplitRatio)
+        : currentViewport.gamingSplitRatio,
+    facecamMode:
+      nextFacecamMode !== undefined
+        ? normalizeFacecamMode(nextFacecamMode)
+        : currentViewport.facecamMode
+  };
+  const nextMetrics = computeGamingFitVerticalMetrics(
+    sourceWidth,
+    sourceHeight,
+    nextViewport
+  );
+  if (nextMetrics.freeSpace <= 0) {
+    return { facecamVerticalY: normCam, gameplayVerticalY: normGame };
+  }
+
+  const pos = prevMetrics.facecamPosition;
+  const upperH = nextMetrics.upperH;
+  const lowerH = nextMetrics.lowerH;
+  const freeSpace = nextMetrics.freeSpace;
+
+  let upperY: number;
+  let lowerY: number;
+  if (pos === 'top') {
+    upperY = Math.max(0, Math.min(freeSpace, prevMetrics.facecamDestRect.dy));
+    lowerY = Math.max(
+      upperH,
+      Math.min(upperH + freeSpace, prevMetrics.gameplayDestRect.dy)
+    );
+    if (upperY + upperH > lowerY) {
+      lowerY = Math.min(upperH + freeSpace, upperY + upperH);
+      upperY = Math.max(0, Math.min(upperY, lowerY - upperH));
+    }
+  } else {
+    const prevCamBottom =
+      prevMetrics.facecamDestRect.dy + prevMetrics.facecamDestRect.dh;
+    lowerY = Math.max(
+      upperH,
+      Math.min(upperH + freeSpace, prevCamBottom - lowerH)
+    );
+    upperY = Math.max(0, Math.min(freeSpace, prevMetrics.gameplayDestRect.dy));
+    if (upperY + upperH > lowerY) {
+      upperY = Math.max(0, lowerY - upperH);
+    }
+  }
+
+  let upperPct =
+    normalizeGamingVerticalY((upperY / freeSpace) * 100) ??
+    GAMING_VERTICAL_Y_DEFAULT;
+  let lowerPct =
+    normalizeGamingVerticalY(((lowerY - upperH) / freeSpace) * 100) ??
+    GAMING_VERTICAL_Y_DEFAULT;
+  if (upperPct > lowerPct) {
+    if (pos === 'bottom') {
+      upperPct = lowerPct;
+    } else {
+      lowerPct = upperPct;
+    }
+  }
+
+  return {
+    facecamVerticalY: pos === 'bottom' ? lowerPct : upperPct,
+    gameplayVerticalY: pos === 'bottom' ? upperPct : lowerPct
+  };
 }
 
 export function normalizeFacecamBox(value: unknown): FacecamBox | null {
@@ -132,8 +539,12 @@ export interface CompositorViewport {
   readonly videoLayout: VideoLayoutMode;
   readonly isLandscape: boolean;
   readonly gamingSplitRatio: number;
+  readonly facecamPosition: FacecamPosition;
+  readonly facecamMode: FacecamMode;
   readonly gameplayMode: GameplayMode;
   readonly gameplayPanX: number;
+  readonly facecamVerticalY: number | null;
+  readonly gameplayVerticalY: number | null;
   readonly facecamBox: FacecamBox | null;
   readonly containerWidth: number;
   readonly containerHeight: number;
@@ -159,8 +570,12 @@ export interface ViewportFramingParams {
   videoLayout?: VideoLayoutMode;
   isLandscape?: boolean;
   gamingSplitRatio?: number;
+  facecamPosition?: FacecamPosition;
+  facecamMode?: FacecamMode;
   gameplayMode?: GameplayMode;
   gameplayPanX?: number;
+  facecamVerticalY?: number | null;
+  gameplayVerticalY?: number | null;
   facecamBox?: FacecamBox | null;
   sourceWidth?: number;
   sourceHeight?: number;
@@ -1266,8 +1681,12 @@ function resolveCompositorViewport(
     params.videoLayout ?? (params.isLandscape ? 'landscape' : 'vertical');
   const isLandscape = videoLayout === 'landscape';
   const gamingSplitRatio = clampGamingSplitRatio(params.gamingSplitRatio);
+  const facecamPosition = normalizeFacecamPosition(params.facecamPosition);
+  const facecamMode = normalizeFacecamMode(params.facecamMode);
   const gameplayMode = normalizeGameplayMode(params.gameplayMode);
   const gameplayPanX = clampGameplayPanX(params.gameplayPanX);
+  const facecamVerticalY = normalizeGamingVerticalY(params.facecamVerticalY);
+  const gameplayVerticalY = normalizeGamingVerticalY(params.gameplayVerticalY);
   const facecamBox = normalizeFacecamBox(params.facecamBox);
   const containerWidth = params.CONTAINER_W ?? 1080;
   const containerHeight = params.CONTAINER_H ?? 1920;
@@ -1296,8 +1715,12 @@ function resolveCompositorViewport(
     videoLayout,
     isLandscape,
     gamingSplitRatio,
+    facecamPosition,
+    facecamMode,
     gameplayMode,
     gameplayPanX,
+    facecamVerticalY,
+    gameplayVerticalY,
     facecamBox,
     containerWidth,
     containerHeight,
@@ -1570,7 +1993,16 @@ export class TimelineFramingIndex {
 
   getSubtitleSeamRatio(targetTime: number): number | null {
     if (this.viewport.videoLayout === 'gaming_split') {
-      return this.viewport.gamingSplitRatio;
+      if (this.viewport.gameplayMode === 'fit') {
+        return computeGamingFitVerticalMetrics(
+          this.viewport.sourceWidth,
+          this.viewport.sourceHeight,
+          this.viewport
+        ).subtitleSeamRatio;
+      }
+      return this.viewport.facecamPosition === 'bottom'
+        ? Math.round((1 - this.viewport.gamingSplitRatio) * 100) / 100
+        : this.viewport.gamingSplitRatio;
     }
     if (this.isSplitAt(targetTime)) {
       return 0.5;

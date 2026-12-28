@@ -1,5 +1,12 @@
 // useClipperJob.ts - Reactive bridge delegating to IngestionJobCoordinator
 import { markRaw } from 'vue';
+import {
+  DEFAULT_FACECAM_MODE,
+  DEFAULT_FACECAM_POSITION,
+  normalizeFacecamMode,
+  normalizeFacecamPosition,
+  normalizeGamingVerticalY
+} from '@yonru/remotion';
 import { useTimelineState } from './useTimelineState';
 import { useAppNotifier } from './useAppNotifier';
 import { mapThumbnailOverlays } from '../utils/thumbnailHelpers';
@@ -39,6 +46,8 @@ import type {
   CoverPanelTab,
   CropMapPoint,
   FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   GameplayMode,
   Hook,
   HookExtractOptions,
@@ -216,8 +225,24 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     () => 'vertical'
   );
   const gamingSplitRatio = useState<number>('gamingSplitRatio', () => 0.35);
+  const facecamPosition = useState<FacecamPosition>(
+    'facecamPosition',
+    () => DEFAULT_FACECAM_POSITION
+  );
+  const facecamMode = useState<FacecamMode>(
+    'facecamMode',
+    () => DEFAULT_FACECAM_MODE
+  );
   const gameplayMode = useState<GameplayMode>('gameplayMode', () => 'fill');
   const gameplayPanX = useState<number>('gameplayPanX', () => 50);
+  const facecamVerticalY = useState<number | null>(
+    'facecamVerticalY',
+    () => null
+  );
+  const gameplayVerticalY = useState<number | null>(
+    'gameplayVerticalY',
+    () => null
+  );
   const facecamBox = useState<FacecamBox | null>('facecamBox', () => null);
   const sourceFacecamBox = useState<FacecamBox | null>(
     'sourceFacecamBox',
@@ -328,9 +353,15 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     if (styles.videoLayout) videoLayout.value = styles.videoLayout;
     if (styles.gamingSplitRatio !== undefined)
       gamingSplitRatio.value = styles.gamingSplitRatio;
+    facecamPosition.value = normalizeFacecamPosition(styles.facecamPosition);
+    facecamMode.value = normalizeFacecamMode(styles.facecamMode);
     if (styles.gameplayMode) gameplayMode.value = styles.gameplayMode;
     if (styles.gameplayPanX !== undefined)
       gameplayPanX.value = styles.gameplayPanX;
+    facecamVerticalY.value = normalizeGamingVerticalY(styles.facecamVerticalY);
+    gameplayVerticalY.value = normalizeGamingVerticalY(
+      styles.gameplayVerticalY
+    );
     if (styles.facecamBox !== undefined)
       facecamBox.value = styles.facecamBox ?? null;
     if (styles.autoAdaptiveSubtitles !== undefined)
@@ -1197,6 +1228,10 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     renderStatus.value = 'idle';
     fullTranscript.value = [];
     cropMap.value = markRaw([]);
+    facecamPosition.value = DEFAULT_FACECAM_POSITION;
+    facecamMode.value = DEFAULT_FACECAM_MODE;
+    facecamVerticalY.value = null;
+    gameplayVerticalY.value = null;
     facecamBox.value = null;
 
     resetTimelineTracksState();

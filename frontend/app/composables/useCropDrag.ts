@@ -3,7 +3,19 @@ import { ref } from 'vue';
 import { clampGamingSplitRatio } from '@yonru/remotion';
 import { useClipperState } from './useClipperState';
 import { clampSplitOffset } from './useSplitFramingMode';
+import {
+  CANVAS_CENTER_Y,
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
+  SNAP_THRESHOLD,
+  useSnappingGuides
+} from './useSnappingGuides';
 import { calculateCropPercent } from '../utils/cropHelpers';
+import {
+  computeGamingVerticalDragUpdate,
+  resolveGamingVerticalDragStart,
+  type GamingVerticalDragTarget
+} from '../utils/gamingVerticalDrag';
 import {
   isSplitFramingAtTimelineTime,
   resolveSplitPointerHalf
@@ -15,9 +27,11 @@ export const useCropDrag = (
   previewScale: { value: number },
   maxOffset: { value: number },
   hasActiveOverlayItems: { value: boolean },
-  container?: { value: HTMLElement | null }
+  container?: { value: HTMLElement | null },
+  sourceDimensions?: { width: { value: number }; height: { value: number } }
 ) => {
   const state = useClipperState();
+  const snapping = useSnappingGuides();
   const isDragging = ref(false);
   const dragStartX = ref(0);
   const dragStartPercent = ref(50);
@@ -25,9 +39,15 @@ export const useCropDrag = (
   const dragStartOffsetX = ref(0);
   const dragStartOffsetY = ref(0);
   const dragStartGameplayPanX = ref(50);
-  const dragTargetHalf = ref<'single' | 'top' | 'bottom' | 'gameplay'>(
-    'single'
-  );
+  const gamingVerticalSession = ref<GamingVerticalDragTarget | null>(null);
+  const dragTargetHalf = ref<
+    | 'single'
+    | 'top'
+    | 'bottom'
+    | 'gameplay'
+    | 'gaming_facecam'
+    | 'gaming_gameplay'
+  >('single');
 
   function getActiveMode(): 'single' | 'split' {
     if (!state.cropMap.value || state.cropMap.value.length === 0)
@@ -60,11 +80,15 @@ export const useCropDrag = (
     return resolveSplitPointerHalf(container.value, clientY);
   }
 
-  function isPointerInGamingLowerPane(clientY: number): boolean {
+  function isPointerInGamingGameplayPane(clientY: number): boolean {
     if (!container?.value) return false;
     const rect = container.value.getBoundingClientRect();
     if (rect.height <= 0) return false;
     const splitRatio = clampGamingSplitRatio(state.gamingSplitRatio?.value);
+    const facecamPosition = state.facecamPosition?.value || 'top';
+    if (facecamPosition === 'bottom') {
+      return clientY <= rect.top + rect.height * (1 - splitRatio);
+    }
     return clientY >= rect.top + rect.height * splitRatio;
   }
 
@@ -73,7 +97,6 @@ export const useCropDrag = (
 
     if (state.videoLayout?.value === 'gaming_split') {
       if (state.facecamRegionEditMode?.value) return;
-      if ((state.gameplayMode?.value || 'fill') !== 'fill') return;
       const selectedType = state.selectedTimelineItem.value?.type;
       if (
         (selectedType === 'text' || selectedType === 'image') &&
@@ -81,7 +104,39 @@ export const useCropDrag = (
       ) {
         return;
       }
-      if (!isPointerInGamingLowerPane(clientY)) return;
+
+      if ((state.gameplayMode?.value || 'fill') === 'fit') {
+        if (!container?.value) return;
+        const rect = container.value.getBoundingClientRect();
+        const session = resolveGamingVerticalDragStart({
+          clientX,
+          clientY,
+          rect,
+          canvasWidth: CANVAS_WIDTH,
+          canvasHeight: CANVAS_HEIGHT,
+          sourceWidth: sourceDimensions?.width.value || 1920,
+          sourceHeight: sourceDimensions?.height.value || 1080,
+          gamingSplitRatio: state.gamingSplitRatio?.value,
+          facecamPosition: state.facecamPosition?.value,
+          facecamMode: state.facecamMode?.value,
+          gameplayPanX: state.gameplayPanX?.value,
+          facecamVerticalY: state.facecamVerticalY?.value,
+          gameplayVerticalY: state.gameplayVerticalY?.value,
+          facecamBox:
+            state.facecamBox?.value ?? state.sourceFacecamBox?.value ?? null
+        });
+        if (!session) return;
+
+        isDragging.value = true;
+        dragStartX.value = clientX;
+        dragStartY.value = clientY;
+        gamingVerticalSession.value = session;
+        dragTargetHalf.value =
+          session.target === 'facecam' ? 'gaming_facecam' : 'gaming_gameplay';
+        return;
+      }
+
+      if (!isPointerInGamingGameplayPane(clientY)) return;
 
       isDragging.value = true;
       dragStartX.value = clientX;
@@ -136,10 +191,48 @@ export const useCropDrag = (
     }
   }
 
-  function applyPointerDrag(clientX: number, clientY: number) {
+  function applyPointerDrag(
+    clientX: number,
+    clientY: number,
+    isAltPressed = false
+  ) {
     if (!isDragging.value) return;
     const dx = clientX - dragStartX.value;
     const dy = clientY - dragStartY.value;
+
+    if (
+      dragTargetHalf.value === 'gaming_facecam' ||
+      dragTargetHalf.value === 'gaming_gameplay'
+    ) {
+      const session = gamingVerticalSession.value;
+      const rectHeight = container?.value?.getBoundingClientRect().height || 0;
+      if (!session || rectHeight <= 0) return;
+
+      const update = computeGamingVerticalDragUpdate({
+        session,
+        deltaY: dy,
+        rectHeight,
+        canvasHeight: CANVAS_HEIGHT,
+        canvasCenterY: CANVAS_CENTER_Y,
+        snapThreshold: SNAP_THRESHOLD,
+        snappingEnabled: snapping.isSnappingEnabled.value,
+        isAltPressed
+      });
+
+      if (update.snappedCenterY !== null) {
+        snapping.setHorizontalGuide(update.snappedCenterY, 'frame_center');
+      } else {
+        snapping.clearGuides();
+      }
+
+      if (state.facecamVerticalY) {
+        state.facecamVerticalY.value = update.facecamVerticalY;
+      }
+      if (state.gameplayVerticalY) {
+        state.gameplayVerticalY.value = update.gameplayVerticalY;
+      }
+      return;
+    }
 
     if (dragTargetHalf.value === 'gameplay') {
       const containerWidth =
@@ -188,14 +281,22 @@ export const useCropDrag = (
   }
 
   function startDrag(e: MouseEvent) {
+    if (typeof e.button === 'number' && e.button !== 0) return;
     beginPointerDrag(e.clientX, e.clientY);
   }
 
   function onDrag(e: MouseEvent) {
-    applyPointerDrag(e.clientX, e.clientY);
+    applyPointerDrag(e.clientX, e.clientY, Boolean(e.altKey));
   }
 
   function stopDrag() {
+    if (
+      dragTargetHalf.value === 'gaming_facecam' ||
+      dragTargetHalf.value === 'gaming_gameplay'
+    ) {
+      snapping.clearGuides();
+    }
+    gamingVerticalSession.value = null;
     isDragging.value = false;
   }
 

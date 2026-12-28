@@ -1,12 +1,17 @@
 import type {
   FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   GameplayMode,
   SubtitleStyleSettings,
   VideoLayoutMode
 } from '../types/clipper';
 import {
+  DEFAULT_FACECAM_MODE,
+  DEFAULT_FACECAM_POSITION,
   GAMEPLAY_PAN_X_DEFAULT,
-  GAMING_SPLIT_RATIO_DEFAULT
+  GAMING_SPLIT_RATIO_DEFAULT,
+  normalizeGamingVerticalY
 } from '@yonru/remotion';
 import {
   SUBTITLE_PRESETS,
@@ -33,8 +38,12 @@ export interface RemotionStyleBundle {
   position: string;
   videoLayout: VideoLayoutMode;
   gamingSplitRatio: number;
+  facecamPosition: FacecamPosition;
+  facecamMode: FacecamMode;
   gameplayMode: GameplayMode;
   gameplayPanX: number;
+  facecamVerticalY: number | null;
+  gameplayVerticalY: number | null;
   facecamBox: FacecamBox | null;
   landscapeBackground: 'black' | 'blur';
   landscapeBlurRadius: number;
@@ -48,8 +57,12 @@ export interface RemotionStyleBundle {
 export interface BackendRenderStylePayload {
   video_layout: string;
   gaming_split_ratio: number;
+  facecam_position: FacecamPosition;
+  facecam_mode: FacecamMode;
   gameplay_mode: GameplayMode;
   gameplay_pan_x: number;
+  facecam_vertical_y: number | null;
+  gameplay_vertical_y: number | null;
   facecam_box: FacecamBox | null;
   landscape_background: string;
   landscape_blur_radius: number;
@@ -78,8 +91,12 @@ export interface BackendRenderStylePayload {
 export const DEFAULT_SUBTITLE_STYLES: SubtitleStyleSettings = {
   videoLayout: 'vertical',
   gamingSplitRatio: GAMING_SPLIT_RATIO_DEFAULT,
+  facecamPosition: DEFAULT_FACECAM_POSITION,
+  facecamMode: DEFAULT_FACECAM_MODE,
   gameplayMode: 'fill',
   gameplayPanX: GAMEPLAY_PAN_X_DEFAULT,
+  facecamVerticalY: null,
+  gameplayVerticalY: null,
   facecamBox: null,
   landscapeBackground: 'black',
   landscapeBlurRadius: 25,
@@ -152,11 +169,25 @@ export class SubtitleStyleCoordinator {
         overrides.gamingSplitRatio !== undefined
           ? overrides.gamingSplitRatio
           : (base.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT),
+      facecamPosition:
+        overrides.facecamPosition ??
+        base.facecamPosition ??
+        DEFAULT_FACECAM_POSITION,
+      facecamMode:
+        overrides.facecamMode ?? base.facecamMode ?? DEFAULT_FACECAM_MODE,
       gameplayMode: overrides.gameplayMode ?? base.gameplayMode ?? 'fill',
       gameplayPanX:
         overrides.gameplayPanX !== undefined
           ? overrides.gameplayPanX
           : (base.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT),
+      facecamVerticalY:
+        overrides.facecamVerticalY !== undefined
+          ? normalizeGamingVerticalY(overrides.facecamVerticalY)
+          : (base.facecamVerticalY ?? null),
+      gameplayVerticalY:
+        overrides.gameplayVerticalY !== undefined
+          ? normalizeGamingVerticalY(overrides.gameplayVerticalY)
+          : (base.gameplayVerticalY ?? null),
       facecamBox:
         overrides.facecamBox !== undefined
           ? overrides.facecamBox
@@ -341,8 +372,12 @@ export class SubtitleStyleCoordinator {
       position: settings.subtitlePosition || 'center',
       videoLayout: settings.videoLayout || 'vertical',
       gamingSplitRatio: settings.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT,
+      facecamPosition: settings.facecamPosition || DEFAULT_FACECAM_POSITION,
+      facecamMode: settings.facecamMode || DEFAULT_FACECAM_MODE,
       gameplayMode: settings.gameplayMode || 'fill',
       gameplayPanX: settings.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT,
+      facecamVerticalY: normalizeGamingVerticalY(settings.facecamVerticalY),
+      gameplayVerticalY: normalizeGamingVerticalY(settings.gameplayVerticalY),
       facecamBox: settings.facecamBox ?? null,
       landscapeBackground: settings.landscapeBackground || 'black',
       landscapeBlurRadius: settings.landscapeBlurRadius ?? 25,
@@ -379,8 +414,12 @@ export class SubtitleStyleCoordinator {
       video_layout: settings.videoLayout || 'vertical',
       gaming_split_ratio:
         settings.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT,
+      facecam_position: settings.facecamPosition || DEFAULT_FACECAM_POSITION,
+      facecam_mode: settings.facecamMode || DEFAULT_FACECAM_MODE,
       gameplay_mode: settings.gameplayMode || 'fill',
       gameplay_pan_x: settings.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT,
+      facecam_vertical_y: normalizeGamingVerticalY(settings.facecamVerticalY),
+      gameplay_vertical_y: normalizeGamingVerticalY(settings.gameplayVerticalY),
       facecam_box: settings.facecamBox ?? null,
       landscape_background: settings.landscapeBackground || 'black',
       landscape_blur_radius: settings.landscapeBlurRadius ?? 25,

@@ -3,6 +3,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref } from 'vue';
 import { useCropDrag } from '../../app/composables/useCropDrag';
 import { useClipperState } from '../../app/composables/useClipperState';
+import { useSnappingGuides } from '../../app/composables/useSnappingGuides';
+import {
+  computeGamingVerticalDragUpdate,
+  resolveGamingVerticalDragStart
+} from '../../app/utils/gamingVerticalDrag';
 
 function createMockContainer() {
   const el = document.createElement('div');
@@ -25,6 +30,7 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
   beforeEach(() => {
     const state = useClipperState();
     state.videoLayout.value = 'vertical';
+    state.facecamPosition.value = 'top';
     state.cropMode.value = 'face_tracking';
     state.cropPercentX.value = 50;
     state.coverEnabled.value = false;
@@ -342,9 +348,11 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     expect(state.gameplayPanX.value).toBe(0);
     stopDrag();
 
-    // Fit mode disables gameplay panning
+    // Fit mode disables horizontal gameplay panning on empty backdrop clicks
     state.gameplayMode.value = 'fit';
-    startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
+    state.facecamVerticalY.value = null;
+    state.gameplayVerticalY.value = null;
+    startDrag({ clientX: 200, clientY: 20 } as MouseEvent);
     expect(isDragging.value).toBe(false);
 
     // Editing facecam region disables gameplay panning
@@ -352,5 +360,345 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     state.facecamRegionEditMode.value = true;
     startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
     expect(isDragging.value).toBe(false);
+  });
+
+  it('drags Gaming Split Fit frames vertically with push-on-contact, Fit height hit-testing, center snapping, and Alt bypass', () => {
+    const el = document.createElement('div');
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      height: 960,
+      left: 0,
+      width: 540,
+      bottom: 960,
+      right: 540,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    });
+    const mockContainer = ref<HTMLElement | null>(el);
+    const sourceDimensions = { width: ref(1920), height: ref(1080) };
+
+    const state = useClipperState();
+    const snapping = useSnappingGuides();
+    snapping.isSnappingEnabled.value = true;
+    snapping.clearGuides();
+
+    state.videoLayout.value = 'gaming_split';
+    state.gamingSplitRatio.value = 0.35;
+    state.facecamPosition.value = 'top';
+    state.facecamMode.value = 'fill';
+    state.gameplayMode.value = 'fit';
+    state.gameplayPanX.value = 50;
+    state.facecamVerticalY.value = null;
+    state.gameplayVerticalY.value = null;
+    state.facecamBox.value = { x: 0.02, y: 0.02, w: 0.25, h: 0.25 };
+    state.facecamRegionEditMode.value = false;
+
+    const { startDrag, onDrag, stopDrag, isDragging } = useCropDrag(
+      ref(1.0),
+      ref(1000),
+      ref(false),
+      mockContainer,
+      sourceDimensions
+    );
+
+    // Non-primary mouse button is ignored
+    startDrag({ clientX: 200, clientY: 300, button: 2 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+
+    // Empty blurred backdrop above Facecam (canvas y=100 < 320.25) ignores click
+    startDrag({ clientX: 200, clientY: 50, button: 0 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+
+    // Drag Facecam up independently; gameplay stays at 50 and gameplayPanX is untouched
+    startDrag({ clientX: 200, clientY: 300, button: 0 } as MouseEvent);
+    expect(isDragging.value).toBe(true);
+    onDrag({ clientX: 200, clientY: 140, altKey: true } as MouseEvent);
+    expect(state.facecamVerticalY.value).toBeLessThan(1);
+    expect(state.gameplayVerticalY.value).toBe(50);
+    expect(state.gameplayPanX.value).toBe(50);
+
+    // Push-on-contact dragging Facecam down past Gameplay
+    onDrag({ clientX: 200, clientY: 420, altKey: true } as MouseEvent);
+    expect(state.facecamVerticalY.value).toBeGreaterThan(80);
+    expect(state.gameplayVerticalY.value).toBe(state.facecamVerticalY.value);
+    stopDrag();
+
+    // Magnetic center snapping on Fit+Fit flush stack centered at y=960
+    state.facecamMode.value = 'fit';
+    state.facecamVerticalY.value = null;
+    state.gameplayVerticalY.value = null;
+    startDrag({ clientX: 270, clientY: 300, button: 0 } as MouseEvent);
+    expect(isDragging.value).toBe(true);
+    onDrag({ clientX: 270, clientY: 304, altKey: false } as MouseEvent);
+    expect(state.facecamVerticalY.value).toBe(50);
+    expect(state.gameplayVerticalY.value).toBe(50);
+    expect(snapping.activeGuides.value.horizontal).toEqual({
+      position: 960,
+      type: 'frame_center'
+    });
+
+    // Alt bypasses magnetic center snapping and clears the guide
+    onDrag({ clientX: 270, clientY: 304, altKey: true } as MouseEvent);
+    expect(state.facecamVerticalY.value).toBeGreaterThan(50);
+    expect(snapping.activeGuides.value.horizontal).toBeUndefined();
+    stopDrag();
+    expect(snapping.activeGuides.value.horizontal).toBeUndefined();
+
+    // Active facecamRegionEditMode blocks vertical drag
+    state.facecamRegionEditMode.value = true;
+    startDrag({ clientX: 270, clientY: 300, button: 0 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+    state.facecamRegionEditMode.value = false;
+
+    // Active selected overlay item blocks vertical drag
+    state.selectedTimelineItem.value = {
+      type: 'text',
+      id: 'txt-1',
+      start: 0,
+      duration: 5
+    };
+    const overlayDrag = useCropDrag(
+      ref(1.0),
+      ref(1000),
+      ref(true),
+      mockContainer,
+      sourceDimensions
+    );
+    overlayDrag.startDrag({
+      clientX: 270,
+      clientY: 300,
+      button: 0
+    } as MouseEvent);
+    expect(overlayDrag.isDragging.value).toBe(false);
+  });
+
+  it('tracks the upper gameplay pane when facecamPosition is bottom and flips back for top', () => {
+    const previewScale = ref(1.0);
+    const maxOffset = ref(1000);
+    const hasActiveTextItems = ref(false);
+    const mockContainer = createMockContainer();
+
+    const state = useClipperState();
+    state.videoLayout.value = 'gaming_split';
+    state.gamingSplitRatio.value = 0.35;
+    state.facecamPosition.value = 'bottom';
+    state.gameplayMode.value = 'fill';
+    state.gameplayPanX.value = 50;
+    state.facecamRegionEditMode.value = false;
+
+    const { startDrag, onDrag, stopDrag, isDragging } = useCropDrag(
+      previewScale,
+      maxOffset,
+      hasActiveTextItems,
+      mockContainer
+    );
+
+    // Lower facecam pane (y=800 > 650) must not drag gameplay pan
+    startDrag({ clientX: 200, clientY: 800 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+
+    // Upper gameplay pane (y=300 <= 650) drags gameplayPanX horizontally and clamps [0..100]
+    startDrag({ clientX: 200, clientY: 300 } as MouseEvent);
+    expect(isDragging.value).toBe(true);
+    onDrag({ clientX: 100, clientY: 300 } as MouseEvent);
+    expect(state.gameplayPanX.value).toBeGreaterThan(50);
+    onDrag({ clientX: -5000, clientY: 300 } as MouseEvent);
+    expect(state.gameplayPanX.value).toBe(100);
+    onDrag({ clientX: 5000, clientY: 300 } as MouseEvent);
+    expect(state.gameplayPanX.value).toBe(0);
+    stopDrag();
+
+    // Flipping back to top restores lower-pane gameplay drag
+    state.facecamPosition.value = 'top';
+    state.gameplayPanX.value = 50;
+    startDrag({ clientX: 200, clientY: 100 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+    startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
+    expect(isDragging.value).toBe(true);
+    stopDrag();
+  });
+
+  it('computes hit-testing, overlap tie-breaks, center snapping, and guards in gamingVerticalDrag helpers', () => {
+    const baseRect = { left: 0, top: 0, width: 540, height: 960 };
+    const camBox = { x: 0.02, y: 0.02, w: 0.25, h: 0.25 };
+
+    // Zero container dimensions return null
+    expect(
+      resolveGamingVerticalDragStart({
+        clientX: 270,
+        clientY: 300,
+        rect: { left: 0, top: 0, width: 0, height: 960 },
+        canvasWidth: 1080,
+        canvasHeight: 1920,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        gamingSplitRatio: 0.35,
+        facecamPosition: 'top',
+        facecamMode: 'fit',
+        gameplayPanX: 50,
+        facecamVerticalY: null,
+        gameplayVerticalY: null,
+        facecamBox: camBox
+      })
+    ).toBeNull();
+
+    // Zero freeSpace returns null
+    expect(
+      resolveGamingVerticalDragStart({
+        clientX: 270,
+        clientY: 300,
+        rect: baseRect,
+        canvasWidth: 1080,
+        canvasHeight: 1920,
+        sourceWidth: 540,
+        sourceHeight: 1080,
+        gamingSplitRatio: 0.5,
+        facecamPosition: 'top',
+        facecamMode: 'fill',
+        gameplayPanX: 50,
+        facecamVerticalY: null,
+        gameplayVerticalY: null,
+        facecamBox: camBox
+      })
+    ).toBeNull();
+
+    // Empty backdrop click misses both frames
+    expect(
+      resolveGamingVerticalDragStart({
+        clientX: 270,
+        clientY: 40,
+        rect: baseRect,
+        canvasWidth: 1080,
+        canvasHeight: 1920,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        gamingSplitRatio: 0.35,
+        facecamPosition: 'top',
+        facecamMode: 'fit',
+        gameplayPanX: 50,
+        facecamVerticalY: null,
+        gameplayVerticalY: null,
+        facecamBox: camBox
+      })
+    ).toBeNull();
+
+    // Exact shared seam overlap prefers upper frame (facecam when top, gameplay when bottom)
+    const topTie = resolveGamingVerticalDragStart({
+      clientX: 270,
+      clientY: 480,
+      rect: baseRect,
+      canvasWidth: 1080,
+      canvasHeight: 1920,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      gamingSplitRatio: 0.35,
+      facecamPosition: 'top',
+      facecamMode: 'fit',
+      gameplayPanX: 50,
+      facecamVerticalY: null,
+      gameplayVerticalY: null,
+      facecamBox: camBox
+    });
+    expect(topTie?.target).toBe('facecam');
+
+    const bottomTie = resolveGamingVerticalDragStart({
+      clientX: 270,
+      clientY: 480,
+      rect: baseRect,
+      canvasWidth: 1080,
+      canvasHeight: 1920,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      gamingSplitRatio: 0.35,
+      facecamPosition: 'bottom',
+      facecamMode: 'fit',
+      gameplayPanX: 50,
+      facecamVerticalY: null,
+      gameplayVerticalY: null,
+      facecamBox: camBox
+    });
+    expect(bottomTie?.target).toBe('gameplay');
+
+    // Docked pair snaps to 50/50 within threshold, Alt bypasses
+    const snapped = computeGamingVerticalDragUpdate({
+      session: topTie!,
+      deltaY: 4,
+      rectHeight: 960,
+      canvasHeight: 1920,
+      canvasCenterY: 960,
+      snapThreshold: 20,
+      snappingEnabled: true,
+      isAltPressed: false
+    });
+    expect(snapped).toEqual({
+      facecamVerticalY: 50,
+      gameplayVerticalY: 50,
+      snappedCenterY: 960
+    });
+
+    const bypassed = computeGamingVerticalDragUpdate({
+      session: topTie!,
+      deltaY: 4,
+      rectHeight: 960,
+      canvasHeight: 1920,
+      canvasCenterY: 960,
+      snapThreshold: 20,
+      snappingEnabled: true,
+      isAltPressed: true
+    });
+    expect(bypassed.snappedCenterY).toBeNull();
+    expect(bypassed.facecamVerticalY).toBeGreaterThan(50);
+
+    // Single separated frame snaps its own center to 960
+    const singleSession = resolveGamingVerticalDragStart({
+      clientX: 270,
+      clientY: 200,
+      rect: baseRect,
+      canvasWidth: 1080,
+      canvasHeight: 1920,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      gamingSplitRatio: 0.35,
+      facecamPosition: 'top',
+      facecamMode: 'fit',
+      gameplayPanX: 50,
+      facecamVerticalY: 0,
+      gameplayVerticalY: 100,
+      facecamBox: camBox
+    });
+    expect(singleSession?.target).toBe('facecam');
+    // facecam center starts at 303.75; moving +656.25 canvas px (328.125 DOM px) places center at 960
+    const singleSnap = computeGamingVerticalDragUpdate({
+      session: singleSession!,
+      deltaY: 326,
+      rectHeight: 960,
+      canvasHeight: 1920,
+      canvasCenterY: 960,
+      snapThreshold: 20,
+      snappingEnabled: true,
+      isAltPressed: false
+    });
+    expect(singleSnap.snappedCenterY).toBe(960);
+    expect(singleSnap.gameplayVerticalY).toBe(100);
+    expect(singleSnap.facecamVerticalY).toBeCloseTo((656.25 / 705) * 100, 1);
+
+    // Zero rectHeight returns session start safely
+    expect(
+      computeGamingVerticalDragUpdate({
+        session: singleSession!,
+        deltaY: 50,
+        rectHeight: 0,
+        canvasHeight: 1920,
+        canvasCenterY: 960,
+        snapThreshold: 20,
+        snappingEnabled: true,
+        isAltPressed: false
+      })
+    ).toEqual({
+      facecamVerticalY: 0,
+      gameplayVerticalY: 100,
+      snappedCenterY: null
+    });
   });
 });

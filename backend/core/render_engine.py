@@ -18,9 +18,12 @@ from typing import Any, Callable, Dict, Generator, List, Literal, Optional, Set,
 from core.facecam_region import (
     layout_uses_face_tracking,
     normalize_facecam_box,
+    normalize_facecam_mode,
+    normalize_facecam_position,
     normalize_gameplay_mode,
     normalize_gameplay_pan_x,
     normalize_gaming_split_ratio,
+    normalize_gaming_vertical_y,
 )
 from core.hardware_profiler import (
     HardwareProfiler,
@@ -773,6 +776,14 @@ class RenderComposition:
         if raw_split_ratio is None:
             raw_split_ratio = sub_style.get("gamingSplitRatio")
         self.gaming_split_ratio = normalize_gaming_split_ratio(raw_split_ratio)
+        raw_facecam_position = kwargs.get("facecam_position")
+        if raw_facecam_position is None:
+            raw_facecam_position = sub_style.get("facecamPosition")
+        self.facecam_position = normalize_facecam_position(raw_facecam_position)
+        raw_facecam_mode = kwargs.get("facecam_mode")
+        if raw_facecam_mode is None:
+            raw_facecam_mode = sub_style.get("facecamMode")
+        self.facecam_mode = normalize_facecam_mode(raw_facecam_mode)
         raw_gameplay_mode = kwargs.get("gameplay_mode")
         if raw_gameplay_mode is None:
             raw_gameplay_mode = sub_style.get("gameplayMode")
@@ -781,6 +792,14 @@ class RenderComposition:
         if raw_gameplay_pan_x is None:
             raw_gameplay_pan_x = sub_style.get("gameplayPanX")
         self.gameplay_pan_x = normalize_gameplay_pan_x(raw_gameplay_pan_x)
+        raw_facecam_vertical_y = kwargs.get("facecam_vertical_y")
+        if raw_facecam_vertical_y is None:
+            raw_facecam_vertical_y = sub_style.get("facecamVerticalY")
+        self.facecam_vertical_y = normalize_gaming_vertical_y(raw_facecam_vertical_y)
+        raw_gameplay_vertical_y = kwargs.get("gameplay_vertical_y")
+        if raw_gameplay_vertical_y is None:
+            raw_gameplay_vertical_y = sub_style.get("gameplayVerticalY")
+        self.gameplay_vertical_y = normalize_gaming_vertical_y(raw_gameplay_vertical_y)
         raw_facecam_box = kwargs.get("facecam_box")
         if raw_facecam_box is None:
             raw_facecam_box = sub_style.get("facecamBox")
@@ -1389,8 +1408,12 @@ class StagedRenderContext:
                 "position": self.comp.position,
                 "videoLayout": self.comp.video_layout,
                 "gamingSplitRatio": self.comp.gaming_split_ratio,
+                "facecamPosition": self.comp.facecam_position,
+                "facecamMode": self.comp.facecam_mode,
                 "gameplayMode": self.comp.gameplay_mode,
                 "gameplayPanX": self.comp.gameplay_pan_x,
+                "facecamVerticalY": self.comp.facecam_vertical_y,
+                "gameplayVerticalY": self.comp.gameplay_vertical_y,
                 "facecamBox": self.comp.facecam_box,
                 "landscapeBackground": self.comp.landscape_background,
                 "landscapeBlurRadius": self.comp.landscape_blur_radius,
@@ -1872,8 +1895,12 @@ class RenderEngine(ABC):
             crop_center_x=crop_x or 960,
             video_layout=video_layout,
             gaming_split_ratio=getattr(req, "gaming_split_ratio", None),
+            facecam_position=getattr(req, "facecam_position", None),
+            facecam_mode=getattr(req, "facecam_mode", None),
             gameplay_mode=getattr(req, "gameplay_mode", None),
             gameplay_pan_x=getattr(req, "gameplay_pan_x", None),
+            facecam_vertical_y=getattr(req, "facecam_vertical_y", None),
+            gameplay_vertical_y=getattr(req, "gameplay_vertical_y", None),
             facecam_box=resolved_facecam_box,
             landscape_background=getattr(req, "landscape_background", "black") or "black",
             landscape_blur_radius=getattr(req, "landscape_blur_radius", 25) or 25,

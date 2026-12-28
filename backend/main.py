@@ -263,8 +263,12 @@ class RenderRequest(BaseModel):
     hook_index: int = 0
     video_layout: Optional[str] = "vertical"
     gaming_split_ratio: Optional[float] = None
+    facecam_position: Optional[str] = None
+    facecam_mode: Optional[str] = None
     gameplay_mode: Optional[str] = None
     gameplay_pan_x: Optional[float] = None
+    facecam_vertical_y: Optional[float] = None
+    gameplay_vertical_y: Optional[float] = None
     facecam_box: Optional[dict[str, Any]] = None
     landscape_background: Optional[str] = "black"
     landscape_blur_radius: Optional[int] = 25

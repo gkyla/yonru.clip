@@ -25,8 +25,18 @@ export {
   createTimelineFramingIndex,
   computeViewportFraming,
   clampGamingSplitRatio,
+  normalizeFacecamPosition,
+  normalizeFacecamMode,
   normalizeGameplayMode,
   clampGameplayPanX,
+  normalizeGamingVerticalY,
+  resolveGamingFitVerticalOrder,
+  resolveGamingVerticalMove,
+  mirrorGamingVerticalPositions,
+  isDefaultGamingVerticalPlacement,
+  computeGamingFitVerticalMetrics,
+  resolveFacecamBoxSourceRect,
+  reprojectGamingVerticalPositions,
   normalizeFacecamBox,
   createCropMapIndex,
   getOrCreateCropMapIndex,
@@ -45,9 +55,19 @@ export {
   blitVideoFrameToCanvas,
   computeGamingSplitGeometry
 } from './compositorBlit';
-export type { DestRect, GamingSplitGeometry } from './compositorBlit';
+export type {
+  BlitBlurSurface,
+  DestRect,
+  GamingSplitGeometry,
+  SourceRect
+} from './compositorBlit';
 export type {
   CompositorViewport,
+  GamingFitVerticalMetrics,
+  GamingFitVerticalOrder,
+  GamingVerticalMoveParams,
+  GamingVerticalPair,
+  ReprojectGamingVerticalParams,
   ViewportFramingParams,
   ViewportFramingResult,
   TimelineVideoSegmentBounds,

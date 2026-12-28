@@ -1,15 +1,17 @@
 import { ref } from 'vue';
 import { useState } from '#app';
 
+export type SnappingGuideType = 'center' | 'safe' | 'frame_center';
+
 export interface GuideLine {
   position: number;
-  type: 'center' | 'safe';
+  type: SnappingGuideType;
   orientation: 'vertical' | 'horizontal';
 }
 
 export interface ActiveGuides {
-  vertical?: { position: number; type: 'center' | 'safe' };
-  horizontal?: { position: number; type: 'center' | 'safe' };
+  vertical?: { position: number; type: SnappingGuideType };
+  horizontal?: { position: number; type: SnappingGuideType };
 }
 
 export interface SnapParams {
@@ -114,6 +116,22 @@ export const useSnappingGuides = () => {
     activeGuides.value = EMPTY_GUIDES;
   }
 
+  function setHorizontalGuide(
+    position: number | null,
+    type: SnappingGuideType = 'frame_center'
+  ) {
+    if (!isSnappingEnabled.value || position === null) {
+      clearGuides();
+      return;
+    }
+    const nextGuides: ActiveGuides = {
+      horizontal: { position, type }
+    };
+    if (!sameActiveGuides(activeGuides.value, nextGuides)) {
+      activeGuides.value = nextGuides;
+    }
+  }
+
   function toggleSnapping() {
     isSnappingEnabled.value = !isSnappingEnabled.value;
   }
@@ -216,6 +234,7 @@ export const useSnappingGuides = () => {
     activeGuides,
     calculateSnap,
     clearGuides,
+    setHorizontalGuide,
     toggleSnapping
   };
 };

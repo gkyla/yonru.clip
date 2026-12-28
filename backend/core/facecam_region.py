@@ -5,6 +5,14 @@ GAMING_SPLIT_RATIO_MIN = 0.30
 GAMING_SPLIT_RATIO_MAX = 0.50
 GAMING_SPLIT_RATIO_DEFAULT = 0.35
 
+FACECAM_POSITION_TOP = "top"
+FACECAM_POSITION_BOTTOM = "bottom"
+DEFAULT_FACECAM_POSITION = FACECAM_POSITION_TOP
+
+FACECAM_MODE_FILL = "fill"
+FACECAM_MODE_FIT = "fit"
+DEFAULT_FACECAM_MODE = FACECAM_MODE_FILL
+
 GAMEPLAY_MODE_FILL = "fill"
 GAMEPLAY_MODE_FIT = "fit"
 DEFAULT_GAMEPLAY_MODE = GAMEPLAY_MODE_FILL
@@ -12,6 +20,9 @@ DEFAULT_GAMEPLAY_MODE = GAMEPLAY_MODE_FILL
 GAMEPLAY_PAN_X_MIN = 0.0
 GAMEPLAY_PAN_X_MAX = 100.0
 GAMEPLAY_PAN_X_DEFAULT = 50.0
+
+GAMING_VERTICAL_Y_MIN = 0.0
+GAMING_VERTICAL_Y_MAX = 100.0
 
 _FIXED_FRAMING_LAYOUTS = frozenset({"gaming_split", "landscape"})
 
@@ -96,6 +107,20 @@ def normalize_gaming_split_ratio(value: Any) -> float:
     return round(clamped, 2)
 
 
+def normalize_facecam_position(value: Any) -> str:
+    """Normalize facecamPosition to 'top' or 'bottom', defaulting to 'top'."""
+    if isinstance(value, str) and value.strip().lower() == FACECAM_POSITION_BOTTOM:
+        return FACECAM_POSITION_BOTTOM
+    return DEFAULT_FACECAM_POSITION
+
+
+def normalize_facecam_mode(value: Any) -> str:
+    """Normalize facecamMode to 'fill' or 'fit', defaulting to 'fill'."""
+    if isinstance(value, str) and value.strip().lower() == FACECAM_MODE_FIT:
+        return FACECAM_MODE_FIT
+    return DEFAULT_FACECAM_MODE
+
+
 def normalize_gameplay_mode(value: Any) -> str:
     """Normalize gameplayMode to 'fill' or 'fit', defaulting to 'fill'."""
     if isinstance(value, str) and value.strip().lower() == GAMEPLAY_MODE_FIT:
@@ -111,4 +136,15 @@ def normalize_gameplay_pan_x(value: Any) -> float:
     if not math.isfinite(num):
         return GAMEPLAY_PAN_X_DEFAULT
     clamped = max(GAMEPLAY_PAN_X_MIN, min(GAMEPLAY_PAN_X_MAX, num))
+    return round(clamped, 2)
+
+
+def normalize_gaming_vertical_y(value: Any) -> Optional[float]:
+    """Clamp nullable Gaming Split Fit vertical placement to [0.0, 100.0], preserving None."""
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    if not math.isfinite(num):
+        return None
+    clamped = max(GAMING_VERTICAL_Y_MIN, min(GAMING_VERTICAL_Y_MAX, num))
     return round(clamped, 2)

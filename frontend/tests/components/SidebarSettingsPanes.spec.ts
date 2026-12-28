@@ -2,6 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { computed, ref } from 'vue';
 import {
+  clampGamingSplitRatio,
+  mirrorGamingVerticalPositions,
+  normalizeFacecamMode,
+  normalizeFacecamPosition,
+  reprojectGamingVerticalPositions,
+  resolveGamingVerticalMove,
+  type FacecamMode,
+  type FacecamPosition,
+  type GameplayMode
+} from '@yonru/remotion';
+import {
   clampSplitOffset,
   isDefaultSplitZoom
 } from '../../app/composables/useSplitFramingMode';
@@ -17,6 +28,63 @@ function createMockState() {
   const splitOffsetXBottom = ref(0);
   const splitOffsetYBottom = ref(0);
   const splitFramingMode = ref(false);
+
+  const videoLayout = ref('vertical');
+  const gamingSplitRatio = ref(0.35);
+  const facecamPosition = ref<FacecamPosition>('top');
+  const facecamMode = ref<FacecamMode>('fill');
+  const gameplayMode = ref<GameplayMode>('fill');
+  const gameplayPanX = ref(50);
+  const facecamVerticalY = ref<number | null>(null);
+  const gameplayVerticalY = ref<number | null>(null);
+  const facecamBox = ref<{ x: number; y: number; w: number; h: number } | null>(
+    null
+  );
+  const sourceFacecamBox = ref<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>({ x: 0.02, y: 0.02, w: 0.25, h: 0.25 });
+
+  const reprojectVertical = (patch: {
+    nextGamingSplitRatio?: number;
+    nextFacecamMode?: FacecamMode;
+  }) => {
+    if (
+      videoLayout.value !== 'gaming_split' ||
+      gameplayMode.value !== 'fit' ||
+      (facecamVerticalY.value === null && gameplayVerticalY.value === null)
+    ) {
+      return;
+    }
+    const next = reprojectGamingVerticalPositions({
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      currentViewport: {
+        videoLayout: 'gaming_split',
+        isLandscape: false,
+        gamingSplitRatio: clampGamingSplitRatio(gamingSplitRatio.value),
+        facecamPosition: normalizeFacecamPosition(facecamPosition.value),
+        facecamMode: normalizeFacecamMode(facecamMode.value),
+        gameplayMode: 'fit',
+        gameplayPanX: gameplayPanX.value,
+        facecamVerticalY: facecamVerticalY.value,
+        gameplayVerticalY: gameplayVerticalY.value,
+        facecamBox: facecamBox.value ?? sourceFacecamBox.value ?? null,
+        containerWidth: 1080,
+        containerHeight: 1920,
+        panelHeight: 960,
+        videoDisplayWidth: 1080,
+        videoDisplayHeight: 1920,
+        sourceWidth: 1920,
+        sourceHeight: 1080
+      },
+      ...patch
+    });
+    facecamVerticalY.value = next.facecamVerticalY;
+    gameplayVerticalY.value = next.gameplayVerticalY;
+  };
 
   return {
     jobStatus: ref('ready'),
@@ -43,19 +111,56 @@ function createMockState() {
     toggleSubtitles: vi.fn(),
     autoAdaptiveSubtitles: ref(true),
     subtitleBackgroundOpacity: ref(0.8),
-    videoLayout: ref('vertical'),
-    gamingSplitRatio: ref(0.35),
-    gameplayMode: ref('fill'),
-    gameplayPanX: ref(50),
-    facecamBox: ref<{ x: number; y: number; w: number; h: number } | null>(
-      null
+    videoLayout,
+    gamingSplitRatio,
+    facecamPosition,
+    facecamMode,
+    gameplayMode,
+    gameplayPanX,
+    facecamVerticalY,
+    gameplayVerticalY,
+    setFacecamPosition: vi.fn((nextPosition: FacecamPosition) => {
+      const normalizedNext = normalizeFacecamPosition(nextPosition);
+      if (facecamPosition.value === normalizedNext) return;
+      const mirrored = mirrorGamingVerticalPositions(
+        facecamVerticalY.value,
+        gameplayVerticalY.value
+      );
+      facecamVerticalY.value = mirrored.facecamVerticalY;
+      gameplayVerticalY.value = mirrored.gameplayVerticalY;
+      facecamPosition.value = normalizedNext;
+    }),
+    setFacecamMode: vi.fn((nextMode: FacecamMode) => {
+      const normalized = normalizeFacecamMode(nextMode);
+      if (normalized === normalizeFacecamMode(facecamMode.value)) return;
+      reprojectVertical({ nextFacecamMode: normalized });
+      facecamMode.value = normalized;
+    }),
+    setGamingSplitRatio: vi.fn((nextRatio: number) => {
+      const clamped = clampGamingSplitRatio(nextRatio);
+      if (clamped === clampGamingSplitRatio(gamingSplitRatio.value)) return;
+      reprojectVertical({ nextGamingSplitRatio: clamped });
+      gamingSplitRatio.value = clamped;
+    }),
+    setGamingVerticalPosition: vi.fn(
+      (target: 'facecam' | 'gameplay', nextPercent: number) => {
+        const next = resolveGamingVerticalMove({
+          facecamPosition: facecamPosition.value,
+          currentFacecamY: facecamVerticalY.value,
+          currentGameplayY: gameplayVerticalY.value,
+          target,
+          nextPercent
+        });
+        facecamVerticalY.value = next.facecamVerticalY;
+        gameplayVerticalY.value = next.gameplayVerticalY;
+      }
     ),
-    sourceFacecamBox: ref<{
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-    } | null>({ x: 0.02, y: 0.02, w: 0.25, h: 0.25 }),
+    resetGamingVerticalPositions: vi.fn(() => {
+      facecamVerticalY.value = null;
+      gameplayVerticalY.value = null;
+    }),
+    facecamBox,
+    sourceFacecamBox,
     effectiveFacecamBox: ref({ x: 0.02, y: 0.02, w: 0.25, h: 0.25 }),
     hasClipFacecamOverride: ref(false),
     facecamRegionEditMode: ref(false),
@@ -497,9 +602,17 @@ describe('SidebarSettings Extracted Panes', () => {
     it('renders Gaming Split controls, switches Fill/Fit, shows Background Treatment in Fit, and exposes Facecam Region actions', async () => {
       mockState.videoLayout.value = 'gaming_split';
       mockState.gamingSplitRatio.value = 0.35;
+      mockState.facecamPosition.value = 'top';
+      mockState.facecamMode.value = 'fill';
       mockState.gameplayMode.value = 'fill';
       mockState.gameplayPanX.value = 50;
-      mockState.facecamBox.value = { x: 0.72, y: 0.04, w: 0.24, h: 0.24 };
+      mockState.facecamBox.value = { x: 0.72, y: 0.04, w: 0.14, h: 0.26 };
+      mockState.effectiveFacecamBox.value = {
+        x: 0.72,
+        y: 0.04,
+        w: 0.14,
+        h: 0.26
+      };
       mockState.hasClipFacecamOverride.value = true;
 
       const wrapper = mount(CanvasLayoutPane, {
@@ -509,12 +622,108 @@ describe('SidebarSettings Extracted Panes', () => {
 
       const ratioSlider = wrapper.find('#gaming-split-ratio-slider');
       expect(ratioSlider.exists()).toBe(true);
+      expect(wrapper.text()).toContain('Split Ratio (Cam / Game)');
       expect(wrapper.text()).toContain('35/65');
+      expect(wrapper.text()).toContain('30/70');
+      expect(wrapper.text()).toContain('40/60');
+      expect(ratioSlider.attributes('aria-valuetext')).toBe(
+        'Top facecam 35 percent, bottom gameplay 65 percent'
+      );
+
+      // Facecam Position control swaps Top / Bottom while keeping gamingSplitRatio as Facecam share
+      const positionGroup = wrapper.find(
+        '[role="group"][aria-label="Facecam position"]'
+      );
+      expect(positionGroup.exists()).toBe(true);
+      const posTopBtn = wrapper.find(
+        '[data-testid="facecam-position-top-btn"]'
+      );
+      const posBottomBtn = wrapper.find(
+        '[data-testid="facecam-position-bottom-btn"]'
+      );
+      expect(posTopBtn.exists()).toBe(true);
+      expect(posBottomBtn.exists()).toBe(true);
+      expect(posTopBtn.attributes('type')).toBe('button');
+      expect(posBottomBtn.attributes('type')).toBe('button');
+      expect(posTopBtn.attributes('aria-pressed')).toBe('true');
+      expect(posBottomBtn.attributes('aria-pressed')).toBe('false');
+      expect(
+        posTopBtn
+          .find('[name="ri:layout-top-2-line"]')
+          .attributes('aria-hidden')
+      ).toBe('true');
+      expect(
+        posBottomBtn
+          .find('[name="ri:layout-bottom-2-line"]')
+          .attributes('aria-hidden')
+      ).toBe('true');
+
+      // Record static section heading order so clicking Bottom never jumps layout
+      const headingsBefore = wrapper.findAll('h2').map(h => h.text().trim());
+
+      await posBottomBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamPosition.value).toBe('bottom');
+      expect(mockState.gamingSplitRatio.value).toBe(0.35);
+      expect(posTopBtn.attributes('aria-pressed')).toBe('false');
+      expect(posBottomBtn.attributes('aria-pressed')).toBe('true');
+      expect(wrapper.text()).toContain('Split Ratio (Game / Cam)');
+      expect(
+        wrapper.find('[data-testid="gaming-split-ratio-readout"]').text()
+      ).toBe('65/35');
+      expect(wrapper.text()).toContain('70/30');
+      expect(wrapper.text()).toContain('60/40');
+      expect(ratioSlider.attributes('aria-valuetext')).toBe(
+        'Top gameplay 65 percent, bottom facecam 35 percent'
+      );
+      expect(wrapper.findAll('h2').map(h => h.text().trim())).toEqual(
+        headingsBefore
+      );
+
       await ratioSlider.setValue('45');
+      await wrapper.vm.$nextTick();
       expect(mockState.gamingSplitRatio.value).toBeCloseTo(0.45, 2);
+      expect(
+        wrapper.find('[data-testid="gaming-split-ratio-readout"]').text()
+      ).toBe('55/45');
+      expect(ratioSlider.attributes('aria-valuetext')).toBe(
+        'Top gameplay 55 percent, bottom facecam 45 percent'
+      );
+
+      await posTopBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamPosition.value).toBe('top');
+      expect(wrapper.text()).toContain('Split Ratio (Cam / Game)');
+      expect(
+        wrapper.find('[data-testid="gaming-split-ratio-readout"]').text()
+      ).toBe('45/55');
+      expect(wrapper.text()).toContain('30/70');
 
       // Fill mode shows Horizontal Pan and hides Background Treatment
       expect(wrapper.find('#gaming-pan-x-slider').exists()).toBe(true);
+      expect(wrapper.text()).not.toContain('Background Treatment');
+
+      // Facecam Framing group toggles Fill/Fit independently and reveals Background Treatment while keeping Gameplay Pan visible
+      const camFillBtn = wrapper.find('[data-testid="facecam-mode-fill-btn"]');
+      const camFitBtn = wrapper.find('[data-testid="facecam-mode-fit-btn"]');
+      expect(camFillBtn.exists()).toBe(true);
+      expect(camFitBtn.exists()).toBe(true);
+      expect(camFillBtn.text().trim()).toBe('Fill');
+      expect(camFitBtn.text().trim()).toBe('Fit');
+      expect(camFillBtn.attributes('aria-pressed')).toBe('true');
+      expect(camFitBtn.attributes('aria-pressed')).toBe('false');
+      expect(camFillBtn.element.closest('[role="group"]')).not.toBeNull();
+
+      await camFitBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamMode.value).toBe('fit');
+      expect(camFitBtn.attributes('aria-pressed')).toBe('true');
+      expect(wrapper.text()).toContain('Background Treatment');
+      expect(wrapper.find('#gaming-pan-x-slider').exists()).toBe(true);
+
+      await camFillBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamMode.value).toBe('fill');
       expect(wrapper.text()).not.toContain('Background Treatment');
 
       // Auto-Adaptive copy reflects Gaming Split seam without em dashes
@@ -526,6 +735,7 @@ describe('SidebarSettings Extracted Panes', () => {
         '[data-testid="facecam-region-summary-card"]'
       );
       expect(summaryCard.exists()).toBe(true);
+      expect(summaryCard.text()).toContain('14% × 26% at (72%, 4%)');
       await wrapper
         .find('[data-testid="edit-facecam-region-btn"]')
         .trigger('click');
@@ -536,7 +746,7 @@ describe('SidebarSettings Extracted Panes', () => {
         .trigger('click');
       expect(mockState.resetClipFacecamToSource).toHaveBeenCalledTimes(1);
 
-      // Switch to Fit -> shows Background Treatment and hides Horizontal Pan
+      // Switch Gameplay to Fit -> shows Background Treatment, hides Horizontal Pan, and shows dual Vertical Position sliders
       const fitBtn = wrapper.find('[data-testid="gameplay-mode-fit-btn"]');
       expect(fitBtn.exists()).toBe(true);
       await fitBtn.trigger('click');
@@ -544,6 +754,102 @@ describe('SidebarSettings Extracted Panes', () => {
       expect(mockState.gameplayMode.value).toBe('fit');
       expect(wrapper.find('#gaming-pan-x-slider').exists()).toBe(false);
       expect(wrapper.text()).toContain('Background Treatment');
+      expect(wrapper.text()).toContain(
+        'Centers subtitles on the seam or inside any vertical gap between frames.'
+      );
+      expect(wrapper.text()).not.toContain('—');
+
+      const vertCard = wrapper.find(
+        '[data-testid="gaming-vertical-position-card"]'
+      );
+      expect(vertCard.exists()).toBe(true);
+      const camVertSlider = wrapper.find('#gaming-facecam-vertical-slider');
+      const gameVertSlider = wrapper.find('#gaming-gameplay-vertical-slider');
+      expect(camVertSlider.exists()).toBe(true);
+      expect(gameVertSlider.exists()).toBe(true);
+      expect(
+        wrapper.find('[for="gaming-facecam-vertical-slider"]').text()
+      ).toBe('Facecam Vertical');
+      expect(
+        wrapper.find('[for="gaming-gameplay-vertical-slider"]').text()
+      ).toBe('Gameplay Vertical');
+      expect(
+        wrapper.find('[data-testid="gaming-facecam-vertical-readout"]').text()
+      ).toBe('50%');
+      expect(
+        wrapper.find('[data-testid="gaming-gameplay-vertical-readout"]').text()
+      ).toBe('50%');
+      expect(
+        wrapper.find('[data-testid="gaming-vertical-reset-btn"]').exists()
+      ).toBe(false);
+
+      // Adjusting sliders independently creates a gap and reveals Reset
+      await camVertSlider.setValue('15');
+      await gameVertSlider.setValue('85');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamVerticalY.value).toBe(15);
+      expect(mockState.gameplayVerticalY.value).toBe(85);
+      expect(
+        wrapper.find('[data-testid="gaming-facecam-vertical-readout"]').text()
+      ).toBe('15%');
+      expect(
+        wrapper.find('[data-testid="gaming-gameplay-vertical-readout"]').text()
+      ).toBe('85%');
+      const resetBtn = wrapper.find(
+        '[data-testid="gaming-vertical-reset-btn"]'
+      );
+      expect(resetBtn.exists()).toBe(true);
+      expect(resetBtn.attributes('type')).toBe('button');
+
+      // Swapping Facecam Position Top -> Bottom mirrors values without changing headings
+      const fitHeadingsBefore = wrapper.findAll('h2').map(h => h.text().trim());
+      await posBottomBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamPosition.value).toBe('bottom');
+      expect(mockState.facecamVerticalY.value).toBe(85);
+      expect(mockState.gameplayVerticalY.value).toBe(15);
+      expect(wrapper.findAll('h2').map(h => h.text().trim())).toEqual(
+        fitHeadingsBefore
+      );
+
+      // Push-on-contact moving bottom facecam up past upper gameplay
+      await camVertSlider.setValue('10');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamVerticalY.value).toBe(10);
+      expect(mockState.gameplayVerticalY.value).toBe(10);
+
+      // Switching Gameplay Fit -> Fill -> Fit preserves vertical positions
+      const fillBtn = wrapper.find('[data-testid="gameplay-mode-fill-btn"]');
+      await fillBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(
+        wrapper.find('[data-testid="gaming-vertical-position-card"]').exists()
+      ).toBe(false);
+      await fitBtn.trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamVerticalY.value).toBe(10);
+      expect(mockState.gameplayVerticalY.value).toBe(10);
+
+      // Reset restores default 50%/50% (null/null) and hides Reset button
+      await wrapper
+        .find('[data-testid="gaming-vertical-reset-btn"]')
+        .trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(mockState.facecamVerticalY.value).toBeNull();
+      expect(mockState.gameplayVerticalY.value).toBeNull();
+      expect(
+        wrapper.find('[data-testid="gaming-vertical-reset-btn"]').exists()
+      ).toBe(false);
+
+      // Verify strict delegation to state actions
+      expect(mockState.setFacecamPosition).toHaveBeenCalledWith('bottom');
+      expect(mockState.setFacecamMode).toHaveBeenCalledWith('fit');
+      expect(mockState.setGamingSplitRatio).toHaveBeenCalledWith(0.45);
+      expect(mockState.setGamingVerticalPosition).toHaveBeenCalledWith(
+        'facecam',
+        15
+      );
+      expect(mockState.resetGamingVerticalPositions).toHaveBeenCalledTimes(1);
     });
 
     it('renders Crop Mode as 2-row stacked tiles with body-scan and expand-left-right icons', async () => {

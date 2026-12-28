@@ -13,13 +13,7 @@ export interface CropMapEntry {
 }
 
 export type AnimationType =
-  | 'pop'
-  | 'slide-up'
-  | 'fade'
-  | 'bounce'
-  | 'typewriter'
-  | 'karaoke'
-  | 'none';
+  'pop' | 'slide-up' | 'fade' | 'bounce' | 'typewriter' | 'karaoke' | 'none';
 export type HighlightMode = 'color' | 'scale' | 'underline' | 'box' | 'none';
 export type TextBackground = 'none' | 'box' | 'blur';
 
@@ -114,7 +108,12 @@ export interface SubtitleStyle {
 }
 
 export type VideoLayoutMode = 'vertical' | 'landscape' | 'gaming_split';
+export type FacecamPosition = 'top' | 'bottom';
+export type FacecamMode = 'fill' | 'fit';
 export type GameplayMode = 'fill' | 'fit';
+
+export const DEFAULT_FACECAM_POSITION: FacecamPosition = 'top';
+export const DEFAULT_FACECAM_MODE: FacecamMode = 'fill';
 
 export interface FacecamBox {
   x: number;
@@ -129,6 +128,9 @@ export const GAMING_SPLIT_RATIO_DEFAULT = 0.35;
 export const GAMEPLAY_PAN_X_MIN = 0;
 export const GAMEPLAY_PAN_X_MAX = 100;
 export const GAMEPLAY_PAN_X_DEFAULT = 50;
+export const GAMING_VERTICAL_Y_MIN = 0;
+export const GAMING_VERTICAL_Y_MAX = 100;
+export const GAMING_VERTICAL_Y_DEFAULT = 50;
 export const DEFAULT_FACECAM_BOX: FacecamBox = {
   x: 0.02,
   y: 0.02,
@@ -154,8 +156,12 @@ export interface YonruClipProps {
   position: 'top' | 'center' | 'bottom';
   videoLayout?: VideoLayoutMode;
   gamingSplitRatio?: number;
+  facecamPosition?: FacecamPosition;
+  facecamMode?: FacecamMode;
   gameplayMode?: GameplayMode;
   gameplayPanX?: number;
+  facecamVerticalY?: number | null;
+  gameplayVerticalY?: number | null;
   facecamBox?: FacecamBox | null;
   landscapeBackground?: 'black' | 'blur';
   landscapeBlurRadius?: number;
