@@ -38,6 +38,8 @@ import {
   mergeCensoredSegments,
   indexTimelineTextLayers,
   indexTimelineImageLayers,
+  normalizeFacecamMode,
+  normalizeFacecamPosition,
   normalizeImageCropRect,
   computeCroppedImageStyles,
   computeViewportFraming,
@@ -502,8 +504,12 @@ describe('TimelineFramingIndex module', () => {
         videoLayout: 'landscape',
         isLandscape: true,
         gamingSplitRatio: 0.35,
+        facecamPosition: 'top',
+        facecamMode: 'fill',
         gameplayMode: 'fill',
         gameplayPanX: 50,
+        facecamVerticalY: null,
+        gameplayVerticalY: null,
         facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
@@ -523,8 +529,12 @@ describe('TimelineFramingIndex module', () => {
         videoLayout: 'vertical',
         isLandscape: false,
         gamingSplitRatio: 0.35,
+        facecamPosition: 'top',
+        facecamMode: 'fill',
         gameplayMode: 'fill',
         gameplayPanX: 50,
+        facecamVerticalY: null,
+        gameplayVerticalY: null,
         facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
@@ -542,8 +552,12 @@ describe('TimelineFramingIndex module', () => {
         videoLayout: 'vertical',
         isLandscape: false,
         gamingSplitRatio: 0.35,
+        facecamPosition: 'top',
+        facecamMode: 'fill',
         gameplayMode: 'fill',
         gameplayPanX: 50,
+        facecamVerticalY: null,
+        gameplayVerticalY: null,
         facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
@@ -561,8 +575,12 @@ describe('TimelineFramingIndex module', () => {
         videoLayout: 'landscape',
         isLandscape: true,
         gamingSplitRatio: 0.35,
+        facecamPosition: 'top',
+        facecamMode: 'fill',
         gameplayMode: 'fill',
         gameplayPanX: 50,
+        facecamVerticalY: null,
+        gameplayVerticalY: null,
         facecamBox: null,
         containerWidth: 1080,
         containerHeight: 1920,
@@ -572,6 +590,114 @@ describe('TimelineFramingIndex module', () => {
         sourceWidth: 1080,
         sourceHeight: 1080
       });
+
+      expect(normalizeFacecamMode('fit')).toBe('fit');
+      expect(normalizeFacecamMode('fill')).toBe('fill');
+      expect(normalizeFacecamMode(undefined)).toBe('fill');
+      expect(normalizeFacecamMode('invalid')).toBe('fill');
+
+      expect(normalizeFacecamPosition('bottom')).toBe('bottom');
+      expect(normalizeFacecamPosition('top')).toBe('top');
+      expect(normalizeFacecamPosition(undefined)).toBe('top');
+      expect(normalizeFacecamPosition('invalid')).toBe('top');
+
+      const gamingFit = createTimelineFramingIndex({
+        videoLayout: 'gaming_split',
+        facecamMode: 'fit'
+      });
+      expect(gamingFit.viewport.facecamMode).toBe('fit');
+      expect(gamingFit.viewport.facecamPosition).toBe('top');
+
+      expect(
+        createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: 0.35,
+          facecamPosition: 'top'
+        }).getSubtitleSeamRatio(1.0)
+      ).toBe(0.35);
+      expect(
+        createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: 0.35,
+          facecamPosition: 'bottom'
+        }).getSubtitleSeamRatio(1.0)
+      ).toBe(0.65);
+      expect(
+        createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: 0.42,
+          facecamPosition: 'bottom'
+        }).getSubtitleSeamRatio(1.0)
+      ).toBe(0.58);
+      expect(
+        createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: 0.5,
+          facecamPosition: 'bottom'
+        }).getSubtitleSeamRatio(1.0)
+      ).toBe(0.5);
+
+      const podcastWithBottomCam = createTimelineFramingIndex({
+        videoLayout: 'vertical',
+        facecamPosition: 'bottom',
+        cropMap: [
+          {
+            time: 0,
+            x: 960,
+            mode: 'split',
+            top_x: 500,
+            bottom_x: 1400
+          }
+        ]
+      });
+      expect(podcastWithBottomCam.isSplitAt(0.5)).toBe(true);
+      expect(podcastWithBottomCam.getSubtitleSeamRatio(0.5)).toBe(0.5);
+
+      const landscapeWithBottomCam = createTimelineFramingIndex({
+        videoLayout: 'landscape',
+        facecamPosition: 'bottom'
+      });
+      expect(landscapeWithBottomCam.getSubtitleSeamRatio(0.5)).toBeNull();
+
+      // Gameplay Fit anchors subtitles at midpoint between facing edges (flush or separated)
+      expect(
+        createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: 0.35,
+          facecamPosition: 'top',
+          facecamMode: 'fill',
+          gameplayMode: 'fit',
+          sourceWidth: 1920,
+          sourceHeight: 1080
+        }).getSubtitleSeamRatio(1.0)
+      ).toBe(0.5168); // (320.25 + 672) / 1920 = 0.516796875 -> 0.5168
+
+      expect(
+        createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: 0.35,
+          facecamPosition: 'top',
+          facecamMode: 'fit',
+          gameplayMode: 'fit',
+          facecamBox: { x: 0.02, y: 0.02, w: 0.25, h: 0.25 },
+          sourceWidth: 1920,
+          sourceHeight: 1080
+        }).getSubtitleSeamRatio(1.0)
+      ).toBe(0.5); // 16:9 Fit cam (607.5) + 16:9 Fit game (607.5) meet at center 960/1920
+
+      expect(
+        createTimelineFramingIndex({
+          videoLayout: 'gaming_split',
+          gamingSplitRatio: 0.35,
+          facecamPosition: 'bottom',
+          facecamMode: 'fill',
+          gameplayMode: 'fit',
+          facecamVerticalY: 100,
+          gameplayVerticalY: 0,
+          sourceWidth: 1920,
+          sourceHeight: 1080
+        }).getSubtitleSeamRatio(1.0)
+      ).toBe(0.4832); // (607.5 + 1248) / 2 / 1920 = 0.483203125 -> 0.4832
     });
 
     it('spans full vertical safe range [-extraH, 0] while keeping 1.0x horizontal framing unlocked', () => {

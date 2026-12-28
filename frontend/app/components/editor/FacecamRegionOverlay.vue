@@ -57,7 +57,7 @@
         @lostpointercapture="endBoxDrag"
         @keydown="onBoxKeydown"
       >
-        <!-- Subtle inner dashed guide showing exact center cover-crop for the active top pane -->
+        <!-- Subtle inner dashed guide showing exact center cover-crop for the active Facecam pane -->
         <div
           v-if="paneCropGuide"
           data-testid="facecam-pane-crop-guide"
@@ -252,6 +252,37 @@
                 @click="selectAspectPreset(preset.id, preset.label)"
               >
                 {{ preset.label }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Framing Mode (Fill / Fit) -->
+          <div class="flex items-center justify-between gap-2">
+            <span
+              class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold shrink-0"
+            >
+              Framing
+            </span>
+            <div
+              role="group"
+              aria-label="Facecam framing"
+              class="grid grid-cols-2 gap-1 flex-1 min-w-0"
+            >
+              <button
+                v-for="option in FACECAM_FRAMING_OPTIONS"
+                :key="option.id"
+                type="button"
+                :data-testid="`facecam-framing-${option.id}`"
+                :aria-pressed="facecamMode === option.id"
+                class="cursor-pointer min-h-[28px] py-1 px-2 text-[10.5px] font-semibold border transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                :class="
+                  facecamMode === option.id
+                    ? 'bg-accent-500 border-accent-500 text-surface-dark'
+                    : 'bg-surface-card border-surface-border text-slate-300 hover:text-white hover:border-white/30'
+                "
+                @click="selectFacecamMode(option.id)"
+              >
+                {{ option.label }}
               </button>
             </div>
           </div>
@@ -537,6 +568,7 @@ import type {
   FacecamCornerPreset,
   FacecamDragMode,
   FacecamEdgeHandle,
+  FacecamMode,
   FacecamSaveScope
 } from '../../types/clipper';
 
@@ -578,6 +610,14 @@ const ASPECT_PRESETS: ReadonlyArray<{
   { id: '16:9', label: '16:9', testId: '16-9' },
   { id: '4:3', label: '4:3', testId: '4-3' },
   { id: '1:1', label: '1:1', testId: '1-1' }
+];
+
+const FACECAM_FRAMING_OPTIONS: ReadonlyArray<{
+  id: FacecamMode;
+  label: string;
+}> = [
+  { id: 'fill', label: 'Fill' },
+  { id: 'fit', label: 'Fit' }
 ];
 
 const CORNER_HANDLES: ReadonlyArray<{
@@ -668,14 +708,18 @@ const activeLockedPixelAspect = computed<number | null>(() =>
 const aspectBadgeLabel = computed<string>(() =>
   formatFacecamAspectLabel(draft.value, props.sourceWidth, props.sourceHeight)
 );
-const paneCropGuide = computed(() =>
-  computeFacecamPaneCropGuide(
+const facecamMode = computed<FacecamMode>(
+  () => state.facecamMode?.value ?? 'fill'
+);
+const paneCropGuide = computed(() => {
+  if (facecamMode.value === 'fit') return null;
+  return computeFacecamPaneCropGuide(
     draft.value,
     gamingSplitRatio.value,
     props.sourceWidth,
     props.sourceHeight
-  )
-);
+  );
+});
 const paneCropGuideStyle = computed(() => {
   const guide = paneCropGuide.value;
   if (!guide) return {};
@@ -963,6 +1007,19 @@ function snapCorner(corner: FacecamCornerPreset, label: string) {
 function selectAspectPreset(preset: FacecamAspectPreset, label: string) {
   state.setFacecamAspectPreset?.(preset, props.sourceWidth, props.sourceHeight);
   announce(`Aspect ratio set to ${label}`);
+}
+
+function selectFacecamMode(mode: FacecamMode) {
+  state.setFacecamMode?.(mode, {
+    sourceWidth: props.sourceWidth,
+    sourceHeight: props.sourceHeight,
+    facecamBox: draft.value
+  });
+  announce(
+    mode === 'fit'
+      ? 'Facecam framing set to Fit. Full cut shown without cropping.'
+      : 'Facecam framing set to Fill.'
+  );
 }
 
 function onDimensionSliderInput(axis: 'w' | 'h', event: Event) {

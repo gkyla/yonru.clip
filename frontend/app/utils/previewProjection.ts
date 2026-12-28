@@ -5,7 +5,7 @@
 // props. Pushes are merged to at most one per animation frame. Timeline Text
 // Layers and Cover Slide text are drawn by Konva/HTML in VideoPreview.vue, so
 // they are never watched here.
-import { effectScope, toRaw, watch, type WatchSource } from 'vue';
+import { effectScope, toRaw, watch, type Ref, type WatchSource } from 'vue';
 import type { TimelineImageOverlayItem, YonruClipProps } from '@yonru/remotion';
 import { mergeCensoredSegments } from '@yonru/remotion/TimelineFramingIndex';
 import type { useClipperState } from '../composables/useClipperState';
@@ -23,10 +23,11 @@ import {
 import type { PlayerBridge, PlayerBridgeEvent } from './playerBridge';
 import type {
   FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   GameplayMode,
   TimelineTrackItem
 } from '../types/clipper';
-import type { Ref } from 'vue';
 
 type ClipperState = ReturnType<typeof useClipperState>;
 
@@ -98,8 +99,12 @@ export type PreviewSessionSource = Pick<
     >
   > & {
     gamingSplitRatio?: Ref<number>;
+    facecamPosition?: Ref<FacecamPosition>;
+    facecamMode?: Ref<FacecamMode>;
     gameplayMode?: Ref<GameplayMode>;
     gameplayPanX?: Ref<number>;
+    facecamVerticalY?: Ref<number | null>;
+    gameplayVerticalY?: Ref<number | null>;
     facecamBox?: Ref<FacecamBox | null>;
     sourceFacecamBox?: Ref<FacecamBox | null>;
     facecamRegionEditMode?: Ref<boolean>;
@@ -524,8 +529,12 @@ export function createPreviewProjection(
       () => session.autoAdaptiveSubtitles.value,
       () => session.videoLayout.value,
       () => session.gamingSplitRatio?.value,
+      () => session.facecamPosition?.value,
+      () => session.facecamMode?.value,
       () => session.gameplayMode?.value,
       () => session.gameplayPanX?.value,
+      () => session.facecamVerticalY?.value,
+      () => session.gameplayVerticalY?.value,
       () => session.facecamBox?.value?.x,
       () => session.facecamBox?.value?.y,
       () => session.facecamBox?.value?.w,
@@ -561,8 +570,12 @@ export function createPreviewProjection(
         autoAdaptiveSubtitles: session.autoAdaptiveSubtitles.value,
         videoLayout: session.videoLayout.value,
         gamingSplitRatio: session.gamingSplitRatio?.value,
+        facecamPosition: session.facecamPosition?.value,
+        facecamMode: session.facecamMode?.value,
         gameplayMode: session.gameplayMode?.value,
         gameplayPanX: session.gameplayPanX?.value,
+        facecamVerticalY: session.facecamVerticalY?.value ?? null,
+        gameplayVerticalY: session.gameplayVerticalY?.value ?? null,
         facecamBox:
           session.facecamBox?.value ?? session.sourceFacecamBox?.value ?? null,
         landscapeBackground: session.landscapeBackground.value,
@@ -588,8 +601,12 @@ export function createPreviewProjection(
         position: bundle.position as YonruClipProps['position'],
         videoLayout: isEditingFacecam ? 'landscape' : bundle.videoLayout,
         gamingSplitRatio: bundle.gamingSplitRatio,
+        facecamPosition: bundle.facecamPosition,
+        facecamMode: bundle.facecamMode,
         gameplayMode: bundle.gameplayMode,
         gameplayPanX: bundle.gameplayPanX,
+        facecamVerticalY: bundle.facecamVerticalY,
+        gameplayVerticalY: bundle.gameplayVerticalY,
         facecamBox: bundle.facecamBox,
         landscapeBackground: isEditingFacecam
           ? 'black'

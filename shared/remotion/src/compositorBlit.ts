@@ -1,12 +1,20 @@
 import {
   clampGameplayPanX,
   clampGamingSplitRatio,
-  normalizeFacecamBox,
+  computeGamingFitVerticalMetrics,
+  normalizeFacecamMode,
+  normalizeFacecamPosition,
   normalizeGameplayMode,
+  resolveFacecamBoxSourceRect,
+  resolveGamingFitVerticalOrder,
   type CompositorViewport,
+  type DestRect,
+  type SourceRect,
   type ViewportFramingResult
 } from './TimelineFramingIndex';
-import { DEFAULT_FACECAM_BOX } from './types';
+import type { FacecamPosition } from './types';
+
+export type { DestRect, SourceRect };
 
 export const LANDSCAPE_BLUR_SCALE_DIVISOR = 8;
 export const LANDSCAPE_BLUR_OVERSCAN = 1.08;
@@ -41,33 +49,61 @@ export interface BlitVideoFrameParams {
   readonly blurSurface?: BlitBlurSurface;
 }
 
-interface SourceRect {
-  readonly sx: number;
-  readonly sy: number;
-  readonly sw: number;
-  readonly sh: number;
-}
-
-export interface DestRect {
-  readonly dx: number;
-  readonly dy: number;
-  readonly dw: number;
-  readonly dh: number;
-}
-
 export interface GamingSplitGeometry {
-  readonly topPaneH: number;
-  readonly bottomPaneY: number;
-  readonly bottomPaneH: number;
-  readonly facecamSourceRect: SourceRect;
+  readonly facecamPosition: FacecamPosition;
+  readonly seamY: number;
+  readonly facecamPaneY: number;
+  readonly facecamPaneH: number;
+  readonly gameplayPaneY: number;
+  readonly gameplayPaneH: number;
+  readonly facecamDestRect: DestRect;
+  readonly gameplayDestRect: DestRect;
+  readonly verticalGap: number;
+  readonly freeVerticalSpace: number;
+  readonly drawSeam: boolean;
+  readonly subtitleSeamRatio: number;
+  readonly facecamVerticalY: number;
+  readonly gameplayVerticalY: number;
+  readonly facecamRect:
+    | { readonly mode: 'fill'; readonly sourceRect: SourceRect }
+    | {
+        readonly mode: 'fit';
+        readonly sourceRect: SourceRect;
+        readonly destRect: DestRect;
+      };
   readonly gameplayRect:
     | { readonly mode: 'fill'; readonly sourceRect: SourceRect }
     | { readonly mode: 'fit'; readonly destRect: DestRect };
 }
 
+function buildFacecamSourceRect(
+  boxRect: SourceRect,
+  paneWidth: number,
+  paneHeight: number,
+  facecamMode: 'fill' | 'fit'
+): SourceRect {
+  if (facecamMode === 'fit') {
+    return boxRect;
+  }
+  // Center cover-crop strictly inside facecamBox so outer OBS borders never leak and aspect never stretches
+  const paneAspect = paneWidth / paneHeight;
+  const boxAspect = boxRect.sw / boxRect.sh;
+  let camSw = boxRect.sw;
+  let camSh = boxRect.sh;
+  if (boxAspect > paneAspect) {
+    camSw = boxRect.sh * paneAspect;
+  } else {
+    camSh = boxRect.sw / paneAspect;
+  }
+  const camSx = boxRect.sx + (boxRect.sw - camSw) / 2;
+  const camSy = boxRect.sy + (boxRect.sh - camSh) / 2;
+  return { sx: camSx, sy: camSy, sw: camSw, sh: camSh };
+}
+
 /**
- * Compute Gaming Split pane bounds, aspect-safe upper facecam cover-crop strictly
- * inside the normalized facecamBox, and lower gameplay fill/fit rectangles.
+ * Compute Gaming Split pane bounds, Facecam pane fill/fit rectangles strictly
+ * inside the normalized facecamBox, and Gameplay pane fill/fit rectangles.
+ * gamingSplitRatio always controls the Facecam pane's height share regardless of position.
  */
 export function computeGamingSplitGeometry(
   sourceW: number,
@@ -76,57 +112,131 @@ export function computeGamingSplitGeometry(
 ): GamingSplitGeometry {
   const { containerWidth: width, containerHeight: height } = viewport;
   const splitRatio = clampGamingSplitRatio(viewport.gamingSplitRatio);
-  const topPaneH = Math.max(1, Math.round(height * splitRatio));
-  const bottomPaneY = topPaneH;
-  const bottomPaneH = Math.max(1, height - topPaneH);
-
-  const box = normalizeFacecamBox(viewport.facecamBox) ?? DEFAULT_FACECAM_BOX;
-  const boxSx = Math.max(0, Math.min(sourceW, box.x * sourceW));
-  const boxSy = Math.max(0, Math.min(sourceH, box.y * sourceH));
-  const boxSw = Math.max(1, Math.min(sourceW - boxSx, box.w * sourceW));
-  const boxSh = Math.max(1, Math.min(sourceH - boxSy, box.h * sourceH));
-
-  // Center cover-crop strictly inside facecamBox so outer OBS borders never leak and aspect never stretches
-  const topAspect = width / topPaneH;
-  const boxAspect = boxSw / boxSh;
-  let camSw = boxSw;
-  let camSh = boxSh;
-  if (boxAspect > topAspect) {
-    camSw = boxSh * topAspect;
-  } else {
-    camSh = boxSw / topAspect;
-  }
-  const camSx = boxSx + (boxSw - camSw) / 2;
-  const camSy = boxSy + (boxSh - camSh) / 2;
-
+  const facecamPosition = normalizeFacecamPosition(viewport.facecamPosition);
+  const facecamMode = normalizeFacecamMode(viewport.facecamMode);
   const gameplayMode = normalizeGameplayMode(viewport.gameplayMode);
+
   if (gameplayMode === 'fit') {
-    const containScale = Math.min(width / sourceW, bottomPaneH / sourceH);
-    const dw = sourceW * containScale;
-    const dh = sourceH * containScale;
-    const dx = (width - dw) / 2;
-    const dy = bottomPaneY + (bottomPaneH - dh) / 2;
+    const metrics = computeGamingFitVerticalMetrics(sourceW, sourceH, viewport);
+    const facecamSourceRect = buildFacecamSourceRect(
+      metrics.boxRect,
+      width,
+      metrics.facecamPaneH,
+      facecamMode
+    );
+    const facecamRect: GamingSplitGeometry['facecamRect'] =
+      facecamMode === 'fit'
+        ? {
+            mode: 'fit',
+            sourceRect: facecamSourceRect,
+            destRect: metrics.facecamDestRect
+          }
+        : { mode: 'fill', sourceRect: facecamSourceRect };
+
     return {
-      topPaneH,
-      bottomPaneY,
-      bottomPaneH,
-      facecamSourceRect: { sx: camSx, sy: camSy, sw: camSw, sh: camSh },
-      gameplayRect: { mode: 'fit', destRect: { dx, dy, dw, dh } }
+      facecamPosition: metrics.facecamPosition,
+      seamY: metrics.seamY,
+      facecamPaneY: metrics.facecamDestRect.dy,
+      facecamPaneH: metrics.facecamPaneH,
+      gameplayPaneY: metrics.gameplayDestRect.dy,
+      gameplayPaneH: metrics.gameplayPaneH,
+      facecamDestRect: metrics.facecamDestRect,
+      gameplayDestRect: metrics.gameplayDestRect,
+      verticalGap: metrics.verticalGap,
+      freeVerticalSpace: metrics.freeSpace,
+      drawSeam: metrics.drawSeam,
+      subtitleSeamRatio: metrics.subtitleSeamRatio,
+      facecamVerticalY: metrics.facecamPct,
+      gameplayVerticalY: metrics.gameplayPct,
+      facecamRect,
+      gameplayRect: { mode: 'fit', destRect: metrics.gameplayDestRect }
+    };
+  }
+
+  const facecamPaneH = Math.max(1, Math.round(height * splitRatio));
+  const gameplayPaneH = Math.max(1, height - facecamPaneH);
+  const facecamPaneY = facecamPosition === 'bottom' ? gameplayPaneH : 0;
+  const gameplayPaneY = facecamPosition === 'bottom' ? 0 : facecamPaneH;
+  const seamY = facecamPosition === 'bottom' ? gameplayPaneH : facecamPaneH;
+
+  const boxRect = resolveFacecamBoxSourceRect(
+    sourceW,
+    sourceH,
+    viewport.facecamBox
+  );
+
+  const facecamSourceRect = buildFacecamSourceRect(
+    boxRect,
+    width,
+    facecamPaneH,
+    facecamMode
+  );
+  let facecamDestRect: DestRect = {
+    dx: 0,
+    dy: facecamPaneY,
+    dw: width,
+    dh: facecamPaneH
+  };
+  let facecamRect: GamingSplitGeometry['facecamRect'];
+  if (facecamMode === 'fit') {
+    const containScale = Math.min(
+      width / boxRect.sw,
+      facecamPaneH / boxRect.sh
+    );
+    const dw = boxRect.sw * containScale;
+    const dh = boxRect.sh * containScale;
+    const dx = (width - dw) / 2;
+    const dy = facecamPaneY + (facecamPaneH - dh) / 2;
+    facecamDestRect = { dx, dy, dw, dh };
+    facecamRect = {
+      mode: 'fit',
+      sourceRect: facecamSourceRect,
+      destRect: facecamDestRect
+    };
+  } else {
+    facecamRect = {
+      mode: 'fill',
+      sourceRect: facecamSourceRect
     };
   }
 
   const panX = clampGameplayPanX(viewport.gameplayPanX);
-  const coverScale = Math.max(width / sourceW, bottomPaneH / sourceH);
+  const coverScale = Math.max(width / sourceW, gameplayPaneH / sourceH);
   const sw = Math.min(sourceW, width / coverScale);
-  const sh = Math.min(sourceH, bottomPaneH / coverScale);
+  const sh = Math.min(sourceH, gameplayPaneH / coverScale);
   const sx = (panX / 100) * Math.max(0, sourceW - sw);
   const sy = (sourceH - sh) / 2;
+  const order = resolveGamingFitVerticalOrder(
+    facecamPosition,
+    viewport.facecamVerticalY,
+    viewport.gameplayVerticalY
+  );
+  const subtitleSeamRatio =
+    facecamPosition === 'bottom'
+      ? Math.round((1 - splitRatio) * 100) / 100
+      : splitRatio;
 
   return {
-    topPaneH,
-    bottomPaneY,
-    bottomPaneH,
-    facecamSourceRect: { sx: camSx, sy: camSy, sw: camSw, sh: camSh },
+    facecamPosition,
+    seamY,
+    facecamPaneY,
+    facecamPaneH,
+    gameplayPaneY,
+    gameplayPaneH,
+    facecamDestRect,
+    gameplayDestRect: {
+      dx: 0,
+      dy: gameplayPaneY,
+      dw: width,
+      dh: gameplayPaneH
+    },
+    verticalGap: 0,
+    freeVerticalSpace: 0,
+    drawSeam: true,
+    subtitleSeamRatio,
+    facecamVerticalY: order.facecamPct,
+    gameplayVerticalY: order.gameplayPct,
+    facecamRect,
     gameplayRect: { mode: 'fill', sourceRect: { sx, sy, sw, sh } }
   };
 }
@@ -247,13 +357,19 @@ function drawLandscapeBlurSurface(
   containerHeight: number,
   sourceWidth: number,
   sourceHeight: number,
-  blurRadius: number
+  blurRadius: number,
+  sourceRect?: SourceRect
 ): { canvas: HTMLCanvasElement; spec: LandscapeBlurSpec } | null {
+  const sampleX = sourceRect ? sourceRect.sx : 0;
+  const sampleY = sourceRect ? sourceRect.sy : 0;
+  const sampleW = sourceRect ? sourceRect.sw : sourceWidth;
+  const sampleH = sourceRect ? sourceRect.sh : sourceHeight;
+
   const spec = computeLandscapeBlurSpec(
     containerWidth,
     containerHeight,
-    sourceWidth,
-    sourceHeight,
+    sampleW,
+    sampleH,
     blurRadius
   );
 
@@ -283,8 +399,8 @@ function drawLandscapeBlurSurface(
   blurCtx.filter = `blur(${spec.scaledBlurRadius}px)`;
   blurCtx.drawImage(
     source,
-    0,
-    0,
+    sampleX,
+    sampleY,
     spec.sourceWidth,
     spec.sourceHeight,
     spec.drawX,
@@ -330,7 +446,8 @@ function paintLandscapeBackground(
   landscapeBlurRadius: number,
   landscapeDarkness: number,
   blurSurface?: BlitBlurSurface,
-  clipToRegion = false
+  clipToRegion = false,
+  sourceRect?: SourceRect
 ): void {
   if (landscapeBackground !== 'blur' || !blurSurface) {
     ctx.fillStyle = '#000000';
@@ -346,7 +463,8 @@ function paintLandscapeBackground(
       height,
       vW,
       vH,
-      landscapeBlurRadius
+      landscapeBlurRadius,
+      sourceRect
     );
     if (blurDraw) {
       ctx.save();
@@ -437,52 +555,132 @@ function blitGamingSplitFrame(
   landscapeDarkness: number,
   blurSurface?: BlitBlurSurface
 ): boolean {
-  const { containerWidth: width } = viewport;
+  const { containerWidth: width, containerHeight: height } = viewport;
   const geom = computeGamingSplitGeometry(vW, vH, viewport);
-  const { topPaneH, bottomPaneY, bottomPaneH, facecamSourceRect, gameplayRect } =
-    geom;
+  const {
+    seamY,
+    facecamPaneY,
+    facecamPaneH,
+    gameplayPaneY,
+    gameplayPaneH,
+    facecamDestRect,
+    gameplayDestRect,
+    drawSeam,
+    facecamRect,
+    gameplayRect
+  } = geom;
 
   try {
-    // Upper Facecam pane
-    ctx.drawImage(
-      source,
-      facecamSourceRect.sx,
-      facecamSourceRect.sy,
-      facecamSourceRect.sw,
-      facecamSourceRect.sh,
-      0,
-      0,
-      width,
-      topPaneH
-    );
-
-    // Lower Gameplay pane
     if (gameplayRect.mode === 'fit') {
+      // Single unified full-canvas Landscape Background Treatment behind both frames
       paintLandscapeBackground(
         ctx,
         source,
         vW,
         vH,
-        bottomPaneY,
+        0,
         width,
-        bottomPaneH,
+        height,
         landscapeBackground,
         landscapeBlurRadius,
         landscapeDarkness,
         blurSurface,
-        true
+        false
       );
 
-      const { dx, dy, dw, dh } = gameplayRect.destRect;
-      ctx.drawImage(source, 0, 0, vW, vH, dx, dy, dw, dh);
-    } else {
-      const { sx, sy, sw, sh } = gameplayRect.sourceRect;
-      ctx.drawImage(source, sx, sy, sw, sh, 0, bottomPaneY, width, bottomPaneH);
+      // Facecam floats directly over the unified backdrop with no separate blurred band
+      ctx.drawImage(
+        source,
+        facecamRect.sourceRect.sx,
+        facecamRect.sourceRect.sy,
+        facecamRect.sourceRect.sw,
+        facecamRect.sourceRect.sh,
+        facecamDestRect.dx,
+        facecamDestRect.dy,
+        facecamDestRect.dw,
+        facecamDestRect.dh
+      );
+
+      ctx.drawImage(
+        source,
+        0,
+        0,
+        vW,
+        vH,
+        gameplayDestRect.dx,
+        gameplayDestRect.dy,
+        gameplayDestRect.dw,
+        gameplayDestRect.dh
+      );
+
+      if (drawSeam) {
+        ctx.fillStyle = CENTER_SEAM_COLOR;
+        ctx.fillRect(0, seamY - 1, width, CENTER_SEAM_HEIGHT);
+      }
+      return true;
     }
 
+    // Gameplay Fill mode: retain Facecam-region-only blurred backdrop behind a Fit Facecam pane
+    if (facecamRect.mode === 'fit') {
+      paintLandscapeBackground(
+        ctx,
+        source,
+        vW,
+        vH,
+        facecamPaneY,
+        width,
+        facecamPaneH,
+        landscapeBackground,
+        landscapeBlurRadius,
+        landscapeDarkness,
+        blurSurface,
+        true,
+        facecamRect.sourceRect
+      );
+      const { dx, dy, dw, dh } = facecamRect.destRect;
+      ctx.drawImage(
+        source,
+        facecamRect.sourceRect.sx,
+        facecamRect.sourceRect.sy,
+        facecamRect.sourceRect.sw,
+        facecamRect.sourceRect.sh,
+        dx,
+        dy,
+        dw,
+        dh
+      );
+    } else {
+      ctx.drawImage(
+        source,
+        facecamRect.sourceRect.sx,
+        facecamRect.sourceRect.sy,
+        facecamRect.sourceRect.sw,
+        facecamRect.sourceRect.sh,
+        0,
+        facecamPaneY,
+        width,
+        facecamPaneH
+      );
+    }
+
+    const { sx, sy, sw, sh } = gameplayRect.sourceRect;
+    ctx.drawImage(
+      source,
+      sx,
+      sy,
+      sw,
+      sh,
+      0,
+      gameplayPaneY,
+      width,
+      gameplayPaneH
+    );
+
     // Crisp 2px horizontal seam divider matching Stacked Multi-Speaker Reframe
-    ctx.fillStyle = CENTER_SEAM_COLOR;
-    ctx.fillRect(0, topPaneH - 1, width, CENTER_SEAM_HEIGHT);
+    if (drawSeam) {
+      ctx.fillStyle = CENTER_SEAM_COLOR;
+      ctx.fillRect(0, seamY - 1, width, CENTER_SEAM_HEIGHT);
+    }
     return true;
   } catch {
     return false;

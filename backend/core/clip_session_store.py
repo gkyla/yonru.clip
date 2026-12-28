@@ -10,14 +10,19 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Dict, Any, FrozenSet, List, Set, Tuple, cast
 from core.facecam_region import (
+    DEFAULT_FACECAM_MODE,
+    DEFAULT_FACECAM_POSITION,
     DEFAULT_GAMEPLAY_MODE,
     GAMEPLAY_PAN_X_DEFAULT,
     GAMING_SPLIT_RATIO_DEFAULT,
     layout_uses_face_tracking,
     normalize_facecam_box,
+    normalize_facecam_mode,
+    normalize_facecam_position,
     normalize_gameplay_mode,
     normalize_gameplay_pan_x,
     normalize_gaming_split_ratio,
+    normalize_gaming_vertical_y,
 )
 from core.media_library import MediaKind, WorkspaceMediaLibrary
 from core.media_transcoder import MediaSpecs, MediaTranscoder, MediaProcessAdapter, parse_data_audio_uri
@@ -301,10 +306,24 @@ class ClipSessionStore:
             cleaned["gamingSplitRatio"] = normalize_gaming_split_ratio(
                 cleaned["gamingSplitRatio"]
             )
+        if "facecamPosition" in cleaned:
+            cleaned["facecamPosition"] = normalize_facecam_position(
+                cleaned["facecamPosition"]
+            )
+        if "facecamMode" in cleaned:
+            cleaned["facecamMode"] = normalize_facecam_mode(cleaned["facecamMode"])
         if "gameplayMode" in cleaned:
             cleaned["gameplayMode"] = normalize_gameplay_mode(cleaned["gameplayMode"])
         if "gameplayPanX" in cleaned:
             cleaned["gameplayPanX"] = normalize_gameplay_pan_x(cleaned["gameplayPanX"])
+        if "facecamVerticalY" in cleaned:
+            cleaned["facecamVerticalY"] = normalize_gaming_vertical_y(
+                cleaned["facecamVerticalY"]
+            )
+        if "gameplayVerticalY" in cleaned:
+            cleaned["gameplayVerticalY"] = normalize_gaming_vertical_y(
+                cleaned["gameplayVerticalY"]
+            )
         if "facecamBox" in cleaned:
             cleaned["facecamBox"] = normalize_facecam_box(cleaned["facecamBox"])
         return cleaned
@@ -938,8 +957,13 @@ class ClipSessionStore:
                 {
                     "videoLayout": "gaming_split",
                     "gamingSplitRatio": GAMING_SPLIT_RATIO_DEFAULT,
+                    "facecamPosition": DEFAULT_FACECAM_POSITION,
+                    "facecamMode": DEFAULT_FACECAM_MODE,
                     "gameplayMode": DEFAULT_GAMEPLAY_MODE,
                     "gameplayPanX": GAMEPLAY_PAN_X_DEFAULT,
+                    "facecamVerticalY": None,
+                    "gameplayVerticalY": None,
+                    "landscapeBackground": "blur",
                     "autoAdaptiveSubtitles": True,
                     "facecamBox": None,
                 }
@@ -948,6 +972,7 @@ class ClipSessionStore:
             base.update(
                 {
                     "videoLayout": "landscape",
+                    "landscapeBackground": "black",
                     "facecamBox": None,
                 }
             )

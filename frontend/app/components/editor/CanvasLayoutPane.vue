@@ -39,6 +39,44 @@
       <div v-if="state.videoLayout?.value === 'gaming_split'" class="space-y-3">
         <hr class="border-surface-border/40" />
 
+        <!-- Facecam Position (Top / Bottom Swap) -->
+        <div>
+          <h2
+            class="text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-1.5 flex items-center justify-between"
+          >
+            <span>Facecam Position</span>
+            <Icon
+              name="ri:layout-row-line"
+              aria-hidden="true"
+              class="text-slate-400"
+            />
+          </h2>
+          <div
+            role="group"
+            aria-label="Facecam position"
+            class="grid grid-cols-2 gap-1.5"
+          >
+            <button
+              v-for="option in FACECAM_POSITION_OPTIONS"
+              :key="option.id"
+              type="button"
+              :data-testid="`facecam-position-${option.id}-btn`"
+              :aria-pressed="
+                isModeOptionActive('facecamPosition', option.id, 'top')
+              "
+              :class="getModeTileClasses('facecamPosition', option.id, 'top')"
+              @click="selectFacecamPosition(option.id)"
+            >
+              <Icon
+                :name="option.icon"
+                aria-hidden="true"
+                class="text-base shrink-0"
+              />
+              <span>{{ option.label }}</span>
+            </button>
+          </div>
+        </div>
+
         <!-- Split Ratio Slider -->
         <div
           class="bg-surface-dark/50 border border-surface-border rounded-xl p-2.5 space-y-1.5"
@@ -48,7 +86,7 @@
               for="gaming-split-ratio-slider"
               class="text-[9px] uppercase tracking-wider font-bold text-slate-400"
             >
-              Split Ratio
+              {{ gamingSplitRatioHeading }}
             </label>
             <span
               data-testid="gaming-split-ratio-readout"
@@ -64,38 +102,46 @@
             max="50"
             step="1"
             :value="gamingSplitRatioPercent"
-            :aria-valuetext="`Facecam ${gamingSplitRatioPercent} percent, gameplay ${100 - gamingSplitRatioPercent} percent`"
+            :aria-valuetext="gamingSplitRatioAriaText"
             class="w-full h-1 bg-surface-border rounded-lg appearance-none cursor-pointer accent-accent-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
             @input="onGamingSplitRatioInput"
           />
           <div
             class="flex justify-between text-[8px] text-slate-500 mono font-bold"
           >
-            <span>30/70</span>
-            <span>35/65</span>
-            <span>50/50</span>
+            <span v-for="tick in gamingSplitRatioTicks" :key="tick">{{
+              tick
+            }}</span>
           </div>
         </div>
 
-        <!-- Gameplay Fill / Fit Toggle -->
+        <!-- Facecam Fill / Fit Toggle -->
         <div>
           <h2
             class="text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-1.5 flex items-center justify-between"
           >
-            <span>Gameplay Framing</span>
-            <Icon name="ri:gamepad-line" class="text-slate-400" />
+            <span>Facecam Framing</span>
+            <Icon
+              name="ri:camera-lens-line"
+              aria-hidden="true"
+              class="text-slate-400"
+            />
           </h2>
-          <div class="grid grid-cols-2 gap-1.5">
+          <div
+            role="group"
+            aria-label="Facecam framing"
+            class="grid grid-cols-2 gap-1.5"
+          >
             <button
-              v-for="option in GAMEPLAY_MODE_OPTIONS"
+              v-for="option in FACECAM_MODE_OPTIONS"
               :key="option.id"
               type="button"
-              :data-testid="`gameplay-mode-${option.id}-btn`"
+              :data-testid="`facecam-mode-${option.id}-btn`"
               :aria-pressed="
-                isModeOptionActive('gameplayMode', option.id, 'fill')
+                isModeOptionActive('facecamMode', option.id, 'fill')
               "
-              :class="getModeTileClasses('gameplayMode', option.id, 'fill')"
-              @click="selectModeOption('gameplayMode', option.id)"
+              :class="getModeTileClasses('facecamMode', option.id, 'fill')"
+              @click="selectFacecamMode(option.id)"
             >
               <Icon
                 :name="option.icon"
@@ -104,43 +150,6 @@
               />
               <span>{{ option.label }}</span>
             </button>
-          </div>
-        </div>
-
-        <!-- Gameplay Horizontal Pan (Fill mode only) -->
-        <div
-          v-if="(state.gameplayMode?.value || 'fill') === 'fill'"
-          class="bg-surface-dark/50 border border-surface-border rounded-xl p-2.5 space-y-1"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <label
-              for="gaming-pan-x-slider"
-              class="text-[9px] uppercase tracking-wider font-bold text-slate-400"
-            >
-              Gameplay Pan
-            </label>
-            <span
-              class="font-mono-numbers text-[10px] font-bold text-accent-500"
-              >{{ Math.round(state.gameplayPanX?.value ?? 50) }}%</span
-            >
-          </div>
-          <input
-            v-if="state.gameplayPanX"
-            id="gaming-pan-x-slider"
-            v-model.number="state.gameplayPanX.value"
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            :aria-valuetext="`Gameplay horizontal pan ${Math.round(state.gameplayPanX?.value ?? 50)} percent`"
-            class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
-          />
-          <div
-            class="flex justify-between text-[8px] text-slate-500 mt-0.5 mono font-bold"
-          >
-            <span>LEFT</span>
-            <span>CENTER</span>
-            <span>RIGHT</span>
           </div>
         </div>
 
@@ -192,6 +201,169 @@
             >
               Use Source
             </button>
+          </div>
+        </div>
+
+        <!-- Gameplay Fill / Fit Toggle -->
+        <div>
+          <h2
+            class="text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-1.5 flex items-center justify-between"
+          >
+            <span>Gameplay Framing</span>
+            <Icon
+              name="ri:gamepad-line"
+              aria-hidden="true"
+              class="text-slate-400"
+            />
+          </h2>
+          <div
+            role="group"
+            aria-label="Gameplay framing"
+            class="grid grid-cols-2 gap-1.5"
+          >
+            <button
+              v-for="option in GAMEPLAY_MODE_OPTIONS"
+              :key="option.id"
+              type="button"
+              :data-testid="`gameplay-mode-${option.id}-btn`"
+              :aria-pressed="
+                isModeOptionActive('gameplayMode', option.id, 'fill')
+              "
+              :class="getModeTileClasses('gameplayMode', option.id, 'fill')"
+              @click="selectModeOption('gameplayMode', option.id)"
+            >
+              <Icon
+                :name="option.icon"
+                aria-hidden="true"
+                class="text-base shrink-0"
+              />
+              <span>{{ option.label }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Gameplay Horizontal Pan (Fill mode) / Vertical Position (Fit mode) -->
+        <div
+          v-if="(state.gameplayMode?.value || 'fill') === 'fill'"
+          class="bg-surface-dark/50 border border-surface-border rounded-xl p-2.5 space-y-1"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <label
+              for="gaming-pan-x-slider"
+              class="text-[9px] uppercase tracking-wider font-bold text-slate-400"
+            >
+              Gameplay Pan
+            </label>
+            <span
+              class="font-mono-numbers text-[10px] font-bold text-accent-500"
+              >{{ Math.round(state.gameplayPanX?.value ?? 50) }}%</span
+            >
+          </div>
+          <input
+            v-if="state.gameplayPanX"
+            id="gaming-pan-x-slider"
+            v-model.number="state.gameplayPanX.value"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            :aria-valuetext="`Gameplay horizontal pan ${Math.round(state.gameplayPanX?.value ?? 50)} percent`"
+            class="w-full accent-accent-500 h-1 bg-surface-border rounded-lg appearance-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500"
+          />
+          <div
+            class="flex justify-between text-[8px] text-slate-500 mt-0.5 mono font-bold"
+          >
+            <span>LEFT</span>
+            <span>CENTER</span>
+            <span>RIGHT</span>
+          </div>
+        </div>
+
+        <div
+          v-else
+          data-testid="gaming-vertical-position-card"
+          class="bg-surface-dark/50 border border-surface-border rounded-xl p-2.5 space-y-2.5"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span
+              class="text-[9px] uppercase tracking-wider font-bold text-slate-400"
+            >
+              Vertical Position
+            </span>
+            <button
+              v-if="!isGamingVerticalDefault"
+              type="button"
+              data-testid="gaming-vertical-reset-btn"
+              :disabled="state.renderStatus?.value === 'rendering'"
+              class="cursor-pointer rounded border border-surface-border bg-surface-card px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 transition-colors motion-reduce:transition-none hover:border-white/30 hover:text-white active:text-accent-400 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+              @click="handleResetGamingVertical"
+            >
+              Reset
+            </button>
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <label
+                for="gaming-facecam-vertical-slider"
+                class="text-[10px] font-semibold text-slate-300"
+                >Facecam Vertical</label
+              >
+              <span
+                data-testid="gaming-facecam-vertical-readout"
+                class="font-mono-numbers text-[10px] font-bold text-accent-500 bg-accent-500/10 px-1.5 py-0.5 rounded"
+                >{{ facecamVerticalPercent }}%</span
+              >
+            </div>
+            <input
+              id="gaming-facecam-vertical-slider"
+              data-testid="gaming-facecam-vertical-slider"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              :disabled="state.renderStatus?.value === 'rendering'"
+              :value="facecamVerticalPercent"
+              :aria-valuetext="facecamVerticalAriaText"
+              class="w-full h-1 bg-surface-border rounded-lg appearance-none cursor-pointer accent-accent-500 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+              @input="onGamingVerticalInput('facecam', $event)"
+            />
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <label
+                for="gaming-gameplay-vertical-slider"
+                class="text-[10px] font-semibold text-slate-300"
+                >Gameplay Vertical</label
+              >
+              <span
+                data-testid="gaming-gameplay-vertical-readout"
+                class="font-mono-numbers text-[10px] font-bold text-accent-500 bg-accent-500/10 px-1.5 py-0.5 rounded"
+                >{{ gameplayVerticalPercent }}%</span
+              >
+            </div>
+            <input
+              id="gaming-gameplay-vertical-slider"
+              data-testid="gaming-gameplay-vertical-slider"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              :disabled="state.renderStatus?.value === 'rendering'"
+              :value="gameplayVerticalPercent"
+              :aria-valuetext="gameplayVerticalAriaText"
+              class="w-full h-1 bg-surface-border rounded-lg appearance-none cursor-pointer accent-accent-500 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-500 focus-visible:outline-offset-2"
+              @input="onGamingVerticalInput('gameplay', $event)"
+            />
+          </div>
+
+          <div
+            class="flex justify-between text-[8px] text-slate-500 mono font-bold"
+          >
+            <span>TOP</span>
+            <span>CENTER</span>
+            <span>BOTTOM</span>
           </div>
         </div>
       </div>
@@ -644,7 +816,11 @@
 
 <script setup>
 import { computed, useAttrs } from 'vue';
-import { clampGamingSplitRatio } from '@yonru/remotion';
+import {
+  clampGamingSplitRatio,
+  isDefaultGamingVerticalPlacement,
+  resolveGamingFitVerticalOrder
+} from '@yonru/remotion';
 import { useClipperState } from '../../composables/useClipperState';
 import {
   areSplitZoomsEqual,
@@ -692,6 +868,16 @@ const VIDEO_LAYOUT_OPTIONS = [
   { id: 'gaming_split', label: 'Gaming Split', icon: 'ri:layout-top-2-line' }
 ];
 
+const FACECAM_POSITION_OPTIONS = [
+  { id: 'top', label: 'Top', icon: 'ri:layout-top-2-line' },
+  { id: 'bottom', label: 'Bottom', icon: 'ri:layout-bottom-2-line' }
+];
+
+const FACECAM_MODE_OPTIONS = [
+  { id: 'fill', label: 'Fill', icon: 'ri:fullscreen-line' },
+  { id: 'fit', label: 'Fit', icon: 'ri:aspect-ratio-line' }
+];
+
 const GAMEPLAY_MODE_OPTIONS = [
   { id: 'fill', label: 'Fill Frame', icon: 'ri:fullscreen-line' },
   { id: 'fit', label: 'Fit (16:9)', icon: 'ri:aspect-ratio-line' }
@@ -721,6 +907,14 @@ function selectModeOption(stateKey, optionId) {
   if (state?.[stateKey]) {
     state[stateKey].value = optionId;
   }
+}
+
+function selectFacecamMode(optionId) {
+  state?.setFacecamMode?.(optionId);
+}
+
+function selectFacecamPosition(optionId) {
+  state?.setFacecamPosition?.(optionId);
 }
 
 const isCurrentSplit = computed(() => {
@@ -782,7 +976,10 @@ const showBackgroundTreatment = computed(() => {
   const layout = state?.videoLayout?.value || 'vertical';
   if (layout === 'landscape') return true;
   if (layout === 'gaming_split') {
-    return (state?.gameplayMode?.value || 'fill') === 'fit';
+    return (
+      (state?.facecamMode?.value || 'fill') === 'fit' ||
+      (state?.gameplayMode?.value || 'fill') === 'fit'
+    );
   }
   return false;
 });
@@ -791,16 +988,80 @@ const gamingSplitRatioPercent = computed(() =>
   Math.round(clampGamingSplitRatio(state?.gamingSplitRatio?.value) * 100)
 );
 
-const gamingSplitRatioLabel = computed(
-  () =>
-    `${gamingSplitRatioPercent.value}/${100 - gamingSplitRatioPercent.value}`
+const isFacecamBottom = computed(
+  () => (state?.facecamPosition?.value || 'top') === 'bottom'
+);
+
+const gamingSplitRatioHeading = computed(() =>
+  isFacecamBottom.value
+    ? 'Split Ratio (Game / Cam)'
+    : 'Split Ratio (Cam / Game)'
+);
+
+const gamingSplitRatioLabel = computed(() =>
+  isFacecamBottom.value
+    ? `${100 - gamingSplitRatioPercent.value}/${gamingSplitRatioPercent.value}`
+    : `${gamingSplitRatioPercent.value}/${100 - gamingSplitRatioPercent.value}`
+);
+
+const gamingSplitRatioAriaText = computed(() =>
+  isFacecamBottom.value
+    ? `Top gameplay ${100 - gamingSplitRatioPercent.value} percent, bottom facecam ${gamingSplitRatioPercent.value} percent`
+    : `Top facecam ${gamingSplitRatioPercent.value} percent, bottom gameplay ${100 - gamingSplitRatioPercent.value} percent`
+);
+
+const gamingSplitRatioTicks = computed(() =>
+  isFacecamBottom.value
+    ? ['70/30', '60/40', '50/50']
+    : ['30/70', '40/60', '50/50']
 );
 
 function onGamingSplitRatioInput(event) {
   const target = event?.target;
   const pct = Number(target?.value);
-  if (!Number.isFinite(pct) || !state?.gamingSplitRatio) return;
-  state.gamingSplitRatio.value = clampGamingSplitRatio(Math.round(pct) / 100);
+  if (!Number.isFinite(pct)) return;
+  state?.setGamingSplitRatio?.(Math.round(pct) / 100);
+}
+
+const gamingVerticalOrder = computed(() =>
+  resolveGamingFitVerticalOrder(
+    state?.facecamPosition?.value || 'top',
+    state?.facecamVerticalY?.value,
+    state?.gameplayVerticalY?.value
+  )
+);
+
+const facecamVerticalPercent = computed(() =>
+  Math.round(gamingVerticalOrder.value.facecamPct)
+);
+
+const gameplayVerticalPercent = computed(() =>
+  Math.round(gamingVerticalOrder.value.gameplayPct)
+);
+
+const isGamingVerticalDefault = computed(() =>
+  isDefaultGamingVerticalPlacement(
+    state?.facecamVerticalY?.value,
+    state?.gameplayVerticalY?.value
+  )
+);
+
+const facecamVerticalAriaText = computed(
+  () => `Facecam vertical position ${facecamVerticalPercent.value} percent`
+);
+
+const gameplayVerticalAriaText = computed(
+  () => `Gameplay vertical position ${gameplayVerticalPercent.value} percent`
+);
+
+function onGamingVerticalInput(target, event) {
+  const pct = Number(event?.target?.value);
+  if (!Number.isFinite(pct)) return;
+  state?.setGamingVerticalPosition?.(target, pct);
+}
+
+function handleResetGamingVertical() {
+  state?.resetGamingVerticalPositions?.();
 }
 
 const hasClipFacecamOverride = computed(() =>
@@ -827,6 +1088,9 @@ const autoAdaptiveSubtitleHint = computed(() => {
     return 'Fixed to custom position presets regardless of video framing.';
   }
   if (state?.videoLayout?.value === 'gaming_split') {
+    if ((state?.gameplayMode?.value || 'fill') === 'fit') {
+      return 'Centers subtitles on the seam or inside any vertical gap between frames.';
+    }
     return 'Automatically anchors subtitles on the Gaming Split seam.';
   }
   return 'Automatically positions to center when in split mode.';

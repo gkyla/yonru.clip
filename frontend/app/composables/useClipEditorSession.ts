@@ -706,8 +706,12 @@ export const useClipEditorSession = (
       fps: videoFps.value,
       videoLayout: subtitleStyle.videoLayout.value,
       gamingSplitRatio: subtitleStyle.gamingSplitRatio?.value ?? 0.35,
+      facecamPosition: subtitleStyle.facecamPosition?.value ?? 'top',
+      facecamMode: subtitleStyle.facecamMode?.value ?? 'fill',
       gameplayMode: subtitleStyle.gameplayMode?.value ?? 'fill',
       gameplayPanX: subtitleStyle.gameplayPanX?.value ?? 50,
+      facecamVerticalY: subtitleStyle.facecamVerticalY?.value ?? null,
+      gameplayVerticalY: subtitleStyle.gameplayVerticalY?.value ?? null,
       facecamBox:
         subtitleStyle.facecamBox?.value ?? sourceFacecamBox.value ?? null,
       cropMode: subtitleStyle.cropMode.value,

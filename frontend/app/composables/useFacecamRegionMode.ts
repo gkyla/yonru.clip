@@ -3,6 +3,7 @@
 import { computed, watch } from 'vue';
 import {
   DEFAULT_FACECAM_BOX,
+  DEFAULT_FACECAM_MODE,
   GAMING_SPLIT_RATIO_DEFAULT,
   clampGamingSplitRatio
 } from '@yonru/remotion';
@@ -13,6 +14,7 @@ import type {
   FacecamDragMode,
   FacecamEdgeHandle,
   FacecamHandleResizeParams,
+  FacecamMode,
   FacecamPaneCropGuide,
   FacecamSaveScope,
   SplitFramingHudPosition,
@@ -377,7 +379,7 @@ export function resizeFacecamBoxByHandle(
 
 /**
  * Compute inner percentage bounds showing the exact center cover-crop slice
- * rendered by Gaming Split's upper pane when box aspect differs from top pane aspect.
+ * rendered by Gaming Split's Facecam pane when box aspect differs from the Facecam pane aspect.
  */
 export function computeFacecamPaneCropGuide(
   box: FacecamBox,
@@ -482,6 +484,26 @@ export const useFacecamRegionMode = (
     () => null
   );
 
+  const facecamMode = useState<FacecamMode>(
+    'facecamMode',
+    () => DEFAULT_FACECAM_MODE
+  );
+  const facecamVerticalY = useState<number | null>(
+    'facecamVerticalY',
+    () => null
+  );
+  const gameplayVerticalY = useState<number | null>(
+    'gameplayVerticalY',
+    () => null
+  );
+  const facecamRegionInitialMode = useState<FacecamMode | null>(
+    'facecamRegionInitialMode',
+    () => null
+  );
+  const facecamRegionInitialVerticalY = useState<{
+    facecamVerticalY: number | null;
+    gameplayVerticalY: number | null;
+  } | null>('facecamRegionInitialVerticalY', () => null);
   const facecamBox = useState<FacecamBox | null>('facecamBox', () => null);
   const sourceFacecamBox = useState<FacecamBox | null>(
     'sourceFacecamBox',
@@ -593,6 +615,11 @@ export const useFacecamRegionMode = (
       sourceHeight,
       null
     );
+    facecamRegionInitialMode.value = facecamMode.value;
+    facecamRegionInitialVerticalY.value = {
+      facecamVerticalY: facecamVerticalY.value,
+      gameplayVerticalY: gameplayVerticalY.value
+    };
     facecamRegionEditMode.value = true;
     if (
       options.bindAutoExitWatchers &&
@@ -752,7 +779,21 @@ export const useFacecamRegionMode = (
     facecamRegionNotice.value = null;
   }
 
-  function cancelFacecamRegionMode(): void {
+  function cancelFacecamRegionMode(
+    cancelOptions: { revertMode?: boolean } = {}
+  ): void {
+    const shouldRevert = cancelOptions.revertMode ?? true;
+    if (shouldRevert && facecamRegionInitialMode.value !== null) {
+      facecamMode.value = facecamRegionInitialMode.value;
+    }
+    if (shouldRevert && facecamRegionInitialVerticalY.value !== null) {
+      facecamVerticalY.value =
+        facecamRegionInitialVerticalY.value.facecamVerticalY;
+      gameplayVerticalY.value =
+        facecamRegionInitialVerticalY.value.gameplayVerticalY;
+    }
+    facecamRegionInitialMode.value = null;
+    facecamRegionInitialVerticalY.value = null;
     facecamRegionEditMode.value = false;
     facecamRegionDraft.value = null;
     facecamRegionSaveError.value = null;
@@ -832,6 +873,7 @@ export const useFacecamRegionMode = (
 
     if (scope === 'clip') {
       facecamBox.value = { ...draft };
+      facecamRegionInitialMode.value = null;
       facecamRegionEditMode.value = false;
       facecamRegionDraft.value = null;
       return true;
@@ -855,6 +897,7 @@ export const useFacecamRegionMode = (
       hydratedSourceFacecamFolder.value = targetFolder;
       // Keep the current clip inheriting from the parent source so future source updates propagate.
       facecamBox.value = null;
+      facecamRegionInitialMode.value = null;
       facecamRegionEditMode.value = false;
       facecamRegionDraft.value = null;
       return true;
@@ -893,7 +936,7 @@ export const useFacecamRegionMode = (
 
   function resetSourceFacecamState(): void {
     sourceFetchSeq++;
-    cancelFacecamRegionMode();
+    cancelFacecamRegionMode({ revertMode: false });
     sourceFacecamBox.value = null;
     hydratedSourceFacecamFolder.value = null;
   }
@@ -931,7 +974,7 @@ export const useFacecamRegionMode = (
           facecamRegionEditMode.value &&
           (nextClipId !== prevClipId || nextFolder !== prevFolder)
         ) {
-          cancelFacecamRegionMode();
+          cancelFacecamRegionMode({ revertMode: false });
         }
         if (nextFolder !== prevFolder) {
           if (!nextFolder) {

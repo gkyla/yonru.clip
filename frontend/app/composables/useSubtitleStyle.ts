@@ -12,13 +12,22 @@ import {
 import type {
   CropMapPoint,
   FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   GameplayMode,
   SubtitleStyleSettings,
   VideoLayoutMode
 } from '../types/clipper';
 import {
   GAMEPLAY_PAN_X_DEFAULT,
-  GAMING_SPLIT_RATIO_DEFAULT
+  GAMING_SPLIT_RATIO_DEFAULT,
+  clampGamingSplitRatio,
+  mirrorGamingVerticalPositions,
+  normalizeFacecamMode,
+  normalizeFacecamPosition,
+  normalizeGamingVerticalY,
+  reprojectGamingVerticalPositions,
+  resolveGamingVerticalMove
 } from '@yonru/remotion';
 import { resolveApiBase } from '../utils/apiBase';
 import { saveDefaultStyleSettings as saveDefaultStyleSettingsRequest } from '../utils/clipSessionClient';
@@ -36,6 +45,14 @@ export const useSubtitleStyle = () => {
     'gamingSplitRatio',
     () => DEFAULT_SUBTITLE_STYLES.gamingSplitRatio ?? GAMING_SPLIT_RATIO_DEFAULT
   );
+  const facecamPosition = useState<FacecamPosition>(
+    'facecamPosition',
+    () => DEFAULT_SUBTITLE_STYLES.facecamPosition ?? 'top'
+  );
+  const facecamMode = useState<FacecamMode>(
+    'facecamMode',
+    () => DEFAULT_SUBTITLE_STYLES.facecamMode ?? 'fill'
+  );
   const gameplayMode = useState<GameplayMode>(
     'gameplayMode',
     () => DEFAULT_SUBTITLE_STYLES.gameplayMode ?? 'fill'
@@ -44,7 +61,21 @@ export const useSubtitleStyle = () => {
     'gameplayPanX',
     () => DEFAULT_SUBTITLE_STYLES.gameplayPanX ?? GAMEPLAY_PAN_X_DEFAULT
   );
+  const facecamVerticalY = useState<number | null>(
+    'facecamVerticalY',
+    () => null
+  );
+  const gameplayVerticalY = useState<number | null>(
+    'gameplayVerticalY',
+    () => null
+  );
   const facecamBox = useState<FacecamBox | null>('facecamBox', () => null);
+  const sourceFacecamBox = useState<FacecamBox | null>(
+    'sourceFacecamBox',
+    () => null
+  );
+  const videoSourceWidth = useState<number>('videoSourceWidth', () => 1920);
+  const videoSourceHeight = useState<number>('videoSourceHeight', () => 1080);
   const landscapeBackground = useState<'black' | 'blur'>(
     'landscapeBackground',
     () => DEFAULT_SUBTITLE_STYLES.landscapeBackground ?? 'black'
@@ -189,8 +220,12 @@ export const useSubtitleStyle = () => {
     return {
       videoLayout: videoLayout.value,
       gamingSplitRatio: gamingSplitRatio.value,
+      facecamPosition: facecamPosition.value,
+      facecamMode: facecamMode.value,
       gameplayMode: gameplayMode.value,
       gameplayPanX: gameplayPanX.value,
+      facecamVerticalY: facecamVerticalY.value,
+      gameplayVerticalY: gameplayVerticalY.value,
       facecamBox: facecamBox.value,
       landscapeBackground: landscapeBackground.value,
       landscapeBlurRadius: landscapeBlurRadius.value,
@@ -235,10 +270,22 @@ export const useSubtitleStyle = () => {
       videoLayout.value = merged.videoLayout;
     if (merged.gamingSplitRatio !== undefined)
       gamingSplitRatio.value = merged.gamingSplitRatio;
+    if (merged.facecamPosition !== undefined)
+      facecamPosition.value = merged.facecamPosition;
+    if (merged.facecamMode !== undefined)
+      facecamMode.value = merged.facecamMode;
     if (merged.gameplayMode !== undefined)
       gameplayMode.value = merged.gameplayMode;
     if (merged.gameplayPanX !== undefined)
       gameplayPanX.value = merged.gameplayPanX;
+    if (settings.facecamVerticalY !== undefined)
+      facecamVerticalY.value = normalizeGamingVerticalY(
+        merged.facecamVerticalY
+      );
+    if (settings.gameplayVerticalY !== undefined)
+      gameplayVerticalY.value = normalizeGamingVerticalY(
+        merged.gameplayVerticalY
+      );
     if (settings.facecamBox !== undefined)
       facecamBox.value = merged.facecamBox ?? null;
     if (merged.landscapeBackground !== undefined)
@@ -331,6 +378,125 @@ export const useSubtitleStyle = () => {
     subtitleTextTransform.value = preset.textTransform;
   }
 
+  function setFacecamPosition(nextPosition: FacecamPosition) {
+    const normalizedNext = normalizeFacecamPosition(nextPosition);
+    if (facecamPosition.value === normalizedNext) return;
+    const mirrored = mirrorGamingVerticalPositions(
+      facecamVerticalY.value,
+      gameplayVerticalY.value
+    );
+    facecamVerticalY.value = mirrored.facecamVerticalY;
+    gameplayVerticalY.value = mirrored.gameplayVerticalY;
+    facecamPosition.value = normalizedNext;
+  }
+
+  interface GamingLayoutChangeOptions {
+    sourceWidth?: number;
+    sourceHeight?: number;
+    facecamBox?: FacecamBox | null;
+  }
+
+  function reprojectVerticalForLayoutChange(
+    patch: {
+      nextGamingSplitRatio?: number;
+      nextFacecamMode?: FacecamMode;
+    },
+    options?: GamingLayoutChangeOptions
+  ) {
+    if (
+      videoLayout.value !== 'gaming_split' ||
+      gameplayMode.value !== 'fit' ||
+      (facecamVerticalY.value === null && gameplayVerticalY.value === null)
+    ) {
+      return;
+    }
+    const sourceW =
+      options?.sourceWidth && options.sourceWidth > 0
+        ? options.sourceWidth
+        : videoSourceWidth.value > 0
+          ? videoSourceWidth.value
+          : 1920;
+    const sourceH =
+      options?.sourceHeight && options.sourceHeight > 0
+        ? options.sourceHeight
+        : videoSourceHeight.value > 0
+          ? videoSourceHeight.value
+          : 1080;
+    const effectiveBox =
+      options?.facecamBox !== undefined
+        ? options.facecamBox
+        : (facecamBox.value ?? sourceFacecamBox.value ?? null);
+    const next = reprojectGamingVerticalPositions({
+      sourceWidth: sourceW,
+      sourceHeight: sourceH,
+      currentViewport: {
+        videoLayout: 'gaming_split',
+        isLandscape: false,
+        gamingSplitRatio: clampGamingSplitRatio(gamingSplitRatio.value),
+        facecamPosition: normalizeFacecamPosition(facecamPosition.value),
+        facecamMode: normalizeFacecamMode(facecamMode.value),
+        gameplayMode: 'fit',
+        gameplayPanX: gameplayPanX.value,
+        facecamVerticalY: facecamVerticalY.value,
+        gameplayVerticalY: gameplayVerticalY.value,
+        facecamBox: effectiveBox,
+        containerWidth: 1080,
+        containerHeight: 1920,
+        panelHeight: 960,
+        videoDisplayWidth: 1080,
+        videoDisplayHeight: 1920,
+        sourceWidth: sourceW,
+        sourceHeight: sourceH
+      },
+      ...patch
+    });
+    facecamVerticalY.value = next.facecamVerticalY;
+    gameplayVerticalY.value = next.gameplayVerticalY;
+  }
+
+  function setGamingSplitRatio(
+    nextRatio: number,
+    options?: GamingLayoutChangeOptions
+  ) {
+    const clamped = clampGamingSplitRatio(nextRatio);
+    if (clamped === clampGamingSplitRatio(gamingSplitRatio.value)) return;
+    reprojectVerticalForLayoutChange(
+      { nextGamingSplitRatio: clamped },
+      options
+    );
+    gamingSplitRatio.value = clamped;
+  }
+
+  function setFacecamMode(
+    nextMode: FacecamMode,
+    options?: GamingLayoutChangeOptions
+  ) {
+    const normalized = normalizeFacecamMode(nextMode);
+    if (normalized === normalizeFacecamMode(facecamMode.value)) return;
+    reprojectVerticalForLayoutChange({ nextFacecamMode: normalized }, options);
+    facecamMode.value = normalized;
+  }
+
+  function setGamingVerticalPosition(
+    target: 'facecam' | 'gameplay',
+    nextPercent: number
+  ) {
+    const next = resolveGamingVerticalMove({
+      facecamPosition: facecamPosition.value,
+      currentFacecamY: facecamVerticalY.value,
+      currentGameplayY: gameplayVerticalY.value,
+      target,
+      nextPercent
+    });
+    facecamVerticalY.value = next.facecamVerticalY;
+    gameplayVerticalY.value = next.gameplayVerticalY;
+  }
+
+  function resetGamingVerticalPositions() {
+    facecamVerticalY.value = null;
+    gameplayVerticalY.value = null;
+  }
+
   function toggleSubtitles() {
     subtitlesEnabled.value = !subtitlesEnabled.value;
   }
@@ -365,9 +531,15 @@ export const useSubtitleStyle = () => {
     // Reactive properties
     videoLayout,
     gamingSplitRatio,
+    facecamPosition,
+    facecamMode,
     gameplayMode,
     gameplayPanX,
+    facecamVerticalY,
+    gameplayVerticalY,
     facecamBox,
+    videoSourceWidth,
+    videoSourceHeight,
     landscapeBackground,
     landscapeBlurRadius,
     landscapeDarkness,
@@ -415,6 +587,11 @@ export const useSubtitleStyle = () => {
     resetStyleSettings,
     applyPreset,
     toggleSubtitles,
+    setFacecamPosition,
+    setGamingSplitRatio,
+    setFacecamMode,
+    setGamingVerticalPosition,
+    resetGamingVerticalPositions,
     saveDefaultStyleSettings
   };
 };

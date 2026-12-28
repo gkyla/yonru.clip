@@ -27,6 +27,9 @@ import type {
   TimelineTrack,
   TimelineTrackItem,
   CoverTextOverlay,
+  FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   TranscriptSegment
 } from '../types/clipper';
 
@@ -115,9 +118,13 @@ export interface DomainSubtitleStyleReactivityContext {
   subtitlesEnabled?: Ref<boolean>;
   videoLayout?: Ref<string>;
   gamingSplitRatio?: Ref<number>;
+  facecamPosition?: Ref<FacecamPosition>;
+  facecamMode?: Ref<FacecamMode>;
   gameplayMode?: Ref<string>;
   gameplayPanX?: Ref<number>;
-  facecamBox?: Ref<import('../types/clipper').FacecamBox | null>;
+  facecamVerticalY?: Ref<number | null>;
+  gameplayVerticalY?: Ref<number | null>;
+  facecamBox?: Ref<FacecamBox | null>;
   landscapeBackground?: Ref<string>;
   landscapeBlurRadius?: Ref<number>;
   landscapeDarkness?: Ref<number>;
@@ -200,9 +207,13 @@ export interface WorkspaceReactivityContext {
   subtitlesEnabled?: Ref<boolean>;
   videoLayout?: Ref<string>;
   gamingSplitRatio?: Ref<number>;
+  facecamPosition?: Ref<FacecamPosition>;
+  facecamMode?: Ref<FacecamMode>;
   gameplayMode?: Ref<string>;
   gameplayPanX?: Ref<number>;
-  facecamBox?: Ref<import('../types/clipper').FacecamBox | null>;
+  facecamVerticalY?: Ref<number | null>;
+  gameplayVerticalY?: Ref<number | null>;
+  facecamBox?: Ref<FacecamBox | null>;
   landscapeBackground?: Ref<string>;
   landscapeBlurRadius?: Ref<number>;
   landscapeDarkness?: Ref<number>;
@@ -344,8 +355,15 @@ export class WorkspacePersistenceCoordinator {
       videoLayout: ctx.subtitleStyle?.videoLayout ?? ctx.videoLayout,
       gamingSplitRatio:
         ctx.subtitleStyle?.gamingSplitRatio ?? ctx.gamingSplitRatio,
+      facecamPosition:
+        ctx.subtitleStyle?.facecamPosition ?? ctx.facecamPosition,
+      facecamMode: ctx.subtitleStyle?.facecamMode ?? ctx.facecamMode,
       gameplayMode: ctx.subtitleStyle?.gameplayMode ?? ctx.gameplayMode,
       gameplayPanX: ctx.subtitleStyle?.gameplayPanX ?? ctx.gameplayPanX,
+      facecamVerticalY:
+        ctx.subtitleStyle?.facecamVerticalY ?? ctx.facecamVerticalY,
+      gameplayVerticalY:
+        ctx.subtitleStyle?.gameplayVerticalY ?? ctx.gameplayVerticalY,
       facecamBox: ctx.subtitleStyle?.facecamBox ?? ctx.facecamBox,
       landscapeBackground:
         ctx.subtitleStyle?.landscapeBackground ?? ctx.landscapeBackground,
@@ -587,8 +605,12 @@ export class WorkspacePersistenceCoordinator {
           subtitleStyle.subtitlesEnabled,
           subtitleStyle.videoLayout,
           subtitleStyle.gamingSplitRatio,
+          subtitleStyle.facecamPosition,
+          subtitleStyle.facecamMode,
           subtitleStyle.gameplayMode,
           subtitleStyle.gameplayPanX,
+          subtitleStyle.facecamVerticalY,
+          subtitleStyle.gameplayVerticalY,
           subtitleStyle.facecamBox,
           subtitleStyle.landscapeBackground,
           subtitleStyle.landscapeBlurRadius,

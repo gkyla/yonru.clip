@@ -157,7 +157,7 @@ The dedicated on-canvas editing mode in the Studio Editor for adjusting clip-wid
 _Avoid_: Split zoom sliders, hover framing toolbar, dual crop mode, split editor modal
 
 **Auto-Adaptive Subtitle Placement**:
-The dynamic positioning mechanism that automatically anchors subtitles over the dividing seam in **Stacked Multi-Speaker Reframe** and **Gaming Split** to prevent speaker or gameplay occlusion, while returning to standard lower-third positioning in single-frame layouts, with manual override available in settings.
+The dynamic positioning mechanism that automatically anchors subtitles over the dividing seam in **Stacked Multi-Speaker Reframe** and **Gaming Split** (or centered in the vertical gap between frames when Gameplay is in `Fit` mode) to prevent speaker or gameplay occlusion, while returning to standard lower-third positioning in single-frame layouts, with manual override available in settings.
 _Avoid_: Dynamic subtitles, floating text jump, split captions
 
 **Subtitle Offset (Timing)**:
@@ -193,12 +193,16 @@ The persisted global user preference configuring the baseline **Video Layout Mod
 _Avoid_: Global template, root config, editor defaults, initial layout preset
 
 **Video Layout Mode**:
-The clip-level framing presentation mode within the 9:16 vertical canvas: **Vertical (9:16)** fills the portrait frame via **Crop Mode**, **Landscape (Fit)** presents horizontal footage letterboxed inside the 9:16 canvas with **Landscape Background Treatment**, and **Gaming Split** stacks a **Facecam Region** above widescreen gameplay.
+The clip-level framing presentation mode within the 9:16 vertical canvas: **Vertical (9:16)** fills the portrait frame via **Crop Mode**, **Landscape (Fit)** presents horizontal footage letterboxed inside the 9:16 canvas with **Landscape Background Treatment**, and **Gaming Split** stacks a **Facecam Region** and widescreen gameplay vertically.
 _Avoid_: Aspect ratio toggle, canvas orientation, output format
 
 **Gaming Split**:
-A **Video Layout Mode** that stacks a creator's **Facecam Region** in the upper pane above widescreen gameplay in the lower pane on the 9:16 vertical canvas, with an adjustable vertical split ratio and a `Fill` (horizontally pannable) or `Fit` toggle for the gameplay pane.
+A **Video Layout Mode** that stacks a creator's **Facecam Region** and widescreen gameplay vertically on the 9:16 canvas according to **Facecam Position** (`Top` or `Bottom`), with an adjustable vertical split ratio (controlling the Facecam height share) and independent `Fill` or `Fit` framing toggles for both frames (`Fill` center cover-crops the **Facecam Region** or horizontally pans gameplay; `Fit` displays the full uncropped frame over **Landscape Background Treatment**). When Gameplay is in `Fit` mode, both frames default to centered flush docking over a single full-canvas backdrop and can be moved independently along the vertical axis without overlapping.
 _Avoid_: Streamer split, webcam layout, dual gaming view, top-bottom cam
+
+**Facecam Position**:
+The clip-level vertical placement of the Facecam pane inside **Gaming Split** (`Top` by default above gameplay, or `Bottom` below gameplay), preserving the Facecam pane's height share while moving the dividing seam and **Auto-Adaptive Subtitle Placement** with it.
+_Avoid_: Swap panes, flipped split, inverted facecam, cam bottom toggle
 
 **Facecam Region**:
 The static rectangular crop area on a horizontal **Source Video** locating a streamer's webcam or corner overlay (boxed camera or green-screen), initially auto-detected once and interactively adjustable on the canvas, and persisted per **Source Video** so all **Ready Clips** from the same video inherit it.
@@ -209,7 +213,7 @@ The vertical framing strategy active when **Video Layout Mode** is set to **Vert
 _Avoid_: Pan mode, camera tracking switch, reframe toggle
 
 **Landscape Background Treatment**:
-The visual presentation applied to the letterbox padding zones above and below horizontal footage when presented in the vertical 9:16 canvas, offering Solid Black or Blurred Video Fill with adjustable blur radius and dimming overlay.
+The visual presentation applied to the padding zones around horizontal footage in **Landscape (Fit)** or around uncropped `Fit` frames in **Gaming Split**, offering Solid Black or Blurred Video Fill with adjustable blur radius and dimming overlay (blurring the full source frame across the full canvas whenever Gameplay is `Fit` or in **Landscape (Fit)**, and strictly inside the **Facecam Region** behind a `Fit` Facecam pane when Gameplay is `Fill`).
 _Avoid_: Background color, bar blur, letterbox style, pad blur.
 
 **Platform Safe Zone Overlay**:

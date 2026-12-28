@@ -75,7 +75,8 @@ const AdaptiveSubtitleLayer: React.FC<AdaptiveSubtitleLayerProps> = ({
   const seamRatio = autoAdaptiveSubtitles
     ? framingIndex.getSubtitleSeamRatio(activeMediaTime)
     : null;
-  const useCenterSeam = seamRatio !== null && Math.abs(seamRatio - 0.5) < 0.0001;
+  const useCenterSeam =
+    seamRatio !== null && Math.abs(seamRatio - 0.5) < 0.0001;
 
   if (seamRatio !== null && !useCenterSeam) {
     return (
@@ -529,8 +530,12 @@ export const YonruClip: React.FC<YonruClipProps> = ({
   position,
   videoLayout = 'vertical',
   gamingSplitRatio,
+  facecamPosition,
+  facecamMode,
   gameplayMode,
   gameplayPanX,
+  facecamVerticalY,
+  gameplayVerticalY,
   facecamBox,
   landscapeBackground = 'black',
   landscapeBlurRadius = 25,
@@ -613,7 +618,9 @@ export const YonruClip: React.FC<YonruClipProps> = ({
     () => createCensoredAudioIndex(censoredSegments, fps),
     [censoredSegments, fps]
   );
-  const mainVideoVolume = useMemo<number | ((mainVideoFrame: number) => number)>(() => {
+  const mainVideoVolume = useMemo<
+    number | ((mainVideoFrame: number) => number)
+  >(() => {
     if (usePremixedMainAudio || mainVideoMuted) {
       return 0;
     }
@@ -665,8 +672,12 @@ export const YonruClip: React.FC<YonruClipProps> = ({
         splitOffsetYBottom,
         videoLayout,
         gamingSplitRatio,
+        facecamPosition,
+        facecamMode,
         gameplayMode,
         gameplayPanX,
+        facecamVerticalY,
+        gameplayVerticalY,
         facecamBox,
         sourceWidth,
         sourceHeight
@@ -684,8 +695,12 @@ export const YonruClip: React.FC<YonruClipProps> = ({
       splitOffsetYBottom,
       videoLayout,
       gamingSplitRatio,
+      facecamPosition,
+      facecamMode,
       gameplayMode,
       gameplayPanX,
+      facecamVerticalY,
+      gameplayVerticalY,
       facecamBox?.x,
       facecamBox?.y,
       facecamBox?.w,
@@ -852,7 +867,9 @@ export const YonruClip: React.FC<YonruClipProps> = ({
             const endFrame = win.startFrame + win.durationFrames;
             let hasAudibleFrame = false;
             for (let f = win.startFrame; f < endFrame; f++) {
-              if (segmentIndex.resolveVolumeAtFrame(f, fallbackMainVolume) > 0) {
+              if (
+                segmentIndex.resolveVolumeAtFrame(f, fallbackMainVolume) > 0
+              ) {
                 hasAudibleFrame = true;
                 break;
               }

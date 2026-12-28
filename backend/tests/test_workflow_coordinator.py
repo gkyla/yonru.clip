@@ -5740,8 +5740,11 @@ def test_gaming_clips_skip_face_tracker_detect_once_and_inherit_source_facecam(
         styles = session["style_settings"]
         assert styles["videoLayout"] == "gaming_split"
         assert styles["gamingSplitRatio"] == 0.35
+        assert styles["facecamPosition"] == "top"
+        assert styles["facecamMode"] == "fill"
         assert styles["gameplayMode"] == "fill"
         assert styles["gameplayPanX"] == 50.0
+        assert styles["landscapeBackground"] == "blur"
         assert styles["autoAdaptiveSubtitles"] is True
         assert styles["facecamBox"] is None
 
@@ -5860,6 +5863,7 @@ def test_gaming_clips_no_facecam_cache_negative_and_fallback_to_landscape_with_z
         assert json.loads(t_path.read_text(encoding="utf-8")) == []
         session = store.get_clip_session(folder_name, cid)
         assert session["style_settings"]["videoLayout"] == "landscape"
+        assert session["style_settings"].get("landscapeBackground") != "blur"
 
     # Reopening zero-speech clip succeeds immediately without re-queuing Whisper
     mock_bg = MagicMock()

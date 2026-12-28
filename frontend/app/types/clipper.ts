@@ -1,6 +1,8 @@
 import type {
   AnimationType,
   FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   GameplayMode,
   ImageCropRect,
   VideoLayoutMode
@@ -8,6 +10,8 @@ import type {
 export type {
   AnimationType,
   FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   GameplayMode,
   ImageCropRect,
   VideoLayoutMode
@@ -338,8 +342,12 @@ export interface SplitFramingHudPosition {
 export interface SubtitleStyleSettings {
   videoLayout?: VideoLayoutMode;
   gamingSplitRatio?: number;
+  facecamPosition?: FacecamPosition;
+  facecamMode?: FacecamMode;
   gameplayMode?: GameplayMode;
   gameplayPanX?: number;
+  facecamVerticalY?: number | null;
+  gameplayVerticalY?: number | null;
   facecamBox?: FacecamBox | null;
   landscapeBackground?: 'black' | 'blur';
   landscapeBlurRadius?: number;

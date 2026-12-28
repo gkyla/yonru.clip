@@ -20,6 +20,7 @@ describe('FacecamRegionOverlay', () => {
       'Gaming_VOD_12345678901';
     state.sourceFacecamBox.value = { x: 0.02, y: 0.02, w: 0.25, h: 0.25 };
     state.facecamBox.value = null;
+    state.facecamMode.value = 'fill';
     state.gamingSplitRatio.value = 0.35;
     state.coverEditMode.value = false;
     state.renderStatus.value = 'idle';
@@ -597,5 +598,98 @@ describe('FacecamRegionOverlay', () => {
     expect(
       wrapper.find('[data-testid="facecam-pane-crop-guide"]').exists()
     ).toBe(false);
+  });
+
+  it('toggles Facecam Framing Fill/Fit inside the HUD and immediately hides or restores the dashed Pane Crop Guide', async () => {
+    const state = useClipperState();
+    state.gamingSplitRatio.value = 0.35;
+    state.facecamMode.value = 'fill';
+    const wrapper = mountOverlay();
+
+    // Put draft into 1:1 square so Fill mode displays the dashed Pane Crop Guide
+    await wrapper.find('[data-testid="facecam-aspect-1-1"]').trigger('click');
+    await nextTick();
+    expect(
+      wrapper.find('[data-testid="facecam-pane-crop-guide"]').exists()
+    ).toBe(true);
+
+    const fillBtn = wrapper.find('[data-testid="facecam-framing-fill"]');
+    const fitBtn = wrapper.find('[data-testid="facecam-framing-fit"]');
+    expect(fillBtn.exists()).toBe(true);
+    expect(fitBtn.exists()).toBe(true);
+    expect(fillBtn.element.closest('[role="group"]')).not.toBeNull();
+    expect(fillBtn.attributes('aria-pressed')).toBe('true');
+    expect(fitBtn.attributes('aria-pressed')).toBe('false');
+
+    // Switch to Fit -> hides dashed guide and announces
+    await fitBtn.trigger('click');
+    await nextTick();
+    expect(state.facecamMode.value).toBe('fit');
+    expect(fillBtn.attributes('aria-pressed')).toBe('false');
+    expect(fitBtn.attributes('aria-pressed')).toBe('true');
+    expect(
+      wrapper.find('[data-testid="facecam-pane-crop-guide"]').exists()
+    ).toBe(false);
+    expect(wrapper.find('[aria-live="polite"]').text()).toContain('Fit');
+    expect(wrapper.text()).not.toContain('—');
+
+    // Switch back to Fill -> restores dashed guide immediately
+    await fillBtn.trigger('click');
+    await nextTick();
+    expect(state.facecamMode.value).toBe('fill');
+    expect(fillBtn.attributes('aria-pressed')).toBe('true');
+    expect(fitBtn.attributes('aria-pressed')).toBe('false');
+    expect(
+      wrapper.find('[data-testid="facecam-pane-crop-guide"]').exists()
+    ).toBe(true);
+  });
+
+  it('reverts facecamMode on Cancel button click and Escape key', async () => {
+    const state = useClipperState();
+    state.facecamMode.value = 'fill';
+    const wrapper = mountOverlay();
+
+    await wrapper.find('[data-testid="facecam-framing-fit"]').trigger('click');
+    await nextTick();
+    expect(state.facecamMode.value).toBe('fit');
+
+    await wrapper.find('[data-testid="facecam-cancel-btn"]').trigger('click');
+    await nextTick();
+    expect(state.facecamRegionEditMode.value).toBe(false);
+    expect(state.facecamMode.value).toBe('fill');
+
+    // Re-enter and press Escape on box
+    state.enterFacecamRegionMode(1920, 1080);
+    await nextTick();
+    await wrapper.find('[data-testid="facecam-framing-fit"]').trigger('click');
+    await nextTick();
+    expect(state.facecamMode.value).toBe('fit');
+
+    await wrapper
+      .find('[data-testid="facecam-region-box"]')
+      .trigger('keydown', { key: 'Escape' });
+    await nextTick();
+    expect(state.facecamRegionEditMode.value).toBe(false);
+    expect(state.facecamMode.value).toBe('fill');
+
+    // Toggling Fit -> Fill in gameplayMode = 'fit' re-projects vertical positions and Cancel restores both
+    state.gameplayMode.value = 'fit';
+    state.facecamMode.value = 'fit';
+    state.gamingSplitRatio.value = 0.35;
+    state.facecamVerticalY.value = 0;
+    state.gameplayVerticalY.value = 90;
+    state.enterFacecamRegionMode(1920, 1080);
+    await nextTick();
+
+    await wrapper.find('[data-testid="facecam-framing-fill"]').trigger('click');
+    await nextTick();
+    expect(state.facecamMode.value).toBe('fill');
+    expect(state.gameplayVerticalY.value).not.toBe(90);
+
+    await wrapper.find('[data-testid="facecam-cancel-btn"]').trigger('click');
+    await nextTick();
+    expect(state.facecamMode.value).toBe('fit');
+    expect(state.facecamVerticalY.value).toBe(0);
+    expect(state.gameplayVerticalY.value).toBe(90);
   });
 });

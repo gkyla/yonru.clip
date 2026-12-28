@@ -7,6 +7,8 @@ import type {
   TimelineTrack,
   CoverConfig,
   FacecamBox,
+  FacecamMode,
+  FacecamPosition,
   GameplayMode,
   VideoLayoutMode
 } from './clipper';
@@ -31,8 +33,12 @@ export interface RenderSpec {
   fps?: number;
   videoLayout?: VideoLayoutMode;
   gamingSplitRatio?: number;
+  facecamPosition?: FacecamPosition;
+  facecamMode?: FacecamMode;
   gameplayMode?: GameplayMode;
   gameplayPanX?: number;
+  facecamVerticalY?: number | null;
+  gameplayVerticalY?: number | null;
   facecamBox?: FacecamBox | null;
   landscapeBackground?: 'black' | 'blur';
   landscapeBlurRadius?: number;

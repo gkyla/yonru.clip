@@ -215,6 +215,8 @@ def test_clip_session_roundtrips_gaming_split_and_default_style_strips_facecam_b
             "style_settings": {
                 "videoLayout": "gaming_split",
                 "gamingSplitRatio": 0.8,
+                "facecamPosition": "bottom",
+                "facecamMode": "fit",
                 "gameplayMode": "fit",
                 "gameplayPanX": 140,
                 "facecamBox": box,
@@ -228,28 +230,38 @@ def test_clip_session_roundtrips_gaming_split_and_default_style_strips_facecam_b
     styles = res_get.json()["session"]["style_settings"]
     assert styles["videoLayout"] == "gaming_split"
     assert styles["gamingSplitRatio"] == 0.5
+    assert styles["facecamPosition"] == "bottom"
+    assert styles["facecamMode"] == "fit"
     assert styles["gameplayMode"] == "fit"
     assert styles["gameplayPanX"] == 100.0
     assert styles["facecamBox"] == box
 
-    # Malformed facecamBox normalizes to None without rejecting the whole session
+    # Malformed facecamBox normalizes to None, malformed facecamMode to fill, and malformed facecamPosition to top without rejecting the whole session
     res_put_bad = client.put(
         f"/api/clip-session/{folder_name}/{clip_id}",
-        json={"style_settings": {"facecamBox": {"x": 0.9, "y": 0.0, "w": 0.5, "h": 0.2}}},
+        json={
+            "style_settings": {
+                "facecamBox": {"x": 0.9, "y": 0.0, "w": 0.5, "h": 0.2},
+                "facecamMode": "zoom-invalid",
+                "facecamPosition": "left",
+            }
+        },
     )
     assert res_put_bad.status_code == 200
-    assert (
-        client.get(f"/api/clip-session/{folder_name}/{clip_id}").json()["session"][
-            "style_settings"
-        ]["facecamBox"]
-        is None
-    )
+    bad_styles = client.get(f"/api/clip-session/{folder_name}/{clip_id}").json()["session"][
+        "style_settings"
+    ]
+    assert bad_styles["facecamBox"] is None
+    assert bad_styles["facecamMode"] == "fill"
+    assert bad_styles["facecamPosition"] == "top"
 
-    # Default global style settings strip source-specific facecamBox
+    # Default global style settings strip source-specific facecamBox and preserve facecamPosition and facecamMode
     assert store.save_default_style_settings(
         {
             "videoLayout": "gaming_split",
             "gamingSplitRatio": 0.4,
+            "facecamPosition": "bottom",
+            "facecamMode": "fit",
             "gameplayMode": "fit",
             "gameplayPanX": 30,
             "facecamBox": box,
@@ -259,6 +271,8 @@ def test_clip_session_roundtrips_gaming_split_and_default_style_strips_facecam_b
     assert "facecamBox" not in defaults
     assert defaults["videoLayout"] == "gaming_split"
     assert defaults["gamingSplitRatio"] == 0.4
+    assert defaults["facecamPosition"] == "bottom"
+    assert defaults["facecamMode"] == "fit"
     assert defaults["gameplayMode"] == "fit"
     assert defaults["gameplayPanX"] == 30.0
 
@@ -304,6 +318,8 @@ def test_render_engine_gaming_split_skips_face_tracker_and_serializes_props(tmp_
         hook_index=0,
         video_layout="gaming_split",
         gaming_split_ratio=0.42,
+        facecam_position="bottom",
+        facecam_mode="fit",
         gameplay_mode="fit",
         gameplay_pan_x=20.0,
         facecam_box=None,
@@ -343,6 +359,8 @@ def test_render_engine_gaming_split_skips_face_tracker_and_serializes_props(tmp_
     comp = engine.compile_composition(job, req, asset_repository=mock_assets)
     assert comp.video_layout == "gaming_split"
     assert comp.gaming_split_ratio == 0.42
+    assert comp.facecam_position == "bottom"
+    assert comp.facecam_mode == "fit"
     assert comp.gameplay_mode == "fit"
     assert comp.gameplay_pan_x == 20.0
     assert comp.facecam_box == source_box
@@ -358,9 +376,33 @@ def test_render_engine_gaming_split_skips_face_tracker_and_serializes_props(tmp_
             props = json.load(f)
         assert props["videoLayout"] == "gaming_split"
         assert props["gamingSplitRatio"] == 0.42
+        assert props["facecamPosition"] == "bottom"
+        assert props["facecamMode"] == "fit"
         assert props["gameplayMode"] == "fit"
         assert props["gameplayPanX"] == 20.0
+        assert props["facecamVerticalY"] is None
+        assert props["gameplayVerticalY"] is None
         assert props["facecamBox"] == source_box
+
+    # Omitting facecam_mode defaults to fill and omitting facecam_position defaults to top
+    req_default = SimpleNamespace(
+        **{
+            k: v
+            for k, v in vars(req).items()
+            if k not in ("facecam_mode", "facecam_position")
+        }
+    )
+    comp_default = engine.compile_composition(job, req_default, asset_repository=mock_assets)
+    assert comp_default.facecam_mode == "fill"
+    assert comp_default.facecam_position == "top"
+    with StagedRenderContext(comp_default, "gaming_default", str(output_dir), str(public_dir)) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            default_props = json.load(f)
+        assert default_props["facecamMode"] == "fill"
+        assert default_props["facecamPosition"] == "top"
+        assert default_props["facecamVerticalY"] is None
+        assert default_props["gameplayVerticalY"] is None
 
 
 def test_get_clip_session_strips_stale_facecam_box_from_default_style_settings(
@@ -524,6 +566,42 @@ def test_layout_uses_face_tracking_helper():
     assert layout_uses_face_tracking(" Landscape ") is False
 
 
+def test_normalize_facecam_mode_and_render_request_default():
+    from core.facecam_region import normalize_facecam_mode
+
+    assert normalize_facecam_mode("fit") == "fit"
+    assert normalize_facecam_mode(" FIT ") == "fit"
+    assert normalize_facecam_mode("fill") == "fill"
+    assert normalize_facecam_mode(None) == "fill"
+    assert normalize_facecam_mode("invalid") == "fill"
+    assert normalize_facecam_mode(123) == "fill"
+
+    req_default = main.RenderRequest(job_id="job-default")
+    assert req_default.facecam_mode is None
+    assert normalize_facecam_mode(req_default.facecam_mode) == "fill"
+
+    req_fit = main.RenderRequest(job_id="job-fit", facecam_mode="fit")
+    assert req_fit.facecam_mode == "fit"
+
+
+def test_normalize_facecam_position_and_render_request_default():
+    from core.facecam_region import normalize_facecam_position
+
+    assert normalize_facecam_position("bottom") == "bottom"
+    assert normalize_facecam_position(" BOTTOM ") == "bottom"
+    assert normalize_facecam_position("top") == "top"
+    assert normalize_facecam_position(None) == "top"
+    assert normalize_facecam_position("invalid") == "top"
+    assert normalize_facecam_position(123) == "top"
+
+    req_default = main.RenderRequest(job_id="job-default")
+    assert req_default.facecam_position is None
+    assert normalize_facecam_position(req_default.facecam_position) == "top"
+
+    req_bottom = main.RenderRequest(job_id="job-bottom", facecam_position="bottom")
+    assert req_bottom.facecam_position == "bottom"
+
+
 def test_clip_session_and_render_engine_skip_face_tracker_for_landscape_and_zero_speech(
     env_with_temp_storage, tmp_path
 ):
@@ -610,4 +688,139 @@ def test_clip_session_and_render_engine_skip_face_tracker_for_landscape_and_zero
     comp = engine.compile_composition(job, req)
     assert comp.video_layout == "landscape"
     assert comp.words_data == []
+
+
+def test_initialize_gaming_clip_layout_forces_black_background_when_no_facecam(
+    env_with_temp_storage,
+):
+    _, _, store, _, _, output_dir = env_with_temp_storage
+    default_style_path = os.path.join(output_dir, "default_style_settings.json")
+    with open(default_style_path, "w", encoding="utf-8") as f:
+        json.dump({"landscapeBackground": "blur"}, f)
+
+    styles = store.initialize_gaming_clip_layout(
+        "NoCam_Game_12345678901",
+        "0_15_nocam",
+        facecam_box=None,
+    )
+    assert styles["videoLayout"] == "landscape"
+    assert styles["landscapeBackground"] == "black"
+    assert styles["facecamBox"] is None
+
+
+def test_gaming_vertical_y_normalizer_store_roundtrip_and_render_composition(
+    env_with_temp_storage, tmp_path
+):
+    from types import SimpleNamespace
+    from core.facecam_region import normalize_gaming_vertical_y
+    from core.render_engine import RenderComposition, RemotionRenderEngine
+
+    # Normalizer edge cases
+    assert normalize_gaming_vertical_y(None) is None
+    assert normalize_gaming_vertical_y(True) is None
+    assert normalize_gaming_vertical_y(False) is None
+    assert normalize_gaming_vertical_y(float("nan")) is None
+    assert normalize_gaming_vertical_y(float("inf")) is None
+    assert normalize_gaming_vertical_y("50") is None
+    assert normalize_gaming_vertical_y(-10) == 0.0
+    assert normalize_gaming_vertical_y(135.5) == 100.0
+    assert normalize_gaming_vertical_y(33.337) == 33.34
+
+    # RenderRequest defaults & explicit values
+    req_default = main.RenderRequest(job_id="job-default")
+    assert req_default.facecam_vertical_y is None
+    assert req_default.gameplay_vertical_y is None
+
+    req_custom = main.RenderRequest(
+        job_id="job-custom",
+        facecam_vertical_y=18.5,
+        gameplay_vertical_y=84.25,
+    )
+    assert req_custom.facecam_vertical_y == 18.5
+    assert req_custom.gameplay_vertical_y == 84.25
+
+    # Store initialize_gaming_clip_layout sets None defaults + sanitizes roundtrip
+    _, _, store, _, clips_dir, _ = env_with_temp_storage
+    folder_name = "FitVertical_Game_12345678901"
+    clip_id = "0_15_fit"
+    clip_dir = os.path.join(clips_dir, folder_name, clip_id)
+    os.makedirs(clip_dir, exist_ok=True)
+    video_path = os.path.join(clip_dir, "clip.mp4")
+    with open(video_path, "wb") as f:
+        f.write(b"fake-video")
+
+    init_styles = store.initialize_gaming_clip_layout(
+        folder_name,
+        clip_id,
+        facecam_box={"x": 0.02, "y": 0.03, "w": 0.25, "h": 0.25},
+    )
+    assert init_styles["facecamVerticalY"] is None
+    assert init_styles["gameplayVerticalY"] is None
+
+    store.save_clip_session(
+        folder_name,
+        clip_id,
+        {
+            "style_settings": {
+                **init_styles,
+                "gameplayMode": "fit",
+                "facecamVerticalY": 120,
+                "gameplayVerticalY": -5,
+            }
+        },
+    )
+    loaded = store.get_clip_session(folder_name, clip_id)
+    assert loaded["style_settings"]["facecamVerticalY"] == 100.0
+    assert loaded["style_settings"]["gameplayVerticalY"] == 0.0
+
+    # RenderComposition fallback to subtitle_style camelCase and engine compile_composition forwarding
+    comp_from_style = RenderComposition(
+        original_video=video_path,
+        crop_center_x=960,
+        video_layout="gaming_split",
+        gameplay_mode="fit",
+        subtitle_style={"facecamVerticalY": 22.5, "gameplayVerticalY": 77.5},
+    )
+    assert comp_from_style.facecam_vertical_y == 22.5
+    assert comp_from_style.gameplay_vertical_y == 77.5
+
+    engine = RemotionRenderEngine(output_dir=str(tmp_path / "out"))
+    job = {
+        "job_id": "job-fit-vert",
+        "clip_path": video_path,
+        "video_info": {"title": "Test", "content_mode": "gaming"},
+        "folder_name": folder_name,
+        "clip_dir": clip_dir,
+        "hooks": [{"start": 0, "end": 10, "theme": "Clutch"}],
+        "transcript": [],
+        "crop_map": None,
+    }
+    compiled = engine.compile_composition(
+        job,
+        main.RenderRequest(
+            job_id="job-fit-vert",
+            video_layout="gaming_split",
+            gameplay_mode="fit",
+            facecam_vertical_y=12.5,
+            gameplay_vertical_y=88.5,
+            thumbnail_enabled=False,
+            audio_bleep_enabled=False,
+        ),
+    )
+    assert compiled.facecam_vertical_y == 12.5
+    assert compiled.gameplay_vertical_y == 88.5
+
+    from core.render_engine import StagedRenderContext
+
+    public_dir = tmp_path / "public"
+    out_dir = tmp_path / "out_stage"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with StagedRenderContext(compiled, "fit_vert", str(out_dir), str(public_dir)) as ctx:
+        assert ctx.props_path is not None
+        with open(ctx.props_path, "r", encoding="utf-8") as f:
+            staged_props = json.load(f)
+        assert staged_props["facecamVerticalY"] == 12.5
+        assert staged_props["gameplayVerticalY"] == 88.5
+
 

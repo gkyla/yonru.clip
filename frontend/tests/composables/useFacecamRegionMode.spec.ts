@@ -367,6 +367,82 @@ describe('useFacecamRegionMode', () => {
     }
   });
 
+  it('snapshots facecamMode on enter, reverts on cancel, keeps on save, and skips revert on clip switch or reset', async () => {
+    const scope = effectScope();
+    const saveFetcher = vi.fn(
+      async (_url: string, opts?: { body?: unknown }) => {
+        const box = (opts?.body as { facecam_box?: FacecamBox } | undefined)
+          ?.facecam_box;
+        return {
+          status: 'ok',
+          folder_name: 'Game_VOD_mode_snapshot',
+          facecam_box: box ?? null
+        };
+      }
+    ) as unknown as HttpFetcher & ReturnType<typeof vi.fn>;
+    const mode = scope.run(() =>
+      useFacecamRegionMode({ bindAutoExitWatchers: true, fetcher: saveFetcher })
+    )!;
+
+    try {
+      const videoLayout = useState<VideoLayoutMode>('videoLayout');
+      const folderName = useState<string | null>('folderName');
+      const clipId = useState<string | null>('clipId');
+      const facecamMode = useState<'fill' | 'fit'>('facecamMode');
+
+      videoLayout.value = 'gaming_split';
+      folderName.value = 'Game_VOD_mode_snapshot';
+      clipId.value = 'clip-1';
+      facecamMode.value = 'fill';
+
+      // Cancel reverts facecamMode toggled while HUD was open
+      mode.enterFacecamRegionMode();
+      facecamMode.value = 'fit';
+      mode.cancelFacecamRegionMode();
+      expect(facecamMode.value).toBe('fill');
+
+      // Clip save keeps updated facecamMode
+      mode.enterFacecamRegionMode();
+      facecamMode.value = 'fit';
+      expect(await mode.saveFacecamRegion({ scope: 'clip' })).toBe(true);
+      expect(facecamMode.value).toBe('fit');
+
+      // Source save keeps updated facecamMode
+      mode.enterFacecamRegionMode();
+      facecamMode.value = 'fill';
+      expect(await mode.saveFacecamRegion({ scope: 'source' })).toBe(true);
+      expect(facecamMode.value).toBe('fill');
+
+      // Failed source save keeps snapshot so subsequent Cancel reverts facecamMode
+      saveFetcher.mockRejectedValueOnce(new Error('Save failed'));
+      mode.enterFacecamRegionMode();
+      facecamMode.value = 'fit';
+      expect(await mode.saveFacecamRegion({ scope: 'source' })).toBe(false);
+      expect(mode.facecamRegionEditMode.value).toBe(true);
+      expect(facecamMode.value).toBe('fit');
+      mode.cancelFacecamRegionMode();
+      expect(facecamMode.value).toBe('fill');
+
+      // Clip switch auto-exit does not overwrite incoming clip's facecamMode
+      mode.enterFacecamRegionMode();
+      facecamMode.value = 'fit';
+      clipId.value = 'clip-2';
+      await nextTick();
+      expect(mode.facecamRegionEditMode.value).toBe(false);
+      expect(facecamMode.value).toBe('fit');
+
+      // Reset does not overwrite facecamMode either
+      facecamMode.value = 'fill';
+      mode.enterFacecamRegionMode();
+      facecamMode.value = 'fit';
+      mode.resetSourceFacecamState();
+      expect(mode.facecamRegionEditMode.value).toBe(false);
+      expect(facecamMode.value).toBe('fit');
+    } finally {
+      scope.stop();
+    }
+  });
+
   it('hydrates sourceFacecamBox lazily only for gaming_split and skips redundant GET when already hydrated', async () => {
     const remoteBox: FacecamBox = { x: 0.72, y: 0.03, w: 0.25, h: 0.25 };
     const fetchSpy = vi.fn(async () => ({
