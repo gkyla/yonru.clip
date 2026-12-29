@@ -351,7 +351,7 @@ const renderName = ref('');
 const activeTab = ref('style'); // 'style' | 'type' | 'layout'
 
 // Resize variables
-const sidebarWidth = ref(340);
+const sidebarWidth = ref(300);
 const isResizing = ref(false);
 const sidebarRef = ref(null);
 
