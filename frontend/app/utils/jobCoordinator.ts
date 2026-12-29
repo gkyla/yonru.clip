@@ -31,7 +31,9 @@ import type {
   SubtitleStyleSettings,
   ThumbnailConfig,
   JobApiResponse,
+  PipelineErrorCode,
   PipelineErrorDetail,
+  PipelineErrorOrigin,
   PipelineStageTelemetry,
   TimelineTrack,
   HistorySnapshot,
@@ -39,6 +41,110 @@ import type {
   HookExtractionMode,
   HookIntentPreset
 } from '../types/clipper';
+
+export interface PipelineRequestErrorInfo {
+  message: string;
+  errorDetail: PipelineErrorDetail | null;
+}
+
+const VALID_PIPELINE_ERROR_ORIGINS: Readonly<
+  Record<PipelineErrorOrigin, true>
+> = {
+  provider: true,
+  config: true,
+  network: true,
+  output: true,
+  pipeline: true,
+  youtube: true
+};
+
+const VALID_PIPELINE_ERROR_CODES: Readonly<Record<PipelineErrorCode, true>> = {
+  high_demand: true,
+  quota_exceeded: true,
+  provider_error: true,
+  model_unavailable: true,
+  missing_api_key: true,
+  auth_error: true,
+  network_error: true,
+  invalid_response: true,
+  no_hooks_found: true,
+  no_transcript: true,
+  pipeline_error: true,
+  youtube_forbidden: true,
+  youtube_auth_required: true,
+  youtube_unavailable: true,
+  youtube_download_error: true
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function readNonEmptyStringProp(
+  obj: Record<string, unknown> | null,
+  key: string
+): string | null {
+  if (!obj) return null;
+  const val = obj[key];
+  return typeof val === 'string' && val.trim() ? val : null;
+}
+
+function isPipelineErrorOrigin(value: unknown): value is PipelineErrorOrigin {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(VALID_PIPELINE_ERROR_ORIGINS, value)
+  );
+}
+
+function isPipelineErrorCode(value: unknown): value is PipelineErrorCode {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(VALID_PIPELINE_ERROR_CODES, value)
+  );
+}
+
+function isStructuredPipelineErrorDetail(
+  value: unknown
+): value is PipelineErrorDetail {
+  if (!isRecord(value)) return false;
+  return (
+    isPipelineErrorOrigin(value.origin) &&
+    isPipelineErrorCode(value.code) &&
+    typeof value.title === 'string' &&
+    typeof value.message === 'string' &&
+    typeof value.hint === 'string'
+  );
+}
+
+/**
+ * Extracts a display message and optional structured PipelineErrorDetail from an HTTP error.
+ */
+export function extractPipelineRequestError(
+  error: unknown,
+  fallback: string
+): PipelineRequestErrorInfo {
+  const errObj = isRecord(error) ? error : null;
+  const responseObj = isRecord(errObj?.response) ? errObj.response : null;
+  const rawPayload = errObj?.data ?? responseObj?._data;
+  const payload = isRecord(rawPayload) ? rawPayload : null;
+
+  const errorDetail = isStructuredPipelineErrorDetail(payload?.error_detail)
+    ? payload.error_detail
+    : null;
+
+  const detailStr = readNonEmptyStringProp(payload, 'detail');
+  const errorStr = readNonEmptyStringProp(payload, 'error');
+  const detailObjMessage =
+    errorDetail && errorDetail.message.trim() ? errorDetail.message : null;
+  const errMessage =
+    error instanceof Error && error.message.trim() ? error.message : null;
+
+  return {
+    message:
+      detailStr ?? errorStr ?? detailObjMessage ?? errMessage ?? fallback,
+    errorDetail
+  };
+}
 
 export type PollingPhase =
   'idle' | 'analyzing' | 'thumbnail_backfill' | 'extracting_clip';
@@ -467,13 +573,6 @@ export class IngestionJobCoordinator {
     }
   }
 
-  private resetPendingAnalysisCallbacks(callbacks: JobUpdateCallbacks): void {
-    callbacks.onStatusChange?.('queued');
-    callbacks.onDownloadProgress?.(0);
-    callbacks.onFetchTelemetry?.({ etaSeconds: null, fromCache: null });
-    callbacks.onStageProgress?.([], null);
-  }
-
   private handleNonReadyAnalysisResponse(
     res: AnalyzeResponse,
     callbacks: JobUpdateCallbacks
@@ -499,9 +598,6 @@ export class IngestionJobCoordinator {
   ): Promise<string> {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
-    if (spec.force) {
-      this.resetPendingAnalysisCallbacks(callbacks);
-    }
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
@@ -544,9 +640,16 @@ export class IngestionJobCoordinator {
 
       return this.handleNonReadyAnalysisResponse(res, callbacks);
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Failed to start analysis';
+      const { message, errorDetail } = extractPipelineRequestError(
+        e,
+        'Failed to start analysis'
+      );
       callbacks.onStatusChange?.('error');
-      callbacks.onError?.(msg);
+      if (errorDetail) {
+        callbacks.onError?.(message, errorDetail);
+      } else {
+        callbacks.onError?.(message);
+      }
       throw e;
     }
   }
@@ -558,9 +661,6 @@ export class IngestionJobCoordinator {
   ): Promise<string> {
     this.stopPolling();
     const sessionToken = ++this.jobSessionToken;
-    if (spec.force) {
-      this.resetPendingAnalysisCallbacks(callbacks);
-    }
 
     try {
       const forceQuery = spec.force ? '?force=true' : '';
@@ -605,12 +705,18 @@ export class IngestionJobCoordinator {
 
       return this.handleNonReadyAnalysisResponse(res, callbacks);
     } catch (e: unknown) {
-      const msg =
-        e instanceof Error ? e.message : 'Failed to analyze cached video';
+      const { message, errorDetail } = extractPipelineRequestError(
+        e,
+        'Failed to analyze cached video'
+      );
       if (spec.force) {
         callbacks.onStatusChange?.('error');
       }
-      callbacks.onError?.(msg);
+      if (errorDetail) {
+        callbacks.onError?.(message, errorDetail);
+      } else {
+        callbacks.onError?.(message);
+      }
       throw e;
     }
   }

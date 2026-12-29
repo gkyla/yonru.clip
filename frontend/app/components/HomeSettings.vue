@@ -1064,6 +1064,17 @@ function isPlaceholderKey(val: string | undefined | null): boolean {
   return false;
 }
 
+function hasValidApiKeyCharacters(val: string): boolean {
+  if (!val) return false;
+  for (let i = 0; i < val.length; i += 1) {
+    const code = val.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function fetchSettings() {
   const whisperVersionBeforeFetch = whisperModelSyncVersion.value;
   try {
@@ -1366,6 +1377,12 @@ async function saveApiKeys() {
     savedApiKeysCount.value = payload.length;
     settingsFetchFailed.value = false;
     settingsLoaded.value = true;
+    const savedUsableKey = payload.some(
+      k => !isPlaceholderKey(k.value) && hasValidApiKeyCharacters(k.value)
+    );
+    if (savedUsableKey && state.jobErrorDetail?.value?.origin === 'config') {
+      state.clearJobError?.();
+    }
     state.showToast(
       payload.length === 0
         ? 'API Keys cleared successfully!'

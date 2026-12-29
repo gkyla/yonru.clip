@@ -40,11 +40,14 @@ from core.gemini_errors import (
     HookDiscoveryCancelledError,
     HookDiscoveryError,
     HookDiscoveryQuotaError,
+    InvalidApiKeyFormatError,
     classify_gemini_exception,
     extract_retry_status_code,
+    invalid_api_key_format_error,
     invalid_response_error,
     is_deadline_timeout_error,
     missing_api_key_error,
+    validate_api_key_characters,
 )
 from core.gemini_models import (
     ALLOWED_GEMINI_MODELS,
@@ -174,14 +177,45 @@ class HookDiscoveryEngine:
             self._cached_raw_api_key = self._resolve_raw_api_key()
             self._client = self._build_genai_client(self._cached_raw_api_key)
 
-    def _resolve_raw_api_key(self) -> Optional[str]:
-        if self.config_store is not None:
-            raw_key = self.config_store.get("GEMINI_API_KEY")
+    def _resolve_raw_api_key(self, fallback_config_store: Any = None) -> Optional[str]:
+        store = self.config_store if self.config_store is not None else fallback_config_store
+        if store is not None:
+            raw_key = store.get("GEMINI_API_KEY")
             if isinstance(raw_key, str):
                 return raw_key
             if raw_key is not None:
                 return str(raw_key)
         return os.environ.get("GEMINI_API_KEY")
+
+    def ensure_api_key_ready(
+        self,
+        *,
+        fallback_config_store: Any = None,
+        model_name: Optional[str] = None,
+    ) -> None:
+        """Fail fast locally when no usable Gemini API key is configured."""
+        if self._uses_injected_client and self._client is not None:
+            return
+
+        active_model = normalize_gemini_model(model_name or self.get_active_model_name())
+        raw_key = self._resolve_raw_api_key(fallback_config_store=fallback_config_store)
+        keys = extract_valid_gemini_keys(raw_key)
+        if not keys:
+            raise missing_api_key_error(active_model)
+
+        first_format_error: Optional[InvalidApiKeyFormatError] = None
+        for key in keys:
+            try:
+                validate_api_key_characters(key)
+                return
+            except InvalidApiKeyFormatError as exc:
+                if first_format_error is None:
+                    first_format_error = exc
+
+        raise invalid_api_key_format_error(
+            active_model,
+            raw_error=str(first_format_error or ""),
+        )
 
     def _build_genai_client(self, api_key: Optional[str]) -> Optional[GenAIClient]:
         if api_key and extract_valid_gemini_keys(api_key):
