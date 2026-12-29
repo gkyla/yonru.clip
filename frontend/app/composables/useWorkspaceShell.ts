@@ -212,7 +212,10 @@ function createWorkspaceShell() {
     jobError.value = null;
     jobErrorDetail.value = null;
     if (jobStatus.value === 'error') {
-      jobStatus.value = 'idle';
+      jobStatus.value =
+        hooks.value.length > 0 || library.savedHooks.value.length > 0
+          ? 'ready'
+          : 'idle';
     }
   }
 

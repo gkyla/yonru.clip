@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   ClipSessionClient,
+  executeSessionFetch,
   loadSession,
   patchSession
 } from '../../app/utils/clipSessionClient';
@@ -85,5 +86,80 @@ describe('clipSessionClient', () => {
       { apiBase: 'http://localhost:8123', fetcher: mockFetcher }
     );
     expect(patched.status).toBe('ok');
+  });
+
+  it('executeSessionFetch parses JSON error bodies on native fetch failures and falls back cleanly', async () => {
+    const prevDollarFetch = (globalThis as { $fetch?: unknown }).$fetch;
+    const prevFetch = globalThis.fetch;
+    delete (globalThis as { $fetch?: unknown }).$fetch;
+
+    try {
+      const errorPayload = {
+        detail: 'No valid Gemini API key is configured in Settings.',
+        error: 'No valid Gemini API key is configured in Settings.',
+        error_detail: {
+          origin: 'config',
+          code: 'missing_api_key',
+          title: 'Gemini API key not configured',
+          message: 'No valid Gemini API key is configured in Settings.',
+          retryable: false
+        }
+      };
+      globalThis.fetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        statusText: 'Bad Request',
+        text: () => Promise.resolve(JSON.stringify(errorPayload))
+      } as unknown as Response);
+
+      await expect(
+        executeSessionFetch('http://localhost:8000/api/analyze-url', {
+          method: 'POST',
+          body: { url: 'https://youtube.com/watch?v=test1234567' }
+        })
+      ).rejects.toMatchObject({
+        message: 'No valid Gemini API key is configured in Settings.',
+        status: 400,
+        data: errorPayload
+      });
+
+      // Non-JSON error body falls back to statusText
+      globalThis.fetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        statusText: 'Bad Gateway',
+        text: () => Promise.resolve('<html>Bad Gateway</html>')
+      } as unknown as Response);
+
+      await expect(
+        executeSessionFetch('http://localhost:8000/api/analyze-url', {
+          method: 'POST'
+        })
+      ).rejects.toMatchObject({
+        message: 'Bad Gateway',
+        status: 502
+      });
+
+      // Minimal mock Response without .text() also falls back cleanly
+      globalThis.fetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error'
+      } as unknown as Response);
+
+      await expect(
+        executeSessionFetch('http://localhost:8000/api/analyze-url', {
+          method: 'POST'
+        })
+      ).rejects.toMatchObject({
+        message: 'Internal Server Error',
+        status: 500
+      });
+    } finally {
+      if (prevDollarFetch !== undefined) {
+        (globalThis as { $fetch?: unknown }).$fetch = prevDollarFetch;
+      }
+      globalThis.fetch = prevFetch;
+    }
   });
 });

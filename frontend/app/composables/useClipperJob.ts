@@ -30,6 +30,7 @@ import {
 } from '../utils/pipelineStatus';
 import {
   IngestionJobCoordinator,
+  extractPipelineRequestError,
   type HydratedClipBundle,
   type JobUpdateCallbacks,
   type PollingPhase,
@@ -789,7 +790,10 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     jobError.value = null;
     jobErrorDetail.value = null;
     if (jobStatus.value === 'error') {
-      jobStatus.value = 'idle';
+      jobStatus.value =
+        hooks.value.length > 0 || savedHooks.value.length > 0
+          ? 'ready'
+          : 'idle';
     }
   }
 
@@ -805,7 +809,10 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   function createDeferredAnalysisCallbacks(
     baseCallbacks: JobUpdateCallbacks,
     onCommit: () => void,
-    onErrorOverride?: JobUpdateCallbacks['onError']
+    options?: {
+      onErrorOverride?: JobUpdateCallbacks['onError'];
+      shouldPreserveUncommittedError?: () => boolean;
+    }
   ): JobUpdateCallbacks {
     return {
       ...baseCallbacks,
@@ -834,19 +841,59 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
         baseCallbacks.onJobIdAssigned?.(nextJobId);
       },
       onStatusChange: status => {
-        if (status !== 'error') {
+        if (status === 'error') {
+          if (options?.shouldPreserveUncommittedError?.()) {
+            return;
+          }
+        } else {
           onCommit();
         }
         baseCallbacks.onStatusChange?.(status);
       },
-      ...(onErrorOverride ? { onError: onErrorOverride } : {})
+      onError: (err, detail) => {
+        if (options?.onErrorOverride) {
+          options.onErrorOverride(err, detail);
+          return;
+        }
+        if (options?.shouldPreserveUncommittedError?.()) {
+          setJobError(err, detail ?? null);
+          isMediaLoading.value = false;
+          return;
+        }
+        baseCallbacks.onError?.(err, detail);
+      }
     };
+  }
+
+  function applyAnalysisRejectionError(
+    message: string,
+    errorDetail: PipelineErrorDetail | null,
+    nextRequest: LastAnalysisRequest,
+    preserveStatus: boolean,
+    prevStatus: typeof jobStatus.value
+  ) {
+    jobStatus.value = preserveStatus ? prevStatus : 'error';
+    if (errorDetail?.retryable === false) {
+      setJobError(message, errorDetail, { clearRetryTarget: true });
+    } else {
+      lastAnalysisRequest.value = nextRequest;
+      setJobError(message, errorDetail);
+    }
   }
 
   async function analyzeUrl(force = false) {
     if (!youtubeUrl.value) return;
 
     const targetUrl = youtubeUrl.value;
+    const nextRequest: LastAnalysisRequest = {
+      type: 'url',
+      url: targetUrl,
+      force
+    };
+    const prevStatus = jobStatus.value;
+    const hadExistingGallery =
+      prevStatus !== 'idle' &&
+      (hooks.value.length > 0 || savedHooks.value.length > 0);
     let committed = false;
 
     function commitUrlAnalysisStart() {
@@ -854,7 +901,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       committed = true;
       pendingExtractOptions = null;
       clearHydratedSession();
-      lastAnalysisRequest.value = { type: 'url', url: targetUrl, force };
+      lastAnalysisRequest.value = nextRequest;
       isCachedAnalysis.value = false;
       downloadPercent.value = 0;
       fetchEtaSeconds.value = null;
@@ -888,15 +935,14 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       });
     }
 
-    if (force) {
-      commitUrlAnalysisStart();
-      jobStatus.value = 'queued';
-    }
-
     const baseCallbacks = createJobCallbacks();
-    const callbacks: JobUpdateCallbacks = force
-      ? baseCallbacks
-      : createDeferredAnalysisCallbacks(baseCallbacks, commitUrlAnalysisStart);
+    const callbacks: JobUpdateCallbacks = createDeferredAnalysisCallbacks(
+      baseCallbacks,
+      commitUrlAnalysisStart,
+      {
+        shouldPreserveUncommittedError: () => !committed && hadExistingGallery
+      }
+    );
 
     try {
       const currentPrompt = promptsList.value.find(
@@ -922,8 +968,17 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       jobId.value = newJobId;
       getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.cachedVideosPrefix);
     } catch (e: unknown) {
-      jobStatus.value = 'error';
-      setJobError(e instanceof Error ? e.message : 'Failed to start analysis');
+      const { message, errorDetail } = extractPipelineRequestError(
+        e,
+        'Failed to start analysis'
+      );
+      applyAnalysisRejectionError(
+        message,
+        errorDetail,
+        nextRequest,
+        !committed && hadExistingGallery,
+        prevStatus
+      );
     }
   }
 
@@ -935,18 +990,23 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
     if (!targetVideoId) return;
     if (!force && cachedOpenInFlight) return;
 
+    const nextRequest: LastAnalysisRequest = {
+      type: 'cached',
+      videoId: targetVideoId,
+      force,
+      options
+    };
+    const prevStatus = jobStatus.value;
+    const hadExistingGallery =
+      prevStatus !== 'idle' &&
+      (hooks.value.length > 0 || savedHooks.value.length > 0);
     let committed = false;
     function commitCachedAnalysisStart() {
       if (committed) return;
       committed = true;
       pendingExtractOptions = null;
       clearHydratedSession();
-      lastAnalysisRequest.value = {
-        type: 'cached',
-        videoId: targetVideoId,
-        force,
-        options
-      };
+      lastAnalysisRequest.value = nextRequest;
       isCachedAnalysis.value = true;
       downloadPercent.value = 0;
       fetchEtaSeconds.value = null;
@@ -998,24 +1058,26 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       }
     }
 
-    if (force) {
-      commitCachedAnalysisStart();
-      jobStatus.value = 'queued';
-    } else {
+    if (!force) {
       cachedOpenInFlight = true;
       openingCachedVideoId.value = targetVideoId;
     }
 
     const baseCallbacks = createJobCallbacks();
-    const callbacks: JobUpdateCallbacks = force
-      ? baseCallbacks
-      : createDeferredAnalysisCallbacks(
-          baseCallbacks,
-          commitCachedAnalysisStart,
-          () => {
-            // Instant Load Hooks failures stay on the library view via toast.
-          }
-        );
+    const callbacks: JobUpdateCallbacks = createDeferredAnalysisCallbacks(
+      baseCallbacks,
+      commitCachedAnalysisStart,
+      {
+        shouldPreserveUncommittedError: () => !committed && hadExistingGallery,
+        ...(force
+          ? {}
+          : {
+              onErrorOverride: () => {
+                // Instant Load Hooks failures without structured error_detail stay on the library view via toast.
+              }
+            })
+      }
+    );
 
     try {
       const currentPrompt = promptsList.value.find(
@@ -1048,13 +1110,20 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       );
       jobId.value = newJobId;
     } catch (e: unknown) {
-      const msg =
-        e instanceof Error ? e.message : 'Failed to analyze cached video';
-      if (force) {
-        jobStatus.value = 'error';
-        setJobError(msg);
+      const { message, errorDetail } = extractPipelineRequestError(
+        e,
+        'Failed to analyze cached video'
+      );
+      if (force || errorDetail) {
+        applyAnalysisRejectionError(
+          message,
+          errorDetail,
+          nextRequest,
+          !committed && hadExistingGallery,
+          prevStatus
+        );
       } else {
-        notifier.showToast(msg, 'error');
+        notifier.showToast(message, 'error');
       }
     } finally {
       if (!force) {

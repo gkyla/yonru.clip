@@ -2165,4 +2165,269 @@ describe('useClipperJob Sub-composable - Clip Session Hydration', () => {
       vi.useRealTimers();
     }
   });
+
+  it('preserves open gallery and surfaces structured error_detail on analyzeUrl HTTP 400 (force=false and force=true)', async () => {
+    const youtubeUrl = useState<string>('youtubeUrl', () => '');
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const savedHooksState = useState<Hook[]>('savedHooks', () => []);
+    youtubeUrl.value = 'https://youtube.com/watch?v=nokey123456';
+    const existingHook: Hook = {
+      start: 1,
+      end: 20,
+      theme: 'Open Gallery Hook'
+    };
+    hooksState.value = [existingHook];
+    savedHooksState.value = [existingHook];
+
+    const detail: PipelineErrorDetail = {
+      origin: 'config',
+      code: 'missing_api_key',
+      title: 'Gemini API key not configured',
+      message: 'No valid Gemini API key is configured in Settings.',
+      hint: 'Open Settings > AI Model.',
+      retryable: false
+    };
+    const httpErr = Object.assign(new Error('Bad Request'), {
+      status: 400,
+      data: {
+        detail: detail.message,
+        error: detail.message,
+        error_detail: detail
+      }
+    });
+    vi.stubGlobal('$fetch', vi.fn().mockRejectedValue(httpErr));
+
+    const job = useClipperJob();
+    const observedStatuses: string[] = [];
+    const stopWatch = watch(
+      job.jobStatus,
+      s => {
+        observedStatuses.push(s);
+      },
+      { flush: 'sync' }
+    );
+
+    try {
+      job.jobStatus.value = 'ready';
+      observedStatuses.length = 0;
+
+      await job.analyzeUrl(false);
+      expect(observedStatuses).not.toContain('queued');
+      expect(job.jobStatus.value).toBe('ready');
+      expect(hooksState.value).toEqual([existingHook]);
+      expect(savedHooksState.value).toEqual([existingHook]);
+      expect(job.jobError.value).toBe(detail.message);
+      expect(job.jobErrorDetail.value).toEqual(detail);
+
+      job.clearJobError();
+      expect(job.jobStatus.value).toBe('ready');
+
+      await job.analyzeUrl(true);
+      expect(observedStatuses).not.toContain('queued');
+      expect(job.jobStatus.value).toBe('ready');
+      expect(hooksState.value).toEqual([existingHook]);
+      expect(savedHooksState.value).toEqual([existingHook]);
+      expect(job.jobError.value).toBe(detail.message);
+      expect(job.jobErrorDetail.value).toEqual(detail);
+    } finally {
+      stopWatch();
+    }
+  });
+
+  it('preserves open gallery on analyzeCached force=true HTTP 400 and avoids flashing queued', async () => {
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const savedHooksState = useState<Hook[]>('savedHooks', () => []);
+    const videoTitleState = useState<string>('videoTitle', () => '');
+    const folderNameState = useState<string | null>('folderName', () => null);
+    const existingHook: Hook = { start: 5, end: 25, theme: 'Keep Gallery' };
+    hooksState.value = [existingHook];
+    savedHooksState.value = [existingHook];
+    videoTitleState.value = 'Current Video';
+    folderNameState.value = 'current_folder';
+
+    const detail: PipelineErrorDetail = {
+      origin: 'config',
+      code: 'auth_error',
+      title: 'Gemini API key has invalid characters',
+      message: 'Your Gemini API key contains unsupported characters.',
+      hint: 'Re-copy your key from Google AI Studio.',
+      retryable: false
+    };
+    const httpErr = Object.assign(new Error('Bad Request'), {
+      status: 400,
+      data: {
+        detail: detail.message,
+        error: detail.message,
+        error_detail: detail
+      }
+    });
+    vi.stubGlobal('$fetch', vi.fn().mockRejectedValueOnce(httpErr));
+
+    const job = useClipperJob();
+    job.jobStatus.value = 'ready';
+    const observedStatuses: string[] = [];
+    const stopWatch = watch(
+      job.jobStatus,
+      s => {
+        observedStatuses.push(s);
+      },
+      { flush: 'sync' }
+    );
+
+    try {
+      await job.analyzeCached('vid-reana-400', true);
+      expect(observedStatuses).not.toContain('queued');
+      expect(job.jobStatus.value).toBe('ready');
+      expect(hooksState.value).toEqual([existingHook]);
+      expect(savedHooksState.value).toEqual([existingHook]);
+      expect(videoTitleState.value).toBe('Current Video');
+      expect(folderNameState.value).toBe('current_folder');
+      expect(job.jobError.value).toBe(detail.message);
+      expect(job.jobErrorDetail.value).toEqual(detail);
+    } finally {
+      stopWatch();
+    }
+  });
+
+  it('routes structured error_detail on analyzeCached force=false (missing hooks fallback) to PipelineErrorCard instead of toast', async () => {
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const savedHooksState = useState<Hook[]>('savedHooks', () => []);
+    hooksState.value = [];
+    savedHooksState.value = [];
+    const notifier = {
+      toast: ref<{
+        message: string;
+        type: 'success' | 'error' | 'info';
+      } | null>(null),
+      showToast: vi.fn(),
+      dismissToast: vi.fn()
+    };
+    const detail: PipelineErrorDetail = {
+      origin: 'config',
+      code: 'missing_api_key',
+      title: 'Gemini API key not configured',
+      message: 'No valid Gemini API key is configured in Settings.',
+      hint: 'Open Settings > AI Model.',
+      retryable: false
+    };
+    const httpErr = Object.assign(new Error('Bad Request'), {
+      status: 400,
+      data: {
+        detail: detail.message,
+        error: detail.message,
+        error_detail: detail
+      }
+    });
+    vi.stubGlobal('$fetch', vi.fn().mockRejectedValueOnce(httpErr));
+
+    const job = useClipperJob({ notifier });
+    job.jobStatus.value = 'idle';
+
+    await job.analyzeCached('vid-missing-hooks', false);
+    expect(job.jobError.value).toBe(detail.message);
+    expect(job.jobErrorDetail.value).toEqual(detail);
+    expect(job.jobStatus.value).toBe('error');
+    expect(notifier.showToast).not.toHaveBeenCalled();
+
+    // Dismissing with no hooks resets status back to idle
+    job.clearJobError();
+    expect(job.jobStatus.value).toBe('idle');
+    expect(job.jobError.value).toBeNull();
+    expect(job.jobErrorDetail.value).toBeNull();
+  });
+
+  it('clearJobError restores ready when hooks exist and resets to idle when empty', () => {
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const savedHooksState = useState<Hook[]>('savedHooks', () => []);
+    const job = useClipperJob();
+
+    hooksState.value = [{ start: 0, end: 15, theme: 'Saved Hook' }];
+    savedHooksState.value = [];
+    job.jobStatus.value = 'error';
+    job.setJobError('Config error');
+    job.clearJobError();
+    expect(job.jobStatus.value).toBe('ready');
+
+    hooksState.value = [];
+    savedHooksState.value = [];
+    job.jobStatus.value = 'error';
+    job.setJobError('Config error');
+    job.clearJobError();
+    expect(job.jobStatus.value).toBe('idle');
+  });
+
+  it('clears lastAnalysisRequest on non-retryable rejection and updates it on retryable rejection while preserving open gallery', async () => {
+    const youtubeUrl = useState<string>('youtubeUrl', () => '');
+    const hooksState = useState<Hook[]>('hooks', () => []);
+    const savedHooksState = useState<Hook[]>('savedHooks', () => []);
+    const lastReq = useState<LastAnalysisRequest | null>(
+      'lastAnalysisRequest',
+      () => null
+    );
+    const existingHook: Hook = { start: 1, end: 18, theme: 'Video A Hook' };
+    hooksState.value = [existingHook];
+    savedHooksState.value = [existingHook];
+    lastReq.value = {
+      type: 'url',
+      url: 'https://youtube.com/watch?v=videoA12345',
+      force: false
+    };
+
+    const job = useClipperJob();
+    job.jobStatus.value = 'ready';
+
+    // 1. Non-retryable uncommitted failure on Video B clears retry target and preserves gallery
+    const nonRetryableDetail: PipelineErrorDetail = {
+      origin: 'config',
+      code: 'missing_api_key',
+      title: 'Gemini API key not configured',
+      message: 'No valid Gemini API key is configured in Settings.',
+      hint: 'Open Settings > AI Model.',
+      retryable: false
+    };
+    const nonRetryableErr = Object.assign(new Error('Bad Request'), {
+      status: 400,
+      data: {
+        detail: nonRetryableDetail.message,
+        error_detail: nonRetryableDetail
+      }
+    });
+    vi.stubGlobal('$fetch', vi.fn().mockRejectedValueOnce(nonRetryableErr));
+    youtubeUrl.value = 'https://youtube.com/watch?v=videoB67890';
+
+    await job.analyzeUrl(true);
+    expect(job.jobStatus.value).toBe('ready');
+    expect(hooksState.value).toEqual([existingHook]);
+    expect(lastReq.value).toBeNull();
+    expect(job.canRetryLastAnalysis.value).toBe(false);
+
+    // 2. Retryable uncommitted failure on Video B updates retry target to Video B (not stale Video A)
+    lastReq.value = {
+      type: 'url',
+      url: 'https://youtube.com/watch?v=videoA12345',
+      force: false
+    };
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Temporary network error'))
+      .mockResolvedValueOnce({ job_id: 'job-retry-b', status: 'queued' });
+    vi.stubGlobal('$fetch', fetchMock);
+
+    await job.analyzeCached('vid-b-retry', true);
+    expect(job.jobStatus.value).toBe('ready');
+    expect(hooksState.value).toEqual([existingHook]);
+    expect(lastReq.value).toEqual({
+      type: 'cached',
+      videoId: 'vid-b-retry',
+      force: true,
+      options: undefined
+    });
+    expect(job.canRetryLastAnalysis.value).toBe(true);
+
+    await job.retryLastAnalysis();
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain(
+      '/api/analyze-cached/vid-b-retry'
+    );
+    job.stopPolling();
+  });
 });

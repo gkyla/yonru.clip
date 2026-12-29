@@ -26,6 +26,7 @@ from core.stream_proxy import StreamProxyService
 from core.youtube_client import YouTubeClient
 from core.asset_repository import AssetRepository
 from core.hook_discovery_engine import HookDiscoveryEngine
+from core.gemini_errors import HookDiscoveryError
 from core.render_engine import RemotionRenderEngine
 from core.speech_transcriber import FasterWhisperSpeechTranscriber
 
@@ -607,6 +608,17 @@ def delete_prompt_folder(
         raise HTTPException(status_code=404, detail=str(e))
 
 
+def _hook_discovery_error_response(exc: HookDiscoveryError) -> JSONResponse:
+    return JSONResponse(
+        status_code=400,
+        content={
+            "detail": str(exc),
+            "error": str(exc),
+            "error_detail": exc.detail.to_dict(),
+        },
+    )
+
+
 @app.post("/api/analyze-url")
 def analyze_url(req: AnalyzeRequest, background_tasks: BackgroundTasks, force: bool = False):
     """Phase 1: Return instant ready hooks on cache hit (force=False), otherwise queue background analysis."""
@@ -626,6 +638,8 @@ def analyze_url(req: AnalyzeRequest, background_tasks: BackgroundTasks, force: b
             max_duration=req.max_duration,
             content_mode=req.content_mode,
         )
+    except HookDiscoveryError as e:
+        return _hook_discovery_error_response(e)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -861,6 +875,8 @@ def analyze_cached(video_id: str, background_tasks: BackgroundTasks, force: bool
             max_duration=req.max_duration,
             content_mode=req.content_mode,
         )
+    except HookDiscoveryError as e:
+        return _hook_discovery_error_response(e)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:

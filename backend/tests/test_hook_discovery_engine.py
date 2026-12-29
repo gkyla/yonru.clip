@@ -939,6 +939,131 @@ def test_non_ascii_api_key_fails_fast_as_config_auth_error(
         GeminiGenAIClient.clear_degradation(bad_key)
 
 
+@pytest.mark.parametrize(
+    "raw_key",
+    [
+        None,
+        "",
+        "   ",
+        "your_gemini_api_key_here",
+        "[]",
+        json.dumps([{"title": "Default", "value": "your_api_key_here"}]),
+    ],
+)
+def test_ensure_api_key_ready_missing_or_placeholder_raises_missing_api_key(
+    fake_transcoder, monkeypatch, raw_key
+):
+    """Missing, blank, or placeholder API key configs fail preflight with config/missing_api_key."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    store = InMemoryConfigStore({} if raw_key is None else {"GEMINI_API_KEY": raw_key})
+    engine = HookDiscoveryEngine(
+        config_store=store,
+        genai_client=None,
+        media_transcoder=fake_transcoder,
+    )
+
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        engine.ensure_api_key_ready()
+
+    assert exc_info.value.detail.origin == "config"
+    assert exc_info.value.detail.code == "missing_api_key"
+    assert exc_info.value.detail.retryable is False
+
+
+@pytest.mark.parametrize(
+    "raw_key",
+    [
+        "AIza bad key",
+        "AIza\nline-break",
+        "AQ.Ab8RNbad\u00e5\u222b",
+        "your_api_key_here, AIza bad key",
+        json.dumps(
+            [
+                {"title": "Bad 1", "value": "AIza bad key"},
+                {"title": "Bad 2", "value": "AQ.bad\u00e5"},
+            ]
+        ),
+    ],
+)
+def test_ensure_api_key_ready_all_malformed_keys_raise_auth_error(
+    fake_transcoder, monkeypatch, raw_key
+):
+    """When every configured non-placeholder key fails character validation, raise config/auth_error."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    engine = HookDiscoveryEngine(
+        config_store=InMemoryConfigStore({"GEMINI_API_KEY": raw_key}),
+        genai_client=None,
+        media_transcoder=fake_transcoder,
+    )
+
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        engine.ensure_api_key_ready()
+
+    assert exc_info.value.detail.origin == "config"
+    assert exc_info.value.detail.code == "auth_error"
+    assert exc_info.value.detail.retryable is False
+
+
+@pytest.mark.parametrize(
+    "raw_key",
+    [
+        "AIza bad key, AIzaSyValidFallbackKey123",
+        json.dumps(
+            [
+                {"title": "Bad", "value": "AQ.bad\u00e5"},
+                {"title": "Good", "value": "AIzaSyValidFallbackKey123"},
+            ]
+        ),
+    ],
+)
+def test_ensure_api_key_ready_passes_when_at_least_one_key_is_valid(
+    fake_transcoder, monkeypatch, raw_key
+):
+    """Multi-key configs pass preflight when at least one non-placeholder key is valid."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    engine = HookDiscoveryEngine(
+        config_store=InMemoryConfigStore({"GEMINI_API_KEY": raw_key}),
+        genai_client=None,
+        media_transcoder=fake_transcoder,
+    )
+
+    engine.ensure_api_key_ready()
+
+
+def test_ensure_api_key_ready_uses_fallback_config_store_when_engine_store_is_none(
+    fake_transcoder, monkeypatch
+):
+    """fallback_config_store is consulted when HookDiscoveryEngine has no config_store."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    engine = HookDiscoveryEngine(
+        config_store=None,
+        genai_client=None,
+        media_transcoder=fake_transcoder,
+    )
+
+    engine.ensure_api_key_ready(fallback_config_store={"GEMINI_API_KEY": "AIzaSyFallbackValid123"})
+
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        engine.ensure_api_key_ready(fallback_config_store={})
+
+    assert exc_info.value.detail.origin == "config"
+    assert exc_info.value.detail.code == "missing_api_key"
+
+
+def test_ensure_api_key_ready_skips_key_check_for_injected_client(
+    fake_transcoder, monkeypatch
+):
+    """Engines with an injected genai_client pass preflight even when config_store is empty."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    engine = HookDiscoveryEngine(
+        config_store=InMemoryConfigStore({}),
+        genai_client=MockGenAIClient("[]"),
+        media_transcoder=fake_transcoder,
+    )
+
+    engine.ensure_api_key_ready()
+
+
 def test_json_decode_error_with_http_like_numbers_classifies_as_invalid_response(
     sample_transcript, fake_transcoder
 ):

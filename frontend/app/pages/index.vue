@@ -702,7 +702,10 @@ function dismissJobError() {
   if (state.jobError) state.jobError.value = null;
   if (state.jobErrorDetail) state.jobErrorDetail.value = null;
   if (state.jobStatus.value === 'error') {
-    state.jobStatus.value = 'idle';
+    state.jobStatus.value =
+      state.hooks.value.length > 0 || state.savedHooks.value.length > 0
+        ? 'ready'
+        : 'idle';
   }
 }
 

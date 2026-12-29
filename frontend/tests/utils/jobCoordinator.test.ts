@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { resolveApiBase } from '../../app/utils/apiBase';
 import {
   IngestionJobCoordinator,
+  extractPipelineRequestError,
   type AnalysisSpec,
   type CachedAnalysisSpec,
   type ClipExtractSpec
@@ -1574,6 +1575,164 @@ describe('IngestionJobCoordinator Unit Tests', () => {
         min_duration: 5,
         max_duration: 45
       });
+    });
+
+    it('extractPipelineRequestError reads $fetch err.data, response._data, plain Error, and unknown values', () => {
+      const detail = {
+        origin: 'config' as const,
+        code: 'missing_api_key',
+        title: 'Gemini API key not configured',
+        message: 'Add a key in Settings.',
+        hint: 'Open Settings > AI Model.',
+        retryable: false
+      };
+
+      expect(
+        extractPipelineRequestError(
+          {
+            message: 'HTTP 400',
+            data: { detail: 'No key set', error_detail: detail }
+          },
+          'Fallback'
+        )
+      ).toEqual({ message: 'No key set', errorDetail: detail });
+
+      expect(
+        extractPipelineRequestError(
+          {
+            response: {
+              _data: { error: 'Bad key format', error_detail: detail }
+            }
+          },
+          'Fallback'
+        )
+      ).toEqual({ message: 'Bad key format', errorDetail: detail });
+
+      expect(
+        extractPipelineRequestError(
+          { data: { error_detail: detail } },
+          'Fallback'
+        )
+      ).toEqual({ message: 'Add a key in Settings.', errorDetail: detail });
+
+      expect(
+        extractPipelineRequestError(new Error('Network down'), 'Fallback')
+      ).toEqual({ message: 'Network down', errorDetail: null });
+
+      expect(extractPipelineRequestError('weird', 'Fallback')).toEqual({
+        message: 'Fallback',
+        errorDetail: null
+      });
+
+      expect(
+        extractPipelineRequestError(
+          {
+            data: {
+              detail: 'Missing hint',
+              error_detail: {
+                origin: 'config',
+                code: 'missing_api_key',
+                title: 'Missing',
+                message: 'No key'
+              }
+            }
+          },
+          'Fallback'
+        )
+      ).toEqual({ message: 'Missing hint', errorDetail: null });
+
+      expect(
+        extractPipelineRequestError(
+          {
+            data: {
+              detail: 'Bad origin',
+              error_detail: {
+                origin: 'unknown_origin',
+                code: 'missing_api_key',
+                title: 'Missing',
+                message: 'No key',
+                hint: 'Fix it'
+              }
+            }
+          },
+          'Fallback'
+        )
+      ).toEqual({ message: 'Bad origin', errorDetail: null });
+
+      expect(
+        extractPipelineRequestError(
+          {
+            data: {
+              detail: 'Bad code',
+              error_detail: {
+                origin: 'config',
+                code: 'not_a_real_code',
+                title: 'Missing',
+                message: 'No key',
+                hint: 'Fix it'
+              }
+            }
+          },
+          'Fallback'
+        )
+      ).toEqual({ message: 'Bad code', errorDetail: null });
+    });
+
+    it('defers queued on force=true and forwards structured error_detail on analyzeUrl and analyzeCached rejections', async () => {
+      const detail = {
+        origin: 'config' as const,
+        code: 'missing_api_key',
+        title: 'Gemini API key not configured',
+        message: 'No valid Gemini API key is configured in Settings.',
+        hint: 'Open Settings > AI Model.',
+        retryable: false
+      };
+      const httpErr = Object.assign(new Error('Bad Request'), {
+        status: 400,
+        data: {
+          detail: detail.message,
+          error: detail.message,
+          error_detail: detail
+        }
+      });
+
+      mockFetcher.mockRejectedValueOnce(httpErr);
+      const urlStatusSpy = vi.fn();
+      const urlErrorSpy = vi.fn();
+      await expect(
+        coordinator.analyzeUrl(
+          { url: 'https://youtube.com/watch?v=nokey123456', force: true },
+          { onStatusChange: urlStatusSpy, onError: urlErrorSpy }
+        )
+      ).rejects.toBe(httpErr);
+      expect(urlStatusSpy).not.toHaveBeenCalledWith('queued');
+      expect(urlStatusSpy).toHaveBeenCalledWith('error');
+      expect(urlErrorSpy).toHaveBeenCalledWith(detail.message, detail);
+
+      mockFetcher.mockRejectedValueOnce(httpErr);
+      const cachedStatusSpy = vi.fn();
+      const cachedErrorSpy = vi.fn();
+      await expect(
+        coordinator.analyzeCached(
+          { videoId: 'nokey123456', force: true },
+          { onStatusChange: cachedStatusSpy, onError: cachedErrorSpy }
+        )
+      ).rejects.toBe(httpErr);
+      expect(cachedStatusSpy).not.toHaveBeenCalledWith('queued');
+      expect(cachedStatusSpy).toHaveBeenCalledWith('error');
+      expect(cachedErrorSpy).toHaveBeenCalledWith(detail.message, detail);
+
+      mockFetcher.mockRejectedValueOnce(httpErr);
+      const fallbackStatusSpy = vi.fn();
+      const fallbackErrorSpy = vi.fn();
+      await expect(
+        coordinator.analyzeCached(
+          { videoId: 'nokey123456', force: false },
+          { onStatusChange: fallbackStatusSpy, onError: fallbackErrorSpy }
+        )
+      ).rejects.toBe(httpErr);
+      expect(fallbackStatusSpy).not.toHaveBeenCalled();
+      expect(fallbackErrorSpy).toHaveBeenCalledWith(detail.message, detail);
     });
   });
 });

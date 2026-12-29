@@ -1228,6 +1228,14 @@ class ClipWorkflowCoordinator:
             "thumbnail_upgrade_pending": bool(hd_scheduled),
         }
 
+    def _ensure_analysis_api_key_ready(self) -> None:
+        checker = getattr(self.hook_discovery_engine, "ensure_api_key_ready", None)
+        if callable(checker):
+            checker(
+                fallback_config_store=self.config_store,
+                model_name=self._resolve_active_model_name(),
+            )
+
     def _enqueue_analysis_job(
         self,
         *,
@@ -1252,6 +1260,7 @@ class ClipWorkflowCoordinator:
                 content_mode, preset_id, min_duration, max_duration
             )
         )
+        self._ensure_analysis_api_key_ready()
         now = time.time()
         job_id = str(uuid.uuid4())[:8]
         reanalysis_stages: Optional[List[Dict[str, Any]]] = None
@@ -2860,6 +2869,7 @@ class ClipWorkflowCoordinator:
                     print("[cache] successfully load from cache")
                     return
 
+            self._ensure_analysis_api_key_ready()
             active_model = self._resolve_active_model_name()
             initial_est = self._estimate_analysis_seconds(model_name=active_model)
             is_cached_reanalysis = bool(cached_video)

@@ -10,6 +10,7 @@ import {
   getWorkspaceCatalogCache
 } from '../../app/utils/workspaceCatalogCache';
 import { useRouter, useRoute } from '#imports';
+import type { PipelineErrorDetail } from '../../app/types/clipper';
 
 // Mock useClipperState
 const mockSettingsScrollTarget = ref<string | null>(null);
@@ -24,6 +25,8 @@ const mockGeminiModel = ref('gemini-3.5-flash-lite');
 const mockGeminiThinkingLevel = ref('auto');
 const mockShowToast = vi.fn();
 const mockCheckSystemHealth = vi.fn();
+const mockJobErrorDetail = ref<PipelineErrorDetail | null>(null);
+const mockClearJobError = vi.fn();
 const mockInvalidateSystemHealthCache = vi.fn(() => {
   getWorkspaceCatalogCache().invalidate(CATALOG_KEYS.systemHealth);
 });
@@ -84,6 +87,8 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
       }
     ],
     showToast: mockShowToast,
+    jobErrorDetail: mockJobErrorDetail,
+    clearJobError: mockClearJobError,
     checkSystemHealth: mockCheckSystemHealth,
     invalidateSystemHealthCache: mockInvalidateSystemHealthCache
   })
@@ -106,6 +111,8 @@ describe('HomeSettings Component', () => {
     mockGeminiModel.value = 'gemini-3.5-flash-lite';
     mockGeminiThinkingLevel.value = 'auto';
     mockShowToast.mockClear();
+    mockJobErrorDetail.value = null;
+    mockClearJobError.mockClear();
     mockCheckSystemHealth.mockClear();
     mockInvalidateSystemHealthCache.mockClear();
 
@@ -3577,5 +3584,59 @@ describe('HomeSettings Component', () => {
       wrapper?.unmount();
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it('auto-clears active config PipelineErrorCard only when saving at least one usable Gemini API key', async () => {
+    const wrapper = mount(HomeSettings, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtIcon: true
+        }
+      }
+    });
+    await flushPromises();
+    const vm = wrapper.vm as any;
+
+    // 1. Valid non-placeholder key clears origin === 'config' error
+    mockJobErrorDetail.value = {
+      origin: 'config',
+      code: 'missing_api_key',
+      title: 'Gemini API key not configured',
+      message: 'Add a key',
+      hint: 'Open Settings > AI Model.',
+      retryable: false
+    };
+    vm.keysList = [{ title: 'Primary', value: 'AIzaSyValidKey123456' }];
+    await vm.saveApiKeys();
+    expect(mockClearJobError).toHaveBeenCalledTimes(1);
+
+    // 2. Clearing keys does NOT clear config error
+    mockClearJobError.mockClear();
+    vm.keysList = [];
+    await vm.saveApiKeys();
+    expect(mockClearJobError).not.toHaveBeenCalled();
+
+    // 3. Only placeholder / whitespace / non-ASCII keys do NOT clear config error
+    vm.keysList = [
+      { title: 'Placeholder', value: 'your_gemini_api_key_here' },
+      { title: 'Space', value: 'AIza bad key' },
+      { title: 'Unicode', value: 'AQ.bad\u00e5' }
+    ];
+    await vm.saveApiKeys();
+    expect(mockClearJobError).not.toHaveBeenCalled();
+
+    // 4. Non-config error (e.g. youtube) is NOT cleared by saving a valid key
+    mockJobErrorDetail.value = {
+      origin: 'youtube',
+      code: 'youtube_download_error',
+      title: 'YouTube error',
+      message: 'Failed',
+      hint: 'Try again later.',
+      retryable: true
+    };
+    vm.keysList = [{ title: 'Primary', value: 'AIzaSyValidKey123456' }];
+    await vm.saveApiKeys();
+    expect(mockClearJobError).not.toHaveBeenCalled();
   });
 });

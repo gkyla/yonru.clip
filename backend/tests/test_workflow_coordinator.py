@@ -18,13 +18,17 @@ from core.media_transcoder import FakeMediaAdapter, MediaSpecs, MediaTranscoder
 @pytest.fixture
 def mock_dependencies():
     asset_repo = MagicMock()
+    config_store = MagicMock()
+    config_store.get.side_effect = (
+        lambda key, default=None: "fake-gemini-key" if key == "GEMINI_API_KEY" else default
+    )
     return {
         "job_store": InMemoryJobStore(),
         "asset_repository": asset_repo,
         "youtube_client": MagicMock(),
         "speech_transcriber": MagicMock(),
         "prompt_repository": MagicMock(),
-        "config_store": MagicMock()
+        "config_store": config_store,
     }
 
 
@@ -3873,6 +3877,7 @@ def test_analyze_url_endpoint_returns_ready_synchronously_on_cache_hit(tmp_path,
 
     monkeypatch.setattr(main.workflow_coordinator.asset_repository, "get_cached_video", lambda _url: cached_entry)
     monkeypatch.setattr(main.workflow_coordinator, "run_full_analysis", fake_run_full_analysis)
+    monkeypatch.setattr(main.workflow_coordinator.hook_discovery_engine, "ensure_api_key_ready", lambda **_kw: None)
 
     client = TestClient(main.app)
     payload = {"url": "https://youtube.com/watch?v=abc12345678", "language": "id"}
@@ -5953,6 +5958,197 @@ def test_podcast_clip_still_calls_face_tracker_and_not_facecam_detector(
 
     mock_tracker.analyze_video.assert_called_once()
     assert mock_detector.calls == []
+
+
+def test_start_url_analysis_rejects_missing_or_malformed_key_before_enqueuing(
+    mock_dependencies, tmp_path, monkeypatch
+):
+    """start_url_analysis fails synchronously on cache miss or force=True without creating jobs or calling YouTube."""
+    from core.gemini_errors import HookDiscoveryError
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    mock_dependencies["config_store"].get.side_effect = (
+        lambda key, default=None: None if key == "GEMINI_API_KEY" else default
+    )
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    background_tasks = MagicMock()
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    with pytest.raises(HookDiscoveryError) as exc_info:
+        coordinator.start_url_analysis(
+            "https://youtube.com/watch?v=nokey123456",
+            background_tasks=background_tasks,
+            force=False,
+        )
+
+    assert exc_info.value.detail.origin == "config"
+    assert exc_info.value.detail.code == "missing_api_key"
+    assert exc_info.value.detail.retryable is False
+    assert len(mock_dependencies["job_store"]) == 0
+    background_tasks.add_task.assert_not_called()
+    mock_dependencies["youtube_client"].fetch_transcript.assert_not_called()
+    mock_dependencies["youtube_client"].get_video_info_fast.assert_not_called()
+    mock_dependencies["asset_repository"].ensure_source_entry.assert_not_called()
+
+    # force=True on a cached video must also reject before enqueuing
+    cached_dir = tmp_path / "cached_force_nokey"
+    cached_dir.mkdir()
+    (cached_dir / "hooks.json").write_text(
+        json.dumps([{"start": 1.0, "end": 12.0, "theme": "Cached Hook"}]),
+        encoding="utf-8",
+    )
+    mock_dependencies["asset_repository"].get_cached_video.return_value = {
+        "video_id": "nokey123456",
+        "folder_name": "cached_force_nokey",
+        "folder_path": str(cached_dir),
+        "duration": 60.0,
+        "fps": 30.0,
+    }
+    mock_dependencies["config_store"].get.side_effect = (
+        lambda key, default=None: "AIza bad key" if key == "GEMINI_API_KEY" else default
+    )
+
+    with pytest.raises(HookDiscoveryError) as force_exc:
+        coordinator.start_url_analysis(
+            "https://youtube.com/watch?v=nokey123456",
+            background_tasks=background_tasks,
+            force=True,
+        )
+
+    assert force_exc.value.detail.origin == "config"
+    assert force_exc.value.detail.code == "auth_error"
+    assert len(mock_dependencies["job_store"]) == 0
+    background_tasks.add_task.assert_not_called()
+
+    # Instant Load Hooks (force=False cache hit) still works without a usable key
+    ready = coordinator.start_url_analysis(
+        "https://youtube.com/watch?v=nokey123456",
+        background_tasks=background_tasks,
+        force=False,
+    )
+    assert ready["status"] == "ready"
+    assert len(ready["hooks"]) == 1
+    assert len(mock_dependencies["job_store"]) == 1
+    assert mock_dependencies["job_store"][ready["job_id"]]["status"] == "ready"
+
+
+def test_replay_cached_analysis_gates_force_and_missing_hooks_only(
+    mock_dependencies, tmp_path, monkeypatch
+):
+    """replay_cached_analysis rejects force=True and missing-hooks fallback, while preserving instant Load Hooks."""
+    from core.gemini_errors import HookDiscoveryError
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    mock_dependencies["config_store"].get.side_effect = (
+        lambda key, default=None: None if key == "GEMINI_API_KEY" else default
+    )
+    cached_dir = tmp_path / "cached_replay_nokey"
+    cached_dir.mkdir()
+    mock_dependencies["asset_repository"].get_cached_video.return_value = {
+        "video_id": "rep12345678",
+        "folder_name": "cached_replay_nokey",
+        "folder_path": str(cached_dir),
+        "duration": 90.0,
+        "fps": 30.0,
+    }
+    background_tasks = MagicMock()
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    # Missing hooks.json with force=False requires AI analysis -> reject
+    with pytest.raises(HookDiscoveryError) as missing_exc:
+        coordinator.replay_cached_analysis(
+            "rep12345678", background_tasks=background_tasks, force=False
+        )
+    assert missing_exc.value.detail.origin == "config"
+    assert missing_exc.value.detail.code == "missing_api_key"
+    assert len(mock_dependencies["job_store"]) == 0
+    background_tasks.add_task.assert_not_called()
+
+    # Add hooks.json -> force=False instant Load Hooks works without key
+    (cached_dir / "hooks.json").write_text(
+        json.dumps([{"start": 5.0, "end": 20.0, "theme": "Instant Hook"}]),
+        encoding="utf-8",
+    )
+    res_ready = coordinator.replay_cached_analysis(
+        "rep12345678", background_tasks=background_tasks, force=False
+    )
+    assert res_ready["status"] == "ready"
+    assert len(res_ready["hooks"]) == 1
+
+    # force=True still requires key -> reject without adding another job or task
+    jobs_before_force = len(mock_dependencies["job_store"])
+    tasks_before_force = background_tasks.add_task.call_count
+    with pytest.raises(HookDiscoveryError) as force_exc:
+        coordinator.replay_cached_analysis(
+            "rep12345678", background_tasks=background_tasks, force=True
+        )
+    assert force_exc.value.detail.origin == "config"
+    assert force_exc.value.detail.code == "missing_api_key"
+    assert len(mock_dependencies["job_store"]) == jobs_before_force
+    assert background_tasks.add_task.call_count == tasks_before_force
+
+
+def test_run_full_analysis_fails_before_ingestion_when_api_key_missing(
+    mock_dependencies, monkeypatch
+):
+    """Defensive guard in run_full_analysis stops before ingestion, transcript fetch, folder creation, or audio analysis."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    mock_dependencies["config_store"].get.side_effect = (
+        lambda key, default=None: None if key == "GEMINI_API_KEY" else default
+    )
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    mock_audio_analyzer = MagicMock()
+    mock_preview_cache = MagicMock()
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+        audio_signal_analyzer=mock_audio_analyzer,
+        preview_stream_cache=mock_preview_cache,
+    )
+    job_id = "job_direct_nokey"
+    coordinator.jobs.create_job(job_id, {"status": "queued", "url": "https://youtube.com/watch?v=dir12345678"})
+
+    coordinator.run_full_analysis(
+        job_id,
+        "https://youtube.com/watch?v=dir12345678",
+        "en",
+        force_reanalyze=False,
+        content_mode="gaming",
+    )
+
+    job = coordinator.jobs[job_id]
+    assert job["status"] == "error"
+    assert job["error_detail"]["origin"] == "config"
+    assert job["error_detail"]["code"] == "missing_api_key"
+    assert job["error_detail"]["retryable"] is False
+    mock_dependencies["youtube_client"].extract_video_id.assert_not_called()
+    mock_dependencies["youtube_client"].get_video_info_fast.assert_not_called()
+    mock_dependencies["youtube_client"].fetch_transcript.assert_not_called()
+    mock_dependencies["youtube_client"].validate_download_format.assert_not_called()
+    mock_dependencies["asset_repository"].ensure_source_entry.assert_not_called()
+    mock_preview_cache.assert_not_called()
+    mock_audio_analyzer.analyze.assert_not_called()
 
 
 

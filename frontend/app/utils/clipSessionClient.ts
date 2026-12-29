@@ -30,6 +30,24 @@ export interface ClipSessionClientOptions {
   fetcher?: HttpFetcher;
 }
 
+interface HttpSessionError extends Error {
+  status?: number;
+  data?: unknown;
+}
+
+function readErrorDetailMessage(data: unknown): string | null {
+  if (
+    typeof data === 'object' &&
+    data !== null &&
+    'detail' in data &&
+    typeof data.detail === 'string' &&
+    data.detail.trim().length > 0
+  ) {
+    return data.detail;
+  }
+  return null;
+}
+
 /**
  * Resolves the active HTTP transport: injected adapter, Nuxt $fetch, or Fetch API.
  */
@@ -54,8 +72,23 @@ export async function executeSessionFetch<T>(
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined
   });
   if (!res.ok) {
-    const err = new Error(res.statusText) as Error & { status?: number };
+    let data: unknown = undefined;
+    if (typeof res.text === 'function') {
+      try {
+        const raw = await res.text();
+        if (raw && raw.trim()) {
+          data = JSON.parse(raw);
+        }
+      } catch {
+        data = undefined;
+      }
+    }
+    const detailMessage = readErrorDetailMessage(data) ?? res.statusText;
+    const err: HttpSessionError = new Error(detailMessage);
     err.status = res.status;
+    if (data !== undefined) {
+      err.data = data;
+    }
     throw err;
   }
   return res.json() as Promise<T>;

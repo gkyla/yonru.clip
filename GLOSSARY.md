@@ -129,7 +129,7 @@ The media and configuration card within the Pipeline Progress Stepper displaying
 _Avoid_: Tech card, details box, status panel, debugger console
 
 **Pipeline Error Card**:
-The structured failure callout displayed in the Home workspace when a pipeline stage stops, explicitly attributing the **Error Origin** (external AI provider, YouTube source download, local configuration, network, AI output, or ingestion pipeline) alongside a plain-language explanation, recovery hint, contextual actions, and collapsible raw technical details.
+The structured failure callout displayed in the Home workspace when a pipeline stage stops or when analysis is rejected before **Ingestion** starts (such as a missing or malformed Gemini API key), explicitly attributing the **Error Origin** (external AI provider, YouTube source download, local configuration, network, AI output, or ingestion pipeline) alongside a plain-language explanation, recovery hint, contextual actions, and collapsible raw technical details.
 _Avoid_: Error pill, crash banner, raw exception dump
 
 **Virality Rationale**:
