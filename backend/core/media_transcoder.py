@@ -653,6 +653,11 @@ def _is_missing_audio_stream_error(message: str) -> bool:
     return any(token in lowered for token in _MISSING_AUDIO_STREAM_ERROR_TOKENS)
 
 
+# Explicit non-zero threshold disables FFmpeg 8.1+ HTTP soft-seeking full-stream drains
+# when servers respond with HTTP/1.1 keep-alive (no Connection: close header).
+_HTTP_SHORT_SEEK_SIZE_BYTES = "32768"
+
+
 def _format_ffmpeg_headers(headers: Optional[Dict[str, str]]) -> Optional[str]:
     """Serialize HTTP headers for FFmpeg `-headers`, stripping CR/LF characters."""
     if not headers:
@@ -1428,6 +1433,7 @@ class MediaTranscoder:
         cmd: List[str] = [
             "-y",
             "-rw_timeout", "10000000",
+            "-short_seek_size", _HTTP_SHORT_SEEK_SIZE_BYTES,
             "-reconnect", "1",
             "-reconnect_streamed", "1",
             "-reconnect_delay_max", "2",
@@ -1839,6 +1845,7 @@ class MediaTranscoder:
         def _append_http_input(url: str, headers: Optional[Dict[str, str]]) -> None:
             cmd.extend([
                 "-rw_timeout", "15000000",
+                "-short_seek_size", _HTTP_SHORT_SEEK_SIZE_BYTES,
                 "-reconnect", "1",
                 "-reconnect_streamed", "1",
                 "-reconnect_delay_max", "5",

@@ -970,6 +970,7 @@ class StreamProxyService:
                     return
 
                 def _handle_request(self, *, send_body: bool) -> None:
+                    self.close_connection = True
                     parts = [p for p in urlsplit(self.path).path.split("/") if p]
                     if len(parts) != 2:
                         self.send_error(404)
@@ -1014,6 +1015,7 @@ class StreamProxyService:
                         if exc.headers:
                             for k, v in exc.headers.items():
                                 self.send_header(k, v)
+                        self.send_header("Connection", "close")
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
@@ -1025,10 +1027,14 @@ class StreamProxyService:
                     length = end - start + 1
 
                     def _send_ok_headers() -> None:
+                        # Declare Connection: close on HTTP/1.1 loopback responses so sockets close
+                        # cleanly and FFmpeg 8.1+ does not soft-seek by draining the full response.
+                        self.close_connection = True
                         self.send_response(status_code)
                         self.send_header("Content-Type", content_type)
                         self.send_header("Accept-Ranges", "bytes")
                         self.send_header("Cache-Control", "no-store")
+                        self.send_header("Connection", "close")
                         self.send_header("Content-Length", str(length))
                         if status_code == 206:
                             self.send_header("Content-Range", f"bytes {start}-{end}/{identity.filesize}")
