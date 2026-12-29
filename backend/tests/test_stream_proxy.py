@@ -775,25 +775,50 @@ def test_loopback_handler_returns_502_close_on_first_chunk_identity_change_and_c
             finally:
                 conn.close()
 
-        # Mid-stream failure on chunk 2 must close the keep-alive socket instead of leaving it reusable
+        # Mid-stream failure on chunk 2 must send Connection: close and close the socket immediately
         call_count[0] = 1  # Next call returns chunk 0 ok, chunk 1 returns 500
         with proxy.open_loopback_session("dQw4w9WgXcQ", bundle_v1, start_time=0.0, end_time=10.0) as session:
+            import socket
             assert session is not None
             parsed = urlsplit(session.video_url)
             assert parsed.hostname is not None
+            assert parsed.port is not None
             conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
             try:
                 conn.request("GET", parsed.path, headers={"Range": "bytes=0-31"})
                 resp = conn.getresponse()
                 assert resp.status == 206
-                with pytest.raises(http.client.IncompleteRead):
+                assert (resp.getheader("Connection") or "").lower() == "close"
+                with pytest.raises(http.client.IncompleteRead) as exc_info:
                     resp.read()
-                # Server must have closed the connection rather than waiting for another HTTP/1.1 request
-                conn.request("GET", parsed.path, headers={"Range": "bytes=0-15"})
-                with pytest.raises((ConnectionResetError, ConnectionAbortedError, BrokenPipeError, http.client.RemoteDisconnected, http.client.BadStatusLine)):
-                    conn.getresponse()
+                assert len(exc_info.value.partial) == 16
             finally:
                 conn.close()
+
+            # Raw socket check verifies the server actually closed the TCP connection (EOF)
+            # instead of leaving a keep-alive socket reusable after a mid-stream failure.
+            call_count[0] = 1
+            with socket.create_connection((parsed.hostname, parsed.port), timeout=2.0) as sock:
+                sock.settimeout(2.0)
+                req = (
+                    f"GET {parsed.path} HTTP/1.1\r\n"
+                    f"Host: {parsed.hostname}:{parsed.port}\r\n"
+                    "Range: bytes=0-31\r\n"
+                    "Connection: keep-alive\r\n\r\n"
+                ).encode("ascii")
+                sock.sendall(req)
+                chunks = []
+                while True:
+                    part = sock.recv(4096)
+                    if not part:
+                        break
+                    chunks.append(part)
+                raw = b"".join(chunks)
+            raw_headers, raw_body = raw.split(b"\r\n\r\n", 1)
+            headers_lower = raw_headers.decode("latin-1").lower()
+            assert "http/1.1 206" in headers_lower
+            assert "connection: close" in headers_lower
+            assert len(raw_body) == 16
     finally:
         proxy._shutdown_loopback_server()
         sync_client.close()
@@ -1203,3 +1228,191 @@ def test_stream_proxy_concurrent_prefetch_respects_worker_bound_coalescing_and_c
             if t.name.startswith("stream-prefetch-bbbbbbbbbbb"):
                 t.join(timeout=2.0)
         sync_client_b.close()
+
+
+def test_loopback_handler_sends_connection_close_and_closes_socket(tmp_path):
+    import http.client
+    import socket
+    from urllib.parse import urlsplit
+    from core.preview_stream_cache import PreviewStreamCache
+
+    payload = bytes([i % 251 for i in range(64)])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range", "bytes=0-15")
+        s_str, e_str = rng[6:].split("-", 1)
+        s, e = int(s_str), int(e_str)
+        chunk = payload[s : e + 1]
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "video/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {s}-{e}/{len(payload)}",
+                "Accept-Ranges": "bytes",
+            },
+            content=chunk,
+        )
+
+    bundle = {
+        "video_id": "dQw4w9WgXcQ",
+        "muxed": True,
+        "duration": 10.0,
+        "video": {
+            "url": "https://rr1.googlevideo.com/video?fmt=137",
+            "format_id": "137",
+            "headers": {},
+            "mime_type": "video/mp4",
+            "width": 1920,
+            "height": 1080,
+            "filesize": len(payload),
+        },
+        "audio": None,
+    }
+    cache = PreviewStreamCache(
+        cache_dir=str(tmp_path / "stream_cache"),
+        video_chunk_bytes=16,
+        audio_chunk_bytes=16,
+    )
+    sync_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = StreamProxyService(
+        youtube_client=MagicMock(),
+        cache=cache,
+        sync_http_client=sync_client,
+    )
+    try:
+        with proxy.open_loopback_session("dQw4w9WgXcQ", bundle, start_time=0.0, end_time=10.0) as session:
+            assert session is not None
+            parsed = urlsplit(session.video_url)
+            assert parsed.hostname is not None
+            assert parsed.port is not None
+
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+            try:
+                conn.request("HEAD", parsed.path, headers={"Range": "bytes=0-15"})
+                head_resp = conn.getresponse()
+                head_resp.read()
+                assert head_resp.status == 206
+                assert (head_resp.getheader("Connection") or "").lower() == "close"
+            finally:
+                conn.close()
+
+            with socket.create_connection((parsed.hostname, parsed.port), timeout=2.0) as sock:
+                sock.settimeout(2.0)
+                req = (
+                    f"GET {parsed.path} HTTP/1.1\r\n"
+                    f"Host: {parsed.hostname}:{parsed.port}\r\n"
+                    "Range: bytes=0-15\r\n"
+                    "Connection: keep-alive\r\n\r\n"
+                ).encode("ascii")
+                sock.sendall(req)
+                chunks = []
+                while True:
+                    part = sock.recv(4096)
+                    if not part:
+                        break
+                    chunks.append(part)
+                raw = b"".join(chunks)
+            raw_headers, raw_body = raw.split(b"\r\n\r\n", 1)
+            headers_lower = raw_headers.decode("latin-1").lower()
+            assert "http/1.1 206" in headers_lower
+            assert "connection: close" in headers_lower
+            assert raw_body == payload[:16]
+    finally:
+        proxy._shutdown_loopback_server()
+        sync_client.close()
+
+
+def test_loopback_handler_prevents_ffmpeg_soft_seek_even_without_short_seek_flag(tmp_path):
+    import shutil
+    import subprocess
+    import pytest
+    from core.preview_stream_cache import PreviewStreamCache
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        pytest.skip("ffmpeg not available")
+
+    sample_mp4 = tmp_path / "sample.mp4"
+    gen = subprocess.run(
+        [
+            ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:duration=10:rate=15",
+            "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "1M",
+            "-g", "15", "-movflags", "+faststart", str(sample_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert gen.returncode == 0, gen.stderr
+    payload = sample_mp4.read_bytes()
+    fsize = len(payload)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range", f"bytes=0-{fsize - 1}")
+        s_str, e_str = rng[6:].split("-", 1)
+        s = int(s_str)
+        e = int(e_str) if e_str else fsize - 1
+        chunk = payload[s : e + 1]
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "video/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {s}-{e}/{fsize}",
+                "Accept-Ranges": "bytes",
+            },
+            content=chunk,
+        )
+
+    bundle = {
+        "video_id": "dQw4w9WgXcQ",
+        "muxed": True,
+        "duration": 10.0,
+        "video": {
+            "url": "https://rr1.googlevideo.com/video?fmt=137",
+            "format_id": "137",
+            "headers": {},
+            "mime_type": "video/mp4",
+            "width": 320,
+            "height": 180,
+            "filesize": fsize,
+        },
+        "audio": None,
+    }
+    cache = PreviewStreamCache(
+        cache_dir=str(tmp_path / "stream_cache"),
+        video_chunk_bytes=262144,
+        audio_chunk_bytes=131072,
+    )
+    sync_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = StreamProxyService(
+        youtube_client=MagicMock(),
+        cache=cache,
+        sync_http_client=sync_client,
+    )
+    try:
+        with proxy.open_loopback_session("dQw4w9WgXcQ", bundle, start_time=0.0, end_time=10.0) as session:
+            assert session is not None
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin, "-hide_banner", "-loglevel", "debug", "-y",
+                    "-rw_timeout", "5000000",
+                    "-reconnect", "1",
+                    "-reconnect_streamed", "1",
+                    "-reconnect_delay_max", "2",
+                    "-ss", "8.0",
+                    "-i", session.video_url,
+                    "-frames:v", "1",
+                    "-f", "null", "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert proc.returncode == 0, proc.stderr[-1000:]
+            assert "Soft-seeking to offset" not in proc.stderr
+    finally:
+        proxy._shutdown_loopback_server()
+        sync_client.close()

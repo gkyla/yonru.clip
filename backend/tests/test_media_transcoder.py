@@ -1,6 +1,10 @@
 import os
 import io
+import shutil
+import socketserver
+import subprocess
 import threading
+import http.server
 from unittest.mock import MagicMock, patch
 import pytest
 from core.media_transcoder import (
@@ -11,6 +15,7 @@ from core.media_transcoder import (
     SubprocessMediaAdapter,
     MediaProcessAdapter,
     StreamAuthError,
+    SOFTWARE_H264_ENCODER,
 )
 
 
@@ -726,6 +731,13 @@ def test_extract_clip_bundle_from_streams_dash_and_muxed_and_validation(tmp_path
     assert cmd.count("-reconnect_streamed") == 2
     assert cmd.count("-reconnect_delay_max") == 2
     assert cmd.count("-rw_timeout") == 2
+    assert cmd.count("-short_seek_size") == 2
+    input_indices = [i for i, tok in enumerate(cmd) if tok == "-i"]
+    short_seek_indices = [i for i, tok in enumerate(cmd) if tok == "-short_seek_size"]
+    assert len(input_indices) == 2
+    assert cmd[short_seek_indices[0] + 1] == "32768"
+    assert cmd[short_seek_indices[1] + 1] == "32768"
+    assert short_seek_indices[0] < input_indices[0] < short_seek_indices[1] < input_indices[1]
     assert "User-Agent: TestUABad: 1\r\n" in cmd
     assert "Referer: https://youtube.com\r\n" in cmd
     assert "-accurate_seek" in cmd
@@ -747,6 +759,9 @@ def test_extract_clip_bundle_from_streams_dash_and_muxed_and_validation(tmp_path
     )
     muxed_cmd = [args for name, args in adapter.calls if "ffmpeg" in name][0]
     assert muxed_cmd.count("-reconnect") == 1
+    assert muxed_cmd.count("-short_seek_size") == 1
+    assert muxed_cmd[muxed_cmd.index("-short_seek_size") + 1] == "32768"
+    assert muxed_cmd.index("-short_seek_size") < muxed_cmd.index("-i")
     assert "0:a?" in muxed_cmd
     assert "1:a:0" not in muxed_cmd
 
@@ -920,6 +935,9 @@ def test_extract_frames_from_stream_atomic_overwrite_and_http_range_flags(tmp_pa
     cmd = ffmpeg_calls[0]
     assert cmd.index("-ss") < cmd.index("-i")
     assert "-rw_timeout" in cmd
+    assert "-short_seek_size" in cmd
+    assert cmd[cmd.index("-short_seek_size") + 1] == "32768"
+    assert cmd.index("-short_seek_size") < cmd.index("-i")
     assert "-reconnect" in cmd
     assert "-frames:v" in cmd and cmd[cmd.index("-frames:v") + 1] == "1"
     assert cmd[cmd.index("-headers") + 1] == "User-Agent: TestUABad: 1\r\n"
@@ -1113,6 +1131,98 @@ def test_extract_audio_snippet_bytes_bounds_args_and_handles_failures(tmp_path):
     )
     failing_transcoder = MediaTranscoder(adapter=failing_adapter)
     assert failing_transcoder.extract_audio_snippet_bytes(str(media_file), 1.0, 5.0) is None
+
+
+def test_stream_extract_frame_and_clip_bundle_avoid_http_soft_seek_drain(tmp_path):
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        pytest.skip("ffmpeg not available")
+
+    sample_mp4 = tmp_path / "sample.mp4"
+    gen = subprocess.run(
+        [
+            ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:duration=10:rate=15",
+            "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "1M",
+            "-g", "15", "-movflags", "+faststart", str(sample_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert gen.returncode == 0, gen.stderr
+    payload = sample_mp4.read_bytes()
+    fsize = len(payload)
+    recorded_ranges = []
+
+    class _KeepAliveRangeHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            rng = self.headers.get("Range") or "bytes=0-"
+            recorded_ranges.append(rng)
+            s_str, e_str = rng.replace("bytes=", "", 1).split("-", 1)
+            start = int(s_str)
+            end = int(e_str) if e_str else fsize - 1
+            self.send_response(206)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Content-Range", f"bytes {start}-{end}/{fsize}")
+            self.end_headers()
+            pos = start
+            try:
+                while pos <= end:
+                    chunk = payload[pos : min(pos + 65536, end + 1)]
+                    self.wfile.write(chunk)
+                    pos += len(chunk)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                return
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _KeepAliveRangeHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{port}/video.mp4"
+        frame_out = tmp_path / "frame.jpg"
+        clip_out = tmp_path / "clip.mp4"
+
+        for label, args, out_path in (
+            (
+                "extract_frame",
+                MediaTranscoder._build_stream_extract_frame_cmd(url, 8.0, str(frame_out)),
+                frame_out,
+            ),
+            (
+                "clip_bundle",
+                MediaTranscoder._build_stream_clip_bundle_cmd(
+                    url, 8.0, 1.0, str(clip_out), SOFTWARE_H264_ENCODER
+                ),
+                clip_out,
+            ),
+        ):
+            recorded_ranges.clear()
+            proc = subprocess.run(
+                [ffmpeg_bin, "-hide_banner", "-loglevel", "debug", *args],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert proc.returncode == 0, f"{label} failed: {proc.stderr[-1000:]}"
+            assert out_path.exists() and out_path.stat().st_size > 0, f"{label} produced empty output"
+            assert "Soft-seeking to offset" not in proc.stderr, f"{label} triggered HTTP soft-seek drain"
+            assert len(recorded_ranges) >= 2, f"{label} expected >= 2 range requests, got {recorded_ranges}"
+            start_offsets = [int(r.replace("bytes=", "", 1).split("-", 1)[0]) for r in recorded_ranges]
+            assert any(off > 0 for off in start_offsets), f"{label} never issued non-zero Range seek: {recorded_ranges}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
 
 
 
