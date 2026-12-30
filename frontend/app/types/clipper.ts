@@ -17,7 +17,6 @@ export type {
   VideoLayoutMode
 };
 
-export type FacecamCornerPreset = 'tl' | 'tr' | 'bl' | 'br';
 export type FacecamAspectPreset = 'free' | 'pane' | '16:9' | '4:3' | '1:1';
 export type FacecamSaveScope = 'source' | 'clip';
 export type FacecamCornerHandle = 'nw' | 'ne' | 'sw' | 'se';
@@ -337,6 +336,29 @@ export interface SplitFramingHudPosition {
   x: number;
   y: number;
   width: number;
+}
+
+export type GamingFramingView = 'layout' | 'facecam';
+
+export type GamingFramingDrawer = 'position' | 'backdrop' | null;
+
+export type SafeZonePlatform = 'none' | 'tiktok' | 'reels' | 'shorts';
+
+export type LandscapeBackgroundMode = 'black' | 'blur';
+
+export interface GamingFramingSnapshot {
+  gamingSplitRatio: number;
+  facecamPosition: FacecamPosition;
+  facecamMode: FacecamMode;
+  gameplayMode: GameplayMode;
+  gameplayPanX: number;
+  facecamVerticalY: number | null;
+  gameplayVerticalY: number | null;
+  landscapeBackground: LandscapeBackgroundMode;
+  landscapeBlurRadius: number;
+  landscapeDarkness: number;
+  facecamBox: FacecamBox | null;
+  initialDraftBox: FacecamBox;
 }
 
 export interface SubtitleStyleSettings {

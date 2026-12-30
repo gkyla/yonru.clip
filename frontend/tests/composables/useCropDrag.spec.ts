@@ -313,7 +313,7 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     expect(state.splitOffsetYTop.value).toBe(0);
   });
 
-  it('pans gameplayPanX horizontally when dragging the lower pane in gaming_split fill mode only', () => {
+  it('locks gaming_split drag outside Gaming Framing Mode and pans gameplayPanX in layout view only', () => {
     const previewScale = ref(1.0);
     const maxOffset = ref(1000);
     const hasActiveTextItems = ref(false);
@@ -324,6 +324,8 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     state.gamingSplitRatio.value = 0.35;
     state.gameplayMode.value = 'fill';
     state.gameplayPanX.value = 50;
+    state.gamingFramingMode.value = false;
+    state.gamingFramingView.value = 'layout';
     state.facecamRegionEditMode.value = false;
 
     const { startDrag, onDrag, stopDrag, isDragging } = useCropDrag(
@@ -332,6 +334,14 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
       hasActiveTextItems,
       mockContainer
     );
+
+    // Normal playback must lock canvas drag in gaming_split
+    startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
+    expect(isDragging.value).toBe(false);
+
+    // Enter Gaming Framing Mode (Layout view)
+    state.gamingFramingMode.value = true;
+    state.gamingFramingView.value = 'layout';
 
     // Upper facecam pane (y=100 < 350) must not drag gameplay pan
     startDrag({ clientX: 200, clientY: 100 } as MouseEvent);
@@ -355,14 +365,15 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     startDrag({ clientX: 200, clientY: 20 } as MouseEvent);
     expect(isDragging.value).toBe(false);
 
-    // Editing facecam region disables gameplay panning
+    // Switching to Facecam Region view disables gameplay panning
     state.gameplayMode.value = 'fill';
+    state.gamingFramingView.value = 'facecam';
     state.facecamRegionEditMode.value = true;
     startDrag({ clientX: 200, clientY: 600 } as MouseEvent);
     expect(isDragging.value).toBe(false);
   });
 
-  it('drags Gaming Split Fit frames vertically with push-on-contact, Fit height hit-testing, center snapping, and Alt bypass', () => {
+  it('drags Gaming Split Fit frames vertically inside Gaming Framing Mode with push-on-contact, center snapping, and Alt bypass', () => {
     const el = document.createElement('div');
     vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
       top: 0,
@@ -392,6 +403,8 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     state.facecamVerticalY.value = null;
     state.gameplayVerticalY.value = null;
     state.facecamBox.value = { x: 0.02, y: 0.02, w: 0.25, h: 0.25 };
+    state.gamingFramingMode.value = true;
+    state.gamingFramingView.value = 'layout';
     state.facecamRegionEditMode.value = false;
 
     const { startDrag, onDrag, stopDrag, isDragging } = useCropDrag(
@@ -451,7 +464,7 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     expect(isDragging.value).toBe(false);
     state.facecamRegionEditMode.value = false;
 
-    // Active selected overlay item blocks vertical drag
+    // Inside Gaming Framing Mode, selected overlay items do not block pane drag (Konva is click-through)
     state.selectedTimelineItem.value = {
       type: 'text',
       id: 'txt-1',
@@ -465,6 +478,16 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
       mockContainer,
       sourceDimensions
     );
+    overlayDrag.startDrag({
+      clientX: 270,
+      clientY: 300,
+      button: 0
+    } as MouseEvent);
+    expect(overlayDrag.isDragging.value).toBe(true);
+    overlayDrag.stopDrag();
+
+    // Outside Gaming Framing Mode, vertical drag is locked
+    state.gamingFramingMode.value = false;
     overlayDrag.startDrag({
       clientX: 270,
       clientY: 300,
@@ -485,6 +508,8 @@ describe('useCropDrag Composable - Canvas Auto-Reframe Override', () => {
     state.facecamPosition.value = 'bottom';
     state.gameplayMode.value = 'fill';
     state.gameplayPanX.value = 50;
+    state.gamingFramingMode.value = true;
+    state.gamingFramingView.value = 'layout';
     state.facecamRegionEditMode.value = false;
 
     const { startDrag, onDrag, stopDrag, isDragging } = useCropDrag(

@@ -1233,5 +1233,58 @@ describe('Preview Projection', () => {
       await settle();
       expect(lastPayload().subtitleStyle.highlightMode).toBe('color');
     });
+
+    it('projects unsaved facecamRegionDraft live in 9:16 layout view and switches to 16:9 black with hidden subtitles in facecam view', async () => {
+      const gamingSession = session as FakeSession & {
+        facecamBox?: Ref<{ x: number; y: number; w: number; h: number } | null>;
+        sourceFacecamBox?: Ref<{
+          x: number;
+          y: number;
+          w: number;
+          h: number;
+        } | null>;
+        facecamRegionDraft?: Ref<{
+          x: number;
+          y: number;
+          w: number;
+          h: number;
+        } | null>;
+        gamingFramingMode?: Ref<boolean>;
+        gamingFramingView?: Ref<'layout' | 'facecam'>;
+      };
+      gamingSession.videoLayout.value = 'gaming_split';
+      gamingSession.facecamBox = ref(null);
+      gamingSession.sourceFacecamBox = ref({
+        x: 0.02,
+        y: 0.02,
+        w: 0.25,
+        h: 0.25
+      });
+      gamingSession.facecamRegionDraft = ref({
+        x: 0.68,
+        y: 0.12,
+        w: 0.24,
+        h: 0.22
+      });
+      gamingSession.gamingFramingMode = ref(true);
+      gamingSession.gamingFramingView = ref('layout');
+      create();
+
+      expect(lastPayload().videoLayout).toBe('gaming_split');
+      expect(lastPayload().hideSubtitles).toBe(false);
+      expect(lastPayload().facecamBox).toEqual({
+        x: 0.68,
+        y: 0.12,
+        w: 0.24,
+        h: 0.22
+      });
+
+      bridge.calls = [];
+      gamingSession.gamingFramingView.value = 'facecam';
+      await settle();
+      expect(lastPayload().videoLayout).toBe('landscape');
+      expect(lastPayload().landscapeBackground).toBe('black');
+      expect(lastPayload().hideSubtitles).toBe(true);
+    });
   });
 });

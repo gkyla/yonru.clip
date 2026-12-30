@@ -1,5 +1,5 @@
 // useFacecamRegionMode.ts - Orchestrates on-canvas flexible Facecam Region editing,
-// aspect ratio presets, source-level inheritance vs per-clip overrides, flush corner snaps, and auto-exit lifecycle.
+// aspect ratio presets, source-level inheritance vs per-clip overrides, and auto-exit lifecycle.
 import { computed, watch } from 'vue';
 import {
   DEFAULT_FACECAM_BOX,
@@ -10,7 +10,6 @@ import {
 import type {
   FacecamAspectPreset,
   FacecamBox,
-  FacecamCornerPreset,
   FacecamDragMode,
   FacecamEdgeHandle,
   FacecamHandleResizeParams,
@@ -214,37 +213,18 @@ export function clampFacecamBox(
   };
 }
 
-export function buildCornerPresetFacecamBox(
-  corner: FacecamCornerPreset,
-  sizeOrWidth: number | { w: number; h: number } = FACECAM_DEFAULT_WIDTH,
-  sourceWidth = 1920,
-  sourceHeight = 1080
-): FacecamBox {
-  const targetSize =
-    typeof sizeOrWidth === 'number'
-      ? {
-          w: sizeOrWidth,
-          h: computeFacecamHeightForWidth(
-            sizeOrWidth,
-            sourceWidth,
-            sourceHeight
-          )
-        }
-      : { w: sizeOrWidth.w, h: sizeOrWidth.h };
-  const clampedSize = clampFacecamBox(
-    { x: 0, y: 0, w: targetSize.w, h: targetSize.h },
-    sourceWidth,
-    sourceHeight,
+export function resolveActiveFacecamBox(params: {
+  gamingFramingMode?: boolean;
+  facecamRegionDraft?: FacecamBox | null;
+  facecamBox?: FacecamBox | null;
+  sourceFacecamBox?: FacecamBox | null;
+}): FacecamBox | null {
+  return (
+    (params.gamingFramingMode ? params.facecamRegionDraft : null) ??
+    params.facecamBox ??
+    params.sourceFacecamBox ??
     null
   );
-  const { w, h } = clampedSize;
-  const marginX = Math.min(FACECAM_CORNER_MARGIN_X, Math.max(0, (1 - w) / 2));
-  const marginY = Math.min(FACECAM_CORNER_MARGIN_Y, Math.max(0, (1 - h) / 2));
-
-  const x = corner === 'tr' || corner === 'br' ? 1 - w - marginX : marginX;
-  const y = corner === 'bl' || corner === 'br' ? 1 - h - marginY : marginY;
-
-  return clampFacecamBox({ x, y, w, h }, sourceWidth, sourceHeight, null);
 }
 
 export function isFacecamEdgeHandle(
@@ -547,22 +527,6 @@ export const useFacecamRegionMode = (
     )
   );
 
-  const activeCornerPreset = computed<FacecamCornerPreset | null>(() => {
-    const active = facecamRegionDraft.value ?? effectiveFacecamBox.value;
-    if (!active) return null;
-    const corners: FacecamCornerPreset[] = ['tl', 'tr', 'bl', 'br'];
-    for (const corner of corners) {
-      const preset = buildCornerPresetFacecamBox(corner, {
-        w: active.w,
-        h: active.h
-      });
-      if (areFacecamBoxesEqual(active, preset)) {
-        return corner;
-      }
-    }
-    return null;
-  });
-
   async function refreshSourceFacecamBox(
     explicitFolder?: string | null
   ): Promise<FacecamBox | null> {
@@ -734,42 +698,6 @@ export const useFacecamRegionMode = (
       sourceWidth,
       sourceHeight,
       lockedAspect
-    );
-  }
-
-  function resizeFacecamRegionDimensions(
-    next: { w?: number; h?: number },
-    sourceWidth = 1920,
-    sourceHeight = 1080
-  ): void {
-    const current = facecamRegionDraft.value ?? effectiveFacecamBox.value;
-    facecamRegionAspectPreset.value = 'free';
-    updateFacecamRegionDraft(
-      {
-        x: current.x,
-        y: current.y,
-        w: next.w ?? current.w,
-        h: next.h ?? current.h
-      },
-      sourceWidth,
-      sourceHeight,
-      null
-    );
-  }
-
-  function applyFacecamCornerPreset(
-    corner: FacecamCornerPreset,
-    sourceWidth = 1920,
-    sourceHeight = 1080
-  ): void {
-    const current = facecamRegionDraft.value ?? effectiveFacecamBox.value;
-    facecamRegionSaveError.value = null;
-    facecamRegionNotice.value = null;
-    facecamRegionDraft.value = buildCornerPresetFacecamBox(
-      corner,
-      { w: current.w, h: current.h },
-      sourceWidth,
-      sourceHeight
     );
   }
 
@@ -1007,15 +935,12 @@ export const useFacecamRegionMode = (
     sourceFacecamBox,
     effectiveFacecamBox,
     hasClipFacecamOverride,
-    activeCornerPreset,
     refreshSourceFacecamBox,
     enterFacecamRegionMode,
     setFacecamAspectPreset,
     updateFacecamRegionDraft,
     moveFacecamRegionDraft,
     resizeFacecamRegionDraft,
-    resizeFacecamRegionDimensions,
-    applyFacecamCornerPreset,
     setFacecamRegionSaveScope,
     redetectFacecamRegion,
     saveFacecamRegion,

@@ -21,7 +21,7 @@ import { useAudioLibrary } from './useAudioLibrary';
 import { useImageLibrary } from './useImageLibrary';
 import { useReleaseUpdates } from './useReleaseUpdates';
 import { useSplitFramingMode } from './useSplitFramingMode';
-import { useFacecamRegionMode } from './useFacecamRegionMode';
+import { useGamingFramingMode } from './useGamingFramingMode';
 import {
   useWorkspaceShell,
   getWorkspaceShellSubComposables,
@@ -91,7 +91,7 @@ function createClipperState() {
   const thumbnailState = coverState;
   const subtitleStyle = useSubtitleStyle();
   const splitFraming = useSplitFramingMode({ bindAutoExitWatchers: true });
-  const facecamRegion = useFacecamRegionMode({ bindAutoExitWatchers: true });
+  const gamingFraming = useGamingFramingMode({ bindAutoExitWatchers: true });
   const audioLib = useAudioLibrary(notifier);
   const imageLib = useImageLibrary(notifier);
 
@@ -517,7 +517,7 @@ function createClipperState() {
       pipelineStartedAt
     });
     splitFraming.exitSplitFramingMode();
-    facecamRegion.resetSourceFacecamState();
+    gamingFraming.resetSourceFacecamState();
     resetThumbnailState();
   }
 
@@ -636,19 +636,21 @@ function createClipperState() {
     videoSourceWidth: subtitleStyle.videoSourceWidth,
     videoSourceHeight: subtitleStyle.videoSourceHeight,
     facecamBox: subtitleStyle.facecamBox,
-    sourceFacecamBox: facecamRegion.sourceFacecamBox,
-    effectiveFacecamBox: facecamRegion.effectiveFacecamBox,
-    hasClipFacecamOverride: facecamRegion.hasClipFacecamOverride,
-    facecamRegionEditMode: facecamRegion.facecamRegionEditMode,
-    facecamRegionDraft: facecamRegion.facecamRegionDraft,
-    facecamRegionAspectPreset: facecamRegion.facecamRegionAspectPreset,
-    facecamRegionSaveScope: facecamRegion.facecamRegionSaveScope,
-    isSavingSourceFacecamBox: facecamRegion.isSavingSourceFacecamBox,
-    isRedetectingFacecamBox: facecamRegion.isRedetectingFacecamBox,
-    facecamRegionSaveError: facecamRegion.facecamRegionSaveError,
-    facecamRegionNotice: facecamRegion.facecamRegionNotice,
-    facecamRegionHudPosition: facecamRegion.facecamRegionHudPosition,
-    activeCornerPreset: facecamRegion.activeCornerPreset,
+    gamingFramingMode: gamingFraming.gamingFramingMode,
+    gamingFramingView: gamingFraming.gamingFramingView,
+    hasCustomGamingFraming: gamingFraming.hasCustomGamingFraming,
+    sourceFacecamBox: gamingFraming.sourceFacecamBox,
+    effectiveFacecamBox: gamingFraming.effectiveFacecamBox,
+    hasClipFacecamOverride: gamingFraming.hasClipFacecamOverride,
+    facecamRegionEditMode: gamingFraming.facecamRegionEditMode,
+    facecamRegionDraft: gamingFraming.facecamRegionDraft,
+    facecamRegionAspectPreset: gamingFraming.facecamRegionAspectPreset,
+    facecamRegionSaveScope: gamingFraming.facecamRegionSaveScope,
+    isSavingSourceFacecamBox: gamingFraming.isSavingSourceFacecamBox,
+    isRedetectingFacecamBox: gamingFraming.isRedetectingFacecamBox,
+    facecamRegionSaveError: gamingFraming.facecamRegionSaveError,
+    facecamRegionNotice: gamingFraming.facecamRegionNotice,
+    facecamRegionHudPosition: gamingFraming.facecamRegionHudPosition,
     landscapeBackground,
     landscapeBlurRadius,
     landscapeDarkness,
@@ -884,21 +886,24 @@ function createClipperState() {
     resetSplitFraming: splitFraming.resetSplitFraming,
     setSplitFramingHudPosition: splitFraming.setSplitFramingHudPosition,
     resetSplitFramingHudPosition: splitFraming.resetSplitFramingHudPosition,
-    refreshSourceFacecamBox: facecamRegion.refreshSourceFacecamBox,
-    enterFacecamRegionMode: facecamRegion.enterFacecamRegionMode,
-    setFacecamAspectPreset: facecamRegion.setFacecamAspectPreset,
-    updateFacecamRegionDraft: facecamRegion.updateFacecamRegionDraft,
-    moveFacecamRegionDraft: facecamRegion.moveFacecamRegionDraft,
-    resizeFacecamRegionDraft: facecamRegion.resizeFacecamRegionDraft,
-    resizeFacecamRegionDimensions: facecamRegion.resizeFacecamRegionDimensions,
-    applyFacecamCornerPreset: facecamRegion.applyFacecamCornerPreset,
-    setFacecamRegionSaveScope: facecamRegion.setFacecamRegionSaveScope,
-    redetectFacecamRegion: facecamRegion.redetectFacecamRegion,
-    saveFacecamRegion: facecamRegion.saveFacecamRegion,
-    cancelFacecamRegionMode: facecamRegion.cancelFacecamRegionMode,
-    resetClipFacecamToSource: facecamRegion.resetClipFacecamToSource,
-    setFacecamRegionHudPosition: facecamRegion.setFacecamRegionHudPosition,
-    resetFacecamRegionHudPosition: facecamRegion.resetFacecamRegionHudPosition,
+    enterGamingFramingMode: gamingFraming.enterGamingFramingMode,
+    setGamingFramingView: gamingFraming.setGamingFramingView,
+    commitGamingFramingMode: gamingFraming.commitGamingFramingMode,
+    cancelGamingFramingMode: gamingFraming.cancelGamingFramingMode,
+    resetGamingFraming: gamingFraming.resetGamingFraming,
+    refreshSourceFacecamBox: gamingFraming.refreshSourceFacecamBox,
+    enterFacecamRegionMode: gamingFraming.enterFacecamRegionMode,
+    setFacecamAspectPreset: gamingFraming.setFacecamAspectPreset,
+    updateFacecamRegionDraft: gamingFraming.updateFacecamRegionDraft,
+    moveFacecamRegionDraft: gamingFraming.moveFacecamRegionDraft,
+    resizeFacecamRegionDraft: gamingFraming.resizeFacecamRegionDraft,
+    setFacecamRegionSaveScope: gamingFraming.setFacecamRegionSaveScope,
+    redetectFacecamRegion: gamingFraming.redetectFacecamRegion,
+    saveFacecamRegion: gamingFraming.saveFacecamRegion,
+    cancelFacecamRegionMode: gamingFraming.cancelFacecamRegionMode,
+    resetClipFacecamToSource: gamingFraming.resetClipFacecamToSource,
+    setFacecamRegionHudPosition: gamingFraming.setFacecamRegionHudPosition,
+    resetFacecamRegionHudPosition: gamingFraming.resetFacecamRegionHudPosition,
 
     // Canonical Cover Slide API
     coverEnabled,

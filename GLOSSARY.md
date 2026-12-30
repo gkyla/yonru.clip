@@ -68,6 +68,14 @@ _Avoid_: Speed score, processing percentage
 The primary collapsible navigation panel on the left rail containing global views (Home, Prompts, Learn, Settings, Changelog), Workspace quick-resume for the **Last Accessed Clip** or active pipeline job status, and hardware health indicator. Defaults to a collapsed rail (64px) for maximum workspace focus and expands on demand or via `⌘B` / `Ctrl+B`. Structured across focused sub-modules (`SidebarNavList`, `SidebarWorkspaceCard`, `SidebarUtilityFooter`) decoupling layout coordination from active clip states and creator support.
 _Avoid_: Navbar, menu drawer, left bar
 
+**Studio Settings Sidebar**:
+The resizable left-hand clip configuration sidebar in the Studio Editor organized into three tabs—`Presets`, `Text`, and **Canvas Layout**—alongside global style saving and clip rendering actions, distinct from the app-level **Navigation Sidebar** and the contextual **Timeline Properties Inspector**.
+_Avoid_: Editor sidebar, left panel, style sidebar, settings rail
+
+**Canvas Layout**:
+The layout and framing tab inside the **Studio Settings Sidebar** for selecting **Video Layout Mode**, configuring mode-specific framing (such as **Crop Mode**, **Landscape Background Treatment**, or **Gaming Split**), and controlling subtitle positioning.
+_Avoid_: Layout tab, framing sidebar, canvas panel, layout settings
+
 **Brand Mark**:
 The signature visual mark of Yonru Clip ("The Focal Frame") consisting of two framing brackets embracing a central timeline clip capsule rendered in Brand Gold (`#ffd700`) on dark surfaces, displayed in the Navigation Sidebar header, the Editor Transition Overlay, and as the browser tab favicon.
 _Avoid_: App icon, site logo, avatar, monogram, logo badge
@@ -155,6 +163,10 @@ _Avoid_: Zoom-relative framing offset, manual pan override, static crop position
 **Split Framing Mode**:
 The dedicated on-canvas editing mode in the Studio Editor for adjusting clip-wide **Face-Anchored Viewport Zoom** and **Face-Relative Framing Offset** across **Stacked Multi-Speaker Reframe** panes using direct drag, scroll-wheel zoom, and an unscaled viewfinder HUD while making timeline overlays click-through.
 _Avoid_: Split zoom sliders, hover framing toolbar, dual crop mode, split editor modal
+
+**Gaming Framing Mode**:
+The unified on-canvas editing mode in the Studio Editor for **Gaming Split**, combining live 9:16 layout framing (**Facecam Position**, split ratio, Facecam/Gameplay `Fill`/`Fit`, pan/vertical placement, and **Landscape Background Treatment** with direct seam and pane drag) and 16:9 source **Facecam Region** cropping under a single viewfinder HUD while making timeline overlays click-through.
+_Avoid_: Gaming layout modal, gaming HUD, webcam layout editor, split framing mode
 
 **Auto-Adaptive Subtitle Placement**:
 The dynamic positioning mechanism that automatically anchors subtitles over the dividing seam in **Stacked Multi-Speaker Reframe** and **Gaming Split** (or centered in the vertical gap between frames when Gameplay is in `Fit` mode) to prevent speaker or gameplay occlusion, while returning to standard lower-third positioning in single-frame layouts, with manual override available in settings.

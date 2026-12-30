@@ -219,6 +219,7 @@
           class="absolute inset-0 z-[45]"
           :class="
             !state.splitFramingMode?.value &&
+            !state.gamingFramingMode?.value &&
             !state.facecamRegionEditMode?.value &&
             (activeTextItems.length > 0 || activeImageItems.length > 0)
               ? 'pointer-events-auto'
@@ -226,6 +227,7 @@
           "
           :style="
             !state.splitFramingMode?.value &&
+            !state.gamingFramingMode?.value &&
             !state.facecamRegionEditMode?.value &&
             isRotatingImage
               ? { cursor: ROTATE_CURSOR }
@@ -469,17 +471,23 @@
           state?.videoLayout?.value === 'gaming_split' &&
           !state.thumbnailEditMode.value &&
           !isInThumbnailWindow &&
-          !isFacecamRegionOverlayVisible
+          !isGamingFramingOverlayVisible
         "
         class="absolute bottom-16 left-1/2 -translate-x-1/2 z-[46] pointer-events-none flex flex-col items-center gap-2"
       >
         <button
           type="button"
-          data-testid="enter-facecam-region-pill"
+          data-testid="enter-gaming-framing-pill"
           class="pointer-events-auto cursor-pointer bg-black/85 hover:bg-[#09090B] active:bg-surface-panel px-8 py-4 rounded-full border-[3px] border-accent-500/70 hover:border-accent-500 active:border-accent-400 text-[28px] font-sans font-semibold text-white flex items-center gap-4 shadow-xl transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-accent-500"
           @mousedown.stop
           @touchstart.stop
-          @click="state.enterFacecamRegionMode?.(sourceWidth, sourceHeight)"
+          @click="
+            state.enterGamingFramingMode?.({
+              view: 'layout',
+              sourceWidth,
+              sourceHeight
+            })
+          "
         >
           <Icon
             name="ri:layout-top-2-line"
@@ -488,7 +496,7 @@
           />
           <span>Gaming Split</span>
           <span aria-hidden="true" class="w-[2px] h-7 bg-white/25"></span>
-          <span class="text-accent-400 font-bold">Edit Facecam</span>
+          <span class="text-accent-400 font-bold">Adjust Framing</span>
         </button>
       </div>
 
@@ -807,9 +815,9 @@
       :is-current-split="isSplitActive && !isInThumbnailWindow"
     />
 
-    <!-- Unscaled Gaming Split Facecam Region Editor Overlay -->
-    <FacecamRegionOverlay
-      v-if="isFacecamRegionOverlayVisible"
+    <!-- Unscaled Unified Gaming Framing Mode Overlay -->
+    <GamingFramingOverlay
+      v-if="isGamingFramingOverlayVisible"
       :source-width="sourceWidth"
       :source-height="sourceHeight"
     />
@@ -884,7 +892,7 @@ import TikTokSafeZoneOverlay from './preview/TikTokSafeZoneOverlay.vue';
 import ReelsSafeZoneOverlay from './preview/ReelsSafeZoneOverlay.vue';
 import YouTubeShortsSafeZoneOverlay from './preview/YouTubeShortsSafeZoneOverlay.vue';
 import SplitFramingOverlay from './editor/SplitFramingOverlay.vue';
-import FacecamRegionOverlay from './editor/FacecamRegionOverlay.vue';
+import GamingFramingOverlay from './editor/GamingFramingOverlay.vue';
 import StudioPlaybackControlDeck from './shared/StudioPlaybackControlDeck.vue';
 
 const state = useClipperState();
@@ -2035,9 +2043,10 @@ const isSplitFramingOverlayVisible = computed(
     state?.cropMode?.value === 'face_tracking'
 );
 
-const isFacecamRegionOverlayVisible = computed(
+const isGamingFramingOverlayVisible = computed(
   () =>
-    Boolean(state?.facecamRegionEditMode?.value) &&
+    (Boolean(state?.gamingFramingMode?.value) ||
+      Boolean(state?.facecamRegionEditMode?.value)) &&
     Boolean(state?.videoUrl?.value) &&
     !state?.outputUrl?.value &&
     !state?.isSwitchingClip?.value &&
@@ -2063,7 +2072,12 @@ const canDragCanvas = computed(() => {
   const layout = state?.videoLayout?.value || 'vertical';
   if (layout === 'landscape') return false;
   if (layout === 'gaming_split') {
-    return !isFacecamRegionOverlayVisible.value && !isInThumbnailWindow.value;
+    return (
+      Boolean(state?.gamingFramingMode?.value) &&
+      (state?.gamingFramingView?.value ?? 'layout') === 'layout' &&
+      !state?.facecamRegionEditMode?.value &&
+      !isInThumbnailWindow.value
+    );
   }
   if (state?.cropMode?.value === 'manual') return true;
   if (state?.cropMode?.value === 'face_tracking') {

@@ -38,6 +38,8 @@ describe('VideoPreview Component', () => {
     state.cropMode.value = 'face_tracking';
     state.cropMap.value = [];
     state.splitFramingMode.value = false;
+    state.gamingFramingMode.value = false;
+    state.gamingFramingView.value = 'layout';
     state.facecamRegionEditMode.value = false;
     state.facecamRegionDraft.value = null;
     state.splitFramingTarget.value = 'both';
@@ -2111,7 +2113,7 @@ describe('VideoPreview Component', () => {
     ).toBe(false);
   });
 
-  it('shows enter-facecam-region-pill in gaming_split mode and opens FacecamRegionOverlay on click', async () => {
+  it('shows enter-gaming-framing-pill in gaming_split mode and opens GamingFramingOverlay in layout view on click', async () => {
     const state = useClipperState();
     state.videoUrl.value = 'http://localhost:8000/sample.mp4';
     state.videoLayout.value = 'gaming_split';
@@ -2140,20 +2142,22 @@ describe('VideoPreview Component', () => {
     });
 
     const triggerPill = wrapper.find(
-      '[data-testid="enter-facecam-region-pill"]'
+      '[data-testid="enter-gaming-framing-pill"]'
     );
     expect(triggerPill.exists()).toBe(true);
     expect(triggerPill.text()).toContain('Gaming Split');
-    expect(triggerPill.text()).toContain('Edit Facecam');
+    expect(triggerPill.text()).toContain('Adjust Framing');
 
     await triggerPill.trigger('click');
     await nextTick();
-    expect(state.facecamRegionEditMode.value).toBe(true);
+    expect(state.gamingFramingMode.value).toBe(true);
+    expect(state.gamingFramingView.value).toBe('layout');
+    expect(state.facecamRegionEditMode.value).toBe(false);
     expect(
-      wrapper.find('[data-testid="facecam-region-overlay"]').exists()
+      wrapper.find('[data-testid="gaming-framing-overlay"]').exists()
     ).toBe(true);
     expect(
-      wrapper.find('[data-testid="enter-facecam-region-pill"]').exists()
+      wrapper.find('[data-testid="enter-gaming-framing-pill"]').exists()
     ).toBe(false);
   });
 

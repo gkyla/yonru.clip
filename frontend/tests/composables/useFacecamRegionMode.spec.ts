@@ -4,7 +4,6 @@ import { flushPromises } from '@vue/test-utils';
 import { effectScope, nextTick } from 'vue';
 import type { FacecamBox, VideoLayoutMode } from '@yonru/remotion';
 import {
-  buildCornerPresetFacecamBox,
   clampFacecamBox,
   computeFacecamHeightForWidth,
   computeFacecamPaneCropGuide,
@@ -51,7 +50,7 @@ describe('useFacecamRegionMode', () => {
     resetFacecamTestState();
   });
 
-  it('supports freeform [0.08..0.75]x[0.08..0.85] clamping, optional aspect locking, and flush corner snaps preserving size', () => {
+  it('supports freeform [0.08..0.75]x[0.08..0.85] clamping and optional aspect locking', () => {
     expect(computeFacecamHeightForWidth(0.25, 1920, 1080)).toBeCloseTo(0.25, 4);
     // On a 4:3 source (1440x1080), a 16:9 region has height = w * (4/3) / (16/9) = w * 0.75
     expect(computeFacecamHeightForWidth(0.4, 1440, 1080)).toBeCloseTo(0.3, 4);
@@ -85,37 +84,6 @@ describe('useFacecamRegionMode', () => {
     expect(locked.w).toBeCloseTo(locked.h, 3);
     expect(locked.x + locked.w).toBeLessThanOrEqual(1);
     expect(locked.y + locked.h).toBeLessThanOrEqual(1);
-
-    // Flush corner snaps preserve custom non-16:9 width and height
-    const tl = buildCornerPresetFacecamBox(
-      'tl',
-      { w: 0.12, h: 0.22 },
-      1920,
-      1080
-    );
-    const tr = buildCornerPresetFacecamBox(
-      'tr',
-      { w: 0.12, h: 0.22 },
-      1920,
-      1080
-    );
-    const bl = buildCornerPresetFacecamBox(
-      'bl',
-      { w: 0.12, h: 0.22 },
-      1920,
-      1080
-    );
-    const br = buildCornerPresetFacecamBox(
-      'br',
-      { w: 0.12, h: 0.22 },
-      1920,
-      1080
-    );
-
-    expect(tl).toEqual({ x: 0, y: 0, w: 0.12, h: 0.22 });
-    expect(tr).toEqual({ x: 0.88, y: 0, w: 0.12, h: 0.22 });
-    expect(bl).toEqual({ x: 0, y: 0.78, w: 0.12, h: 0.22 });
-    expect(br).toEqual({ x: 0.88, y: 0.78, w: 0.12, h: 0.22 });
   });
 
   it('formats live aspect labels and computes inner dashed Pane Crop Guide matching compositor cover-crop', () => {
@@ -198,8 +166,8 @@ describe('useFacecamRegionMode', () => {
     expect(mode.facecamRegionAspectPreset.value).toBe('free');
     expect(mode.facecamRegionDraft.value).toEqual(non16x9Box);
 
-    // Independent resize switches/keeps Free mode
-    mode.resizeFacecamRegionDimensions({ w: 0.16 }, 1920, 1080);
+    // Independent resize keeps Free mode
+    mode.updateFacecamRegionDraft({ ...non16x9Box, w: 0.16 }, 1920, 1080, null);
     expect(mode.facecamRegionDraft.value!.w).toBeCloseTo(0.16, 4);
     expect(mode.facecamRegionDraft.value!.h).toBeCloseTo(0.18, 4);
 
@@ -249,7 +217,12 @@ describe('useFacecamRegionMode', () => {
     expect(selectedItem.value).toBeNull();
     expect(mode.facecamRegionDraft.value).toEqual(sourceBox);
 
-    mode.applyFacecamCornerPreset('bl', 1920, 1080);
+    mode.updateFacecamRegionDraft(
+      { x: 0.01, y: 0.75, w: 0.24, h: 0.24 },
+      1920,
+      1080,
+      null
+    );
     expect(mode.facecamRegionDraft.value?.x).toBeLessThan(0.05);
 
     mode.cancelFacecamRegionMode();
@@ -285,7 +258,12 @@ describe('useFacecamRegionMode', () => {
 
     // 1. Save to source video updates sourceFacecamBox and keeps clip inheriting (not overridden)
     mode.enterFacecamRegionMode();
-    mode.applyFacecamCornerPreset('tr', 1920, 1080);
+    mode.updateFacecamRegionDraft(
+      { x: 0.75, y: 0, w: 0.25, h: 0.25 },
+      1920,
+      1080,
+      null
+    );
     const expectedTr = { ...mode.facecamRegionDraft.value! };
     const okSource = await mode.saveFacecamRegion({ scope: 'source' });
     expect(okSource).toBe(true);
@@ -299,7 +277,12 @@ describe('useFacecamRegionMode', () => {
 
     // 2. Per-clip override does not call source PUT and sets hasClipFacecamOverride
     mode.enterFacecamRegionMode();
-    mode.applyFacecamCornerPreset('bl', 1920, 1080);
+    mode.updateFacecamRegionDraft(
+      { x: 0, y: 0.75, w: 0.25, h: 0.25 },
+      1920,
+      1080,
+      null
+    );
     const expectedBl = { ...mode.facecamRegionDraft.value! };
     const okClip = await mode.saveFacecamRegion({ scope: 'clip' });
     expect(okClip).toBe(true);
@@ -317,7 +300,12 @@ describe('useFacecamRegionMode', () => {
     // 4. Failed source save preserves draft and reports error
     saveFetcher.mockRejectedValueOnce(new Error('Network down'));
     mode.enterFacecamRegionMode();
-    mode.applyFacecamCornerPreset('br', 1920, 1080);
+    mode.updateFacecamRegionDraft(
+      { x: 0.75, y: 0.75, w: 0.25, h: 0.25 },
+      1920,
+      1080,
+      null
+    );
     const okFail = await mode.saveFacecamRegion({ scope: 'source' });
     expect(okFail).toBe(false);
     expect(mode.facecamRegionEditMode.value).toBe(true);

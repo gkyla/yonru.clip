@@ -1,4 +1,5 @@
 import { markRaw } from 'vue';
+import { resolveActiveFacecamBox } from './useFacecamRegionMode';
 import {
   SubtitleStyleCoordinator,
   DEFAULT_SUBTITLE_STYLES,
@@ -74,6 +75,11 @@ export const useSubtitleStyle = () => {
     'sourceFacecamBox',
     () => null
   );
+  const facecamRegionDraft = useState<FacecamBox | null>(
+    'facecamRegionDraft',
+    () => null
+  );
+  const gamingFramingMode = useState<boolean>('gamingFramingMode', () => false);
   const videoSourceWidth = useState<number>('videoSourceWidth', () => 1920);
   const videoSourceHeight = useState<number>('videoSourceHeight', () => 1080);
   const landscapeBackground = useState<'black' | 'blur'>(
@@ -425,7 +431,12 @@ export const useSubtitleStyle = () => {
     const effectiveBox =
       options?.facecamBox !== undefined
         ? options.facecamBox
-        : (facecamBox.value ?? sourceFacecamBox.value ?? null);
+        : resolveActiveFacecamBox({
+            gamingFramingMode: gamingFramingMode.value,
+            facecamRegionDraft: facecamRegionDraft.value,
+            facecamBox: facecamBox.value,
+            sourceFacecamBox: sourceFacecamBox.value
+          });
     const next = reprojectGamingVerticalPositions({
       sourceWidth: sourceW,
       sourceHeight: sourceH,

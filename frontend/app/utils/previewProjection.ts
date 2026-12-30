@@ -9,6 +9,7 @@ import { effectScope, toRaw, watch, type Ref, type WatchSource } from 'vue';
 import type { TimelineImageOverlayItem, YonruClipProps } from '@yonru/remotion';
 import { mergeCensoredSegments } from '@yonru/remotion/TimelineFramingIndex';
 import type { useClipperState } from '../composables/useClipperState';
+import { resolveActiveFacecamBox } from '../composables/useFacecamRegionMode';
 import { resolveApiBase } from './apiBase';
 import { areImageCropRectsEqual } from './imageLayerHelpers';
 import { SubtitleLayoutEngine } from './subtitleChunker';
@@ -26,6 +27,7 @@ import type {
   FacecamMode,
   FacecamPosition,
   GameplayMode,
+  GamingFramingView,
   TimelineTrackItem
 } from '../types/clipper';
 
@@ -107,7 +109,10 @@ export type PreviewSessionSource = Pick<
     gameplayVerticalY?: Ref<number | null>;
     facecamBox?: Ref<FacecamBox | null>;
     sourceFacecamBox?: Ref<FacecamBox | null>;
+    facecamRegionDraft?: Ref<FacecamBox | null>;
     facecamRegionEditMode?: Ref<boolean>;
+    gamingFramingMode?: Ref<boolean>;
+    gamingFramingView?: Ref<GamingFramingView>;
   };
 
 export interface PreviewProjectionOptions {
@@ -324,6 +329,11 @@ export function createPreviewProjection(
   let lastVideoUrl: string | null = session.videoUrl.value;
   let sourceSize = { width: 1920, height: 1080 };
 
+  const isViewing16x9Facecam = () =>
+    Boolean(session.facecamRegionEditMode?.value) ||
+    (Boolean(session.gamingFramingMode?.value) &&
+      session.gamingFramingView?.value === 'facecam');
+
   // --- slices ---
   const media: Slice = {
     sources: [
@@ -331,7 +341,7 @@ export function createPreviewProjection(
       () => session.outputUrl.value,
       () => session.subtitlesEnabled.value,
       () => session.showIframeDebug.value,
-      () => Boolean(session.facecamRegionEditMode?.value)
+      isViewing16x9Facecam
     ],
     invalidation: 'clip',
     build() {
@@ -354,7 +364,7 @@ export function createPreviewProjection(
       return {
         videoPath,
         hideSubtitles:
-          Boolean(session.facecamRegionEditMode?.value) ||
+          isViewing16x9Facecam() ||
           session.subtitlesEnabled.value === false ||
           (!!outputUrl && url === outputUrl),
         showDebug: session.showIframeDebug.value
@@ -543,7 +553,13 @@ export function createPreviewProjection(
       () => session.sourceFacecamBox?.value?.y,
       () => session.sourceFacecamBox?.value?.w,
       () => session.sourceFacecamBox?.value?.h,
-      () => Boolean(session.facecamRegionEditMode?.value),
+      () => session.facecamRegionDraft?.value?.x,
+      () => session.facecamRegionDraft?.value?.y,
+      () => session.facecamRegionDraft?.value?.w,
+      () => session.facecamRegionDraft?.value?.h,
+      () => Boolean(session.gamingFramingMode?.value),
+      () => session.gamingFramingView?.value,
+      isViewing16x9Facecam,
       () => session.landscapeBackground.value,
       () => session.landscapeBlurRadius.value,
       () => session.landscapeDarkness.value,
@@ -576,8 +592,12 @@ export function createPreviewProjection(
         gameplayPanX: session.gameplayPanX?.value,
         facecamVerticalY: session.facecamVerticalY?.value ?? null,
         gameplayVerticalY: session.gameplayVerticalY?.value ?? null,
-        facecamBox:
-          session.facecamBox?.value ?? session.sourceFacecamBox?.value ?? null,
+        facecamBox: resolveActiveFacecamBox({
+          gamingFramingMode: session.gamingFramingMode?.value,
+          facecamRegionDraft: session.facecamRegionDraft?.value,
+          facecamBox: session.facecamBox?.value,
+          sourceFacecamBox: session.sourceFacecamBox?.value
+        }),
         landscapeBackground: session.landscapeBackground.value,
         landscapeBlurRadius: session.landscapeBlurRadius.value,
         landscapeDarkness: session.landscapeDarkness.value,
@@ -596,7 +616,7 @@ export function createPreviewProjection(
         subtitleBackgroundOpacity: session.subtitleBackgroundOpacity.value,
         subtitleWordSpacing: session.subtitleWordSpacing.value
       });
-      const isEditingFacecam = Boolean(session.facecamRegionEditMode?.value);
+      const isEditingFacecam = isViewing16x9Facecam();
       return {
         position: bundle.position as YonruClipProps['position'],
         videoLayout: isEditingFacecam ? 'landscape' : bundle.videoLayout,

@@ -252,7 +252,8 @@ describe('SidebarSettings Component', () => {
 
     // Click Layout tab
     await tabs[2]!.trigger('click');
-    expect(wrapper.text()).toContain('Safe Zone Overlay');
+    expect(wrapper.text()).toContain('Video Layout Mode');
+    expect(wrapper.text()).not.toContain('Safe Zone Overlay');
     expect(wrapper.text()).toContain('Y-Offset (Vertical)');
   });
 

@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { clampGamingSplitRatio } from '@yonru/remotion';
 import { useClipperState } from './useClipperState';
+import { resolveActiveFacecamBox } from './useFacecamRegionMode';
 import { clampSplitOffset } from './useSplitFramingMode';
 import {
   CANVAS_CENTER_Y,
@@ -96,14 +97,18 @@ export const useCropDrag = (
     if (state.videoLayout?.value === 'landscape') return;
 
     if (state.videoLayout?.value === 'gaming_split') {
-      if (state.facecamRegionEditMode?.value) return;
-      const selectedType = state.selectedTimelineItem.value?.type;
-      if (
-        (selectedType === 'text' || selectedType === 'image') &&
-        hasActiveOverlayItems.value
-      ) {
-        return;
-      }
+      const isGamingLayoutFraming =
+        Boolean(state.gamingFramingMode?.value) &&
+        (state.gamingFramingView?.value ?? 'layout') === 'layout' &&
+        !state.facecamRegionEditMode?.value;
+      if (!isGamingLayoutFraming) return;
+
+      const activeFacecamBox = resolveActiveFacecamBox({
+        gamingFramingMode: state.gamingFramingMode?.value,
+        facecamRegionDraft: state.facecamRegionDraft?.value,
+        facecamBox: state.facecamBox?.value,
+        sourceFacecamBox: state.sourceFacecamBox?.value
+      });
 
       if ((state.gameplayMode?.value || 'fill') === 'fit') {
         if (!container?.value) return;
@@ -122,8 +127,7 @@ export const useCropDrag = (
           gameplayPanX: state.gameplayPanX?.value,
           facecamVerticalY: state.facecamVerticalY?.value,
           gameplayVerticalY: state.gameplayVerticalY?.value,
-          facecamBox:
-            state.facecamBox?.value ?? state.sourceFacecamBox?.value ?? null
+          facecamBox: activeFacecamBox
         });
         if (!session) return;
 
