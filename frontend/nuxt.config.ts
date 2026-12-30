@@ -54,6 +54,7 @@ export default defineNuxtConfig({
     }
   },
   devServer: {
+    host: process.env.HOST ?? '',
     port: Number(process.env.PORT) || 3765
   },
   vite: {

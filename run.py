@@ -1335,6 +1335,12 @@ class UpdateStatusHttpServer:
 
 class ServiceCoordinator:
     READY_FALLBACK_SECONDS: float = 5.0
+    DEV_READY_FALLBACK_SECONDS: float = 45.0
+
+    def _ready_fallback_seconds(self) -> float:
+        if self.dev and self.READY_FALLBACK_SECONDS == 5.0:
+            return self.DEV_READY_FALLBACK_SECONDS
+        return self.READY_FALLBACK_SECONDS
 
     def __init__(
         self, 
@@ -1627,7 +1633,7 @@ class ServiceCoordinator:
         stop_fallback = threading.Event()
 
         def fallback_timer():
-            if not stop_fallback.wait(self.READY_FALLBACK_SECONDS) and not stop_fallback.is_set():
+            if not stop_fallback.wait(self._ready_fallback_seconds()) and not stop_fallback.is_set():
                 self._on_services_ready()
 
         timer_thread = threading.Thread(target=fallback_timer, daemon=True)
@@ -3549,9 +3555,13 @@ class BootstrappedLauncher:
         return OSPortSweeper(workspace_root=self.workspace_root, known_pids=known_pids)
 
     def _inspect_port_ownership(
-        self, sweeper: PortSweeper, port: int
+        self, sweeper: PortSweeper, port: int, *, probe_api: bool = True
     ) -> tuple[str, dict[str, Any] | None]:
         ownership = sweeper.port_ownership(port)
+        if ownership == "free":
+            return "free", None
+        if not probe_api:
+            return ownership, None
         if ownership == "foreign":
             return "foreign", probe_yonru_api(port, timeout=0.5)
 
@@ -3650,7 +3660,7 @@ class BootstrappedLauncher:
                 )
 
         if self.dev and self.target in ("all", "frontend"):
-            fe_state, _ = self._inspect_port_ownership(sweeper, self.frontend_port)
+            fe_state, _ = self._inspect_port_ownership(sweeper, self.frontend_port, probe_api=False)
             if fe_state == "owned" and not self.no_sweep:
                 sweeper.clean_ports([self.frontend_port])
                 if isinstance(sweeper, OSPortSweeper):
@@ -3770,7 +3780,7 @@ class BootstrappedLauncher:
                     "--reload-exclude", "static"
                 ])
 
-            frontend_cmd = ["npm", "run", "dev"]
+            frontend_cmd = ["npm", "run", "dev", "--", "--no-qr"]
 
             backend_env = self._service_env_overrides({
                 "PYTHONUNBUFFERED": "1",
@@ -3835,7 +3845,7 @@ class BootstrappedLauncher:
                         cwd="frontend",
                         prefix="[FRONTEND]",
                         color_code="32",
-                        ready_signal=["ready in", "local:", "http://localhost"],
+                        ready_signal=["nitro server built", "vite client warmed up", "ready in"],
                         env=self._service_env_overrides({
                             "PORT": str(self.frontend_port),
                             "NUXT_PUBLIC_API_BASE": f"http://localhost:{self.port}"

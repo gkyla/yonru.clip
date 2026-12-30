@@ -3417,7 +3417,7 @@ def test_busy_port_fallback_and_conflict_handling_across_modes(mocker, tmp_path)
 
     # 2. Busy 8765 owned by a DIFFERENT Yonru workspace -> still picks 8766 in production default
     other_ws_id = run.compute_workspace_id(str(tmp_path / "other_ws"))
-    sweeper_other_yonru = run.MockPortSweeper()
+    sweeper_other_yonru = run.MockPortSweeper(busy_ports={8765})
     mocker.patch(
         "run.probe_yonru_api",
         side_effect=lambda port, timeout=0.5: (
@@ -3730,6 +3730,127 @@ def test_bootstrap_backend_rejects_313_venv_and_uses_uv_python_312(mocker, monke
         launcher_fail._bootstrap_backend()
     assert exc_fail.value.code == 1
     assert not any("-m" in c and "venv" in c for c in cmds_fail)
+
+
+def test_dev_frontend_ready_signal_waits_for_nitro_not_banner(mocker, tmp_path):
+    """Dev Frontend ready_signal ignores Nuxt's startup banner and waits for Nitro/Vite readiness."""
+    workspace = tmp_path / "ws"
+    (workspace / "backend" / "temp_assets").mkdir(parents=True)
+    launcher = run.BootstrappedLauncher(
+        target="all",
+        dev=True,
+        port=8765,
+        frontend_port=3765,
+        sweeper=run.MockPortSweeper(),
+        browser_opener=run.MockBrowserOpener(),
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs"),
+        ipc_dir=str(tmp_path / "ipc"),
+    )
+    mocker.patch.object(
+        launcher,
+        "_inspect_bootstrap_plan",
+        return_value=("Starting up", [run.StageSpec("requirements", "Req", 5)]),
+    )
+    mocker.patch.object(launcher, "_check_dependencies")
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(launcher, "_setup_remotion_browser", return_value=True)
+    mocker.patch.object(launcher, "_inspect_port_ownership", return_value=("free", None))
+
+    real_coordinator_cls = run.ServiceCoordinator
+    spawned = []
+    mock_coord = mocker.MagicMock()
+    mock_coord.spawn.side_effect = spawned.append
+    mock_coord.run_loop.side_effect = KeyboardInterrupt
+    mocker.patch("run.ServiceCoordinator", return_value=mock_coord)
+
+    launcher.run()
+
+    frontend_def = next(svc for svc in spawned if svc.name == "Frontend")
+    assert "--no-qr" in frontend_def.cmd
+    signals = (
+        [frontend_def.ready_signal]
+        if isinstance(frontend_def.ready_signal, str)
+        else list(frontend_def.ready_signal)
+    )
+    banner_line = "  ➜ Local:    http://localhost:3765/"
+    nitro_line = "[nitro] √ Nuxt Nitro server built in 1250ms"
+    vite_warm_line = "i Vite client warmed up in 2ms"
+
+    assert not any(sig in banner_line or sig.lower() in banner_line.lower() for sig in signals)
+    assert any(sig in nitro_line or sig.lower() in nitro_line.lower() for sig in signals)
+    assert any(sig in vite_warm_line or sig.lower() in vite_warm_line.lower() for sig in signals)
+
+    mocker.patch("run.log_system")
+    mocker.patch("run.print_dashboard")
+    mocker.patch("run._safe_write")
+    mock_opener = run.MockBrowserOpener()
+    coord = real_coordinator_cls("all", browser_opener=mock_opener, dev=True, port=8765, frontend_port=3765)
+    coord._pending_ready.add("Frontend")
+
+    class _StepPipe:
+        def __init__(self):
+            self._lines = [
+                f"{banner_line}\n",
+                "[nuxt:tailwindcss] i Using default Tailwind CSS file\n",
+                f"{nitro_line}\n",
+                "",
+            ]
+            self._idx = 0
+
+        def readline(self):
+            if self._idx == 2:
+                assert mock_opener.opened_urls == []
+            line = self._lines[self._idx]
+            self._idx += 1
+            return line
+
+        def close(self):
+            pass
+
+    coord._stream_reader(_StepPipe(), frontend_def)
+    assert mock_opener.opened_urls == ["http://localhost:3765"]
+
+
+def test_service_coordinator_dev_fallback_timeout(monkeypatch):
+    """ServiceCoordinator uses DEV_READY_FALLBACK_SECONDS in dev mode unless READY_FALLBACK_SECONDS is overridden."""
+    coord_dev = run.ServiceCoordinator("all", dev=True)
+    coord_prod = run.ServiceCoordinator("all", dev=False)
+
+    assert coord_dev._ready_fallback_seconds() == run.ServiceCoordinator.DEV_READY_FALLBACK_SECONDS
+    assert run.ServiceCoordinator.DEV_READY_FALLBACK_SECONDS == 45.0
+    assert coord_prod._ready_fallback_seconds() == run.ServiceCoordinator.READY_FALLBACK_SECONDS
+    assert coord_prod._ready_fallback_seconds() == 5.0
+
+    monkeypatch.setattr(run.ServiceCoordinator, "READY_FALLBACK_SECONDS", 0.6)
+    assert coord_dev._ready_fallback_seconds() == 0.6
+
+
+def test_inspect_port_ownership_skips_api_probe_when_free_and_on_frontend_port(mocker, tmp_path):
+    """Free ports and dev frontend ports skip probe_yonru_api to avoid Windows loopback timeouts."""
+    workspace = tmp_path / "ws"
+    (workspace / "backend" / "temp_assets").mkdir(parents=True)
+    launcher = run.BootstrappedLauncher(
+        target="all",
+        dev=True,
+        port=8765,
+        frontend_port=3765,
+        workspace_root=str(workspace),
+        log_dir=str(tmp_path / "logs"),
+        ipc_dir=str(tmp_path / "ipc"),
+    )
+    mock_probe = mocker.patch("run.probe_yonru_api", return_value=None)
+
+    assert launcher._inspect_port_ownership(run.MockPortSweeper(), 8765) == ("free", None)
+    mock_probe.assert_not_called()
+
+    sweeper_busy_fe = run.MockPortSweeper(busy_ports={3765})
+    with pytest.raises(run.PortConflictError) as exc_info:
+        launcher._resolve_launch_ports(sweeper_busy_fe)
+    assert "3765" in str(exc_info.value)
+    mock_probe.assert_not_called()
 
 
 
