@@ -1,13 +1,21 @@
 from typing import Optional
 
-DEFAULT_WHISPER_MODEL = "base"
+DEFAULT_WHISPER_MODEL = "medium"
 
-WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3")
+WHISPER_MODELS = ("medium", "large-v3")
 ALLOWED_WHISPER_MODELS = frozenset(WHISPER_MODELS)
+LEGACY_WHISPER_MODELS = frozenset({"tiny", "base", "small"})
 
 
 def _clean_model_id(raw_model: str) -> str:
     return raw_model.strip().strip("\"'").lower()
+
+
+def is_legacy_whisper_model(raw_model: Optional[str]) -> bool:
+    """Return True when raw_model is one of the retired Whisper tiers (tiny, base, small)."""
+    if not isinstance(raw_model, str):
+        return False
+    return _clean_model_id(raw_model) in LEGACY_WHISPER_MODELS
 
 
 def parse_configured_whisper_model(raw_model: Optional[str]) -> Optional[str]:

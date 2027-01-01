@@ -16,6 +16,7 @@ from core.config_store import InMemoryConfigStore
 from core.hardware_profiler import FakeHardwareMetricsSource, HardwareMetricsSource, HardwareProfiler
 from core.speech_transcriber import (
     CTranslate2DeviceProbe,
+    CompositeSpeechTranscriber,
     FasterWhisperModelFactory,
     FasterWhisperSpeechTranscriber,
     MockSegment,
@@ -226,6 +227,72 @@ def test_production_adapters_probe_and_lazy_load_cleanly(monkeypatch):
     assert recorded["init"] == ("small", "cpu", "int8", 7)
     factory.unload(loaded)
     assert loaded.model.unloaded_with == [False]
+
+
+def test_faster_whisper_model_factory_forwards_local_files_only(monkeypatch):
+    recorded = {}
+
+    class FakeLocalWhisperModel:
+        def __init__(self, model_size: str, **kwargs: Any):
+            recorded["model_size"] = model_size
+            recorded["kwargs"] = kwargs
+
+    fake_module = types.SimpleNamespace(WhisperModel=FakeLocalWhisperModel)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_module)
+
+    factory = FasterWhisperModelFactory()
+    factory.load("medium", device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
+    assert recorded["model_size"] == "medium"
+    assert recorded["kwargs"] == {
+        "device": "cpu",
+        "compute_type": "int8",
+        "cpu_threads": 4,
+        "local_files_only": True,
+    }
+
+
+def test_composite_fallback_uses_local_files_only_and_caches_manager(monkeypatch):
+    factory = MockWhisperModelFactory()
+    fw = FasterWhisperSpeechTranscriber(
+        model_size="medium",
+        device="cpu",
+        compute_type="int8",
+        config_store=InMemoryConfigStore(),
+        device_probe=MockTranscriptionDeviceProbe(cuda_count=0),
+        model_factory=factory,
+    )
+
+    class _FailingTinyASR(MockSpeechTranscriber):
+        def _transcribe(self, audio_path: str, model_size=None, language=None):
+            raise RuntimeError("tinyasr unavailable")
+
+    created_managers: List[Any] = []
+
+    class _FakeManager:
+        def __init__(self):
+            created_managers.append(self)
+
+        def is_model_downloaded(self, model_id: str) -> bool:
+            return model_id == "medium"
+
+    monkeypatch.setattr("core.whisper_model_manager.WhisperModelManager", _FakeManager)
+
+    config_store = InMemoryConfigStore({"TRANSCRIPTION_ENGINE": "tinyasr"})
+    composite = CompositeSpeechTranscriber(
+        faster_whisper=fw,
+        tinyasr=_FailingTinyASR(),
+        config_store=config_store,
+    )
+
+    composite.transcribe("fallback.wav", model_size="medium")
+    composite.transcribe("fallback2.wav", model_size="medium")
+    assert factory.local_files_only_calls == [True]
+    assert len(created_managers) == 1
+
+    # Direct faster-whisper mode loads normally (local_files_only=False)
+    config_store.set("TRANSCRIPTION_ENGINE", "faster-whisper")
+    composite.transcribe("direct.wav", model_size="large-v3")
+    assert factory.local_files_only_calls == [True, False]
 
 
 def test_constructor_performs_zero_hardware_or_model_probing():
@@ -682,7 +749,7 @@ def test_config_and_constructor_overrides_govern_device_and_compute_type(monkeyp
         model_factory=cpu_override_factory,
     )
     t_cpu.transcribe("1.wav")
-    assert cpu_override_factory.load_calls == [("base", "cpu", "int8")]
+    assert cpu_override_factory.load_calls == [("medium", "cpu", "int8")]
     # CPU run sizes cpu_threads from shared HardwareProfiler once; subsequent callers reuse cache
     assert counting_source.probe_calls == 1
 
@@ -694,7 +761,7 @@ def test_config_and_constructor_overrides_govern_device_and_compute_type(monkeyp
         model_factory=compute_override_factory,
     )
     t_fp32.transcribe("2.wav")
-    assert compute_override_factory.load_calls == [("base", "cuda", "float32")]
+    assert compute_override_factory.load_calls == [("medium", "cuda", "float32")]
 
     explicit_factory = MockWhisperModelFactory()
     t_explicit = FasterWhisperSpeechTranscriber(
@@ -706,7 +773,7 @@ def test_config_and_constructor_overrides_govern_device_and_compute_type(monkeyp
         model_factory=explicit_factory,
     )
     t_explicit.transcribe("3.wav")
-    assert explicit_factory.load_calls == [("base", "cpu", "int8")]
+    assert explicit_factory.load_calls == [("medium", "cpu", "int8")]
 
     monkeypatch.setenv("WHISPER_DEVICE", "cpu")
     env_factory = MockWhisperModelFactory()
@@ -716,7 +783,7 @@ def test_config_and_constructor_overrides_govern_device_and_compute_type(monkeyp
         model_factory=env_factory,
     )
     t_env.transcribe("4.wav")
-    assert env_factory.load_calls == [("base", "cpu", "int8")]
+    assert env_factory.load_calls == [("medium", "cpu", "int8")]
 
 
 # --- Slice 5: Two-stage CUDA -> CPU fallback and error isolation ---
@@ -919,7 +986,7 @@ def test_non_cuda_errors_and_invalid_compute_type_propagate_without_fallback():
     )
     with pytest.raises(ValueError, match="Unsupported compute type bogus"):
         bogus_transcriber.transcribe("valid.wav")
-    assert bogus_factory.load_calls == [("base", "cuda", "bogus")]
+    assert bogus_factory.load_calls == [("medium", "cuda", "bogus")]
 
 
 

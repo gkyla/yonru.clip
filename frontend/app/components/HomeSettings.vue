@@ -180,14 +180,28 @@
             @test-api-keys="testApiKeys"
           />
 
-          <!-- Whisper AI Configuration -->
+          <!-- Whisper / TinyASR Transcription Configuration -->
           <TranscriptionEnginePane
             v-else-if="activeTab === 'whisper'"
             :hardware-profile="hardwareProfile"
             :detecting-hardware="detectingHardware"
             :hardware-error="hardwareError"
+            :tinyasr-cache="tinyasrCache"
+            :loading-tinyasr-cache="loadingTinyasrCache"
+            :clearing-tinyasr-cache="clearingTinyasrCache"
+            :tinyasr-cache-error="tinyasrCacheError"
+            :whisper-models-status="whisperModelsStatus"
+            :loading-whisper-models="loadingWhisperModels"
+            :whisper-models-error="whisperModelsError"
+            :deleting-whisper-model-id="deletingWhisperModelId"
+            :cancelling-whisper-download="cancellingWhisperDownload"
             @detect-hardware="handleDetectHardware"
-            @select-model="updateWhisperModel"
+            @select-option="handleSelectTranscriptionOption"
+            @refresh-tinyasr-cache="fetchTinyasrCache"
+            @clear-tinyasr-cache="clearTinyasrCache"
+            @refresh-whisper-models="fetchWhisperModelsStatus"
+            @cancel-whisper-download="cancelWhisperDownload"
+            @delete-whisper-model="deleteWhisperModel"
           />
 
           <!-- YouTube Cookies Configuration -->
@@ -227,7 +241,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed, watch, nextTick } from 'vue';
+import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
 import GeminiKeysPane from './settings/GeminiKeysPane.vue';
 import TranscriptionEnginePane from './settings/TranscriptionEnginePane.vue';
 import YouTubeCookiesPane from './settings/YouTubeCookiesPane.vue';
@@ -240,22 +254,19 @@ import {
   normalizeHookDiscoveryThinkingLevel
 } from '../utils/hookDiscoveryModels';
 import {
-  getWhisperModelOption,
-  normalizeWhisperModel,
-  parseWhisperModel
-} from '../utils/whisperModels';
-import {
-  SHELL_STORAGE_KEYS,
-  saveShellSetting
-} from '../utils/shellPersistence';
+  isTinyASREngine,
+  normalizeTranscriptionEngine,
+  parseTranscriptionEngine
+} from '../utils/transcriptionEngines';
+import { parseWhisperModel } from '../utils/whisperModels';
+import { useWhisperModelDownloads } from '../composables/useWhisperModelDownloads';
 import { invalidateSystemHealthCache } from '../composables/useSystemDiagnostics';
 import { hasMissingSystemTools } from '../utils/systemDiagnostics';
 import type {
   GeminiKeyTestResultStatus,
   GeminiKeyValidationStatus,
   HookDiscoveryModelId,
-  HookDiscoveryThinkingLevel,
-  WhisperModelId
+  HookDiscoveryThinkingLevel
 } from '../types/clipper';
 
 const state = useWorkspaceShell();
@@ -364,31 +375,19 @@ const activeGeminiModelOption = computed(() =>
 );
 
 const activeWhisperModelLabel = computed(() => {
-  const currentId = state.whisperModel?.value || 'base';
+  const currentId = state.whisperModel?.value || 'medium';
   const match = state.whisperModels?.find(
     (m: { id: string; name: string }) => m.id === currentId
   );
   return match?.name || currentId;
 });
 
-const whisperModelSyncVersion = useState<number>(
-  'whisperModelSyncVersion',
-  () => 0
-);
-let whisperSaveSeq = 0;
-let lastConfirmedServerSeq = 0;
-let lastRejectedLatestSeq = 0;
-let inFlightWhisperSaves = 0;
-let whisperRollbackModel: WhisperModelId = normalizeWhisperModel(
-  state.whisperModel?.value
-);
-
-function applyLocalWhisperModel(modelId: WhisperModelId) {
-  if (state.whisperModel) {
-    state.whisperModel.value = modelId;
+const activeTranscriptionBadgeLabel = computed(() => {
+  if (isTinyASREngine(state.transcriptionEngine?.value)) {
+    return 'TinyASR';
   }
-  saveShellSetting(SHELL_STORAGE_KEYS.MODEL, modelId);
-}
+  return activeWhisperModelLabel.value;
+});
 
 function extractFetchErrorMessage(error: unknown, fallback: string): string {
   if (typeof error === 'object' && error !== null) {
@@ -431,7 +430,7 @@ const sections = computed(() => [
     desc: 'Speech-to-text',
     icon: 'codicon:voice-mode',
     badgeType: 'neutral',
-    badgeText: activeWhisperModelLabel.value
+    badgeText: activeTranscriptionBadgeLabel.value
   },
   {
     id: 'cookies' as SettingsTab,
@@ -692,6 +691,37 @@ const refreshSystemHealth = () => {
   (state.invalidateSystemHealthCache ?? invalidateSystemHealthCache)();
   return state.checkSystemHealth({ force: true });
 };
+
+const {
+  tinyasrCache,
+  loadingTinyasrCache,
+  clearingTinyasrCache,
+  tinyasrCacheError,
+  whisperModelsStatus,
+  loadingWhisperModels,
+  whisperModelsError,
+  deletingWhisperModelId,
+  cancellingWhisperDownload,
+  getTranscriptionSyncVersions,
+  applyHydratedTranscriptionConfig,
+  updateTranscriptionEngine,
+  fetchTinyasrCache,
+  clearTinyasrCache,
+  fetchWhisperModelsStatus,
+  handleSelectTranscriptionOption,
+  cancelWhisperDownload,
+  deleteWhisperModel,
+  consumeDownloadModelQuery,
+  disconnectWhisperDownloadStream
+} = useWhisperModelDownloads({
+  apiBase: API_BASE,
+  state,
+  route,
+  router,
+  activeTranscriptionBadgeLabel,
+  refreshSystemHealth,
+  extractFetchErrorMessage
+});
 
 async function ensureExporterBrowser() {
   if (downloadingExporterBrowser.value) return;
@@ -1076,7 +1106,7 @@ function hasValidApiKeyCharacters(val: string): boolean {
 }
 
 async function fetchSettings() {
-  const whisperVersionBeforeFetch = whisperModelSyncVersion.value;
+  const versionsBeforeFetch = getTranscriptionSyncVersions();
   try {
     const res = await $fetch<{ settings: Record<string, string> }>(
       `${API_BASE}/api/system-settings`
@@ -1104,14 +1134,11 @@ async function fetchSettings() {
         state.geminiThinkingLevel.value = normalizedThinkingLevel;
       }
 
-      const configuredWhisper = parseWhisperModel(res.settings.WHISPER_MODEL);
-      if (
-        configuredWhisper &&
-        whisperModelSyncVersion.value === whisperVersionBeforeFetch
-      ) {
-        applyLocalWhisperModel(configuredWhisper);
-        whisperRollbackModel = configuredWhisper;
-      }
+      applyHydratedTranscriptionConfig({
+        engine: parseTranscriptionEngine(res.settings.TRANSCRIPTION_ENGINE),
+        whisperModel: parseWhisperModel(res.settings.WHISPER_MODEL),
+        versionsBeforeFetch
+      });
 
       const rawGemini = res.settings.GEMINI_API_KEY || '';
       let loadedKeys: KeyListItem[] = [];
@@ -1287,64 +1314,6 @@ async function updateGeminiThinkingLevel(newLevel: HookDiscoveryThinkingLevel) {
     state.showToast?.(`Failed to update Thinking Level: ${errMsg}`, 'error');
   } finally {
     savingThinkingLevel.value = false;
-  }
-}
-
-async function updateWhisperModel(newModel: WhisperModelId) {
-  const normalizedTarget = normalizeWhisperModel(newModel);
-  if (normalizedTarget === state.whisperModel?.value) {
-    return;
-  }
-
-  if (inFlightWhisperSaves === 0) {
-    whisperRollbackModel = normalizeWhisperModel(state.whisperModel?.value);
-  }
-  inFlightWhisperSaves += 1;
-  const seq = ++whisperSaveSeq;
-  whisperModelSyncVersion.value += 1;
-  applyLocalWhisperModel(normalizedTarget);
-
-  try {
-    await $fetch(`${API_BASE}/api/system-settings`, {
-      method: 'PUT',
-      body: {
-        WHISPER_MODEL: normalizedTarget
-      }
-    });
-
-    if (seq > lastConfirmedServerSeq) {
-      lastConfirmedServerSeq = seq;
-      whisperRollbackModel = normalizedTarget;
-    }
-    if (seq !== whisperSaveSeq) {
-      if (
-        lastRejectedLatestSeq === whisperSaveSeq &&
-        seq === lastConfirmedServerSeq
-      ) {
-        whisperModelSyncVersion.value += 1;
-        applyLocalWhisperModel(normalizedTarget);
-      }
-      return;
-    }
-
-    const label = getWhisperModelOption(normalizedTarget).name;
-    state.showToast?.(`Transcription model switched to ${label}.`, 'success');
-    refreshSystemHealth();
-  } catch (e: unknown) {
-    if (seq !== whisperSaveSeq) return;
-    lastRejectedLatestSeq = seq;
-    whisperModelSyncVersion.value += 1;
-    applyLocalWhisperModel(whisperRollbackModel);
-    const errMsg = extractFetchErrorMessage(
-      e,
-      'Failed to save transcription model.'
-    );
-    state.showToast?.(
-      `Failed to switch transcription model: ${errMsg}`,
-      'error'
-    );
-  } finally {
-    inFlightWhisperSaves = Math.max(0, inFlightWhisperSaves - 1);
   }
 }
 
@@ -1597,10 +1566,41 @@ async function deleteCookies() {
   }
 }
 
+watch(
+  activeTab,
+  tab => {
+    if (tab === 'whisper') {
+      void fetchTinyasrCache();
+      void state.ensureHardwareProfileDetected?.();
+      if (typeof route.query.downloadModel === 'string') {
+        void consumeDownloadModelQuery();
+      } else {
+        void fetchWhisperModelsStatus();
+      }
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => route.query.downloadModel,
+  val => {
+    if (activeTab.value === 'whisper' && typeof val === 'string') {
+      void consumeDownloadModelQuery();
+    }
+  }
+);
+
 onMounted(() => {
   fetchSettings();
   checkSystemHealth();
   fetchCookiesStatus();
+  void state.ensureHardwareProfileDetected?.();
+});
+
+onUnmounted(() => {
+  // Disconnect SSE listener only; never cancel an in-flight backend download.
+  disconnectWhisperDownloadStream();
 });
 </script>
 

@@ -634,8 +634,10 @@ def test_system_repository_detect_hardware_profile_real(temp_workspace):
     assert "cpu" in profile
     assert "memory" in profile
     assert "gpu" in profile
+    assert "recommended_option" in profile
+    assert profile["recommended_option"] in ["tinyasr", "medium", "large-v3"]
     assert "recommended_model" in profile
-    assert profile["recommended_model"] in ["tiny", "base", "small", "medium", "large-v3"]
+    assert profile["recommended_model"] in ["medium", "large-v3"]
     assert "recommendation_reason" in profile
     assert "top_intents" in profile
     assert "fastest" in profile["top_intents"]
@@ -643,7 +645,7 @@ def test_system_repository_detect_hardware_profile_real(temp_workspace):
     assert "accurate" in profile["top_intents"]
     assert "model_estimates" in profile
     assert "model_capacities" in profile
-    for m in ["tiny", "base", "small", "medium", "large-v3"]:
+    for m in ["medium", "large-v3"]:
         assert m in profile["model_capacities"]
         assert profile["model_capacities"][m]["status"] in ["optimal", "supported", "heavy"]
         assert m in profile["model_estimates"]
@@ -652,7 +654,7 @@ def test_system_repository_detect_hardware_profile_real(temp_workspace):
 
 
 def test_system_repository_detect_hardware_profile_apple_silicon():
-    """Test recommendation heuristics for Apple Silicon 16GB."""
+    """Apple Silicon recommends TinyASR by default (no CUDA 12)."""
     config_store = InMemoryConfigStore()
     repo = SystemRepository(config_store=config_store)
 
@@ -676,8 +678,8 @@ def test_system_repository_detect_hardware_profile_apple_silicon():
         profile = repo.detect_hardware_profile()
         assert profile["gpu"]["type"] == "apple_silicon"
         assert profile["memory"]["total_gb"] == 16.0
-        assert profile["recommended_model"] == "small"
-        assert profile["model_capacities"]["small"]["status"] == "optimal"
+        assert profile["recommended_option"] == "tinyasr"
+        assert profile["recommended_engine"] == "tinyasr"
 
 
 def test_system_repository_detect_hardware_profile_low_spec_cpu():
@@ -691,16 +693,17 @@ def test_system_repository_detect_hardware_profile_low_spec_cpu():
          patch("shutil.which", return_value=None), \
          patch.object(os, "sysconf_names", {"SC_PAGE_SIZE": 0, "SC_PHYS_PAGES": 1}, create=True), \
          patch.object(os, "sysconf", side_effect=[4096, 1048576], create=True): # 4GB RAM
-        
+
         profile = repo.detect_hardware_profile()
         assert profile["gpu"]["type"] == "cpu"
-        assert profile["recommended_model"] == "tiny"
+        assert profile["recommended_option"] == "tinyasr"
+        assert profile["recommended_engine"] == "tinyasr"
         assert profile["model_capacities"]["medium"]["status"] == "heavy"
         assert profile["model_capacities"]["large-v3"]["status"] == "heavy"
 
 
 def test_system_repository_detect_hardware_profile_nvidia_gpu():
-    """Test recommendation heuristics for NVIDIA GPU with 6GB VRAM."""
+    """Test recommendation heuristics for NVIDIA GPU with 6GB VRAM and CUDA 12 ready."""
     config_store = InMemoryConfigStore()
     repo = SystemRepository(config_store=config_store)
 
@@ -708,7 +711,7 @@ def test_system_repository_detect_hardware_profile_nvidia_gpu():
         res = MagicMock()
         res.returncode = 0
         if any("nvidia-smi" in str(c) for c in cmd):
-            res.stdout = "NVIDIA GeForce RTX 3060, 6144\n"
+            res.stdout = "NVIDIA GeForce RTX 3060, 6144, 8.6\n"
         else:
             res.stdout = ""
         return res
@@ -719,14 +722,18 @@ def test_system_repository_detect_hardware_profile_nvidia_gpu():
          patch.object(os, "sysconf_names", {"SC_PAGE_SIZE": 0, "SC_PHYS_PAGES": 1}, create=True), \
          patch.object(os, "sysconf", side_effect=[4096, 4194304], create=True), \
          patch("shutil.which", return_value="/usr/bin/nvidia-smi"), \
-         patch("subprocess.run", side_effect=mock_subprocess_run):
+         patch("subprocess.run", side_effect=mock_subprocess_run), \
+         patch("core.hardware_profiler._probe_cuda12_runtime", return_value=(True, None)):
 
         profile = repo.detect_hardware_profile()
         assert profile["gpu"]["type"] == "cuda"
         assert profile["gpu"]["name"] == "NVIDIA GeForce RTX 3060"
         assert profile["gpu"]["vram_gb"] == 6.0
-        assert profile["recommended_model"] == "medium"
-        assert profile["model_capacities"]["medium"]["status"] == "optimal"
+        assert profile["gpu"]["cuda_available"] is True
+        assert profile["recommended_option"] == "large-v3"
+        assert profile["recommended_model"] == "large-v3"
+        assert profile["model_capacities"]["large-v3"]["status"] == "optimal"
+        assert profile["model_capacities"]["medium"]["status"] == "supported"
 
 
 def test_system_repository_detect_hardware_profile_custom_profiler_injection():
@@ -750,7 +757,7 @@ def test_system_repository_detect_hardware_profile_custom_profiler_injection():
     profile = repo.detect_hardware_profile()
     assert profile["cpu"]["brand"] == "Injected CPU"
     assert profile["memory"]["total_gb"] == 32.0
-    assert profile["recommended_model"] == "large-v3"
+    assert profile["recommended_option"] == "tinyasr"
 
 
 def test_system_repository_detect_hardware_profile_refreshes_cache_on_rescan():
@@ -943,16 +950,17 @@ def test_api_system_settings_and_validate_key_reject_invalid_model(temp_workspac
 
 
 def test_system_repository_whisper_model_normalization_and_validation(temp_workspace):
-    """Verify WHISPER_MODEL normalization, default behavior, validation, and health payload."""
+    """Verify WHISPER_MODEL normalization, default behavior, validation, legacy rejection, and health payload."""
     _, cookies_file = temp_workspace
     config_store = InMemoryConfigStore()
     repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
 
     assert repo.get_settings()["WHISPER_MODEL"] == ""
-    assert repo.get_whisper_model() == "base"
+    assert repo.get_whisper_model() == "medium"
+    assert repo.get_transcription_engine() == "tinyasr"
     assert repo.check_system_health()["whisper"] == {
         "status": "Default",
-        "model": "base",
+        "model": "medium",
         "configured": False,
     }
 
@@ -961,7 +969,7 @@ def test_system_repository_whisper_model_normalization_and_validation(temp_works
         cookies_path=cookies_file,
     )
     assert invalid_repo.get_settings()["WHISPER_MODEL"] == ""
-    assert invalid_repo.get_whisper_model() == "base"
+    assert invalid_repo.get_whisper_model() == "medium"
     assert invalid_repo.check_system_health()["whisper"]["configured"] is False
 
     repo.update_settings(whisper_model=" Medium ")
@@ -978,12 +986,13 @@ def test_system_repository_whisper_model_normalization_and_validation(temp_works
     assert repo.get_whisper_model() == "large-v3"
 
     repo.update_settings(whisper_model="")
-    assert repo.get_settings()["WHISPER_MODEL"] == "base"
-    assert repo.get_whisper_model() == "base"
+    assert repo.get_settings()["WHISPER_MODEL"] == "medium"
+    assert repo.get_whisper_model() == "medium"
     assert repo.check_system_health()["whisper"]["configured"] is True
 
-    with pytest.raises(ValueError, match="Unsupported Whisper model"):
-        repo.update_settings(whisper_model="whisper-unknown")
+    for retired in ("tiny", "base", "small", "whisper-unknown"):
+        with pytest.raises(ValueError, match="Unsupported Whisper model"):
+            repo.update_settings(whisper_model=retired)
 
 
 def test_api_system_settings_and_health_persist_whisper_model(temp_workspace):
@@ -1006,9 +1015,10 @@ def test_api_system_settings_and_health_persist_whisper_model(temp_workspace):
             "configured": True,
         }
 
-        bad_put = client.put("/api/system-settings", json={"WHISPER_MODEL": "invalid-whisper"})
-        assert bad_put.status_code == 400
-        assert "Unsupported Whisper model" in bad_put.json()["detail"]
+        for bad in ("invalid-whisper", "tiny", "base", "small"):
+            bad_put = client.put("/api/system-settings", json={"WHISPER_MODEL": bad})
+            assert bad_put.status_code == 400
+            assert "Unsupported Whisper model" in bad_put.json()["detail"]
 
 
 def test_api_extract_and_load_ready_clip_default_to_configured_whisper_model(temp_workspace):
@@ -1016,7 +1026,7 @@ def test_api_extract_and_load_ready_clip_default_to_configured_whisper_model(tem
     from fastapi.testclient import TestClient
     import main
 
-    store = InMemoryConfigStore({"WHISPER_MODEL": "small"})
+    store = InMemoryConfigStore({"WHISPER_MODEL": "large-v3"})
     test_repo = SystemRepository(config_store=store, cookies_path=temp_workspace[1])
 
     with patch.object(main, "system_repository", test_repo), \
@@ -1040,21 +1050,21 @@ def test_api_extract_and_load_ready_clip_default_to_configured_whisper_model(tem
             json={"job_id": "job-1", "start_time": 0.0, "end_time": 15.0},
         )
         assert res_default_extract.status_code == 200
-        assert mock_provision.call_args.kwargs["whisper_model"] == "small"
+        assert mock_provision.call_args.kwargs["whisper_model"] == "large-v3"
 
         res_explicit_extract = client.post(
             "/api/extract-clip",
-            json={"job_id": "job-1", "start_time": 0.0, "end_time": 15.0, "whisper_model": "tiny"},
+            json={"job_id": "job-1", "start_time": 0.0, "end_time": 15.0, "whisper_model": "medium"},
         )
         assert res_explicit_extract.status_code == 200
-        assert mock_provision.call_args.kwargs["whisper_model"] == "tiny"
+        assert mock_provision.call_args.kwargs["whisper_model"] == "medium"
 
         res_default_load = client.post(
             "/api/load-ready-clip",
             json={"folder_name": "folder-a", "clip_id": "clip-1"},
         )
         assert res_default_load.status_code == 200
-        assert mock_load_ready.call_args.kwargs["whisper_model"] == "small"
+        assert mock_load_ready.call_args.kwargs["whisper_model"] == "large-v3"
 
         res_explicit_load = client.post(
             "/api/load-ready-clip",
@@ -1352,6 +1362,213 @@ def test_system_repository_sanitizes_and_clears_empty_gemini_api_key_on_update(t
         assert clear_array_res.json() == {"status": "ok"}
         assert config_store.get("GEMINI_API_KEY") == ""
         assert repo.check_system_health()["gemini_api"]["has_key"] is False
+
+
+def test_system_repository_transcription_engine_persistence_and_validation(temp_workspace):
+    """TRANSCRIPTION_ENGINE defaults to tinyasr and migrates legacy tiny/base/small safely."""
+    from core.transcription_engines import (
+        DEFAULT_TRANSCRIPTION_ENGINE,
+        validate_transcription_engine,
+    )
+
+    _, cookies_file = temp_workspace
+
+    # Legacy WHISPER_MODEL=small migrates effective engine to tinyasr
+    legacy_store = InMemoryConfigStore({"WHISPER_MODEL": "small"})
+    legacy_repo = SystemRepository(config_store=legacy_store, cookies_path=cookies_file)
+    assert DEFAULT_TRANSCRIPTION_ENGINE == "tinyasr"
+    assert legacy_repo.get_transcription_engine() == "tinyasr"
+    assert legacy_repo.get_whisper_model() == "medium"
+    assert legacy_repo.get_settings()["TRANSCRIPTION_ENGINE"] == "tinyasr"
+    assert legacy_repo.get_settings()["WHISPER_MODEL"] == ""
+
+    # Explicit existing medium/large-v3 without TRANSCRIPTION_ENGINE preserves faster-whisper
+    power_store = InMemoryConfigStore({"WHISPER_MODEL": "large-v3"})
+    power_repo = SystemRepository(config_store=power_store, cookies_path=cookies_file)
+    assert power_repo.get_transcription_engine() == "faster-whisper"
+    assert power_repo.get_whisper_model() == "large-v3"
+    assert power_repo.check_system_health()["transcription_engine"] == {
+        "status": "Configured",
+        "engine": "faster-whisper",
+        "configured": True,
+    }
+
+    # Explicit default fresh workspace uses tinyasr
+    fresh_store = InMemoryConfigStore()
+    fresh_repo = SystemRepository(config_store=fresh_store, cookies_path=cookies_file)
+    assert fresh_repo.get_transcription_engine() == "tinyasr"
+    assert fresh_repo.check_system_health()["transcription_engine"] == {
+        "status": "Default",
+        "engine": "tinyasr",
+        "configured": False,
+    }
+
+    fresh_repo.update_settings(transcription_engine="faster-whisper", whisper_model="medium")
+    assert fresh_store.get("TRANSCRIPTION_ENGINE") == "faster-whisper"
+    assert fresh_store.get("WHISPER_MODEL") == "medium"
+    assert fresh_repo.get_transcription_engine() == "faster-whisper"
+
+    with pytest.raises(ValueError, match="Unsupported transcription engine"):
+        fresh_repo.update_settings(transcription_engine="unknown-engine")
+    assert fresh_repo.get_transcription_engine() == "faster-whisper"
+    assert validate_transcription_engine("  TinyASR  ") == "tinyasr"
+    assert validate_transcription_engine("") == "tinyasr"
+
+
+def test_api_whisper_model_manager_endpoints(temp_workspace):
+    """Test GET /api/whisper/models, download 400/409, cancel, and delete endpoints."""
+    from fastapi.testclient import TestClient
+    import main
+    from core.whisper_model_manager import WhisperModelManager
+
+    _, cookies_file = temp_workspace
+    downloaded = {"medium"}
+
+    class _FakeStrategy:
+        def execute(self):
+            downloaded.discard("medium")
+
+    class _FakeCacheInfo:
+        def __init__(self):
+            self.repos = (
+                [
+                    SimpleNamespace(
+                        repo_id="Systran/faster-whisper-medium",
+                        size_on_disk=1_500_000_000,
+                        revisions=[SimpleNamespace(commit_hash="h1")],
+                    )
+                ]
+                if "medium" in downloaded
+                else []
+            )
+
+        def delete_revisions(self, *_hashes):
+            return _FakeStrategy()
+
+    manager = WhisperModelManager(
+        cache_checker=lambda m: m in downloaded,
+        cache_scanner=lambda: _FakeCacheInfo(),
+    )
+    store = InMemoryConfigStore(
+        {"TRANSCRIPTION_ENGINE": "faster-whisper", "WHISPER_MODEL": "medium"}
+    )
+    repo = SystemRepository(
+        config_store=store,
+        cookies_path=cookies_file,
+        whisper_model_manager=manager,
+    )
+
+    events = []
+
+    class _FakeWhisper:
+        def unload_all(self):
+            events.append("unload_whisper")
+
+    class _FakeComposite:
+        faster_whisper = _FakeWhisper()
+
+        def unload_tinyasr(self):
+            events.append("unload_tinyasr")
+
+    with patch.object(main, "system_repository", repo), patch.object(
+        main, "speech_transcriber", _FakeComposite()
+    ):
+        client = TestClient(main.app, client=("127.0.0.1", 51234))
+
+        status_res = client.get("/api/whisper/models")
+        assert status_res.status_code == 200
+        assert status_res.json()["models"]["medium"]["downloaded"] is True
+        assert status_res.json()["models"]["large-v3"]["downloaded"] is False
+
+        bad_dl = client.post("/api/whisper/models/base/download")
+        assert bad_dl.status_code == 400
+
+        cancel_res = client.post("/api/whisper/models/download/cancel")
+        assert cancel_res.status_code == 200
+
+        del_res = client.delete("/api/whisper/models/medium")
+        assert del_res.status_code == 200
+        body = del_res.json()
+        assert body["switched_to_tinyasr"] is True
+        assert body["freed_bytes"] == 1_500_000_000
+        assert repo.get_transcription_engine() == "tinyasr"
+        assert "unload_whisper" in events
+
+
+def test_tinyasr_cache_inspect_and_clear_and_endpoints(temp_workspace, monkeypatch):
+    """GET/DELETE /api/tinyasr/cache inspect and clear revision-scoped cache safely."""
+    from fastapi.testclient import TestClient
+    import main
+    from core.transcription_engines import TINYASR_CACHE_REV_DIR
+
+    tmp_dir, cookies_file = temp_workspace
+    cache_root = os.path.join(tmp_dir, "tinyasr_cache")
+    rev_dir = os.path.join(cache_root, TINYASR_CACHE_REV_DIR)
+    monkeypatch.setenv("YONRU_TINYASR_CACHE_DIR", cache_root)
+
+    config_store = InMemoryConfigStore()
+    repo = SystemRepository(config_store=config_store, cookies_path=cookies_file)
+
+    empty = repo.get_tinyasr_cache_status()
+    assert empty["pack_count"] == 0
+    assert empty["total_size_bytes"] == 0
+    assert empty["packs"] == []
+
+    os.makedirs(rev_dir, exist_ok=True)
+    vad_path = os.path.join(rev_dir, "silero_vad.onnx.gz")
+    id_path = os.path.join(rev_dir, "id-ms.tzf.gz")
+    with open(vad_path, "wb") as f:
+        f.write(b"v" * 120)
+    with open(id_path, "wb") as f:
+        f.write(b"m" * 480)
+
+    populated = repo.get_tinyasr_cache_status()
+    assert populated["pack_count"] == 2
+    assert populated["total_size_bytes"] == 600
+    assert {p["file"] for p in populated["packs"]} == {"silero_vad.onnx.gz", "id-ms.tzf.gz"}
+
+    events = []
+
+    class FakeTranscriber:
+        def unload_tinyasr(self):
+            events.append("unload_tinyasr")
+
+        def unload_all(self):
+            events.append("unload_all")
+
+    with patch.object(main, "system_repository", repo), patch.object(
+        main, "speech_transcriber", FakeTranscriber()
+    ):
+        client = TestClient(main.app, client=("127.0.0.1", 51234))
+
+        set_res = client.put("/api/system-settings", json={"TRANSCRIPTION_ENGINE": "tinyasr"})
+        assert set_res.status_code == 200
+        assert repo.get_transcription_engine() == "tinyasr"
+
+        bad_res = client.put("/api/system-settings", json={"TRANSCRIPTION_ENGINE": "nope"})
+        assert bad_res.status_code == 400
+
+        switch_res = client.put(
+            "/api/system-settings", json={"TRANSCRIPTION_ENGINE": "faster-whisper"}
+        )
+        assert switch_res.status_code == 200
+        assert "unload_tinyasr" in events
+
+        events.clear()
+        get_cache = client.get("/api/tinyasr/cache")
+        assert get_cache.status_code == 200
+        assert get_cache.json()["pack_count"] == 2
+        assert get_cache.json()["total_size_bytes"] == 600
+
+        del_cache = client.delete("/api/tinyasr/cache")
+        assert del_cache.status_code == 200
+        assert del_cache.json()["status"] == "ok"
+        assert del_cache.json()["deleted_count"] == 2
+        assert del_cache.json()["pack_count"] == 0
+        assert events == ["unload_tinyasr"]
+        assert not os.path.exists(vad_path)
+        assert not os.path.exists(id_path)
+
 
 
 

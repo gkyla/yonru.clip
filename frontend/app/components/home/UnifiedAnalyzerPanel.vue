@@ -733,14 +733,12 @@
                 name="ri:mic-line"
                 class="text-xs text-accent-500 shrink-0 group-hover:scale-110 transition-transform"
               />
-              <span>{{
-                (state?.whisperModel?.value || 'BASE').toUpperCase()
-              }}</span>
+              <span>{{ activeTranscriberPillLabel }}</span>
               <span
-                v-if="activeWhisperEstimate"
+                v-if="activeTranscriberEstimate"
                 class="text-accent-400 font-bold"
               >
-                (~{{ activeWhisperEstimate.estimated_seconds }}s/60s)
+                (~{{ activeTranscriberEstimate.estimated_seconds }}s/60s)
               </span>
               <span v-else class="text-slate-500 font-normal font-mono">
                 (?/60s)
@@ -770,7 +768,7 @@
                     class="flex items-center gap-1.5 text-xs font-bold text-white"
                   >
                     <Icon name="ri:mic-fill" class="text-accent-500 text-sm" />
-                    <span>Whisper {{ activeWhisperMetadata.name }}</span>
+                    <span>{{ activeTranscriberTitle }}</span>
                   </div>
                   <span
                     class="text-[9px] text-slate-500 font-mono uppercase tracking-wider"
@@ -781,17 +779,17 @@
 
                 <!-- Clean Description matching /settings -->
                 <p class="text-[11px] leading-relaxed text-slate-300 mb-2.5">
-                  {{ activeWhisperMetadata.desc }}
+                  {{ activeTranscriberDesc }}
                 </p>
 
                 <!-- Metric Chips: Estimated Duration & Accuracy -->
                 <div class="flex items-center gap-1.5 mb-2.5 flex-wrap">
                   <span
-                    v-if="activeWhisperEstimate"
+                    v-if="activeTranscriberEstimate"
                     class="text-[9px] px-2 py-0.5 rounded-md bg-surface-dark border border-accent-500/30 text-accent-400 font-mono font-bold flex items-center gap-1"
                   >
                     <Icon name="ri:timer-line" class="text-[10px]" />
-                    {{ activeWhisperEstimate.display_text }}
+                    {{ activeTranscriberEstimate.display_text }}
                   </span>
                   <span
                     v-else
@@ -807,7 +805,7 @@
                     class="text-[9px] px-2 py-0.5 rounded-md bg-surface-dark border border-surface-border text-slate-300 font-bold uppercase tracking-tighter flex items-center gap-1"
                   >
                     <span class="text-slate-500 font-normal">Accuracy:</span>
-                    {{ activeWhisperMetadata.acc }}
+                    {{ activeTranscriberAccuracy }}
                   </span>
                 </div>
 
@@ -820,14 +818,14 @@
                   >
                     <Icon
                       :name="
-                        activeWhisperEstimate
+                        activeTranscriberEstimate
                           ? 'ri:settings-3-line'
                           : 'ri:timer-flash-line'
                       "
                       class="text-xs"
                     />
                     <span>{{
-                      activeWhisperEstimate
+                      activeTranscriberEstimate
                         ? 'Click to change settings'
                         : 'Click to calculate speed in settings'
                     }}</span>
@@ -1183,6 +1181,11 @@
 </template>
 
 <script setup lang="ts">
+import {
+  getTranscriptionEngineOption,
+  isTinyASREngine,
+  TINYASR_BADGE_LABEL
+} from '../../utils/transcriptionEngines';
 import type {
   ContentMode,
   PromptTemplate,
@@ -1414,20 +1417,51 @@ const currentLanguageOption = computed<LanguageOption>(() => {
 const hardwareProfile = computed(() => state.hardwareProfile?.value || null);
 
 const activeWhisperMetadata = computed(() => {
-  const modelId = state.whisperModel.value || 'base';
+  const modelId = state.whisperModel.value || 'medium';
   return (
     state.whisperModels.find((m: WhisperModelOption) => m.id === modelId) ||
-    state.whisperModels[1]
+    state.whisperModels[0]!
   );
 });
+
+const isTinyASR = computed(() =>
+  isTinyASREngine(state?.transcriptionEngine?.value)
+);
 
 const activeWhisperEstimate = computed<HardwareModelEstimate | null>(() => {
   const estimates = hardwareProfile.value?.model_estimates as
     Record<string, HardwareModelEstimate> | undefined;
   if (!estimates) return null;
-  const modelId = state.whisperModel.value || 'base';
+  const modelId = state.whisperModel.value || 'medium';
   return estimates[modelId] || null;
 });
+
+const activeTranscriberEstimate = computed<HardwareModelEstimate | null>(() => {
+  if (isTinyASR.value) {
+    return hardwareProfile.value?.engine_estimates?.tinyasr ?? null;
+  }
+  return activeWhisperEstimate.value;
+});
+
+const activeTranscriberPillLabel = computed(() =>
+  isTinyASR.value
+    ? TINYASR_BADGE_LABEL
+    : (state?.whisperModel?.value || 'MEDIUM').toUpperCase()
+);
+
+const activeTranscriberTitle = computed(() =>
+  isTinyASR.value ? 'TinyASR' : `Whisper ${activeWhisperMetadata.value.name}`
+);
+
+const activeTranscriberDesc = computed(() =>
+  isTinyASR.value
+    ? getTranscriptionEngineOption('tinyasr').desc
+    : activeWhisperMetadata.value.desc
+);
+
+const activeTranscriberAccuracy = computed(() =>
+  isTinyASR.value ? 'High (75 langs)' : activeWhisperMetadata.value.acc
+);
 
 async function handlePasteUrl() {
   try {

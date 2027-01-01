@@ -5,7 +5,7 @@ import subprocess
 import threading
 import json
 import datetime
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Callable
 from core.config_store import ConfigStore
 from core.exporter_browser import (
     find_remotion_browser_binary,
@@ -14,6 +14,7 @@ from core.exporter_browser import (
 )
 from core.hardware_profiler import HardwareProfiler
 from core.tool_runtime_resolver import ToolRuntimeResolver
+from core.whisper_model_manager import WhisperModelManager
 
 
 class ExporterBrowserBusyError(RuntimeError):
@@ -30,6 +31,7 @@ class SystemRepository:
         hardware_profiler: Optional[HardwareProfiler] = None,
         tool_runtime_resolver: Optional[ToolRuntimeResolver] = None,
         remotion_dir: Optional[str] = None,
+        whisper_model_manager: Optional[WhisperModelManager] = None,
     ):
         self.config_store = config_store
         self.cookies_path = os.path.abspath(
@@ -42,14 +44,111 @@ class SystemRepository:
         self.remotion_dir = os.path.abspath(
             remotion_dir or os.path.join(os.path.dirname(__file__), "..", "..", "shared", "remotion")
         )
+        self.whisper_model_manager = whisper_model_manager or WhisperModelManager()
         self._exporter_browser_lock = threading.Lock()
         self._exporter_browser_downloading = False
 
     def get_whisper_model(self) -> str:
-        """Retrieve the configured Whisper transcription model, falling back to default if unset or invalid."""
-        from core.whisper_models import normalize_whisper_model
+        """Retrieve the configured Whisper transcription model, falling back to default if unset or legacy."""
+        from core.transcription_engines import resolve_effective_transcription_config
 
-        return normalize_whisper_model(self.config_store.get("WHISPER_MODEL", ""))
+        resolved = resolve_effective_transcription_config(
+            self.config_store.get("TRANSCRIPTION_ENGINE", ""),
+            self.config_store.get("WHISPER_MODEL", ""),
+        )
+        return str(resolved["whisper_model"])
+
+    def get_transcription_engine(self) -> str:
+        """Retrieve the effective transcription engine, migrating legacy tiny/base/small configs to TinyASR."""
+        from core.transcription_engines import resolve_effective_transcription_config
+
+        resolved = resolve_effective_transcription_config(
+            self.config_store.get("TRANSCRIPTION_ENGINE", ""),
+            self.config_store.get("WHISPER_MODEL", ""),
+        )
+        return str(resolved["engine"])
+
+    def get_whisper_models_status(self) -> Dict[str, Any]:
+        """Return local cache readiness, sizes, and active download state for optional Whisper models."""
+        return self.whisper_model_manager.get_models_status()
+
+    def is_whisper_model_downloaded(self, model_id: Optional[str]) -> bool:
+        """Return True if the specified optional Whisper model is completely cached locally."""
+        return self.whisper_model_manager.is_model_downloaded(model_id)
+
+    def wait_for_whisper_download_state_change(
+        self, last_version: int, timeout: float = 0.5
+    ) -> tuple[int, Dict[str, Any]]:
+        """Wait until Whisper model download state changes or timeout expires."""
+        return self.whisper_model_manager.wait_for_state_change(
+            last_version, timeout=timeout
+        )
+
+    def start_whisper_model_download(
+        self,
+        model_id: str,
+        *,
+        auto_activate: bool = True,
+        on_activated: Optional[Callable[[], None]] = None,
+    ) -> Dict[str, Any]:
+        """Download an optional Whisper model in the background and activate it once complete."""
+
+        def _on_complete(completed_model_id: str) -> None:
+            self.update_settings(
+                transcription_engine="faster-whisper",
+                whisper_model=completed_model_id,
+            )
+            if on_activated is not None:
+                on_activated()
+
+        return self.whisper_model_manager.start_download(
+            model_id,
+            auto_activate=auto_activate,
+            on_complete=_on_complete if auto_activate else None,
+        )
+
+    def cancel_whisper_model_download(self) -> Dict[str, Any]:
+        """Cancel the active background Whisper model download without changing the active engine."""
+        return self.whisper_model_manager.cancel_download()
+
+    def delete_whisper_model(
+        self,
+        model_id: str,
+        *,
+        before_delete: Optional[Callable[[], None]] = None,
+    ) -> Dict[str, Any]:
+        """Unload and delete a cached Whisper model, reverting to TinyASR if it was active."""
+
+        def _on_active_deleted(deleted_model_id: str) -> bool:
+            if (
+                self.get_transcription_engine() == "faster-whisper"
+                and self.get_whisper_model() == deleted_model_id
+            ):
+                self.update_settings(transcription_engine="tinyasr")
+                return True
+            return False
+
+        return self.whisper_model_manager.delete_model(
+            model_id,
+            before_delete=before_delete,
+            on_active_deleted=_on_active_deleted,
+        )
+
+    def get_tinyasr_cache_status(self) -> Dict[str, Any]:
+        """Inspect locally cached TinyASR runtime and language packs."""
+        from core.transcription_engines import inspect_tinyasr_cache
+
+        return inspect_tinyasr_cache()
+
+    def clear_tinyasr_cache(
+        self, *, before_clear: Optional[Callable[[], None]] = None
+    ) -> Dict[str, Any]:
+        """Unload any active TinyASR worker before safely clearing cached TinyASR packs."""
+        if before_clear is not None:
+            before_clear()
+        from core.transcription_engines import clear_tinyasr_cache as _clear_tinyasr_cache
+
+        return _clear_tinyasr_cache()
 
     def get_settings(self) -> Dict[str, str]:
         """Retrieve system settings from config store, sanitizing placeholder API keys."""
@@ -58,7 +157,7 @@ class SystemRepository:
             normalize_gemini_model,
             normalize_gemini_thinking_level,
         )
-        from core.whisper_models import parse_configured_whisper_model
+        from core.transcription_engines import resolve_effective_transcription_config
 
         raw_gemini = self.config_store.get("GEMINI_API_KEY", "") or ""
         sanitized_gemini = sanitize_gemini_api_key_config(raw_gemini)
@@ -67,15 +166,27 @@ class SystemRepository:
             self.config_store.get("GEMINI_THINKING_LEVEL", ""),
             active_model,
         )
-        configured_whisper = parse_configured_whisper_model(
-            self.config_store.get("WHISPER_MODEL", "")
+        resolved_transcription = resolve_effective_transcription_config(
+            self.config_store.get("TRANSCRIPTION_ENGINE", ""),
+            self.config_store.get("WHISPER_MODEL", ""),
+        )
+        engine_setting = (
+            str(resolved_transcription["engine"])
+            if resolved_transcription["engine_configured"]
+            else ""
+        )
+        whisper_setting = (
+            str(resolved_transcription["whisper_model"])
+            if resolved_transcription["whisper_configured"]
+            else ""
         )
 
         return {
             "GEMINI_API_KEY": sanitized_gemini,
             "GEMINI_MODEL": active_model,
             "GEMINI_THINKING_LEVEL": thinking_level,
-            "WHISPER_MODEL": configured_whisper or "",
+            "TRANSCRIPTION_ENGINE": engine_setting,
+            "WHISPER_MODEL": whisper_setting,
             "FFMPEG_PATH": self.config_store.get("FFMPEG_PATH", "") or "",
             "NODE_PATH": self.config_store.get("NODE_PATH", "") or "",
         }
@@ -85,6 +196,7 @@ class SystemRepository:
         gemini_api_key: Optional[str] = None,
         gemini_model: Optional[str] = None,
         gemini_thinking_level: Optional[str] = None,
+        transcription_engine: Optional[str] = None,
         whisper_model: Optional[str] = None,
         ffmpeg_path: Optional[str] = None,
         node_path: Optional[str] = None,
@@ -109,6 +221,11 @@ class SystemRepository:
             if gemini_thinking_level is not None
             else None
         )
+        validated_engine: Optional[str] = None
+        if transcription_engine is not None:
+            from core.transcription_engines import validate_transcription_engine
+
+            validated_engine = validate_transcription_engine(transcription_engine)
         validated_whisper: Optional[str] = None
         if whisper_model is not None:
             from core.whisper_models import validate_whisper_model
@@ -134,6 +251,8 @@ class SystemRepository:
                 != cleaned_thinking
             ):
                 self.config_store.set("GEMINI_THINKING_LEVEL", DEFAULT_GEMINI_THINKING_LEVEL)
+        if validated_engine is not None:
+            self.config_store.set("TRANSCRIPTION_ENGINE", validated_engine)
         if validated_whisper is not None:
             self.config_store.set("WHISPER_MODEL", validated_whisper)
         if ffmpeg_path is not None:
@@ -304,7 +423,7 @@ class SystemRepository:
             normalize_gemini_model,
             normalize_gemini_thinking_level,
         )
-        from core.whisper_models import DEFAULT_WHISPER_MODEL, parse_configured_whisper_model
+        from core.transcription_engines import resolve_effective_transcription_config
 
         gemini_key = self.config_store.get("GEMINI_API_KEY") or ""
         valid_keys = extract_valid_gemini_keys(gemini_key)
@@ -314,9 +433,14 @@ class SystemRepository:
             self.config_store.get("GEMINI_THINKING_LEVEL", ""),
             gemini_model,
         )
-        configured_whisper = parse_configured_whisper_model(
-            self.config_store.get("WHISPER_MODEL", "")
+        resolved_transcription = resolve_effective_transcription_config(
+            self.config_store.get("TRANSCRIPTION_ENGINE", ""),
+            self.config_store.get("WHISPER_MODEL", ""),
         )
+        engine_configured = bool(resolved_transcription["engine_configured"])
+        whisper_configured = bool(resolved_transcription["whisper_configured"])
+        effective_engine = str(resolved_transcription["engine"])
+        effective_whisper = str(resolved_transcription["whisper_model"])
 
         # 5. Check cookies.txt
         cookies_configured = os.path.exists(self.cookies_path)
@@ -345,10 +469,15 @@ class SystemRepository:
                 "model": gemini_model,
                 "thinking_level": gemini_thinking_level,
             },
+            "transcription_engine": {
+                "status": "Configured" if engine_configured else "Default",
+                "engine": effective_engine,
+                "configured": engine_configured,
+            },
             "whisper": {
-                "status": "Configured" if configured_whisper else "Default",
-                "model": configured_whisper or DEFAULT_WHISPER_MODEL,
-                "configured": bool(configured_whisper),
+                "status": "Configured" if whisper_configured else "Default",
+                "model": effective_whisper,
+                "configured": whisper_configured,
             },
             "cookies": {
                 "status": "Configured" if cookies_configured else "Not Configured",

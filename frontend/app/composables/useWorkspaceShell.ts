@@ -8,7 +8,11 @@ import { usePromptRepository } from './usePromptRepository';
 import { useCachedLibrary } from './useCachedLibrary';
 import { useReleaseUpdates } from './useReleaseUpdates';
 import { HOOK_DISCOVERY_MODELS } from '../utils/hookDiscoveryModels';
-import { WHISPER_MODELS } from '../utils/whisperModels';
+import {
+  DEFAULT_TRANSCRIPTION_ENGINE,
+  TRANSCRIPTION_ENGINES
+} from '../utils/transcriptionEngines';
+import { DEFAULT_WHISPER_MODEL, WHISPER_MODELS } from '../utils/whisperModels';
 import { bindShellPersistence } from '../utils/shellPersistence';
 import { isClipSessionHydratedMatch } from '../utils/clipSessionHydration';
 import { resetPipelineTelemetryRefs } from '../utils/pipelineStatus';
@@ -19,7 +23,8 @@ import type {
   CachedAnalysisOptions,
   LastAnalysisRequest,
   PipelineErrorDetail,
-  PipelineStageTelemetry
+  PipelineStageTelemetry,
+  TranscriptionEngineId
 } from '../types/clipper';
 import type { HydratedClipSessionRef } from './useClipperJob';
 import type { PollingPhase, PollingStopReason } from '../utils/jobCoordinator';
@@ -176,7 +181,14 @@ function createWorkspaceShell() {
 
   const youtubeUrl = useState<string>('youtubeUrl', () => '');
   const language = useState<string>('language', () => 'id');
-  const whisperModel = useState<string>('whisperModel', () => 'base');
+  const transcriptionEngine = useState<TranscriptionEngineId>(
+    'transcriptionEngine',
+    () => DEFAULT_TRANSCRIPTION_ENGINE
+  );
+  const whisperModel = useState<string>(
+    'whisperModel',
+    () => DEFAULT_WHISPER_MODEL
+  );
 
   const canRetryLastAnalysis = computed(() => {
     const last = lastAnalysisRequest.value;
@@ -230,6 +242,7 @@ function createWorkspaceShell() {
     bindShellPersistence({
       promptRepo,
       library: {
+        transcriptionEngine,
         whisperModel,
         language,
         lastAccessedVideoId: library.lastAccessedVideoId,
@@ -425,6 +438,10 @@ function createWorkspaceShell() {
     checkSystemHealth: diagnostics.checkSystemHealth,
     invalidateSystemHealthCache: diagnostics.invalidateSystemHealthCache,
     detectHardwareProfile: diagnostics.detectHardwareProfile,
+    ensureHardwareProfileDetected: diagnostics.ensureHardwareProfileDetected,
+    transcriptionEngineSyncVersion: diagnostics.transcriptionEngineSyncVersion,
+    whisperModelSyncVersion: diagnostics.whisperModelSyncVersion,
+    transcriptionEngines: TRANSCRIPTION_ENGINES,
     whisperModels: WHISPER_MODELS,
     hookDiscoveryModels: HOOK_DISCOVERY_MODELS,
 
@@ -525,6 +542,7 @@ function createWorkspaceShell() {
     activeHook,
     youtubeUrl,
     language,
+    transcriptionEngine,
     whisperModel,
 
     // Pure shell helpers

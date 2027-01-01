@@ -49,6 +49,10 @@ const mockExtractClip = vi.fn().mockResolvedValue(undefined);
 const mockExtractionMode = ref('preset');
 const mockSelectedPresetId = ref('auto');
 const mockSelectedPrompt = ref('prompt.json');
+const mockTranscriptionEngine = ref<'tinyasr' | 'faster-whisper'>('tinyasr');
+const mockWhisperModel = ref<'medium' | 'large-v3'>('medium');
+const mockTranscriptionEngineSyncVersion = ref(0);
+const mockWhisperModelSyncVersion = ref(0);
 
 vi.mock('~/composables/useWorkspaceShell', () => ({
   useWorkspaceShell: () => ({
@@ -70,6 +74,10 @@ vi.mock('~/composables/useWorkspaceShell', () => ({
     extractionMode: mockExtractionMode,
     selectedPresetId: mockSelectedPresetId,
     selectedPrompt: mockSelectedPrompt,
+    transcriptionEngine: mockTranscriptionEngine,
+    whisperModel: mockWhisperModel,
+    transcriptionEngineSyncVersion: mockTranscriptionEngineSyncVersion,
+    whisperModelSyncVersion: mockWhisperModelSyncVersion,
     folderName: mockFolderName,
     jobId: mockJobId,
     jobStatus: mockJobStatus,
@@ -110,6 +118,11 @@ describe('useCommandPalette Composable', () => {
     mockStartSafetyBuffer.value = 2.0;
     mockIsNavigatingToEditor.value = false;
     mockLastAccessedClip.value = null;
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
+    mockTranscriptionEngineSyncVersion.value = 0;
+    mockWhisperModelSyncVersion.value = 0;
+    localStorage.clear();
   });
 
   afterEach(() => {
@@ -855,5 +868,83 @@ describe('useCommandPalette Composable', () => {
     expect(mockExtractionMode.value).toBe('preset');
     expect(mockSelectedPresetId.value).toBe('gaming_clutch');
     expect(pushSpy).toHaveBeenCalledWith('/');
+  });
+
+  it('switches cached Whisper model inline without navigating and routes uncached models to Settings', async () => {
+    const putBodies: unknown[] = [];
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn(
+        async (url: string, options?: { method?: string; body?: unknown }) => {
+          if (url.includes('/api/whisper/models')) {
+            return {
+              models: {
+                medium: {
+                  model_id: 'medium',
+                  repo_id: 'Systran/faster-whisper-medium',
+                  downloaded: true,
+                  size_bytes: 1_530_000_000,
+                  estimated_size_bytes: 1_530_000_000
+                },
+                'large-v3': {
+                  model_id: 'large-v3',
+                  repo_id: 'Systran/faster-whisper-large-v3',
+                  downloaded: false,
+                  size_bytes: 0,
+                  estimated_size_bytes: 3_090_000_000
+                }
+              },
+              active_download: {
+                status: 'idle',
+                model_id: null,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                percent: 0,
+                current_file: null,
+                error: null
+              }
+            };
+          }
+          if (
+            url.includes('/api/system-settings') &&
+            options?.method === 'PUT'
+          ) {
+            putBodies.push(options.body);
+            return { status: 'ok' };
+          }
+          return {};
+        }
+      )
+    );
+
+    const palette = useCommandPalette();
+    palette.open();
+
+    const medItem = palette.allItems.value.find(
+      i => i.id === 'switch-transcription-whisper-medium'
+    );
+    expect(medItem).toBeDefined();
+    await medItem!.handler();
+
+    expect(putBodies).toEqual([
+      { TRANSCRIPTION_ENGINE: 'faster-whisper', WHISPER_MODEL: 'medium' }
+    ]);
+    expect(mockTranscriptionEngine.value).toBe('faster-whisper');
+    expect(mockWhisperModel.value).toBe('medium');
+    expect(mockTranscriptionEngineSyncVersion.value).toBe(1);
+    expect(mockWhisperModelSyncVersion.value).toBe(1);
+    expect(localStorage.getItem('yonru_model')).toBe('medium');
+    expect(pushSpy).not.toHaveBeenCalled();
+
+    const largeItem = palette.allItems.value.find(
+      i => i.id === 'switch-transcription-whisper-large-v3'
+    );
+    expect(largeItem).toBeDefined();
+    await largeItem!.handler();
+
+    expect(pushSpy).toHaveBeenCalledWith({
+      path: '/settings',
+      query: { tab: 'whisper', downloadModel: 'large-v3' }
+    });
   });
 });

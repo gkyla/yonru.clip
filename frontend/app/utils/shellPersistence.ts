@@ -11,13 +11,19 @@ import {
   isPresetCompatibleWithMode,
   isValidPromptPresetId
 } from './promptPresets';
-import { parseWhisperModel } from './whisperModels';
+import { parseTranscriptionEngine } from './transcriptionEngines';
+import {
+  DEFAULT_WHISPER_MODEL,
+  isLegacyWhisperModel,
+  parseWhisperModel
+} from './whisperModels';
 import type {
   ContentMode,
   HookExtractionMode,
   HookIntentPreset,
   CachedVideo,
-  LastAccessedClip
+  LastAccessedClip,
+  TranscriptionEngineId
 } from '../types/clipper';
 
 export const SHELL_STORAGE_KEYS = {
@@ -28,6 +34,7 @@ export const SHELL_STORAGE_KEYS = {
   FOCUS_TOPIC: 'yonru_focus_topic',
   MIN_DURATION: 'yonru_min_duration',
   MAX_DURATION: 'yonru_max_duration',
+  TRANSCRIPTION_ENGINE: 'yonru_transcription_engine',
   MODEL: 'yonru_model',
   LANGUAGE: 'yonru_language',
   LAST_VIDEO: 'yonru_last_video',
@@ -74,6 +81,7 @@ export interface ShellSettingsSchema {
   focusTopic?: string;
   minDuration?: number;
   maxDuration?: number;
+  transcriptionEngine?: TranscriptionEngineId;
   whisperModel?: string;
   language?: string;
   lastVideoId?: string;
@@ -92,6 +100,7 @@ export interface ShellPromptReactivityContext {
 }
 
 export interface ShellLibraryReactivityContext {
+  transcriptionEngine?: Ref<TranscriptionEngineId>;
   whisperModel?: Ref<string>;
   language?: Ref<string>;
   lastAccessedVideoId?: Ref<string | null>;
@@ -109,6 +118,7 @@ export interface ShellPersistenceContext {
   focusTopic?: Ref<string>;
   minDuration?: Ref<number>;
   maxDuration?: Ref<number>;
+  transcriptionEngine?: Ref<TranscriptionEngineId>;
   whisperModel?: Ref<string>;
   language?: Ref<string>;
   lastAccessedVideoId?: Ref<string | null>;
@@ -182,10 +192,33 @@ export function loadShellSettings(): ShellSettingsSchema {
       }
     }
 
-    const savedModel = parseWhisperModel(
-      localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)
+    const rawEngine = localStorage.getItem(
+      SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE
     );
-    if (savedModel) settings.whisperModel = savedModel;
+    const savedEngine = parseTranscriptionEngine(rawEngine);
+    const rawModel = localStorage.getItem(SHELL_STORAGE_KEYS.MODEL);
+    const savedModel = parseWhisperModel(rawModel);
+
+    if (isLegacyWhisperModel(rawModel)) {
+      if (!savedEngine || savedEngine === 'faster-whisper') {
+        settings.transcriptionEngine = 'tinyasr';
+        localStorage.setItem(
+          SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE,
+          'tinyasr'
+        );
+      } else {
+        settings.transcriptionEngine = savedEngine;
+      }
+      settings.whisperModel = DEFAULT_WHISPER_MODEL;
+      localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, DEFAULT_WHISPER_MODEL);
+    } else if (!savedEngine && savedModel) {
+      // Preserve explicit power-user medium/large-v3 choices when engine key was absent.
+      settings.transcriptionEngine = 'faster-whisper';
+      settings.whisperModel = savedModel;
+    } else {
+      if (savedEngine) settings.transcriptionEngine = savedEngine;
+      if (savedModel) settings.whisperModel = savedModel;
+    }
 
     const savedLanguage = localStorage.getItem(SHELL_STORAGE_KEYS.LANGUAGE);
     if (savedLanguage) settings.language = savedLanguage;
@@ -261,6 +294,8 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
   };
 
   const library: ShellLibraryReactivityContext = {
+    transcriptionEngine:
+      ctx.library?.transcriptionEngine ?? ctx.transcriptionEngine,
     whisperModel: ctx.library?.whisperModel ?? ctx.whisperModel,
     language: ctx.library?.language ?? ctx.language,
     lastAccessedVideoId:
@@ -307,6 +342,9 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
     if (promptRepo.minDuration) promptRepo.minDuration.value = defaults.min;
     if (promptRepo.maxDuration) promptRepo.maxDuration.value = defaults.max;
   }
+  if (saved.transcriptionEngine !== undefined && library.transcriptionEngine) {
+    library.transcriptionEngine.value = saved.transcriptionEngine;
+  }
   if (saved.whisperModel !== undefined && library.whisperModel) {
     library.whisperModel.value = saved.whisperModel;
   }
@@ -343,6 +381,10 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
     bindPersistedRef(promptRepo.focusTopic, SHELL_STORAGE_KEYS.FOCUS_TOPIC);
     bindPersistedRef(promptRepo.minDuration, SHELL_STORAGE_KEYS.MIN_DURATION);
     bindPersistedRef(promptRepo.maxDuration, SHELL_STORAGE_KEYS.MAX_DURATION);
+    bindPersistedRef(
+      library.transcriptionEngine,
+      SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE
+    );
     bindPersistedRef(library.whisperModel, SHELL_STORAGE_KEYS.MODEL);
     bindPersistedRef(library.language, SHELL_STORAGE_KEYS.LANGUAGE);
   });

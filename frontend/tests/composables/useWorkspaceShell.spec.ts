@@ -83,14 +83,14 @@ describe('useWorkspaceShell Composable', () => {
 
   it('keeps initShellPersistence idempotent across repeated calls', () => {
     const shell = useWorkspaceShell();
-    localStorage.setItem('yonru_model', 'small');
+    localStorage.setItem('yonru_model', 'large-v3');
 
     shell.initShellPersistence();
-    expect(shell.whisperModel.value).toBe('small');
+    expect(shell.whisperModel.value).toBe('large-v3');
 
-    localStorage.setItem('yonru_model', 'tiny');
+    localStorage.setItem('yonru_model', 'medium');
     shell.initShellPersistence();
-    expect(shell.whisperModel.value).toBe('small');
+    expect(shell.whisperModel.value).toBe('large-v3');
   });
 
   it('executes stopPolling, isPolling, and resetWorkspace synchronously without loading editor state when unregistered', () => {
@@ -321,10 +321,10 @@ describe('useWorkspaceShell Composable', () => {
 
       // Subsequent call from root app.vue is a no-op because initialization is latched
       shell.initPersistence();
-      shell.whisperModel.value = 'medium';
+      shell.whisperModel.value = 'large-v3';
       await nextTick();
 
-      expect(localStorage.getItem('yonru_model')).toBe('medium');
+      expect(localStorage.getItem('yonru_model')).toBe('large-v3');
     } finally {
       nuxtApp.payload.state = originalPayloadState;
     }

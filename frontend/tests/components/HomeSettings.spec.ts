@@ -20,6 +20,9 @@ const mockHardwareProfile = ref<any>(null);
 const mockDetectingHardware = ref(false);
 const mockHardwareError = ref<string | null>(null);
 const mockDetectHardwareProfile = vi.fn();
+const mockTranscriptionEngine = ref<'faster-whisper' | 'tinyasr'>(
+  'faster-whisper'
+);
 const mockWhisperModel = ref('base');
 const mockGeminiModel = ref('gemini-3.5-flash-lite');
 const mockGeminiThinkingLevel = ref('auto');
@@ -44,6 +47,7 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
     detectingHardware: mockDetectingHardware,
     hardwareError: mockHardwareError,
     detectHardwareProfile: mockDetectHardwareProfile,
+    transcriptionEngine: mockTranscriptionEngine,
     whisperModel: mockWhisperModel,
     geminiModel: mockGeminiModel,
     geminiThinkingLevel: mockGeminiThinkingLevel,
@@ -101,12 +105,14 @@ describe('HomeSettings Component', () => {
   beforeEach(async () => {
     localStorage.clear();
     await useRouter().replace({ query: {} });
+    useState<number>('transcriptionEngineSyncVersion', () => 0).value = 0;
     useState<number>('whisperModelSyncVersion', () => 0).value = 0;
     mockEnvConfig = 'key_1, key_2';
     mockSettingsScrollTarget.value = null;
     mockSystemHealth.value = {};
     mockHealthError.value = null;
     mockHardwareError.value = null;
+    mockTranscriptionEngine.value = 'faster-whisper';
     mockWhisperModel.value = 'base';
     mockGeminiModel.value = 'gemini-3.5-flash-lite';
     mockGeminiThinkingLevel.value = 'auto';
@@ -1561,66 +1567,78 @@ describe('HomeSettings Component', () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain('Transcription');
-    expect(wrapper.text()).toContain('Calculate estimated transcription speed');
+    expect(wrapper.text()).toContain(
+      'Scan hardware to check CUDA 12 GPU support'
+    );
     expect(wrapper.text()).toContain('Calculate Speed');
   });
 
-  it('triggers detectHardwareProfile on button click and renders Bento specs with recommendation and top-3 intent tiers', async () => {
+  it('triggers detectHardwareProfile on button click and renders specs, CUDA status, and unified 3 cards', async () => {
     const fakeProfile = {
       cpu: { brand: 'Apple M3', arch: 'arm64', cores: 8, os: 'Darwin' },
       memory: { total_gb: 16.0 },
       gpu: {
         type: 'apple_silicon',
         name: 'Apple M3 (Unified Memory)',
-        vram_gb: 16.0
+        vram_gb: 16.0,
+        cuda_available: false
       },
-      recommended_model: 'small',
-      recommendation_reason: 'Optimal balance for 16GB RAM.',
-      top_intents: {
-        fastest: {
-          model: 'tiny',
-          label: 'Fastest Draft',
-          tag: 'Fastest',
-          estimated_seconds: 3,
-          display_time: '~3s / 60s clip',
-          desc: 'Ultra-fast preview'
-        },
-        balanced: {
-          model: 'small',
-          label: 'Sweet Spot',
-          tag: 'Balanced',
-          estimated_seconds: 16,
-          display_time: '~16s / 60s clip',
-          desc: 'Best balance'
-        },
-        accurate: {
-          model: 'medium',
-          label: 'Best Accuracy',
-          tag: 'Accurate',
-          estimated_seconds: 39,
-          display_time: '~39s / 60s clip',
-          desc: 'High precision'
-        }
+      recommended_option: 'tinyasr',
+      recommended_model: 'medium',
+      recommended_engine: 'tinyasr',
+      recommendation_reason: 'TinyASR is recommended on Apple M3.',
+      engine_estimates: {
+        tinyasr: { estimated_seconds: 4, display_text: '~4s / 60s clip' }
       },
       model_estimates: {
-        tiny: { estimated_seconds: 3, display_text: '~3s / 60s clip' },
-        base: { estimated_seconds: 6, display_text: '~6s / 60s clip' },
-        small: { estimated_seconds: 16, display_text: '~16s / 60s clip' },
-        medium: { estimated_seconds: 39, display_text: '~39s / 60s clip' },
-        'large-v3': { estimated_seconds: 84, display_text: '~84s / 60s clip' }
+        medium: { estimated_seconds: 22, display_text: '~22s / 60s clip' },
+        'large-v3': { estimated_seconds: 45, display_text: '~45s / 60s clip' }
       },
       model_capacities: {
-        tiny: { status: 'supported' },
-        base: { status: 'supported' },
-        small: { status: 'optimal' },
         medium: { status: 'supported' },
-        'large-v3': { status: 'heavy', warning: 'Requires ~10 GB free memory.' }
+        'large-v3': { status: 'heavy', warning: 'Requires ~6 GB VRAM.' }
       }
     };
     mockDetectHardwareProfile.mockImplementation(async () => {
       mockHardwareProfile.value = fakeProfile;
       return fakeProfile;
     });
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('/api/whisper/models')) {
+          return {
+            models: {
+              medium: {
+                model_id: 'medium',
+                repo_id: 'Systran/faster-whisper-medium',
+                downloaded: true,
+                size_bytes: 1_530_000_000,
+                estimated_size_bytes: 1_530_000_000
+              },
+              'large-v3': {
+                model_id: 'large-v3',
+                repo_id: 'Systran/faster-whisper-large-v3',
+                downloaded: true,
+                size_bytes: 3_090_000_000,
+                estimated_size_bytes: 3_090_000_000
+              }
+            },
+            active_download: {
+              status: 'idle',
+              model_id: null,
+              downloaded_bytes: 0,
+              total_bytes: 0,
+              percent: 0,
+              current_file: null,
+              error: null
+            }
+          };
+        }
+        return {};
+      })
+    );
 
     const wrapper = mount(HomeSettings, {
       global: {
@@ -1647,34 +1665,34 @@ describe('HomeSettings Component', () => {
     expect(wrapper.text()).toContain('Apple M3');
     expect(wrapper.text()).toContain('16 GB RAM');
     expect(wrapper.text()).toContain('Re-scan');
-    expect(wrapper.text()).toContain('Tiny');
-    expect(wrapper.text()).toContain('Base');
-    expect(wrapper.text()).toContain('Small');
-    expect(wrapper.text()).toContain('Medium');
-    expect(wrapper.text()).toContain('Large-v3');
-    expect(wrapper.text()).toContain('~3s / 60s clip');
-    expect(wrapper.text()).toContain('~16s / 60s clip');
-    expect(wrapper.text()).toContain('~39s / 60s clip');
+    expect(wrapper.text()).toContain('TinyASR');
+    expect(wrapper.text()).toContain('Whisper Medium');
+    expect(wrapper.text()).toContain('Whisper Large-v3');
+    expect(wrapper.text()).toContain('~4s / 60s clip');
+    expect(wrapper.text()).toContain('~22s / 60s clip');
+    expect(wrapper.text()).toContain('~45s / 60s clip');
 
-    // Click tiny model card to select tiny
-    const tinyCard = wrapper
-      .findAll('button')
-      .find(b => b.text().includes('Tiny'));
-    expect(tinyCard).toBeDefined();
-    await tinyCard!.trigger('click');
-    await flushPromises();
-
-    expect(mockWhisperModel.value).toBe('tiny');
-
-    // Click medium model card to select medium
+    // Click Whisper Medium (cached) to activate it
     const mediumCard = wrapper
-      .findAll('button')
-      .find(b => b.text().includes('Medium'));
+      .find('[aria-label="Transcription engine"]')
+      .findAll('button[role="radio"]')
+      .find(b => b.text().includes('Whisper Medium'));
     expect(mediumCard).toBeDefined();
     await mediumCard!.trigger('click');
     await flushPromises();
 
     expect(mockWhisperModel.value).toBe('medium');
+
+    // Click Whisper Large-v3 (cached) to activate it
+    const largeCard = wrapper
+      .find('[aria-label="Transcription engine"]')
+      .findAll('button[role="radio"]')
+      .find(b => b.text().includes('Whisper Large-v3'));
+    expect(largeCard).toBeDefined();
+    await largeCard!.trigger('click');
+    await flushPromises();
+
+    expect(mockWhisperModel.value).toBe('large-v3');
   });
 
   it('displays warning badge on heavy model cards', async () => {
@@ -2187,13 +2205,51 @@ describe('HomeSettings Component', () => {
     expect(localStorage.getItem('yonru_model')).toBe('small');
   });
 
-  it('persists selected Whisper model via PUT /api/system-settings, updates localStorage, shows toast, and refreshes health', async () => {
+  function buildWhisperModelsStatus(
+    downloaded: Array<'medium' | 'large-v3'> = ['medium', 'large-v3'],
+    activeDownload?: Record<string, unknown>
+  ) {
+    return {
+      models: {
+        medium: {
+          model_id: 'medium',
+          repo_id: 'Systran/faster-whisper-medium',
+          downloaded: downloaded.includes('medium'),
+          size_bytes: downloaded.includes('medium') ? 1_530_000_000 : 0,
+          estimated_size_bytes: 1_530_000_000
+        },
+        'large-v3': {
+          model_id: 'large-v3',
+          repo_id: 'Systran/faster-whisper-large-v3',
+          downloaded: downloaded.includes('large-v3'),
+          size_bytes: downloaded.includes('large-v3') ? 3_090_000_000 : 0,
+          estimated_size_bytes: 3_090_000_000
+        }
+      },
+      active_download: activeDownload ?? {
+        status: 'idle',
+        model_id: null,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 0,
+        current_file: null,
+        error: null
+      }
+    };
+  }
+
+  it('persists selected cached Whisper model via PUT /api/system-settings, updates localStorage, shows toast, and refreshes health', async () => {
     const putBodies: unknown[] = [];
 
     vi.stubGlobal(
       '$fetch',
       vi.fn().mockImplementation((url, options) => {
         const urlStr = String(url);
+        if (urlStr.includes('/api/whisper/models')) {
+          return Promise.resolve(
+            buildWhisperModelsStatus(['medium', 'large-v3'])
+          );
+        }
         if (
           urlStr.includes('/api/system-settings') &&
           options?.method === 'PUT'
@@ -2202,12 +2258,14 @@ describe('HomeSettings Component', () => {
           return Promise.resolve({ status: 'ok' });
         }
         if (urlStr.includes('/api/system-settings')) {
-          return Promise.resolve(buildSystemSettingsResponse('base'));
+          return Promise.resolve(buildSystemSettingsResponse('medium'));
         }
         return Promise.resolve({});
       })
     );
 
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
     const wrapper = mount(HomeSettings, {
       global: { stubs: { Icon: true, NuxtIcon: true } }
     });
@@ -2216,26 +2274,36 @@ describe('HomeSettings Component', () => {
     await openTranscriptionTab(wrapper);
     mockCheckSystemHealth.mockClear();
 
-    await selectWhisperCard(wrapper, 'Medium');
+    await selectWhisperCard(wrapper, 'Whisper Large-v3');
     await flushPromises();
 
-    expect(putBodies).toEqual([{ WHISPER_MODEL: 'medium' }]);
-    expect(mockWhisperModel.value).toBe('medium');
-    expect(localStorage.getItem('yonru_model')).toBe('medium');
+    expect(putBodies).toEqual([
+      { TRANSCRIPTION_ENGINE: 'faster-whisper', WHISPER_MODEL: 'large-v3' }
+    ]);
+    expect(mockTranscriptionEngine.value).toBe('faster-whisper');
+    expect(mockWhisperModel.value).toBe('large-v3');
+    expect(localStorage.getItem('yonru_model')).toBe('large-v3');
     expect(mockShowToast).toHaveBeenCalledWith(
-      'Transcription model switched to Medium.',
+      'Transcription switched to Whisper Large-v3.',
       'success'
     );
     expect(mockCheckSystemHealth).toHaveBeenCalledTimes(1);
   });
 
   it('rolls back Whisper model and localStorage when PUT /api/system-settings fails', async () => {
-    localStorage.setItem('yonru_model', 'small');
+    localStorage.setItem('yonru_model', 'medium');
+    mockTranscriptionEngine.value = 'faster-whisper';
+    mockWhisperModel.value = 'medium';
 
     vi.stubGlobal(
       '$fetch',
       vi.fn().mockImplementation((url, options) => {
         const urlStr = String(url);
+        if (urlStr.includes('/api/whisper/models')) {
+          return Promise.resolve(
+            buildWhisperModelsStatus(['medium', 'large-v3'])
+          );
+        }
         if (
           urlStr.includes('/api/system-settings') &&
           options?.method === 'PUT'
@@ -2245,7 +2313,7 @@ describe('HomeSettings Component', () => {
           });
         }
         if (urlStr.includes('/api/system-settings')) {
-          return Promise.resolve(buildSystemSettingsResponse('small'));
+          return Promise.resolve(buildSystemSettingsResponse('medium'));
         }
         return Promise.resolve({});
       })
@@ -2255,14 +2323,14 @@ describe('HomeSettings Component', () => {
       global: { stubs: { Icon: true, NuxtIcon: true } }
     });
     await flushPromises();
-    expect(mockWhisperModel.value).toBe('small');
+    expect(mockWhisperModel.value).toBe('medium');
 
     await openTranscriptionTab(wrapper);
-    await selectWhisperCard(wrapper, 'Medium');
+    await selectWhisperCard(wrapper, 'Whisper Large-v3');
     await flushPromises();
 
-    expect(mockWhisperModel.value).toBe('small');
-    expect(localStorage.getItem('yonru_model')).toBe('small');
+    expect(mockWhisperModel.value).toBe('medium');
+    expect(localStorage.getItem('yonru_model')).toBe('medium');
     expect(mockShowToast).toHaveBeenCalledWith(
       expect.stringContaining('Failed to switch transcription model'),
       'error'
@@ -2270,20 +2338,27 @@ describe('HomeSettings Component', () => {
   });
 
   it('keeps latest Whisper selection when an earlier in-flight PUT fails after a newer PUT succeeds', async () => {
-    let rejectSmall!: (err: unknown) => void;
+    let rejectLarge!: (err: unknown) => void;
     let resolveMedium!: (val: unknown) => void;
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
 
     vi.stubGlobal(
       '$fetch',
       vi.fn().mockImplementation((url, options) => {
         const urlStr = String(url);
+        if (urlStr.includes('/api/whisper/models')) {
+          return Promise.resolve(
+            buildWhisperModelsStatus(['medium', 'large-v3'])
+          );
+        }
         if (
           urlStr.includes('/api/system-settings') &&
           options?.method === 'PUT'
         ) {
-          if (options.body?.WHISPER_MODEL === 'small') {
+          if (options.body?.WHISPER_MODEL === 'large-v3') {
             return new Promise((_resolve, reject) => {
-              rejectSmall = reject;
+              rejectLarge = reject;
             });
           }
           if (options.body?.WHISPER_MODEL === 'medium') {
@@ -2293,7 +2368,7 @@ describe('HomeSettings Component', () => {
           }
         }
         if (urlStr.includes('/api/system-settings')) {
-          return Promise.resolve(buildSystemSettingsResponse('base'));
+          return Promise.resolve(buildSystemSettingsResponse('medium'));
         }
         return Promise.resolve({});
       })
@@ -2305,13 +2380,13 @@ describe('HomeSettings Component', () => {
     await flushPromises();
 
     await openTranscriptionTab(wrapper);
-    await selectWhisperCard(wrapper, 'Small');
-    await selectWhisperCard(wrapper, 'Medium');
+    await selectWhisperCard(wrapper, 'Whisper Large-v3');
+    await selectWhisperCard(wrapper, 'Whisper Medium');
 
     resolveMedium({ status: 'ok' });
     await flushPromises();
 
-    rejectSmall({ data: { detail: 'Transient network error' } });
+    rejectLarge({ data: { detail: 'Transient network error' } });
     await flushPromises();
 
     expect(mockWhisperModel.value).toBe('medium');
@@ -2323,20 +2398,27 @@ describe('HomeSettings Component', () => {
   });
 
   it('rolls back to the newest server-confirmed Whisper model when an earlier rapid PUT succeeded before a newer PUT failed', async () => {
-    let resolveSmall!: (val: unknown) => void;
+    let resolveLarge!: (val: unknown) => void;
     let rejectMedium!: (err: unknown) => void;
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
 
     vi.stubGlobal(
       '$fetch',
       vi.fn().mockImplementation((url, options) => {
         const urlStr = String(url);
+        if (urlStr.includes('/api/whisper/models')) {
+          return Promise.resolve(
+            buildWhisperModelsStatus(['medium', 'large-v3'])
+          );
+        }
         if (
           urlStr.includes('/api/system-settings') &&
           options?.method === 'PUT'
         ) {
-          if (options.body?.WHISPER_MODEL === 'small') {
+          if (options.body?.WHISPER_MODEL === 'large-v3') {
             return new Promise(resolve => {
-              resolveSmall = resolve;
+              resolveLarge = resolve;
             });
           }
           if (options.body?.WHISPER_MODEL === 'medium') {
@@ -2346,7 +2428,7 @@ describe('HomeSettings Component', () => {
           }
         }
         if (urlStr.includes('/api/system-settings')) {
-          return Promise.resolve(buildSystemSettingsResponse('base'));
+          return Promise.resolve(buildSystemSettingsResponse('medium'));
         }
         return Promise.resolve({});
       })
@@ -2358,34 +2440,41 @@ describe('HomeSettings Component', () => {
     await flushPromises();
 
     await openTranscriptionTab(wrapper);
-    await selectWhisperCard(wrapper, 'Small');
-    await selectWhisperCard(wrapper, 'Medium');
+    await selectWhisperCard(wrapper, 'Whisper Large-v3');
+    await selectWhisperCard(wrapper, 'Whisper Medium');
 
-    resolveSmall({ status: 'ok' });
+    resolveLarge({ status: 'ok' });
     await flushPromises();
 
     rejectMedium({ data: { detail: 'Failed to save medium' } });
     await flushPromises();
 
-    expect(mockWhisperModel.value).toBe('small');
-    expect(localStorage.getItem('yonru_model')).toBe('small');
+    expect(mockWhisperModel.value).toBe('large-v3');
+    expect(localStorage.getItem('yonru_model')).toBe('large-v3');
   });
 
   it('syncs UI and localStorage when an earlier PUT resolves after the newer PUT already failed', async () => {
-    let resolveSmall!: (val: unknown) => void;
+    let resolveLarge!: (val: unknown) => void;
     let rejectMedium!: (err: unknown) => void;
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
 
     vi.stubGlobal(
       '$fetch',
       vi.fn().mockImplementation((url, options) => {
         const urlStr = String(url);
+        if (urlStr.includes('/api/whisper/models')) {
+          return Promise.resolve(
+            buildWhisperModelsStatus(['medium', 'large-v3'])
+          );
+        }
         if (
           urlStr.includes('/api/system-settings') &&
           options?.method === 'PUT'
         ) {
-          if (options.body?.WHISPER_MODEL === 'small') {
+          if (options.body?.WHISPER_MODEL === 'large-v3') {
             return new Promise(resolve => {
-              resolveSmall = resolve;
+              resolveLarge = resolve;
             });
           }
           if (options.body?.WHISPER_MODEL === 'medium') {
@@ -2395,7 +2484,7 @@ describe('HomeSettings Component', () => {
           }
         }
         if (urlStr.includes('/api/system-settings')) {
-          return Promise.resolve(buildSystemSettingsResponse('base'));
+          return Promise.resolve(buildSystemSettingsResponse('medium'));
         }
         return Promise.resolve({});
       })
@@ -2407,27 +2496,34 @@ describe('HomeSettings Component', () => {
     await flushPromises();
 
     await openTranscriptionTab(wrapper);
-    await selectWhisperCard(wrapper, 'Small');
-    await selectWhisperCard(wrapper, 'Medium');
+    await selectWhisperCard(wrapper, 'Whisper Large-v3');
+    await selectWhisperCard(wrapper, 'Whisper Medium');
 
     rejectMedium({ data: { detail: 'Failed to save medium' } });
     await flushPromises();
-    expect(mockWhisperModel.value).toBe('base');
+    expect(mockWhisperModel.value).toBe('medium');
 
-    resolveSmall({ status: 'ok' });
+    resolveLarge({ status: 'ok' });
     await flushPromises();
 
-    expect(mockWhisperModel.value).toBe('small');
-    expect(localStorage.getItem('yonru_model')).toBe('small');
+    expect(mockWhisperModel.value).toBe('large-v3');
+    expect(localStorage.getItem('yonru_model')).toBe('large-v3');
   });
 
   it('does not let a stale GET /api/system-settings response overwrite a newer Whisper selection', async () => {
     let resolveSettingsGet!: (val: unknown) => void;
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
 
     vi.stubGlobal(
       '$fetch',
       vi.fn().mockImplementation((url, options) => {
         const urlStr = String(url);
+        if (urlStr.includes('/api/whisper/models')) {
+          return Promise.resolve(
+            buildWhisperModelsStatus(['medium', 'large-v3'])
+          );
+        }
         if (
           urlStr.includes('/api/system-settings') &&
           options?.method === 'PUT'
@@ -2447,16 +2543,16 @@ describe('HomeSettings Component', () => {
       global: { stubs: { Icon: true, NuxtIcon: true } }
     });
     await openTranscriptionTab(wrapper);
-    await selectWhisperCard(wrapper, 'Medium');
+    await selectWhisperCard(wrapper, 'Whisper Large-v3');
     await flushPromises();
 
-    expect(mockWhisperModel.value).toBe('medium');
+    expect(mockWhisperModel.value).toBe('large-v3');
 
-    resolveSettingsGet(buildSystemSettingsResponse('tiny'));
+    resolveSettingsGet(buildSystemSettingsResponse('medium'));
     await flushPromises();
 
-    expect(mockWhisperModel.value).toBe('medium');
-    expect(localStorage.getItem('yonru_model')).toBe('medium');
+    expect(mockWhisperModel.value).toBe('large-v3');
+    expect(localStorage.getItem('yonru_model')).toBe('large-v3');
   });
 
   it('calls unforced checkSystemHealth on mount and invalidates cache + force-refreshes on recheck and settings mutations via DOM controls', async () => {
@@ -2490,6 +2586,11 @@ describe('HomeSettings Component', () => {
               NODE_PATH: '/custom/node'
             }
           });
+        }
+        if (urlStr.includes('/api/whisper/models')) {
+          return Promise.resolve(
+            buildWhisperModelsStatus(['medium', 'large-v3'])
+          );
         }
         if (urlStr.includes('/api/validate-gemini-key')) {
           return Promise.resolve({
@@ -2588,14 +2689,14 @@ describe('HomeSettings Component', () => {
       await flushPromises();
     });
 
-    // 4. Selecting a Whisper model in Transcription tab invalidates and force-refreshes
+    // 4. Selecting a cached Whisper model in Transcription tab invalidates and force-refreshes
     await clickSidebarTab('Transcription');
-    const smallCard = wrapper
+    const largeCard = wrapper
       .findAll('button[role="radio"]')
-      .find(b => b.text().includes('Small'));
-    expect(smallCard).toBeDefined();
+      .find(b => b.text().includes('Whisper Large-v3'));
+    expect(largeCard).toBeDefined();
     await assertInvalidatedAndForced(async () => {
-      await smallCard!.trigger('click');
+      await largeCard!.trigger('click');
       await flushPromises();
     });
 
@@ -3638,5 +3739,539 @@ describe('HomeSettings Component', () => {
     vm.keysList = [{ title: 'Primary', value: 'AIzaSyValidKey123456' }];
     await vm.saveApiKeys();
     expect(mockClearJobError).not.toHaveBeenCalled();
+  });
+
+  it('hydrates and saves TRANSCRIPTION_ENGINE, rolls back on error, updates sidebar badge, and clears TinyASR cache', async () => {
+    let shouldFailPut = false;
+    const putBodies: Array<Record<string, unknown>> = [];
+    let deleteCacheCalled = false;
+    let getCacheCalls = 0;
+
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn(
+        async (
+          url: string,
+          options?: { method?: string; body?: Record<string, unknown> }
+        ) => {
+          if (
+            url.includes('/api/system-settings') &&
+            (!options?.method || options.method === 'GET')
+          ) {
+            return {
+              settings: {
+                GEMINI_API_KEY: '',
+                GEMINI_MODEL: 'gemini-3.5-flash-lite',
+                GEMINI_THINKING_LEVEL: 'auto',
+                TRANSCRIPTION_ENGINE: 'tinyasr',
+                WHISPER_MODEL: 'medium',
+                FFMPEG_PATH: '',
+                NODE_PATH: ''
+              }
+            };
+          }
+          if (url.includes('/api/whisper/models')) {
+            return {
+              models: {
+                medium: {
+                  model_id: 'medium',
+                  repo_id: 'Systran/faster-whisper-medium',
+                  downloaded: false,
+                  size_bytes: 0,
+                  estimated_size_bytes: 1_530_000_000
+                },
+                'large-v3': {
+                  model_id: 'large-v3',
+                  repo_id: 'Systran/faster-whisper-large-v3',
+                  downloaded: false,
+                  size_bytes: 0,
+                  estimated_size_bytes: 3_090_000_000
+                }
+              },
+              active_download: {
+                status: 'idle',
+                model_id: null,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                percent: 0,
+                current_file: null,
+                error: null
+              }
+            };
+          }
+          if (
+            url.includes('/api/system-settings') &&
+            options?.method === 'PUT'
+          ) {
+            putBodies.push(options.body ?? {});
+            if (shouldFailPut) throw new Error('Backend rejected');
+            return { status: 'ok' };
+          }
+          if (
+            url.includes('/api/tinyasr/cache') &&
+            options?.method === 'DELETE'
+          ) {
+            deleteCacheCalled = true;
+            return {
+              status: 'ok',
+              deleted_count: 1,
+              cache_dir: '/cache/rev-0b8ad96c026b',
+              revision: '0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239',
+              packs: [],
+              pack_count: 0,
+              total_size_bytes: 0
+            };
+          }
+          if (url.includes('/api/tinyasr/cache')) {
+            getCacheCalls += 1;
+            return {
+              cache_dir: '/cache/rev-0b8ad96c026b',
+              revision: '0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239',
+              packs: [
+                {
+                  file: 'id-ms.tzf.gz',
+                  label: 'Indonesian, Malay',
+                  kind: 'language',
+                  size_bytes: 31307736
+                }
+              ],
+              pack_count: 1,
+              total_size_bytes: 31307736
+            };
+          }
+          if (url.includes('/api/cookies-status')) {
+            return { exists: false, size_bytes: 0, last_modified: null };
+          }
+          return {};
+        }
+      )
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: {
+        stubs: {
+          Icon: true,
+          NuxtIcon: true,
+          Transition: false
+        }
+      }
+    });
+    await flushPromises();
+
+    expect(mockTranscriptionEngine.value).toBe('tinyasr');
+    expect(mockWhisperModel.value).toBe('medium');
+    const vm = wrapper.vm as unknown as {
+      switchTab: (tab: string) => void;
+      updateTranscriptionEngine: (
+        engine: 'faster-whisper' | 'tinyasr'
+      ) => Promise<void>;
+      clearTinyasrCache: () => Promise<void>;
+      sections: Array<{ id: string; badgeText: string }>;
+      tinyasrCache: { pack_count: number } | null;
+    };
+
+    const transcriptionNav = vm.sections.find(s => s.id === 'whisper');
+    expect(transcriptionNav?.badgeText).toBe('TinyASR');
+
+    vm.switchTab('whisper');
+    await flushPromises();
+    expect(vm.tinyasrCache?.pack_count).toBe(1);
+    expect(getCacheCalls).toBe(1);
+
+    await vm.clearTinyasrCache();
+    expect(deleteCacheCalled).toBe(true);
+    expect(vm.tinyasrCache?.pack_count).toBe(0);
+
+    // Rollback on PUT failure
+    putBodies.length = 0;
+    shouldFailPut = true;
+    await vm.updateTranscriptionEngine('faster-whisper');
+    expect(putBodies[0]).toEqual({ TRANSCRIPTION_ENGINE: 'faster-whisper' });
+    expect(mockTranscriptionEngine.value).toBe('tinyasr');
+    expect(mockShowToast).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to switch transcription engine'),
+      'error'
+    );
+  });
+
+  it('starts background download for uncached Whisper, reconnects safely without cancelling on unmount, cancels cleanly, and reverts to TinyASR on active delete', async () => {
+    const calledUrls: string[] = [];
+    let isDownloading = false;
+    let isDownloaded = true;
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
+
+    vi.stubGlobal('EventSource', undefined);
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn(async (url: string, options?: { method?: string }) => {
+        const u = String(url);
+        calledUrls.push(`${options?.method ?? 'GET'} ${u}`);
+        if (u.includes('/api/system-settings')) {
+          return {
+            settings: {
+              GEMINI_API_KEY: '',
+              GEMINI_MODEL: 'gemini-3.5-flash-lite',
+              GEMINI_THINKING_LEVEL: 'auto',
+              TRANSCRIPTION_ENGINE: 'tinyasr',
+              WHISPER_MODEL: 'medium',
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          };
+        }
+        if (
+          u.includes('/api/whisper/models/medium/download') &&
+          options?.method === 'POST'
+        ) {
+          isDownloading = true;
+          return {
+            models: {
+              medium: {
+                model_id: 'medium',
+                repo_id: 'Systran/faster-whisper-medium',
+                downloaded: false,
+                size_bytes: 0,
+                estimated_size_bytes: 1_530_000_000
+              },
+              'large-v3': {
+                model_id: 'large-v3',
+                repo_id: 'Systran/faster-whisper-large-v3',
+                downloaded: isDownloaded,
+                size_bytes: isDownloaded ? 3_090_000_000 : 0,
+                estimated_size_bytes: 3_090_000_000
+              }
+            },
+            active_download: {
+              status: 'downloading',
+              model_id: 'medium',
+              downloaded_bytes: 150_000_000,
+              total_bytes: 1_530_000_000,
+              percent: 10,
+              current_file: 'model.bin',
+              error: null
+            }
+          };
+        }
+        if (
+          u.includes('/api/whisper/models/download/cancel') &&
+          options?.method === 'POST'
+        ) {
+          isDownloading = false;
+          return {
+            status: 'ok',
+            active_download: {
+              status: 'cancelled',
+              model_id: 'medium',
+              downloaded_bytes: 150_000_000,
+              total_bytes: 1_530_000_000,
+              percent: 10,
+              current_file: null,
+              error: null
+            }
+          };
+        }
+        if (
+          u.includes('/api/whisper/models/large-v3') &&
+          options?.method === 'DELETE'
+        ) {
+          isDownloaded = false;
+          return {
+            status: 'ok',
+            freed_bytes: 3_090_000_000,
+            switched_to_tinyasr: true,
+            models: {
+              medium: {
+                model_id: 'medium',
+                repo_id: 'Systran/faster-whisper-medium',
+                downloaded: false,
+                size_bytes: 0,
+                estimated_size_bytes: 1_530_000_000
+              },
+              'large-v3': {
+                model_id: 'large-v3',
+                repo_id: 'Systran/faster-whisper-large-v3',
+                downloaded: false,
+                size_bytes: 0,
+                estimated_size_bytes: 3_090_000_000
+              }
+            },
+            active_download: {
+              status: 'idle',
+              model_id: null,
+              downloaded_bytes: 0,
+              total_bytes: 0,
+              percent: 0,
+              current_file: null,
+              error: null
+            }
+          };
+        }
+        if (u.includes('/api/whisper/models')) {
+          return {
+            models: {
+              medium: {
+                model_id: 'medium',
+                repo_id: 'Systran/faster-whisper-medium',
+                downloaded: false,
+                size_bytes: 0,
+                estimated_size_bytes: 1_530_000_000
+              },
+              'large-v3': {
+                model_id: 'large-v3',
+                repo_id: 'Systran/faster-whisper-large-v3',
+                downloaded: isDownloaded,
+                size_bytes: isDownloaded ? 3_090_000_000 : 0,
+                estimated_size_bytes: 3_090_000_000
+              }
+            },
+            active_download: isDownloading
+              ? {
+                  status: 'downloading',
+                  model_id: 'medium',
+                  downloaded_bytes: 400_000_000,
+                  total_bytes: 1_530_000_000,
+                  percent: 26,
+                  current_file: 'model.bin',
+                  error: null
+                }
+              : {
+                  status: 'idle',
+                  model_id: null,
+                  downloaded_bytes: 0,
+                  total_bytes: 0,
+                  percent: 0,
+                  current_file: null,
+                  error: null
+                }
+          };
+        }
+        if (u.includes('/api/tinyasr/cache')) {
+          return {
+            cache_dir: '/cache/rev-abc',
+            revision: '0b8ad96c',
+            packs: [],
+            pack_count: 0,
+            total_size_bytes: 0
+          };
+        }
+        return {};
+      })
+    );
+
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+    const tabBtn1 = wrapper
+      .findAll('nav[aria-label="Settings sections"] button')
+      .find(b => b.text().includes('Transcription'));
+    await tabBtn1!.trigger('click');
+    await flushPromises();
+
+    // 1. Click uncached Whisper Medium -> starts background download while TinyASR stays active
+    const medCard = wrapper
+      .find('[aria-label="Transcription engine"]')
+      .findAll('button[role="radio"]')
+      .find(b => b.text().includes('Whisper Medium'));
+    expect(medCard).toBeDefined();
+    await medCard!.trigger('click');
+    await flushPromises();
+
+    expect(
+      calledUrls.some(c => c.includes('/api/whisper/models/medium/download'))
+    ).toBe(true);
+    expect(mockTranscriptionEngine.value).toBe('tinyasr');
+    expect(
+      wrapper.find('[data-testid="download-progress-medium"]').exists()
+    ).toBe(true);
+
+    // 2. Unmount does NOT call /cancel
+    wrapper.unmount();
+    expect(calledUrls.some(c => c.includes('/download/cancel'))).toBe(false);
+
+    // 3. Remounting reconnects to the in-progress download
+    const wrapper2 = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+    const tabBtn2 = wrapper2
+      .findAll('nav[aria-label="Settings sections"] button')
+      .find(b => b.text().includes('Transcription'));
+    await tabBtn2!.trigger('click');
+    await flushPromises();
+    expect(
+      wrapper2.find('[data-testid="download-progress-medium"]').text()
+    ).toContain('26%');
+
+    // 4. Cancel keeps TinyASR active
+    const cancelBtn = wrapper2
+      .find('[data-testid="download-progress-medium"]')
+      .findAll('button')
+      .find(b => b.text().trim() === 'Cancel');
+    await cancelBtn!.trigger('click');
+    await flushPromises();
+    expect(
+      calledUrls.some(c => c.includes('/api/whisper/models/download/cancel'))
+    ).toBe(true);
+    expect(mockTranscriptionEngine.value).toBe('tinyasr');
+
+    // 5. Deleting active Whisper model reverts engine back to TinyASR
+    mockTranscriptionEngine.value = 'faster-whisper';
+    mockWhisperModel.value = 'large-v3';
+    await flushPromises();
+    await wrapper2
+      .find('[data-testid="delete-whisper-large-v3"]')
+      .trigger('click');
+    await flushPromises();
+    expect(
+      calledUrls.some(
+        c => c.includes('DELETE') && c.includes('/api/whisper/models/large-v3')
+      )
+    ).toBe(true);
+    expect(mockTranscriptionEngine.value).toBe('tinyasr');
+  });
+
+  it('consumes ?downloadModel=medium by stripping query and starting download when uncached', async () => {
+    const calledUrls: string[] = [];
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
+
+    vi.stubGlobal('EventSource', undefined);
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn(async (url: string, options?: { method?: string }) => {
+        const u = String(url);
+        calledUrls.push(`${options?.method ?? 'GET'} ${u}`);
+        if (u.includes('/api/system-settings')) {
+          return {
+            settings: {
+              GEMINI_API_KEY: '',
+              GEMINI_MODEL: 'gemini-3.5-flash-lite',
+              GEMINI_THINKING_LEVEL: 'auto',
+              TRANSCRIPTION_ENGINE: 'tinyasr',
+              WHISPER_MODEL: 'medium',
+              FFMPEG_PATH: '',
+              NODE_PATH: ''
+            }
+          };
+        }
+        if (
+          u.includes('/api/whisper/models/medium/download') &&
+          options?.method === 'POST'
+        ) {
+          return buildWhisperModelsStatus([], {
+            status: 'downloading',
+            model_id: 'medium',
+            downloaded_bytes: 120_000_000,
+            total_bytes: 1_530_000_000,
+            percent: 8,
+            current_file: 'Downloading model weights...',
+            error: null
+          });
+        }
+        if (u.includes('/api/whisper/models')) {
+          return buildWhisperModelsStatus([]);
+        }
+        if (u.includes('/api/tinyasr/cache')) {
+          return {
+            cache_dir: '/cache/rev-abc',
+            revision: '0b8ad96c',
+            packs: [],
+            pack_count: 0,
+            total_size_bytes: 0
+          };
+        }
+        return {};
+      })
+    );
+
+    await useRouter().replace({
+      query: { tab: 'whisper', downloadModel: 'medium' }
+    });
+    const wrapper = mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(useRoute().query.downloadModel).toBeUndefined();
+    });
+    expect(
+      calledUrls.some(
+        c =>
+          c.startsWith('POST ') &&
+          c.includes('/api/whisper/models/medium/download')
+      )
+    ).toBe(true);
+    expect(mockTranscriptionEngine.value).toBe('tinyasr');
+    expect(
+      wrapper.find('[data-testid="download-progress-medium"]').exists()
+    ).toBe(true);
+    await useRouter().replace({ query: {} });
+  });
+
+  it('consumes ?downloadModel=medium by activating inline when already cached', async () => {
+    const calledUrls: string[] = [];
+    const putBodies: unknown[] = [];
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
+
+    vi.stubGlobal('EventSource', undefined);
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn(
+        async (url: string, options?: { method?: string; body?: unknown }) => {
+          const u = String(url);
+          calledUrls.push(`${options?.method ?? 'GET'} ${u}`);
+          if (u.includes('/api/system-settings') && options?.method === 'PUT') {
+            putBodies.push(options.body);
+            return { status: 'ok' };
+          }
+          if (u.includes('/api/system-settings')) {
+            return {
+              settings: {
+                GEMINI_API_KEY: '',
+                GEMINI_MODEL: 'gemini-3.5-flash-lite',
+                GEMINI_THINKING_LEVEL: 'auto',
+                TRANSCRIPTION_ENGINE: 'tinyasr',
+                WHISPER_MODEL: 'medium',
+                FFMPEG_PATH: '',
+                NODE_PATH: ''
+              }
+            };
+          }
+          if (u.includes('/api/whisper/models')) {
+            return buildWhisperModelsStatus(['medium']);
+          }
+          if (u.includes('/api/tinyasr/cache')) {
+            return {
+              cache_dir: '/cache/rev-abc',
+              revision: '0b8ad96c',
+              packs: [],
+              pack_count: 0,
+              total_size_bytes: 0
+            };
+          }
+          return {};
+        }
+      )
+    );
+
+    await useRouter().replace({
+      query: { tab: 'whisper', downloadModel: 'medium' }
+    });
+    mount(HomeSettings, {
+      global: { stubs: { Icon: true, NuxtIcon: true } }
+    });
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(useRoute().query.downloadModel).toBeUndefined();
+    });
+    expect(putBodies).toEqual([
+      { TRANSCRIPTION_ENGINE: 'faster-whisper', WHISPER_MODEL: 'medium' }
+    ]);
+    expect(calledUrls.some(c => c.includes('/download'))).toBe(false);
+    expect(mockTranscriptionEngine.value).toBe('faster-whisper');
+    await useRouter().replace({ query: {} });
   });
 });

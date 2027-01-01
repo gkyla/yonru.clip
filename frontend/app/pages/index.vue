@@ -562,7 +562,8 @@ const progressPercent = computed(() => {
 const loadingLabel = computed(() => {
   return formatPipelineStatusLabel(
     state.jobStatus.value,
-    state.whisperModel.value || 'base'
+    state.whisperModel.value || 'medium',
+    state.transcriptionEngine?.value
   );
 });
 
@@ -815,6 +816,7 @@ async function initDashboard() {
   ]);
   state.initPersistence();
   state.checkSystemHealth();
+  void state.ensureHardwareProfileDetected?.();
 
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     const savedVid = localStorage.getItem('yonru_last_video');

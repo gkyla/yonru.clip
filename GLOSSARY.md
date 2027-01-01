@@ -53,11 +53,15 @@ A global modal overlay triggered via `⌘K` / `Ctrl+K` or the sidebar search bar
 _Avoid_: Search modal, quick finder, spotlight bar
 
 **Hardware Capability Profile**:
-The host computer's hardware metrics (CPU cores, physical RAM, and GPU/VRAM capacity) evaluated to calculate realistic local transcription processing times and memory safety guardrails without prescriptive recommendations. Encapsulated in the `HardwareProfiler` deep module behind the `HardwareMetricsSource` seam (`PlatformHardwareMetricsSource` / `FakeHardwareMetricsSource`), decoupling low-level OS probing from configuration persistence.
+The host computer's hardware metrics (CPU cores, physical RAM, GPU VRAM, CUDA 12 runtime availability, and NVIDIA Compute Capability) probed automatically once on first bootup (with manual **Re-scan** available in Settings) to calculate calibrated transcription times, memory safety guardrails, and optional Whisper recommendations while keeping **TinyASR** active as default. Encapsulated in the `HardwareProfiler` deep module behind the `HardwareMetricsSource` seam (`PlatformHardwareMetricsSource` / `FakeHardwareMetricsSource`), decoupling low-level OS probing from configuration persistence.
 _Avoid_: System specs, PC benchmark, machine diagnostics
 
+**Transcription Engine**:
+The local speech-to-text runtime (`TinyASR` by default, or optional `Faster-Whisper` for GPU-accelerated high-accuracy transcription) responsible for generating word-level timestamps and the **Acoustic Word Map** from extracted clip audio.
+_Avoid_: ASR backend, STT driver, whisper engine
+
 **Transcription Engine Preset**:
-A local Whisper model tier (`tiny`, `base`, `small`, `medium`, `large-v3`) balancing processing speed, word-level timestamp accuracy, and memory allocation.
+An optional **Faster-Whisper** model tier (`medium` or `large-v3`) balancing processing speed, word-level timestamp accuracy, and GPU VRAM allocation when **Transcription Engine** is set to `Faster-Whisper`. Legacy `tiny`, `base`, and `small` tiers are retired and replaced by **TinyASR**.
 _Avoid_: Audio AI level, speech model size, whisper mode
 
 **Transcription Duration Estimate**:
@@ -133,7 +137,7 @@ The plain-language cause recorded when an AI Analysis attempt fails with a trans
 _Avoid_: Retry dump, raw error tooltip, stack hint
 
 **Pipeline Status Card**:
-The media and configuration card within the Pipeline Progress Stepper displaying the active source video thumbnail, title, channel, duration, active **Prompt Template**, **Hook Discovery Model** (appending `· <Level>` inline when **Thinking Level** is explicitly overridden), and **Transcription Engine Preset** (for clip transcription).
+The media and configuration card within the Pipeline Progress Stepper displaying the active source video thumbnail, title, channel, duration, active **Prompt Template**, **Hook Discovery Model** (appending `· <Level>` inline when **Thinking Level** is explicitly overridden), and active **Transcription Engine** / **Transcription Engine Preset** (for clip transcription).
 _Avoid_: Tech card, details box, status panel, debugger console
 
 **Pipeline Error Card**:
@@ -409,7 +413,7 @@ The backend aggregate store responsible for cutting Ready Clips from source vide
 _Avoid_: Asset repository, clip manager, clip file handler
 
 **Home Settings & Preference Panes**:
-The modular configuration workspace (`HomeSettings`) and dedicated preference pane components (`GeminiKeysPane`, `TranscriptionEnginePane`, `YouTubeCookiesPane`, `SystemEnvironmentPane`) responsible for **Hook Discovery Model** and **Thinking Level** selection and API failover key pools, Whisper transcription models, optional YouTube authentication cookies, and required local system tools and binary paths (FFmpeg, Node.js, Python environment, and the **Video Exporter Browser**).
+The modular configuration workspace (`HomeSettings`) and dedicated preference pane components (`GeminiKeysPane`, `TranscriptionEnginePane`, `YouTubeCookiesPane`, `SystemEnvironmentPane`) responsible for **Hook Discovery Model** and **Thinking Level** selection and API failover key pools, **Transcription Engine** and **Transcription Engine Preset** selection, optional YouTube authentication cookies, and required local system tools and binary paths (FFmpeg, Node.js, Python environment, and the **Video Exporter Browser**).
 _Avoid_: Settings modal, monolith config, options tab
 
 **Unified Launcher**:

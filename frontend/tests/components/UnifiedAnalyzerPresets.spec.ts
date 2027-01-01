@@ -57,6 +57,7 @@ const mockState = {
   focusTopic: ref(''),
   minDuration: ref(30),
   maxDuration: ref(180),
+  transcriptionEngine: ref<'faster-whisper' | 'tinyasr'>('faster-whisper'),
   whisperModel: ref('base'),
   language: ref('auto'),
   hardwareProfile: ref<any>(null),
@@ -166,6 +167,7 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     mockState.focusTopic.value = '';
     mockState.minDuration.value = 30;
     mockState.maxDuration.value = 180;
+    mockState.transcriptionEngine.value = 'faster-whisper';
     mockState.hardwareProfile.value = null;
   });
 
@@ -546,6 +548,53 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     expect(pillButton.exists()).toBe(true);
     await pillButton.trigger('click');
     expect(mockState.settingsScrollTarget.value).toBe('settings-whisper');
+  });
+
+  it('renders TINYASR label and estimate in Active Transcriber pill when TinyASR is active', () => {
+    mockState.transcriptionEngine.value = 'tinyasr';
+    mockState.hardwareProfile.value = null;
+    const unscanned = mount(UnifiedAnalyzerPanel, {
+      global: {
+        stubs: {
+          NuxtLayout: { template: '<div><slot /></div>' },
+          Icon: {
+            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
+          },
+          NuxtLink: { template: '<a><slot /></a>' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+    expect(unscanned.text()).toContain('TINYASR');
+    expect(unscanned.text()).toContain('(?/60s)');
+    expect(unscanned.text()).toContain('High (75 langs)');
+
+    mockState.hardwareProfile.value = {
+      cpu: { brand: 'Intel i3', arch: 'x86_64', cores: 4, os: 'Windows' },
+      memory: { total_gb: 8 },
+      gpu: { type: 'cpu', name: 'Integrated' },
+      recommended_model: 'base',
+      recommendation_reason: 'Standard',
+      engine_estimates: {
+        tinyasr: { estimated_seconds: 2, display_text: '~2s / 60s clip' }
+      },
+      model_capacities: {}
+    };
+    const scanned = mount(UnifiedAnalyzerPanel, {
+      global: {
+        stubs: {
+          NuxtLayout: { template: '<div><slot /></div>' },
+          Icon: {
+            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
+          },
+          NuxtLink: { template: '<a><slot /></a>' },
+          Transition: { template: '<div><slot /></div>' }
+        }
+      }
+    });
+    expect(scanned.text()).toContain('TINYASR');
+    expect(scanned.text()).toContain('(~2s/60s)');
+    expect(scanned.text()).toContain('~2s / 60s clip');
   });
 
   it('switches to Gaming mode with 15-60s defaults, filters presets, keeps custom templates, and allows 5s min duration', async () => {

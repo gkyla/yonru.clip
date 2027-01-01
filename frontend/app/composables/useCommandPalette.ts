@@ -4,9 +4,16 @@ import type {
   CommandPaletteCategory,
   CommandPaletteGroup,
   Hook,
-  CachedVideo
+  CachedVideo,
+  WhisperModelId,
+  WhisperModelsStatus
 } from '../types/clipper';
+import { getWhisperModelOption } from '../utils/whisperModels';
 import { resolveApiBase } from '../utils/apiBase';
+import {
+  SHELL_STORAGE_KEYS,
+  saveShellSetting
+} from '../utils/shellPersistence';
 import { openHookInEditor } from '../utils/hookEditorNavigation';
 import {
   deriveHookCutBounds,
@@ -478,13 +485,15 @@ function createCommandPaletteState() {
       id: 'setting-whisper',
       title: 'Transcription',
       subtitle:
-        'Configure local speech-to-text model tier (tiny, base, small, medium, large-v3)',
+        'Configure local speech-to-text engine (TinyASR default or optional Whisper)',
       category: 'settings',
       icon: 'codicon:voice-mode',
       badge: 'Setting',
       actionLabel: 'Configure',
       keywords: [
         'whisper',
+        'tinyasr',
+        'faster-whisper',
         'transcription',
         'engine',
         'speech',
@@ -497,6 +506,137 @@ function createCommandPaletteState() {
         close();
         router.push({ path: '/settings', query: { tab: 'whisper' } });
       }
+    });
+
+    items.push({
+      id: 'switch-transcription-tinyasr',
+      title: 'Use TinyASR (Default)',
+      subtitle:
+        'Switch local transcription immediately to TinyASR (no download needed)',
+      category: 'settings',
+      icon: 'codicon:voice-mode',
+      badge: 'Engine',
+      actionLabel: 'Use',
+      keywords: [
+        'tinyasr',
+        'default',
+        'cpu',
+        'wasm',
+        'transcription',
+        'engine'
+      ],
+      handler: async () => {
+        close();
+        try {
+          await $fetch(`${resolveApiBase()}/api/system-settings`, {
+            method: 'PUT',
+            body: { TRANSCRIPTION_ENGINE: 'tinyasr' }
+          });
+          if (state.transcriptionEngineSyncVersion) {
+            state.transcriptionEngineSyncVersion.value += 1;
+          }
+          if (state.transcriptionEngine) {
+            state.transcriptionEngine.value = 'tinyasr';
+          }
+          saveShellSetting(SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE, 'tinyasr');
+          state.showToast('Transcription switched to TinyASR.', 'success');
+        } catch {
+          router.push({ path: '/settings', query: { tab: 'whisper' } });
+          state.showToast(
+            'Could not switch to TinyASR right now. Check Settings.',
+            'error'
+          );
+        }
+      }
+    });
+
+    async function selectWhisperModelFromPalette(modelId: WhisperModelId) {
+      close();
+      try {
+        const res = await $fetch<WhisperModelsStatus>(
+          `${resolveApiBase()}/api/whisper/models`
+        );
+        if (res?.models?.[modelId]?.downloaded === true) {
+          await $fetch(`${resolveApiBase()}/api/system-settings`, {
+            method: 'PUT',
+            body: {
+              TRANSCRIPTION_ENGINE: 'faster-whisper',
+              WHISPER_MODEL: modelId
+            }
+          });
+          if (state.transcriptionEngineSyncVersion) {
+            state.transcriptionEngineSyncVersion.value += 1;
+          }
+          if (state.whisperModelSyncVersion) {
+            state.whisperModelSyncVersion.value += 1;
+          }
+          if (state.transcriptionEngine) {
+            state.transcriptionEngine.value = 'faster-whisper';
+          }
+          if (state.whisperModel) {
+            state.whisperModel.value = modelId;
+          }
+          saveShellSetting(
+            SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE,
+            'faster-whisper'
+          );
+          saveShellSetting(SHELL_STORAGE_KEYS.MODEL, modelId);
+          state.showToast(
+            `Transcription switched to Whisper ${getWhisperModelOption(modelId).name}.`,
+            'success'
+          );
+          return;
+        }
+      } catch {
+        // Fall through to Settings page if status check or switch fails.
+      }
+      router.push({
+        path: '/settings',
+        query: { tab: 'whisper', downloadModel: modelId }
+      });
+    }
+
+    items.push({
+      id: 'switch-transcription-whisper-medium',
+      title: 'Use Whisper Medium',
+      subtitle: 'Activate Whisper Medium or download it in Settings (~1.5 GB)',
+      category: 'settings',
+      icon: 'codicon:voice-mode',
+      badge: 'Optional',
+      actionLabel: 'Select',
+      keywords: [
+        'whisper',
+        'medium',
+        'gpu',
+        'cuda',
+        'transcription',
+        'download',
+        'model'
+      ],
+      handler: () => selectWhisperModelFromPalette('medium')
+    });
+
+    items.push({
+      id: 'switch-transcription-whisper-large-v3',
+      title: 'Use Whisper Large-v3',
+      subtitle:
+        'Activate Whisper Large-v3 or download it in Settings (~3.0 GB)',
+      category: 'settings',
+      icon: 'codicon:voice-mode',
+      badge: 'Optional',
+      actionLabel: 'Select',
+      keywords: [
+        'whisper',
+        'large',
+        'large-v3',
+        'gpu',
+        'cuda',
+        'accuracy',
+        'transcription',
+        'download',
+        'model'
+      ],
+      handler: () => selectWhisperModelFromPalette('large-v3')
     });
 
     items.push({

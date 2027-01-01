@@ -28,7 +28,9 @@ from core.asset_repository import AssetRepository
 from core.hook_discovery_engine import HookDiscoveryEngine
 from core.gemini_errors import HookDiscoveryError
 from core.render_engine import RemotionRenderEngine
-from core.speech_transcriber import FasterWhisperSpeechTranscriber
+from core.speech_transcriber import CompositeSpeechTranscriber, FasterWhisperSpeechTranscriber
+from core.tinyasr_transcriber import TinyASRSpeechTranscriber
+from core.whisper_model_manager import WhisperDownloadBusyError
 
 
 @asynccontextmanager
@@ -192,10 +194,19 @@ render_engine = RemotionRenderEngine(
     asset_repository=asset_repository,
 )
 
-speech_transcriber = FasterWhisperSpeechTranscriber(
-    model_size="base",
+faster_whisper_transcriber = FasterWhisperSpeechTranscriber(
+    model_size="medium",
     hardware_profiler=system_repository.hardware_profiler,
     config_store=config_store,
+)
+tinyasr_transcriber = TinyASRSpeechTranscriber(
+    tool_runtime_resolver=tool_runtime_resolver,
+)
+speech_transcriber = CompositeSpeechTranscriber(
+    faster_whisper=faster_whisper_transcriber,
+    tinyasr=tinyasr_transcriber,
+    config_store=config_store,
+    whisper_cache_checker=system_repository.is_whisper_model_downloaded,
 )
 hook_discovery_engine = HookDiscoveryEngine(
     config_store=config_store,
@@ -256,6 +267,7 @@ class ExtractRequest(BaseModel):
     end_time: float
     theme: Optional[str] = None
     whisper_model: Optional[str] = None
+    transcription_engine: Optional[str] = None
     replace_clip_id: Optional[str] = None
     hook_bounds_update: Optional[HookBoundsUpdate] = None
 
@@ -330,6 +342,7 @@ class LoadReadyClipRequest(BaseModel):
     folder_name: str
     clip_id: str
     whisper_model: Optional[str] = None
+    transcription_engine: Optional[str] = None
     volume: Optional[float] = None
     fps: float = 30.0
     transcript: Optional[list] = None
@@ -363,6 +376,7 @@ class SystemSettingsRequest(BaseModel):
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: Optional[str] = None
     GEMINI_THINKING_LEVEL: Optional[str] = None
+    TRANSCRIPTION_ENGINE: Optional[str] = None
     WHISPER_MODEL: Optional[str] = None
     FFMPEG_PATH: Optional[str] = None
     NODE_PATH: Optional[str] = None
@@ -656,6 +670,9 @@ def extract_clip(req: ExtractRequest, background_tasks: BackgroundTasks):
             end_time=req.end_time,
             theme=req.theme,
             whisper_model=req.whisper_model or system_repository.get_whisper_model(),
+            transcription_engine=(
+                req.transcription_engine or system_repository.get_transcription_engine()
+            ),
             background_tasks=background_tasks,
             replace_clip_id=req.replace_clip_id,
             hook_bounds_update=req.hook_bounds_update.model_dump() if req.hook_bounds_update else None,
@@ -1053,15 +1070,147 @@ def update_system_settings(req: SystemSettingsRequest):
             gemini_api_key=req.GEMINI_API_KEY,
             gemini_model=req.GEMINI_MODEL,
             gemini_thinking_level=req.GEMINI_THINKING_LEVEL,
+            transcription_engine=req.TRANSCRIPTION_ENGINE,
             whisper_model=req.WHISPER_MODEL,
             ffmpeg_path=req.FFMPEG_PATH,
             node_path=req.NODE_PATH,
         )
+        if (
+            req.TRANSCRIPTION_ENGINE is not None
+            and system_repository.get_transcription_engine() == "faster-whisper"
+            and hasattr(speech_transcriber, "unload_tinyasr")
+        ):
+            speech_transcriber.unload_tinyasr()
         return {"status": "ok"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save settings: {e}")
+
+
+@app.get("/api/tinyasr/cache")
+def get_tinyasr_cache():
+    """Inspect locally cached TinyASR runtime and language packs."""
+    return system_repository.get_tinyasr_cache_status()
+
+
+@app.delete("/api/tinyasr/cache")
+def delete_tinyasr_cache(request: Request):
+    """Unload any running TinyASR worker and clear cached TinyASR packs."""
+    try:
+        _enforce_local_request(request, action_label="TinyASR cache clear")
+        return system_repository.clear_tinyasr_cache(
+            before_clear=(
+                lambda: speech_transcriber.unload_tinyasr()
+                if hasattr(speech_transcriber, "unload_tinyasr")
+                else None
+            )
+        )
+    except LocalRequestError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to clear TinyASR cache: {e}")
+
+
+@app.get("/api/whisper/models")
+def get_whisper_models():
+    """Return local cache readiness, sizes, and active download progress for optional Whisper models."""
+    return system_repository.get_whisper_models_status()
+
+
+@app.post("/api/whisper/models/{model_id}/download")
+def download_whisper_model(model_id: str, request: Request):
+    """Start a background download for an optional Whisper model (medium or large-v3)."""
+    try:
+        _enforce_local_request(request, action_label="Whisper model download")
+        return system_repository.start_whisper_model_download(
+            model_id,
+            auto_activate=True,
+            on_activated=(
+                lambda: speech_transcriber.unload_tinyasr()
+                if hasattr(speech_transcriber, "unload_tinyasr")
+                else None
+            ),
+        )
+    except LocalRequestError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    except WhisperDownloadBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to start Whisper model download: {exc}")
+
+
+@app.get("/api/whisper/models/download-stream")
+async def stream_whisper_model_download(request: Request):
+    """Stream real-time Whisper model download progress via Server-Sent Events."""
+    terminal_statuses = {"idle", "completed", "cancelled", "error"}
+
+    async def _event_generator():
+        last_version = -1
+        while True:
+            if await request.is_disconnected():
+                break
+            next_version, snapshot = await anyio.to_thread.run_sync(
+                system_repository.wait_for_whisper_download_state_change,
+                last_version,
+                0.5,
+            )
+            if next_version != last_version:
+                last_version = next_version
+                payload = json.dumps(snapshot)
+                yield f"data: {payload}\n\n"
+                if snapshot.get("status") in terminal_statuses:
+                    break
+            else:
+                yield ": heartbeat\n\n"
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/whisper/models/download/cancel")
+def cancel_whisper_model_download(request: Request):
+    """Cancel the currently active Whisper model download without modifying the active engine."""
+    try:
+        _enforce_local_request(request, action_label="Whisper model download cancel")
+        return {"status": "ok", "active_download": system_repository.cancel_whisper_model_download()}
+    except LocalRequestError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@app.delete("/api/whisper/models/{model_id}")
+def delete_whisper_model(model_id: str, request: Request):
+    """Unload and delete a locally cached Whisper model, reverting to TinyASR if it was active."""
+    try:
+        _enforce_local_request(request, action_label="Whisper model deletion")
+
+        def _unload_whisper() -> None:
+            if hasattr(speech_transcriber, "faster_whisper"):
+                speech_transcriber.faster_whisper.unload_all()
+            elif hasattr(speech_transcriber, "unload_all"):
+                speech_transcriber.unload_all()
+
+        return system_repository.delete_whisper_model(
+            model_id,
+            before_delete=_unload_whisper,
+        )
+    except LocalRequestError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    except WhisperDownloadBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to delete Whisper model: {exc}")
 
 
 @app.post("/api/validate-gemini-key")
@@ -1180,6 +1329,9 @@ def load_ready_clip(req: LoadReadyClipRequest, background_tasks: BackgroundTasks
             folder_name=req.folder_name,
             clip_id=req.clip_id,
             whisper_model=req.whisper_model or system_repository.get_whisper_model(),
+            transcription_engine=(
+                req.transcription_engine or system_repository.get_transcription_engine()
+            ),
             background_tasks=background_tasks
         )
         return {

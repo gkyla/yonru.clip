@@ -1268,6 +1268,7 @@ class ClipWorkflowCoordinator:
         job_payload: Dict[str, Any] = {
             "status": "queued",
             "url": url,
+            "source_language": language,
             "video_info": cached,
             "full_video_path": cached.get("file_path") if cached else None,
             "audio_path": None,
@@ -1524,10 +1525,11 @@ class ClipWorkflowCoordinator:
         start_time: float,
         end_time: float,
         theme: Optional[str] = None,
-        whisper_model: str = "base",
+        whisper_model: str = "medium",
         background_tasks: Any = None,
         replace_clip_id: Optional[str] = None,
         hook_bounds_update: Optional[Dict[str, Any]] = None,
+        transcription_engine: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Idempotent clip provisioning.
@@ -1629,6 +1631,8 @@ class ClipWorkflowCoordinator:
                 task_kwargs["replace_clip_id"] = validated_replace_id
             if hook_bounds_update is not None:
                 task_kwargs["hook_bounds_update"] = hook_bounds_update
+            if transcription_engine is not None:
+                task_kwargs["transcription_engine"] = transcription_engine
 
             if background_tasks is not None:
                 background_tasks.add_task(
@@ -1660,8 +1664,9 @@ class ClipWorkflowCoordinator:
         self,
         folder_name: str,
         clip_id: str,
-        whisper_model: str = "base",
-        background_tasks: Any = None
+        whisper_model: str = "medium",
+        background_tasks: Any = None,
+        transcription_engine: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Loads and initializes a job state from an existing ready clip on disk.
@@ -1798,6 +1803,9 @@ class ClipWorkflowCoordinator:
         created_job = self.jobs.create_job(job_id, job_data)
 
         if not is_transcript_valid:
+            load_kwargs: Dict[str, Any] = {}
+            if transcription_engine is not None:
+                load_kwargs["transcription_engine"] = transcription_engine
             if background_tasks is not None:
                 background_tasks.add_task(
                     self.run_local_cut,
@@ -1805,11 +1813,16 @@ class ClipWorkflowCoordinator:
                     start_time,
                     end_time,
                     theme,
-                    whisper_model
+                    whisper_model,
+                    **load_kwargs,
                 )
             else:
                 import threading
-                t = threading.Thread(target=self.run_local_cut, args=(job_id, start_time, end_time, theme, whisper_model))
+                t = threading.Thread(
+                    target=self.run_local_cut,
+                    args=(job_id, start_time, end_time, theme, whisper_model),
+                    kwargs=load_kwargs,
+                )
                 t.daemon = True
                 t.start()
 
@@ -3272,9 +3285,10 @@ class ClipWorkflowCoordinator:
         start_time: float,
         end_time: float,
         theme: Optional[str] = None,
-        whisper_model: str = "base",
+        whisper_model: str = "medium",
         replace_clip_id: Optional[str] = None,
         hook_bounds_update: Optional[Dict[str, Any]] = None,
+        transcription_engine: Optional[str] = None,
     ):
         """Background: extract segment (from legacy local full.mp4 or on-demand 1080p stream) and transcribe."""
         validated_replace_id = self._validate_replace_clip_id(replace_clip_id)
@@ -3519,9 +3533,27 @@ class ClipWorkflowCoordinator:
                                         and os.path.basename(ephemeral_audio_path) != "audio_v2.wav"
                                     )
                                 print("[transcribe] Transcribing clip audio...")
+                                transcribe_kwargs: Dict[str, Any] = {"model_size": whisper_model}
+                                if self._accepts_kwarg(
+                                    self.speech_transcriber.transcribe,
+                                    "transcription_engine",
+                                    allow_var_keyword=False,
+                                ):
+                                    transcribe_kwargs["transcription_engine"] = transcription_engine
+                                if self._accepts_kwarg(
+                                    self.speech_transcriber.transcribe,
+                                    "language_hint",
+                                    allow_var_keyword=False,
+                                ):
+                                    current_job = self.jobs.get_job(job_id) or {}
+                                    raw_hint = current_job.get("source_language")
+                                    if isinstance(raw_hint, str):
+                                        cleaned_hint = raw_hint.strip()
+                                        if cleaned_hint and cleaned_hint.lower() != "auto":
+                                            transcribe_kwargs["language_hint"] = cleaned_hint
                                 transcribed = self.speech_transcriber.transcribe(
                                     ephemeral_audio_path,
-                                    model_size=whisper_model,
+                                    **transcribe_kwargs,
                                 )
                                 if isinstance(transcribed, list):
                                     precise_words = transcribed

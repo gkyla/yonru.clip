@@ -28,7 +28,11 @@ import {
   registerClipperStateBridge
 } from './useWorkspaceShell';
 import { HOOK_DISCOVERY_MODELS } from '../utils/hookDiscoveryModels';
-import { WHISPER_MODELS } from '../utils/whisperModels';
+import {
+  DEFAULT_TRANSCRIPTION_ENGINE,
+  TRANSCRIPTION_ENGINES
+} from '../utils/transcriptionEngines';
+import { DEFAULT_WHISPER_MODEL, WHISPER_MODELS } from '../utils/whisperModels';
 
 import fontsManifest from '../../../shared/fonts_manifest.json';
 import type {
@@ -37,7 +41,8 @@ import type {
   LastAccessedClip,
   TranscriptSegment,
   CropMapPoint,
-  VideoLayoutMode
+  VideoLayoutMode,
+  TranscriptionEngineId
 } from '../types/clipper';
 
 export const FONT_OPTIONS = fontsManifest.fonts.map(
@@ -381,7 +386,14 @@ function createClipperState() {
     'subtitleMode',
     () => 'word'
   );
-  const whisperModel = useState<string>('whisperModel', () => 'base');
+  const transcriptionEngine = useState<TranscriptionEngineId>(
+    'transcriptionEngine',
+    () => DEFAULT_TRANSCRIPTION_ENGINE
+  );
+  const whisperModel = useState<string>(
+    'whisperModel',
+    () => DEFAULT_WHISPER_MODEL
+  );
   const showIframeDebug = useState<boolean>('showIframeDebug', () => false);
 
   // Subtitle style
@@ -682,8 +694,10 @@ function createClipperState() {
     hasCustomSplitFraming: splitFraming.hasCustomSplitFraming,
     isSplitTargetAtDefault: splitFraming.isSplitTargetAtDefault,
     subtitleMode,
+    transcriptionEngine,
     whisperModel,
     showIframeDebug,
+    transcriptionEngines: TRANSCRIPTION_ENGINES,
     whisperModels: WHISPER_MODELS,
     geminiModel: diagnostics.geminiModel,
     geminiThinkingLevel: diagnostics.geminiThinkingLevel,
@@ -786,6 +800,7 @@ function createClipperState() {
     checkSystemHealth: diagnostics.checkSystemHealth,
     invalidateSystemHealthCache: diagnostics.invalidateSystemHealthCache,
     detectHardwareProfile: diagnostics.detectHardwareProfile,
+    ensureHardwareProfileDetected: diagnostics.ensureHardwareProfileDetected,
     formatDuration,
     fetchPrompts,
     createPrompt,

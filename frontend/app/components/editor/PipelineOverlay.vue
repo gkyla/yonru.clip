@@ -183,6 +183,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { formatCompactDuration } from '../../utils/pipelineProgress';
+import {
+  isTinyASREngine,
+  TINYASR_BADGE_LABEL
+} from '../../utils/transcriptionEngines';
 
 type StageState = 'active' | 'completed' | 'pending';
 
@@ -231,8 +235,16 @@ const isReadyComplete = computed(
   () => state.jobStatus.value === 'ready' && !state.isMediaLoading?.value
 );
 
+const isTinyASR = computed(() =>
+  isTinyASREngine(state.transcriptionEngine?.value)
+);
+
 const whisperModelLabel = computed(() =>
   (state.whisperModel?.value || '').trim().toUpperCase()
+);
+
+const activeTranscriberLabel = computed(() =>
+  isTinyASR.value ? TINYASR_BADGE_LABEL : whisperModelLabel.value
 );
 
 const activeStageIcon = computed(() => {
@@ -246,8 +258,8 @@ const statusHeading = computed(() => {
   if (props.pipelineStep === 'fetching') return 'Fetching Clip';
   if (props.pipelineStep === 'cutting') return 'Cutting Hook';
   if (props.pipelineStep === 'transcribing') {
-    return whisperModelLabel.value
-      ? `Transcribing (${whisperModelLabel.value})`
+    return activeTranscriberLabel.value
+      ? `Transcribing (${activeTranscriberLabel.value})`
       : 'Transcribing';
   }
   if (state.isMediaLoading?.value) return 'Loading Media...';
@@ -270,6 +282,14 @@ const statusDescription = computed(() => {
     return 'Extracting clip from cached 1080p video via local FFmpeg...';
   }
   if (props.pipelineStep === 'transcribing') {
+    if (isTinyASR.value) {
+      const tinyEst =
+        state.hardwareProfile?.value?.engine_estimates?.tinyasr
+          ?.estimated_seconds;
+      return tinyEst
+        ? `Running TinyASR (~${tinyEst}s/60s) for word-level timestamps...`
+        : 'Running TinyASR for word-level timestamps...';
+    }
     return whisperModelLabel.value
       ? `Running Whisper ${whisperModelLabel.value} for word-level timestamps...`
       : 'Running Whisper for word-level timestamps...';

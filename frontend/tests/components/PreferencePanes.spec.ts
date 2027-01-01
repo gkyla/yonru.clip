@@ -14,9 +14,13 @@ const globalMountOptions = {
   }
 };
 
+const mockTranscriptionEngine = ref<'faster-whisper' | 'tinyasr'>(
+  'faster-whisper'
+);
 const mockWhisperModel = ref('base');
 vi.mock('../../app/composables/useWorkspaceShell', () => ({
   useWorkspaceShell: () => ({
+    transcriptionEngine: mockTranscriptionEngine,
     whisperModel: mockWhisperModel,
     whisperModels: [
       {
@@ -942,8 +946,9 @@ describe('GeminiKeysPane Component', () => {
 });
 
 describe('TranscriptionEnginePane Component', () => {
-  it('renders calculate speed and accessible radio model cards, emitting detectHardware and selectModel on click and keydown', async () => {
-    mockWhisperModel.value = 'base';
+  it('renders unified 3-card layout (TinyASR, Whisper Medium, Whisper Large-v3) with keyboard navigation and zero legacy tiers', async () => {
+    mockTranscriptionEngine.value = 'tinyasr';
+    mockWhisperModel.value = 'medium';
     const wrapper = mount(TranscriptionEnginePane, {
       props: {
         hardwareProfile: null,
@@ -962,18 +967,205 @@ describe('TranscriptionEnginePane Component', () => {
     await detectBtn!.trigger('click');
     expect(wrapper.emitted('detectHardware')).toBeTruthy();
 
-    const radioGroup = wrapper.find('[role="radiogroup"]');
+    const radioGroup = wrapper.find('[aria-label="Transcription engine"]');
     expect(radioGroup.exists()).toBe(true);
+    const radios = radioGroup.findAll('button[role="radio"]');
+    expect(radios).toHaveLength(3);
+    expect(radios[0]!.text()).toContain('TinyASR');
+    expect(radios[1]!.text()).toContain('Whisper Medium');
+    expect(radios[2]!.text()).toContain('Whisper Large-v3');
+    expect(radioGroup.text()).not.toContain('Tiny\n');
+    expect(radioGroup.text()).not.toContain('Whisper Base');
+    expect(radioGroup.text()).not.toContain('Whisper Small');
 
-    const tinyCard = wrapper
-      .findAll('button[role="radio"]')
-      .find(b => b.text().includes('Tiny'));
-    expect(tinyCard).toBeDefined();
-    await tinyCard!.trigger('click');
-    expect(wrapper.emitted('selectModel')?.[0]).toEqual(['tiny']);
+    await radios[1]!.trigger('click');
+    expect(wrapper.emitted('selectOption')?.[0]).toEqual(['medium']);
 
-    await tinyCard!.trigger('keydown', { key: 'ArrowRight' });
-    expect(wrapper.emitted('selectModel')?.[1]).toEqual(['base']);
+    await radios[1]!.trigger('keydown', { key: 'ArrowRight' });
+    expect(wrapper.emitted('selectOption')?.[1]).toEqual(['large-v3']);
+
+    await radios[0]!.trigger('keydown', { key: 'ArrowLeft' });
+    expect(wrapper.emitted('selectOption')?.[2]).toEqual(['large-v3']);
+  });
+
+  it('renders CUDA status note, live download progress with sibling Cancel button, Whisper delete, and TinyASR cache states', async () => {
+    mockTranscriptionEngine.value = 'tinyasr';
+    const noCudaProfile = {
+      cpu: { brand: 'Intel i7', arch: 'x86_64', cores: 8, os: 'Windows' },
+      memory: { total_gb: 16 },
+      gpu: {
+        type: 'cuda' as const,
+        name: 'NVIDIA GeForce RTX 2060',
+        vram_gb: 6,
+        compute_cap: 7.5,
+        cuda_available: false,
+        cuda_unavailable_reason:
+          'CUDA 12 runtime (cublas64_12.dll) was not detected.'
+      },
+      recommended_option: 'tinyasr' as const,
+      recommended_model: 'medium' as const,
+      recommendation_reason:
+        'TinyASR is recommended because GPU acceleration is unavailable.',
+      recommended_engine: 'tinyasr' as const,
+      engine_estimates: {
+        tinyasr: { estimated_seconds: 5, display_text: '~5s / 60s clip' }
+      },
+      model_estimates: {
+        medium: { estimated_seconds: 45, display_text: '~45s / 60s clip' },
+        'large-v3': { estimated_seconds: 110, display_text: '~110s / 60s clip' }
+      },
+      model_capacities: {
+        medium: { status: 'supported' as const },
+        'large-v3': { status: 'heavy' as const, warning: 'Very slow on CPU.' }
+      }
+    };
+
+    const downloadingWrapper = mount(TranscriptionEnginePane, {
+      props: {
+        hardwareProfile: noCudaProfile,
+        detectingHardware: false,
+        loadingTinyasrCache: true,
+        whisperModelsStatus: {
+          models: {
+            medium: {
+              model_id: 'medium',
+              repo_id: 'Systran/faster-whisper-medium',
+              downloaded: false,
+              size_bytes: 0,
+              estimated_size_bytes: 1_530_000_000
+            },
+            'large-v3': {
+              model_id: 'large-v3',
+              repo_id: 'Systran/faster-whisper-large-v3',
+              downloaded: true,
+              size_bytes: 3_090_000_000,
+              estimated_size_bytes: 3_090_000_000
+            }
+          },
+          active_download: {
+            status: 'downloading',
+            model_id: 'medium',
+            downloaded_bytes: 500_000_000,
+            total_bytes: 1_530_000_000,
+            percent: 32.7,
+            current_file: 'model.bin',
+            error: null
+          }
+        }
+      },
+      global: globalMountOptions
+    });
+
+    expect(
+      downloadingWrapper
+        .find('[data-testid="recommended-badge-tinyasr"]')
+        .text()
+    ).toContain('Recommended');
+    expect(
+      downloadingWrapper.find('[data-testid="cuda-unavailable-note"]').text()
+    ).toContain('cublas64_12.dll');
+    const progressEl = downloadingWrapper.find(
+      '[data-testid="download-progress-medium"]'
+    );
+    expect(progressEl.exists()).toBe(true);
+    expect(progressEl.text()).toContain('33%');
+    expect(progressEl.text()).toContain('model.bin');
+
+    // Cancel button must NOT be nested inside any button
+    const cancelBtn = progressEl
+      .findAll('button')
+      .find(b => b.text().trim() === 'Cancel');
+    expect(cancelBtn).toBeDefined();
+    expect(cancelBtn!.element.parentElement?.closest('button')).toBeNull();
+    await cancelBtn!.trigger('click');
+    expect(downloadingWrapper.emitted('cancelWhisperDownload')).toBeTruthy();
+
+    // Whisper cache delete button
+    const deleteLargeBtn = downloadingWrapper.find(
+      '[data-testid="delete-whisper-large-v3"]'
+    );
+    expect(deleteLargeBtn.exists()).toBe(true);
+    await deleteLargeBtn.trigger('click');
+    expect(downloadingWrapper.emitted('deleteWhisperModel')?.[0]).toEqual([
+      'large-v3'
+    ]);
+
+    expect(downloadingWrapper.text()).toContain(
+      'Checking local TinyASR cache...'
+    );
+
+    // 2. TinyASR error state + Retry emit
+    const errorWrapper = mount(TranscriptionEnginePane, {
+      props: {
+        hardwareProfile: noCudaProfile,
+        detectingHardware: false,
+        tinyasrCacheError: 'Cache endpoint offline.'
+      },
+      global: globalMountOptions
+    });
+    expect(errorWrapper.find('[role="alert"]').text()).toContain(
+      'Cache endpoint offline.'
+    );
+    await errorWrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Retry')!
+      .trigger('click');
+    expect(errorWrapper.emitted('refreshTinyasrCache')).toBeTruthy();
+
+    // 3. Empty state (Clear Cache disabled)
+    const emptyWrapper = mount(TranscriptionEnginePane, {
+      props: {
+        hardwareProfile: noCudaProfile,
+        detectingHardware: false,
+        tinyasrCache: {
+          cache_dir: '/cache/rev-abc',
+          revision: '0b8ad96c',
+          packs: [],
+          pack_count: 0,
+          total_size_bytes: 0
+        }
+      },
+      global: globalMountOptions
+    });
+    expect(emptyWrapper.text()).toContain('No language packs downloaded yet');
+    const emptyClearBtn = emptyWrapper
+      .findAll('button')
+      .find(b => b.text().includes('Clear Cache'));
+    expect(emptyClearBtn!.attributes('disabled')).toBeDefined();
+
+    // 4. Populated state + Clear Cache emit
+    const popWrapper = mount(TranscriptionEnginePane, {
+      props: {
+        hardwareProfile: noCudaProfile,
+        detectingHardware: false,
+        tinyasrCache: {
+          cache_dir: '/cache/rev-abc',
+          revision: '0b8ad96c',
+          packs: [
+            {
+              file: 'id-ms.tzf.gz',
+              label: 'Indonesian, Malay',
+              kind: 'language',
+              size_bytes: 31307736
+            }
+          ],
+          pack_count: 1,
+          total_size_bytes: 31307736
+        }
+      },
+      global: globalMountOptions
+    });
+    expect(popWrapper.text()).toContain('Indonesian, Malay');
+    expect(popWrapper.text()).toContain('id-ms.tzf.gz');
+    expect(popWrapper.text()).toContain('29.9 MB');
+    await popWrapper
+      .findAll('button')
+      .find(b => b.text().includes('Clear Cache'))!
+      .trigger('click');
+    expect(popWrapper.emitted('clearTinyasrCache')).toBeTruthy();
+
+    // Zero em dashes in rendered pane text (antislop R-02)
+    expect(popWrapper.text()).not.toContain('—');
   });
 
   it('renders retryable alert when hardwareError is set', async () => {

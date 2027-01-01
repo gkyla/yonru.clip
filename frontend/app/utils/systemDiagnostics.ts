@@ -2,8 +2,11 @@
  * System Diagnostics: pure-function extraction from useSystemDiagnostics composable.
  */
 
+import type { TranscriptionEngineId } from '../types/clipper';
+
 export interface DependencyStatus {
   status: string;
+  engine?: TranscriptionEngineId;
   model?: string;
   thinking_level?: string;
   configured?: boolean;
@@ -16,6 +19,7 @@ export interface SystemHealth {
   python_env?: DependencyStatus;
   exporter_browser?: DependencyStatus;
   gemini_api?: DependencyStatus;
+  transcription_engine?: DependencyStatus;
   whisper?: DependencyStatus;
   cookies?: DependencyStatus;
   [key: string]: DependencyStatus | undefined;

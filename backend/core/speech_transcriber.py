@@ -28,10 +28,8 @@ class SpeechTranscriber(ABC):
         """Release any resident transcription model resources during shutdown."""
         pass
 
-    def transcribe(self, audio_path: str, model_size: Optional[str] = None, language: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Transcribe audio and return standard word-level timestamps."""
-        segments = self._transcribe(audio_path, model_size=model_size, language=language)
-        
+    def _normalize_segments(self, segments: List[Any]) -> List[Dict[str, Any]]:
+        """Convert raw segments into merged word-level timestamps."""
         word_level = []
         for segment in segments:
             # Support both object attributes and dict-like mappings
@@ -65,6 +63,11 @@ class SpeechTranscriber(ABC):
                     })
         
         return self._merge_hyphenated_words(word_level)
+
+    def transcribe(self, audio_path: str, model_size: Optional[str] = None, language: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Transcribe audio and return standard word-level timestamps."""
+        segments = self._transcribe(audio_path, model_size=model_size, language=language)
+        return self._normalize_segments(segments)
 
     def _merge_hyphenated_words(self, word_level: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not word_level:
@@ -210,6 +213,7 @@ class WhisperModelFactory(ABC):
         device: str,
         compute_type: str,
         cpu_threads: int = 0,
+        local_files_only: bool = False,
     ) -> Any:
         """Load and return a Whisper model configured for device, compute_type, and CPU threads."""
         pass
@@ -229,15 +233,18 @@ class FasterWhisperModelFactory(WhisperModelFactory):
         device: str,
         compute_type: str,
         cpu_threads: int = 0,
+        local_files_only: bool = False,
     ) -> Any:
         from faster_whisper import WhisperModel
 
-        return WhisperModel(
-            model_size,
-            device=device,
-            compute_type=compute_type,
-            cpu_threads=cpu_threads,
-        )
+        kwargs: Dict[str, Any] = {
+            "device": device,
+            "compute_type": compute_type,
+            "cpu_threads": cpu_threads,
+        }
+        if local_files_only:
+            kwargs["local_files_only"] = True
+        return WhisperModel(model_size, **kwargs)
 
     def unload(self, model: Any) -> None:
         inner = getattr(model, "model", None)
@@ -306,6 +313,7 @@ class MockWhisperModelFactory(WhisperModelFactory):
     ):
         self.load_calls: List[Tuple[str, str, str]] = []
         self.load_specs: List[Tuple[str, str, str, int]] = []
+        self.local_files_only_calls: List[bool] = []
         self.event_log: List[str] = []
         self.created_models: List[MockWhisperModel] = []
         self._load_fn = load_fn
@@ -319,10 +327,12 @@ class MockWhisperModelFactory(WhisperModelFactory):
         device: str,
         compute_type: str,
         cpu_threads: int = 0,
+        local_files_only: bool = False,
     ) -> Any:
         with self._lock:
             self.load_calls.append((model_size, device, compute_type))
             self.load_specs.append((model_size, device, compute_type, cpu_threads))
+            self.local_files_only_calls.append(bool(local_files_only))
             self.event_log.append(f"load:{model_size}:{device}:{compute_type}")
         if self._load_fn is not None:
             return self._load_fn(model_size, device, compute_type, self.event_log)
@@ -648,7 +658,7 @@ class _LoadedModelEntry:
 class FasterWhisperSpeechTranscriber(SpeechTranscriber):
     def __init__(
         self,
-        model_size: str = "base",
+        model_size: str = "medium",
         device: str = "auto",
         compute_type: str = "auto",
         *,
@@ -786,7 +796,12 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
                 self._draining_entries -= 1
                 self._condition.notify_all()
 
-    def _acquire_entry(self, model_size: str) -> _LoadedModelEntry:
+    def _acquire_entry(
+        self,
+        model_size: str,
+        *,
+        local_files_only: bool = False,
+    ) -> _LoadedModelEntry:
         while True:
             with self._condition:
                 snapshot_force_cpu = self._is_cpu_forced_locked(model_size)
@@ -849,6 +864,7 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
                     device=runtime.device,
                     compute_type=runtime.compute_type,
                     cpu_threads=runtime.cpu_threads,
+                    local_files_only=local_files_only,
                 )
             except BaseException as exc:
                 retry_cpu = False
@@ -939,11 +955,18 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
         segments, _info = model.transcribe(audio_path, **kwargs)
         return list(segments)
 
-    def _transcribe(self, audio_path: str, model_size: Optional[str] = None, language: Optional[str] = None) -> List[Any]:
+    def _transcribe(
+        self,
+        audio_path: str,
+        model_size: Optional[str] = None,
+        language: Optional[str] = None,
+        *,
+        local_files_only: bool = False,
+    ) -> List[Any]:
         selected_model = model_size or self.default_model_size
         lang_arg = None if (not language or language.lower() == 'auto') else language
         for attempt in range(2):
-            entry = self._acquire_entry(selected_model)
+            entry = self._acquire_entry(selected_model, local_files_only=local_files_only)
             invalidate_entry = False
             try:
                 with self._probe_lock:
@@ -985,6 +1008,175 @@ class FasterWhisperSpeechTranscriber(SpeechTranscriber):
                 self._release_entry(entry, invalidate=invalidate_entry)
 
         raise RuntimeError("Transcription attempts exhausted")
+
+    def transcribe(
+        self,
+        audio_path: str,
+        model_size: Optional[str] = None,
+        language: Optional[str] = None,
+        *,
+        local_files_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Transcribe audio using Faster-Whisper, optionally restricting loads to local cache."""
+        segments = self._transcribe(
+            audio_path,
+            model_size=model_size,
+            language=language,
+            local_files_only=local_files_only,
+        )
+        return self._normalize_segments(segments)
+
+
+class CompositeSpeechTranscriber(SpeechTranscriber):
+    """Routes transcription requests between Faster-Whisper and TinyASR with local-only fallback."""
+
+    def __init__(
+        self,
+        *,
+        faster_whisper: SpeechTranscriber,
+        tinyasr: SpeechTranscriber,
+        config_store: Optional[ConfigStore] = None,
+        whisper_cache_checker: Optional[Callable[[str], bool]] = None,
+        whisper_model_manager: Optional[Any] = None,
+    ):
+        super().__init__()
+        self.faster_whisper = faster_whisper
+        self.tinyasr = tinyasr
+        self.config_store = config_store
+        self._whisper_cache_checker = whisper_cache_checker
+        self._whisper_model_manager = whisper_model_manager
+
+    def _is_whisper_model_cached(self, model_id: str) -> bool:
+        if self._whisper_cache_checker is not None:
+            try:
+                return bool(self._whisper_cache_checker(model_id))
+            except Exception:
+                return False
+        if self._whisper_model_manager is None:
+            from core.whisper_model_manager import WhisperModelManager
+
+            self._whisper_model_manager = WhisperModelManager()
+        return bool(self._whisper_model_manager.is_model_downloaded(model_id))
+
+    def _pick_cached_whisper_fallback(self, requested_model: Optional[str]) -> Optional[str]:
+        from core.whisper_models import (
+            WHISPER_MODELS,
+            normalize_whisper_model,
+            parse_configured_whisper_model,
+        )
+
+        candidates: List[str] = []
+        preferred = parse_configured_whisper_model(requested_model)
+        if preferred is None and self.config_store is not None:
+            preferred = parse_configured_whisper_model(
+                self.config_store.get("WHISPER_MODEL", "")
+            )
+        if preferred is None:
+            preferred = normalize_whisper_model(requested_model)
+        candidates.append(preferred)
+        for m in WHISPER_MODELS:
+            if m not in candidates:
+                candidates.append(m)
+
+        for candidate in candidates:
+            if self._is_whisper_model_cached(candidate):
+                return candidate
+        return None
+
+    @property
+    def hardware_profiler(self) -> Any:
+        return getattr(self.faster_whisper, "hardware_profiler", None)
+
+    @property
+    def max_loaded_models(self) -> int:
+        return int(getattr(self.faster_whisper, "max_loaded_models", 1))
+
+    def _resolve_engine(self, explicit_engine: Optional[str] = None) -> str:
+        from core.transcription_engines import (
+            normalize_transcription_engine,
+            resolve_effective_transcription_config,
+        )
+
+        if explicit_engine:
+            return normalize_transcription_engine(explicit_engine)
+        if self.config_store is None:
+            return normalize_transcription_engine("")
+        resolved = resolve_effective_transcription_config(
+            self.config_store.get("TRANSCRIPTION_ENGINE", ""),
+            self.config_store.get("WHISPER_MODEL", ""),
+        )
+        return str(resolved["engine"])
+
+    def _transcribe(
+        self,
+        audio_path: str,
+        model_size: Optional[str] = None,
+        language: Optional[str] = None,
+    ) -> List[Any]:
+        # Concrete hook for ABC compatibility; callers use transcribe().
+        return self.faster_whisper._transcribe(audio_path, model_size=model_size, language=language)
+
+    def transcribe(
+        self,
+        audio_path: str,
+        model_size: Optional[str] = None,
+        language: Optional[str] = None,
+        *,
+        transcription_engine: Optional[str] = None,
+        language_hint: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        engine = self._resolve_engine(transcription_engine)
+        if engine == "tinyasr":
+            try:
+                return self.tinyasr.transcribe(
+                    audio_path,
+                    model_size=model_size,
+                    language=language_hint,
+                )
+            except Exception as exc:
+                self.unload_tinyasr()
+                cached_fallback = self._pick_cached_whisper_fallback(model_size)
+                if cached_fallback is None:
+                    print(
+                        f"[transcribe] TinyASR failed ({exc}); no local Whisper model cached, "
+                        "skipping Whisper fallback so pipeline can use YouTube transcript."
+                    )
+                    raise
+                print(
+                    f"[transcribe] TinyASR failed ({exc}); falling back to cached Faster-Whisper ({cached_fallback})."
+                )
+                if isinstance(self.faster_whisper, FasterWhisperSpeechTranscriber):
+                    return self.faster_whisper.transcribe(
+                        audio_path,
+                        model_size=cached_fallback,
+                        language=language,
+                        local_files_only=True,
+                    )
+                return self.faster_whisper.transcribe(
+                    audio_path,
+                    model_size=cached_fallback,
+                    language=language,
+                )
+
+        self.unload_tinyasr()
+        return self.faster_whisper.transcribe(
+            audio_path,
+            model_size=model_size,
+            language=language,
+        )
+
+    def unload_tinyasr(self) -> None:
+        try:
+            self.tinyasr.unload_all()
+        except Exception as exc:
+            print(f"[transcribe] Warning: failed to unload TinyASR worker: {exc}")
+
+    def unload_all(self) -> None:
+        self.unload_tinyasr()
+        try:
+            self.faster_whisper.unload_all()
+        except Exception as exc:
+            print(f"[transcribe] Warning: failed to unload Faster-Whisper models: {exc}")
 
 
 class MockWord:

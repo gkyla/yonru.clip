@@ -17,8 +17,11 @@ describe('useSystemDiagnostics Composable', () => {
     diagnostics.systemHealth.value = null;
     diagnostics.checkingHealth.value = false;
     diagnostics.healthError.value = null;
-    diagnostics.whisperModel.value = 'base';
+    diagnostics.whisperModel.value = 'medium';
     diagnostics.whisperModelSyncVersion.value = 0;
+    diagnostics.hardwareProfile.value = null;
+    diagnostics.detectingHardware.value = false;
+    useState<boolean>('hardwareAutoScanAttempted', () => false).value = false;
     useState<number>('activeHealthChecks', () => 0).value = 0;
     useState<number | null>('inFlightHealthWhisperVersion', () => null).value =
       null;
@@ -54,7 +57,7 @@ describe('useSystemDiagnostics Composable', () => {
 
   it('preserves existing whisperModel when /api/system-health reports whisper is using default', async () => {
     const diagnostics = useSystemDiagnostics();
-    diagnostics.whisperModel.value = 'small';
+    diagnostics.whisperModel.value = 'large-v3';
 
     vi.stubGlobal(
       '$fetch',
@@ -67,14 +70,14 @@ describe('useSystemDiagnostics Composable', () => {
           has_key: true,
           model: 'gemini-4-hydrogen'
         },
-        whisper: { status: 'Default', model: 'base', configured: false },
+        whisper: { status: 'Default', model: 'medium', configured: false },
         cookies: { status: 'Not Configured', exists: false }
       })
     );
 
     await diagnostics.checkSystemHealth();
 
-    expect(diagnostics.whisperModel.value).toBe('small');
+    expect(diagnostics.whisperModel.value).toBe('large-v3');
   });
 
   it('ignores stale /api/system-health whisper response when whisperModelSyncVersion changes mid-flight', async () => {
@@ -294,7 +297,7 @@ describe('useSystemDiagnostics Composable', () => {
 
     const pOlder = diagnostics.checkSystemHealth();
     diagnostics.whisperModelSyncVersion.value += 1;
-    diagnostics.whisperModel.value = 'small';
+    diagnostics.whisperModel.value = 'large-v3';
     const pForced = diagnostics.checkSystemHealth({ force: true });
 
     resolveOlder({
@@ -306,14 +309,14 @@ describe('useSystemDiagnostics Composable', () => {
         has_key: true,
         model: 'gemini-3.6-flash'
       },
-      whisper: { status: 'Configured', model: 'tiny', configured: true }
+      whisper: { status: 'Configured', model: 'medium', configured: true }
     });
     await pOlder;
 
     // Fenced older fetch must not overwrite current state or read forced whisper version
     expect(diagnostics.systemHealth.value).toBeNull();
     expect(diagnostics.geminiModel.value).toBe('gemini-3.8-flash');
-    expect(diagnostics.whisperModel.value).toBe('small');
+    expect(diagnostics.whisperModel.value).toBe('large-v3');
 
     resolveForced({
       ffmpeg: { status: 'OK', path: '/usr/bin/ffmpeg' },
@@ -324,13 +327,13 @@ describe('useSystemDiagnostics Composable', () => {
         has_key: true,
         model: 'gemini-4-hydrogen'
       },
-      whisper: { status: 'Configured', model: 'small', configured: true }
+      whisper: { status: 'Configured', model: 'large-v3', configured: true }
     });
     await pForced;
 
     expect(diagnostics.systemHealth.value?.ffmpeg?.status).toBe('OK');
     expect(diagnostics.geminiModel.value).toBe('gemini-4-hydrogen');
-    expect(diagnostics.whisperModel.value).toBe('small');
+    expect(diagnostics.whisperModel.value).toBe('large-v3');
   });
 
   it('hydrates and fences geminiThinkingLevel normalized against the active model', async () => {
@@ -403,5 +406,44 @@ describe('useSystemDiagnostics Composable', () => {
     });
     await diagnostics.checkSystemHealth({ force: true });
     expect(diagnostics.geminiThinkingLevel.value).toBe('minimal');
+  });
+
+  it('auto-scans hardware once on first bootup via ensureHardwareProfileDetected and skips once cached', async () => {
+    const profilePayload = {
+      cpu: { brand: 'Intel i7', arch: 'x86_64', cores: 8, os: 'Windows' },
+      memory: { total_gb: 16 },
+      gpu: {
+        type: 'cuda' as const,
+        name: 'NVIDIA RTX 2060',
+        vram_gb: 6,
+        cuda_available: true
+      },
+      recommended_option: 'large-v3' as const,
+      recommended_model: 'large-v3' as const,
+      recommended_engine: 'faster-whisper' as const,
+      recommendation_reason: 'RTX 2060 supports Large-v3',
+      model_estimates: {
+        medium: { estimated_seconds: 4, display_text: '~4s / 60s clip' },
+        'large-v3': { estimated_seconds: 9, display_text: '~9s / 60s clip' }
+      },
+      model_capacities: {
+        medium: { status: 'supported' as const },
+        'large-v3': { status: 'optimal' as const }
+      }
+    };
+    const mockFetch = vi.fn().mockResolvedValue(profilePayload);
+    vi.stubGlobal('$fetch', mockFetch);
+
+    const diagnostics = useSystemDiagnostics();
+    await diagnostics.ensureHardwareProfileDetected();
+    await diagnostics.ensureHardwareProfileDetected();
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(diagnostics.hardwareProfile.value?.recommended_option).toBe(
+      'large-v3'
+    );
+    expect(localStorage.getItem('yonru_hardware_profile')).toContain(
+      'cuda_available'
+    );
   });
 });
