@@ -188,6 +188,7 @@
               :selectable="true"
               :selected="selectedKeys.has(getClipKey(clip))"
               :selection-active="isSelectionMode"
+              :preview-disabled="hasDeleteConfirmOpen || isDeleting"
               @open="handleOpenClip"
               @toggle-select="handleToggleSelect"
               @request-delete="handleSingleDeleteRequest"

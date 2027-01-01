@@ -24,6 +24,7 @@ from core.facecam_region import (
     normalize_gaming_split_ratio,
     normalize_gaming_vertical_y,
 )
+from core.fs_utils import DELETING_DIR_PREFIX, safe_rmtree_dir
 from core.media_library import MediaKind, WorkspaceMediaLibrary
 from core.media_transcoder import MediaSpecs, MediaTranscoder, MediaProcessAdapter, parse_data_audio_uri
 
@@ -129,6 +130,7 @@ class ClipSessionStore:
         media_transcoder: Optional[MediaTranscoder] = None,
         face_tracker: Optional[Any] = None,
         media_library: Optional[WorkspaceMediaLibrary] = None,
+        on_before_delete: Optional[Callable[[str], Any]] = None,
     ):
         self.clips_dir = clips_dir
         self.output_dir = output_dir if output_dir else os.path.dirname(self.clips_dir)
@@ -136,6 +138,7 @@ class ClipSessionStore:
         self.config_store = config_store
         self.transcoder = media_transcoder or MediaTranscoder(config_store=self.config_store)
         self.face_tracker = face_tracker
+        self._on_before_delete = on_before_delete
         self._face_tracker_lock = threading.Lock()
         self._crop_map_locks_guard = threading.Lock()
         self._crop_map_locks: Dict[Tuple[str, str], threading.Lock] = {}
@@ -1595,7 +1598,7 @@ class ClipSessionStore:
         folder_results: List[Dict[str, Any]] = []
 
         for clip_entry in clip_entries:
-            if not clip_entry.is_dir():
+            if not clip_entry.is_dir() or clip_entry.name.startswith(DELETING_DIR_PREFIX):
                 continue
             clip_id = clip_entry.name
             video_path = os.path.join(clip_entry.path, "video.mp4")
@@ -1743,7 +1746,7 @@ class ClipSessionStore:
         new_entries: Dict[Tuple[str, str], Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
 
         for video_entry in video_entries:
-            if not video_entry.is_dir():
+            if not video_entry.is_dir() or video_entry.name.startswith(DELETING_DIR_PREFIX):
                 continue
             parent_name = video_entry.name
             seen_parents.add(parent_name)
@@ -1784,7 +1787,9 @@ class ClipSessionStore:
         """Delete a specific clip folder securely."""
         clip_dir = self.resolve_clip_dir(folder_name, clip_id)
         if os.path.exists(clip_dir) and os.path.isdir(clip_dir):
-            shutil.rmtree(clip_dir)
+            removed = safe_rmtree_dir(clip_dir, on_before_delete=self._on_before_delete)
+            if not removed:
+                return False
             # Clean up parent folder if empty
             parent_dir = os.path.dirname(clip_dir)
             if os.path.exists(parent_dir) and os.path.isdir(parent_dir):
@@ -1825,6 +1830,15 @@ class ClipSessionStore:
                 try:
                     deleted = self.delete_clip_with_job(f_name, c_id, job_store=job_store)
                     results.append({"folder_name": f_name, "clip_id": c_id, "success": deleted})
+                except PermissionError:
+                    results.append(
+                        {
+                            "folder_name": f_name,
+                            "clip_id": c_id,
+                            "success": False,
+                            "error": "Clip file is currently in use by another process. Close any active preview or player and try again.",
+                        }
+                    )
                 except Exception as e:
                     results.append({"folder_name": f_name, "clip_id": c_id, "success": False, "error": str(e)})
         return results
@@ -1850,9 +1864,14 @@ class ClipSessionStore:
                     active_only=True,
                 )
 
-            clip_dirs = [d for d in os.listdir(source_clips_dir) if os.path.isdir(os.path.join(source_clips_dir, d))]
+            clip_dirs = [
+                d
+                for d in os.listdir(source_clips_dir)
+                if not d.startswith(DELETING_DIR_PREFIX)
+                and os.path.isdir(os.path.join(source_clips_dir, d))
+            ]
             deleted_count = len(clip_dirs) or 1
-            shutil.rmtree(source_clips_dir)
+            safe_rmtree_dir(source_clips_dir, on_before_delete=self._on_before_delete)
 
         self._invalidate_clip_specs_cache(folder_name)
         if deleted_count > 0:

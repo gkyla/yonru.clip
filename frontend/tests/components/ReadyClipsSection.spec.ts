@@ -789,4 +789,148 @@ describe('ReadyClipsSection & Ready Clips Library Components', () => {
       'error'
     );
   });
+
+  it('tears down active hover video immediately on delete click and disables hover while confirm modal is open', async () => {
+    vi.useFakeTimers();
+
+    const wrapper = mount(ReadyClipsSection, {
+      props: {
+        readyClips: [sampleClip],
+        isReadyClipsLoading: false
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+
+    await wrapper.find('[data-testid="ready-clip-card"]').trigger('mouseenter');
+    vi.advanceTimersByTime(160);
+    await nextTick();
+
+    const hoverVideo = wrapper.find('[data-testid="ready-clip-hover-video"]');
+    expect(hoverVideo.exists()).toBe(true);
+
+    const el = hoverVideo.element as HTMLVideoElement;
+    const pauseSpy = vi.spyOn(el, 'pause').mockImplementation(() => {});
+    const removeAttrSpy = vi.spyOn(el, 'removeAttribute');
+    const loadSpy = vi.spyOn(el, 'load').mockImplementation(() => {});
+
+    await wrapper
+      .find('[data-testid="ready-clip-delete-btn"]')
+      .trigger('click');
+    await nextTick();
+
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(removeAttrSpy).toHaveBeenCalledWith('src');
+    expect(loadSpy).toHaveBeenCalled();
+    expect(
+      wrapper.find('[data-testid="ready-clip-hover-video"]').exists()
+    ).toBe(false);
+
+    // While confirm modal is open, hovering again must not remount hover preview
+    await wrapper.find('[data-testid="ready-clip-card"]').trigger('mouseenter');
+    vi.advanceTimersByTime(300);
+    await nextTick();
+    expect(
+      wrapper.find('[data-testid="ready-clip-hover-video"]').exists()
+    ).toBe(false);
+
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
+  it('surfaces backend data.detail message when single clip delete fails with 409', async () => {
+    fetchMock.mockRejectedValueOnce({
+      data: {
+        detail:
+          'Cannot delete clip because a file is currently in use by another process. Close any active preview or player and try again.'
+      }
+    });
+
+    const wrapper = mount(ReadyClipsSection, {
+      props: {
+        readyClips: [sampleClip],
+        isReadyClipsLoading: false
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+
+    await wrapper
+      .find('[data-testid="ready-clip-delete-btn"]')
+      .trigger('click');
+    await nextTick();
+
+    await wrapper
+      .find('[data-testid="confirm-delete-submit-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockState.showToast).toHaveBeenCalledWith(
+      'Cannot delete clip because a file is currently in use by another process. Close any active preview or player and try again.',
+      'error'
+    );
+  });
+
+  it('reports error toast and skips cache invalidation when batch delete returns all failures', async () => {
+    const clips = buildClips(4);
+    fetchMock.mockResolvedValueOnce({
+      status: 'ok',
+      results: [
+        {
+          folder_name: 'podcast_ep_42',
+          clip_id: 'clip_01',
+          success: false,
+          error: 'Clip file is currently in use by another process.'
+        },
+        {
+          folder_name: 'podcast_ep_42',
+          clip_id: 'clip_02',
+          success: false,
+          error: 'Clip file is currently in use by another process.'
+        }
+      ]
+    });
+
+    const cache = getWorkspaceCatalogCache();
+    cache.prime(CATALOG_KEYS.readyClips, clips);
+
+    const wrapper = mount(ReadyClipsSection, {
+      props: {
+        readyClips: clips,
+        isReadyClipsLoading: false
+      },
+      global: {
+        stubs: { Icon: true }
+      }
+    });
+
+    await wrapper
+      .find('[data-testid="view-all-ready-clips-btn"]')
+      .trigger('click');
+    await nextTick();
+
+    const modal = wrapper.find('[data-testid="ready-clips-library-modal"]');
+    const checkboxes = modal.findAll(
+      '[data-testid="ready-clip-select-checkbox"]'
+    );
+    await checkboxes[0]!.trigger('click');
+    await checkboxes[1]!.trigger('click');
+    await modal.find('[data-testid="bulk-delete-btn"]').trigger('click');
+    await nextTick();
+
+    await wrapper
+      .find('[data-testid="confirm-delete-submit-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockState.invalidateReadyClipsCache).not.toHaveBeenCalled();
+    expect(cache.hasFresh(CATALOG_KEYS.readyClips)).toBe(true);
+    expect(wrapper.emitted('refresh-clips')).toBeUndefined();
+    expect(mockState.showToast).toHaveBeenCalledWith(
+      'Clip file is currently in use by another process.',
+      'error'
+    );
+  });
 });

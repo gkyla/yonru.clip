@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import os
+import threading
+import time
 import zlib
+from dataclasses import dataclass
 from email.utils import parsedate
 from typing import Any, Callable, Sequence
 from urllib.parse import unquote
 
+import anyio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import PlainTextResponse
 from starlette.staticfiles import NotModifiedResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -156,6 +162,136 @@ def _is_not_modified(response_headers: Headers, request_headers: Headers) -> boo
     return False
 
 
+@dataclass(frozen=True)
+class _ActiveFileStream:
+    norm_path: str
+    loop: asyncio.AbstractEventLoop
+    cancel_scope: anyio.CancelScope
+    closed_event: threading.Event
+
+
+class _ActiveFileStreamRegistry:
+    """Tracks active FileResponse streams so deletion can cancel them before unlinking."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: set[_ActiveFileStream] = set()
+
+    @staticmethod
+    def _normalize_path(path: str | os.PathLike[str]) -> str:
+        return os.path.normcase(os.path.realpath(os.fspath(path)))
+
+    def register(
+        self,
+        file_path: str | os.PathLike[str],
+        loop: asyncio.AbstractEventLoop,
+        cancel_scope: anyio.CancelScope,
+        closed_event: threading.Event,
+    ) -> _ActiveFileStream:
+        entry = _ActiveFileStream(
+            norm_path=self._normalize_path(file_path),
+            loop=loop,
+            cancel_scope=cancel_scope,
+            closed_event=closed_event,
+        )
+        with self._lock:
+            self._entries.add(entry)
+        return entry
+
+    def unregister(self, entry: _ActiveFileStream) -> None:
+        with self._lock:
+            self._entries.discard(entry)
+
+    def abort(self, target_path: str | os.PathLike[str], *, timeout: float = 2.0) -> int:
+        target_norm = self._normalize_path(target_path)
+        with self._lock:
+            matches: list[_ActiveFileStream] = []
+            for entry in self._entries:
+                if entry.norm_path == target_norm:
+                    matches.append(entry)
+                    continue
+                try:
+                    if os.path.commonpath([target_norm, entry.norm_path]) == target_norm:
+                        matches.append(entry)
+                except ValueError:
+                    continue
+
+        if not matches:
+            return 0
+
+        try:
+            running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        wait_events: list[threading.Event] = []
+        for entry in matches:
+            if entry.loop is running_loop:
+                entry.cancel_scope.cancel()
+            else:
+                try:
+                    entry.loop.call_soon_threadsafe(entry.cancel_scope.cancel)
+                except RuntimeError:
+                    continue
+                wait_events.append(entry.closed_event)
+
+        deadline = time.monotonic() + max(0.0, timeout)
+        for event in wait_events:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            event.wait(timeout=remaining)
+
+        return len(matches)
+
+
+class _TrackedFileResponse(FileResponse):
+    """FileResponse subclass that registers its active stream for cooperative cancellation."""
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        status_code: int = 200,
+        stat_result: os.stat_result | None = None,
+        stream_registry: _ActiveFileStreamRegistry | None = None,
+    ) -> None:
+        super().__init__(path, status_code=status_code, stat_result=stat_result)
+        self._stream_registry = stream_registry
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self._stream_registry is None:
+            await super().__call__(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        cancel_scope = anyio.CancelScope()
+        closed_event = threading.Event()
+        loop = asyncio.get_running_loop()
+        entry = self._stream_registry.register(self.path, loop, cancel_scope, closed_event)
+        not_found = False
+        try:
+            with cancel_scope:
+                await super().__call__(scope, receive, tracked_send)
+        except FileNotFoundError:
+            not_found = True
+        finally:
+            self._stream_registry.unregister(entry)
+            closed_event.set()
+
+        if not_found and not response_started:
+            await PlainTextResponse("Not Found", status_code=404)(scope, receive, send)
+        elif cancel_scope.cancelled_caught and not response_started:
+            await PlainTextResponse("Asset removed", status_code=410)(scope, receive, send)
+
+
 def _build_file_response(
     file_path: str,
     stat_result: os.stat_result,
@@ -163,9 +299,19 @@ def _build_file_response(
     *,
     cache_control: str,
     status_code: int = 200,
+    stream_registry: _ActiveFileStreamRegistry | None = None,
 ) -> Response:
     """Build a FileResponse or 304 NotModifiedResponse with the configured Cache-Control."""
-    response = FileResponse(file_path, status_code=status_code, stat_result=stat_result)
+    response: FileResponse
+    if stream_registry is not None:
+        response = _TrackedFileResponse(
+            file_path,
+            status_code=status_code,
+            stat_result=stat_result,
+            stream_registry=stream_registry,
+        )
+    else:
+        response = FileResponse(file_path, status_code=status_code, stat_result=stat_result)
     if cache_control:
         response.headers["Cache-Control"] = cache_control
     if _is_not_modified(response.headers, request_headers):
@@ -324,6 +470,7 @@ class _PolicyStaticFiles(StaticFiles):
         directory_resolver: Callable[[], str] | None = None,
         cache_control_resolver: Callable[[str], str],
         check_dir: bool = True,
+        stream_registry: _ActiveFileStreamRegistry | None = None,
     ) -> None:
         super().__init__(
             directory=directory if directory_resolver is None else None,
@@ -333,6 +480,7 @@ class _PolicyStaticFiles(StaticFiles):
         )
         self._directory_resolver = directory_resolver
         self._cache_control_resolver = cache_control_resolver
+        self._stream_registry = stream_registry
 
     def _relative_scope_path(self, scope: Scope) -> str:
         normalized = self.get_path(scope).replace("\\", "/").lstrip("/")
@@ -380,6 +528,7 @@ class _PolicyStaticFiles(StaticFiles):
             Headers(scope=scope),
             cache_control=cache_control,
             status_code=status_code,
+            stream_registry=self._stream_registry,
         )
 
 
@@ -400,6 +549,16 @@ class FrontendDelivery:
         self.assets_dir = assets_dir
         self.gzip_minimum_size = gzip_minimum_size
         self.gzip_compresslevel = gzip_compresslevel
+        self._active_file_streams = _ActiveFileStreamRegistry()
+
+    def abort_active_streams(
+        self,
+        target_path: str | os.PathLike[str],
+        *,
+        timeout: float = 2.0,
+    ) -> int:
+        """Cancel in-flight static FileResponse streams under target_path and wait for OS handles to close."""
+        return self._active_file_streams.abort(target_path, timeout=timeout)
 
     def resolve_frontend_dist(self) -> str:
         """Resolve the current frontend build directory path."""
@@ -443,6 +602,7 @@ class FrontendDelivery:
             _PolicyStaticFiles(
                 directory=self.static_dir,
                 cache_control_resolver=lambda _rel: "no-cache",
+                stream_registry=self._active_file_streams,
             ),
             name="static",
         )
@@ -451,6 +611,7 @@ class FrontendDelivery:
             _PolicyStaticFiles(
                 directory=self.assets_dir,
                 cache_control_resolver=lambda _rel: "no-cache",
+                stream_registry=self._active_file_streams,
             ),
             name="assets",
         )

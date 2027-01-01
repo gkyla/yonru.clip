@@ -82,6 +82,7 @@
           :clip="clip"
           :api-base="API_BASE"
           :selectable="false"
+          :preview-disabled="deleteConfirmOpen || isDeletingClips"
           @open="handleOpenClip"
           @request-delete="requestDeleteClips([$event])"
         />
@@ -192,26 +193,75 @@ async function executeDeleteClips(): Promise<void> {
       clearLastAccessedClipIfDeleted(targets);
       state.showToast('Clip successfully deleted.', 'success');
     } else {
-      await $fetch(`${API_BASE}/api/ready-clips/delete-batch`, {
-        method: 'POST',
-        body: {
-          clips: targets.map(clip => ({
-            folder_name: clip.folder_name,
-            clip_id: clip.clip_id
-          }))
+      const response = (await $fetch(
+        `${API_BASE}/api/ready-clips/delete-batch`,
+        {
+          method: 'POST',
+          body: {
+            clips: targets.map(clip => ({
+              folder_name: clip.folder_name,
+              clip_id: clip.clip_id
+            }))
+          }
         }
-      });
-      clearLastAccessedClipIfDeleted(targets);
-      state.showToast(
-        `${targets.length} clips successfully deleted.`,
-        'success'
-      );
+      )) as
+        | {
+            results?: Array<{
+              folder_name: string;
+              clip_id: string;
+              success: boolean;
+              error?: string;
+            }>;
+          }
+        | undefined;
+
+      const results = response?.results;
+      if (Array.isArray(results)) {
+        const succeeded = results.filter(r => r.success);
+        const failed = results.filter(r => !r.success);
+        if (failed.length === 0) {
+          clearLastAccessedClipIfDeleted(targets);
+          state.showToast(
+            `${targets.length} clips successfully deleted.`,
+            'success'
+          );
+        } else if (succeeded.length === 0) {
+          state.showToast(
+            failed[0]?.error || 'Failed to delete selected clips.',
+            'error'
+          );
+          return;
+        } else {
+          const succeededKeys = new Set(
+            succeeded.map(r => `${r.folder_name}::${r.clip_id}`)
+          );
+          clearLastAccessedClipIfDeleted(
+            targets.filter(c =>
+              succeededKeys.has(`${c.folder_name}::${c.clip_id}`)
+            )
+          );
+          const firstErr = failed[0]?.error ? ` ${failed[0].error}` : '';
+          state.showToast(
+            `Deleted ${succeeded.length} of ${targets.length} clips. ${failed.length} failed.${firstErr}`,
+            'error'
+          );
+        }
+      } else {
+        clearLastAccessedClipIfDeleted(targets);
+        state.showToast(
+          `${targets.length} clips successfully deleted.`,
+          'success'
+        );
+      }
     }
     state.invalidateReadyClipsCache?.();
     emit('refresh-clips');
   } catch (err: unknown) {
     console.error('Failed to delete clip(s)', err);
-    const msg = err instanceof Error ? err.message : String(err);
+    const errObj = err as { data?: { detail?: string } } | null;
+    const msg =
+      errObj?.data?.detail ||
+      (err instanceof Error ? err.message : String(err));
     state.showToast(msg, 'error');
   } finally {
     isDeletingClips.value = false;

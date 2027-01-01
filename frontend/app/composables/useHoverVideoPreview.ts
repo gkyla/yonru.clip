@@ -41,6 +41,23 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
+ * Pauses a video element, strips its src attribute, and calls load() so
+ * browsers immediately abort open HTTP Range media streams.
+ */
+export function releaseVideoElement(
+  videoEl: HTMLVideoElement | null | undefined
+): void {
+  if (!videoEl) return;
+  try {
+    videoEl.pause?.();
+    videoEl.removeAttribute?.('src');
+    videoEl.load?.();
+  } catch {
+    // Ignore media teardown errors in DOM/test environments
+  }
+}
+
+/**
  * Coordinates delayed hover-intent video playback, reduced-motion suppression,
  * single-active preview switching, and optional [segmentStart, segmentEnd] looping.
  */
@@ -64,14 +81,7 @@ export function useHoverVideoPreview(
 
   function clear(): void {
     clearTimer();
-    const videoEl = hoverVideoRef.value;
-    if (videoEl) {
-      try {
-        videoEl.pause?.();
-      } catch {
-        // Ignore media teardown errors in DOM/test environments
-      }
-    }
+    releaseVideoElement(hoverVideoRef.value);
     isHoverPreviewMounted.value = false;
     isHoverVideoReady.value = false;
     if (activeClearPreview === clear) {
