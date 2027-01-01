@@ -813,7 +813,7 @@ def test_reveal_in_file_manager_existing_file_macos(temp_workspace):
 
 
 def test_reveal_in_file_manager_existing_file_windows(temp_workspace):
-    """Verify revealing an existing file on Windows runs 'explorer /select,<file>'."""
+    """Verify revealing an existing file on Windows splits /select, and accepts explorer exit code 1."""
     temp_dir, cookies_file = temp_workspace
     repo = SystemRepository(config_store=InMemoryConfigStore(), cookies_path=cookies_file)
 
@@ -824,12 +824,50 @@ def test_reveal_in_file_manager_existing_file_windows(temp_workspace):
         f.write("dummy")
 
     with patch("sys.platform", "win32"), patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0)
+        mock_run.return_value = MagicMock(returncode=1)
         result = repo.reveal_in_file_manager("test_clip.mp4", base_dir=output_dir)
 
         assert result["status"] == "ok"
+        assert result["revealed_target"] == os.path.abspath(video_file)
         expected_path = os.path.normpath(os.path.abspath(video_file))
-        mock_run.assert_called_once_with(["explorer", f"/select,{expected_path}"], check=True)
+        mock_run.assert_called_once_with(["explorer", "/select,", expected_path], check=False)
+
+
+def test_reveal_in_file_manager_windows_directory_fallback_exit_code_1(temp_workspace):
+    """Verify missing file fallback on Windows treats explorer exit code 1 as success."""
+    temp_dir, cookies_file = temp_workspace
+    repo = SystemRepository(config_store=InMemoryConfigStore(), cookies_path=cookies_file)
+
+    output_dir = os.path.join(temp_dir, "output")
+    os.makedirs(output_dir, exist_ok=True)
+
+    with patch("sys.platform", "win32"), patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=1)
+        result = repo.reveal_in_file_manager("missing.mp4", base_dir=output_dir)
+
+        assert result["status"] == "ok"
+        assert result["fallback_directory"] is True
+        expected_dir = os.path.normpath(os.path.abspath(output_dir))
+        mock_run.assert_called_once_with(["explorer", expected_dir], check=False)
+
+
+def test_reveal_in_file_manager_windows_unexpected_exit_code_errors(temp_workspace):
+    """Verify unexpected Windows explorer exit codes still return an error."""
+    temp_dir, cookies_file = temp_workspace
+    repo = SystemRepository(config_store=InMemoryConfigStore(), cookies_path=cookies_file)
+
+    output_dir = os.path.join(temp_dir, "output")
+    os.makedirs(output_dir, exist_ok=True)
+    video_file = os.path.join(output_dir, "test_clip.mp4")
+    with open(video_file, "w") as f:
+        f.write("dummy")
+
+    with patch("sys.platform", "win32"), patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=2)
+        result = repo.reveal_in_file_manager("test_clip.mp4", base_dir=output_dir)
+
+        assert result["status"] == "error"
+        assert "Could not open file manager" in result["message"]
 
 
 def test_reveal_in_file_manager_missing_file_fallback(temp_workspace):
