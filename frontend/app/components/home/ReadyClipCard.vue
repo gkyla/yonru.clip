@@ -35,6 +35,7 @@
 
         <video
           v-else-if="shouldMountFallbackVideo && videoSrc"
+          ref="fallbackVideoRef"
           :src="videoSrc"
           preload="metadata"
           muted
@@ -170,7 +171,7 @@
       title="Delete clip"
       class="absolute top-0.5 right-0.5 z-20 w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center cursor-pointer transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
       :class="'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'"
-      @click.stop="emit('request-delete', clip)"
+      @click.stop="handleDeleteClick"
     >
       <span
         class="w-7 h-7 bg-black/80 border border-white/20 text-slate-300 hover:bg-red-600 hover:border-red-500 hover:text-white flex items-center justify-center transition-colors duration-150"
@@ -182,14 +183,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue';
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue';
 import type { ReadyClip } from '../../types/clipper';
 import { formatClipDuration } from '../../composables/useReadyClipsLibrary';
 import {
   VIEWPORT_SCROLL_ROOT_KEY,
   useViewportVisibility
 } from '../../composables/useViewportVisibility';
-import { useHoverVideoPreview } from '../../composables/useHoverVideoPreview';
+import {
+  releaseVideoElement,
+  useHoverVideoPreview
+} from '../../composables/useHoverVideoPreview';
 
 const props = withDefaults(
   defineProps<{
@@ -198,11 +202,13 @@ const props = withDefaults(
     selectable?: boolean;
     selected?: boolean;
     selectionActive?: boolean;
+    previewDisabled?: boolean;
   }>(),
   {
     selectable: false,
     selected: false,
-    selectionActive: false
+    selectionActive: false,
+    previewDisabled: false
   }
 );
 
@@ -213,6 +219,7 @@ const emit = defineEmits<{
 }>();
 
 const cardRef = ref<HTMLElement | null>(null);
+const fallbackVideoRef = ref<HTMLVideoElement | null>(null);
 const scrollRoot = inject(VIEWPORT_SCROLL_ROOT_KEY, null);
 const thumbnailError = ref(false);
 const fallbackVideoError = ref(false);
@@ -250,7 +257,10 @@ const { isVisible: isFallbackVisible } = useViewportVisibility(cardRef, {
 });
 
 const shouldMountFallbackVideo = computed(
-  () => needsFallbackVideo.value && isFallbackVisible.value
+  () =>
+    needsFallbackVideo.value &&
+    isFallbackVisible.value &&
+    !props.previewDisabled
 );
 
 const {
@@ -263,8 +273,22 @@ const {
   clear: clearHoverPreview
 } = useHoverVideoPreview({
   videoSrc,
-  disabled: () => props.selectionActive,
+  disabled: () => props.selectionActive || props.previewDisabled,
   delayMs: 150
+});
+
+watch(
+  shouldMountFallbackVideo,
+  mounted => {
+    if (!mounted) {
+      releaseVideoElement(fallbackVideoRef.value);
+    }
+  },
+  { flush: 'sync' }
+);
+
+onBeforeUnmount(() => {
+  releaseVideoElement(fallbackVideoRef.value);
 });
 
 watch(
@@ -291,5 +315,11 @@ function handleCardClick(event: MouseEvent): void {
 
 function handleCheckboxClick(event: MouseEvent): void {
   emit('toggle-select', { clip: props.clip, shiftKey: event.shiftKey });
+}
+
+function handleDeleteClick(): void {
+  clearHoverPreview();
+  releaseVideoElement(fallbackVideoRef.value);
+  emit('request-delete', props.clip);
 }
 </script>

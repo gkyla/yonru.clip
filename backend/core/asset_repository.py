@@ -23,6 +23,7 @@ from core.discovery_signals import (
     normalize_heatmap,
 )
 from core.facecam_region import normalize_facecam_box, validate_facecam_box
+from core.fs_utils import DELETING_DIR_PREFIX, safe_rmtree_dir
 from core.youtube_client import YouTubeClient
 from core.youtube_errors import YouTubeDownloadCancelledError
 from core.media_transcoder import MediaSpecs, MediaTranscoder
@@ -194,6 +195,7 @@ class AssetRepository(AssetStore):
         config_store=None,
         media_transcoder=None,
         thumbnail_fetcher: Optional[Callable[[str], bytes]] = None,
+        on_before_delete: Optional[Callable[[str], Any]] = None,
     ):
         self.output_dir = output_dir
         self.source_dir = os.path.join(output_dir, "sources")
@@ -208,6 +210,7 @@ class AssetRepository(AssetStore):
         self.transcoder = media_transcoder or MediaTranscoder(config_store=self.config_store)
         self._env = getattr(self.transcoder.adapter, "_env", os.environ.copy())
         self._thumbnail_fetcher = thumbnail_fetcher or _default_thumbnail_fetcher
+        self._on_before_delete = on_before_delete
         
         self._download_locks = {}
         self._repo_lock = threading.Lock()
@@ -1246,7 +1249,7 @@ class AssetRepository(AssetStore):
         seen_folders = set()
         with os.scandir(self.source_dir) as entries:
             for entry in entries:
-                if not entry.is_dir():
+                if not entry.is_dir() or entry.name.startswith(DELETING_DIR_PREFIX):
                     continue
                 video_id = self._extract_folder_video_id(entry.name)
                 if video_id is not None:
@@ -1336,7 +1339,9 @@ class AssetRepository(AssetStore):
         src_path = self._resolve_safe_source_folder(folder_name)
 
         if os.path.exists(src_path) and os.path.isdir(src_path):
-            shutil.rmtree(src_path)
+            removed = safe_rmtree_dir(src_path, on_before_delete=self._on_before_delete)
+            if not removed:
+                return 0
             self.invalidate_catalog(folder_name)
             return 1
 

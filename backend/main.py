@@ -176,12 +176,26 @@ from core.media_library import (
 media_library = WorkspaceMediaLibrary(output_dir="temp_assets")
 
 from core.clip_session_store import ClipSessionStore
-clip_session_store = ClipSessionStore("temp_assets/clips", output_dir="temp_assets", config_store=config_store, media_transcoder=media_transcoder, face_tracker=face_tracker, media_library=media_library)
+clip_session_store = ClipSessionStore(
+    "temp_assets/clips",
+    output_dir="temp_assets",
+    config_store=config_store,
+    media_transcoder=media_transcoder,
+    face_tracker=face_tracker,
+    media_library=media_library,
+    on_before_delete=frontend_delivery.abort_active_streams,
+)
 
 youtube_client = YouTubeClient(cookie_path=cookie_path)
 stream_cache = PreviewStreamCache(cache_dir="temp_assets/stream_cache")
 stream_proxy = StreamProxyService(youtube_client=youtube_client, cache=stream_cache)
-asset_repository = AssetRepository(output_dir="temp_assets", youtube_client=youtube_client, config_store=config_store, media_transcoder=media_transcoder)
+asset_repository = AssetRepository(
+    output_dir="temp_assets",
+    youtube_client=youtube_client,
+    config_store=config_store,
+    media_transcoder=media_transcoder,
+    on_before_delete=frontend_delivery.abort_active_streams,
+)
 render_engine = RemotionRenderEngine(
     output_dir="static/output",
     config_store=config_store,
@@ -843,6 +857,11 @@ def delete_ready_clip(folder_name: str, clip_id: str):
         return {"status": "deleted", "clip_id": clip_id}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete clip because a file is currently in use by another process. Close any active preview or player and try again.",
+        )
 
 @app.post("/api/ready-clips/delete-batch")
 def delete_ready_clips_batch(req: BatchDeleteClipsRequest):
@@ -859,6 +878,11 @@ def delete_cached(folder_name: str):
         return res
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete source video because a file is currently in use by another process. Close any active preview or player and try again.",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

@@ -7,7 +7,7 @@ import threading
 
 import anyio
 import pytest
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
@@ -702,3 +702,105 @@ def test_main_app_cors_middleware_is_outermost_and_dynamic_nuxt_works(tmp_path, 
     )
     assert missing_cors.status_code == 404
     assert missing_cors.headers.get("access-control-allow-origin") == "http://localhost:3765"
+
+
+def test_abort_active_streams_handles_empty_and_unrelated_paths(tmp_path):
+    delivery = FrontendDelivery(
+        str(tmp_path / "dist"),
+        static_dir=str(tmp_path / "static"),
+        assets_dir=str(tmp_path / "assets"),
+    )
+    assert delivery.abort_active_streams(tmp_path / "assets" / "clips" / "missing") == 0
+
+
+def test_delete_clip_succeeds_while_range_video_stream_is_open(tmp_path):
+    """End-to-end uvicorn repro: DELETE succeeds while a 206 Range stream holds video.mp4 open."""
+    import http.client
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+    from core.clip_session_store import ClipSessionStore
+
+    assets_dir = tmp_path / "assets"
+    static_dir = tmp_path / "static"
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    folder_name = "Test_Source_aM0_dNkMVJ8"
+    clip_id = "10_20_Sample_Clip"
+    clip_dir = assets_dir / "clips" / folder_name / clip_id
+    clip_dir.mkdir(parents=True)
+    video_path = clip_dir / "video.mp4"
+    video_path.write_bytes(b"\x00" * (8 * 1024 * 1024))
+    (clip_dir / "thumbnail.jpg").write_bytes(b"jpg-bytes")
+    (clip_dir / "transcript.json").write_text("[]", encoding="utf-8")
+
+    delivery = FrontendDelivery(
+        str(dist_dir),
+        static_dir=str(static_dir),
+        assets_dir=str(assets_dir),
+    )
+    store = ClipSessionStore(
+        clips_dir=str(assets_dir / "clips"),
+        output_dir=str(assets_dir),
+        on_before_delete=delivery.abort_active_streams,
+    )
+
+    test_app = FastAPI()
+    delivery.install_middleware(test_app)
+    delivery.mount_static_assets(test_app)
+
+    @test_app.delete("/api/ready-clips/{f_name}/{c_id}")
+    def _delete_clip(f_name: str, c_id: str):
+        try:
+            ok = store.delete_clip(f_name, c_id)
+            if not ok:
+                raise HTTPException(status_code=404, detail="Clip not found")
+            return {"status": "deleted", "clip_id": c_id}
+        except PermissionError:
+            raise HTTPException(status_code=409, detail="Locked")
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    config = uvicorn.Config(test_app, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    try:
+        deadline = time.monotonic() + 10.0
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert server.started
+
+        stream_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            stream_conn.request(
+                "GET",
+                f"/assets/clips/{folder_name}/{clip_id}/video.mp4",
+                headers={"Range": "bytes=0-"},
+            )
+            stream_resp = stream_conn.getresponse()
+            assert stream_resp.status == 206
+            first_chunk = stream_resp.read(65536)
+            assert len(first_chunk) == 65536
+
+            del_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                del_conn.request("DELETE", f"/api/ready-clips/{folder_name}/{clip_id}")
+                del_resp = del_conn.getresponse()
+                del_body = del_resp.read()
+                assert del_resp.status == 200, del_body
+            finally:
+                del_conn.close()
+
+            assert not clip_dir.exists()
+        finally:
+            stream_conn.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)

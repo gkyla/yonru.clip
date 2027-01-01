@@ -55,8 +55,12 @@ describe('useHoverVideoPreview Composable', () => {
     );
 
     const mockPause = vi.fn();
+    const mockRemoveAttribute = vi.fn();
+    const mockLoad = vi.fn();
     wrapper.vm.hoverVideoRef = {
       pause: mockPause,
+      removeAttribute: mockRemoveAttribute,
+      load: mockLoad,
       currentTime: 5,
       play: vi.fn().mockResolvedValue(undefined)
     } as unknown as HTMLVideoElement;
@@ -73,8 +77,32 @@ describe('useHoverVideoPreview Composable', () => {
 
     wrapper.vm.onPointerLeave();
     expect(mockPause).toHaveBeenCalledTimes(1);
+    expect(mockRemoveAttribute).toHaveBeenCalledWith('src');
+    expect(mockLoad).toHaveBeenCalledTimes(1);
     expect(wrapper.vm.isHoverPreviewMounted).toBe(false);
     expect(wrapper.vm.isHoverVideoReady).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('tolerates mock video elements without removeAttribute or load during clear', () => {
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          return useHoverVideoPreview({
+            videoSrc: 'http://localhost:8000/preview.mp4'
+          });
+        },
+        template: '<div />'
+      })
+    );
+
+    const mockPause = vi.fn();
+    wrapper.vm.hoverVideoRef = {
+      pause: mockPause
+    } as unknown as HTMLVideoElement;
+
+    expect(() => wrapper.vm.clear()).not.toThrow();
+    expect(mockPause).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 

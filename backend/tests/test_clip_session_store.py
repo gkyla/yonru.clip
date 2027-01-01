@@ -2239,3 +2239,109 @@ def test_list_clips_for_source_scans_only_target_and_isolates_cache():
         assert [c for c in adapter.calls if c[0] == "ffprobe_info"] == []
 
 
+def test_delete_clip_retries_and_preserves_siblings_on_permission_error():
+    """Verify delete_clip invokes on_before_delete, retries, and leaves sibling files intact when locked."""
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        clip_dir = os.path.join(clips_dir, "source_lock", "0_10_Locked")
+        os.makedirs(clip_dir, exist_ok=True)
+        for name in ("video.mp4", "thumbnail.jpg", "transcript.json"):
+            with open(os.path.join(clip_dir, name), "wb") as f:
+                f.write(b"data")
+
+        abort_calls = []
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            on_before_delete=lambda path: abort_calls.append(os.path.abspath(path)),
+        )
+
+        with patch("core.fs_utils.os.rename", side_effect=PermissionError(13, "Locked")), patch("core.fs_utils.time.sleep"):
+            with pytest.raises(PermissionError):
+                store.delete_clip("source_lock", "0_10_Locked")
+
+        assert len(abort_calls) >= 2
+        assert all(p == os.path.abspath(clip_dir) for p in abort_calls)
+        assert sorted(os.listdir(clip_dir)) == ["thumbnail.jpg", "transcript.json", "video.mp4"]
+
+
+def test_delete_batch_returns_friendly_error_on_permission_error():
+    """Verify delete_batch reports a clean user-facing error without leaking OS paths."""
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        clip_dir = os.path.join(clips_dir, "source_batch", "0_10_Locked")
+        os.makedirs(clip_dir, exist_ok=True)
+        with open(os.path.join(clip_dir, "video.mp4"), "wb") as f:
+            f.write(b"video")
+
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+        with patch("core.clip_session_store.safe_rmtree_dir", side_effect=PermissionError(32, "secret\\path\\video.mp4")):
+            results = store.delete_batch([{"folder_name": "source_batch", "clip_id": "0_10_Locked"}])
+
+        assert len(results) == 1
+        assert results[0]["success"] is False
+        assert "currently in use" in results[0]["error"]
+        assert "secret\\path" not in results[0]["error"]
+
+
+def test_list_all_clips_ignores_deleting_staging_dirs():
+    """Verify .deleting-* staging directories are hidden from list_all_clips()."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        staged_source = os.path.join(clips_dir, ".deleting-abcdef123456", "0_10_Staged")
+        staged_clip = os.path.join(clips_dir, "real_source", ".deleting-123456abcdef")
+        real_clip = os.path.join(clips_dir, "real_source", "10_20_Real")
+        for d in (staged_source, staged_clip, real_clip):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "video.mp4"), "wb") as f:
+                f.write(b"mp4")
+
+        adapter = FakeMediaAdapter(default_duration=10.0)
+        store = ClipSessionStore(
+            clips_dir=clips_dir,
+            output_dir=temp_dir,
+            media_transcoder=MediaTranscoder(adapter=adapter),
+        )
+        clips = store.list_all_clips()
+        assert [c["clip_id"] for c in clips] == ["10_20_Real"]
+
+
+def test_windows_external_handle_lock_returns_409_without_partial_delete(monkeypatch):
+    """On Windows, an open external OS handle keeps all sibling files intact and returns HTTP 409."""
+    import sys
+    from unittest.mock import patch
+
+    if sys.platform != "win32":
+        pytest.skip("Windows-specific file lock semantics")
+
+    from fastapi.testclient import TestClient
+    import main
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        clips_dir = os.path.join(temp_dir, "clips")
+        folder_name = "win_lock_source"
+        clip_id = "0_10_WinLocked"
+        clip_dir = os.path.join(clips_dir, folder_name, clip_id)
+        os.makedirs(clip_dir, exist_ok=True)
+        video_path = os.path.join(clip_dir, "video.mp4")
+        for name in ("video.mp4", "thumbnail.jpg", "transcript.json"):
+            with open(os.path.join(clip_dir, name), "wb") as f:
+                f.write(b"payload")
+
+        store = ClipSessionStore(clips_dir=clips_dir, output_dir=temp_dir)
+        monkeypatch.setattr(main, "clip_session_store", store)
+        client = TestClient(main.app)
+
+        with open(video_path, "rb"):
+            with patch("core.fs_utils.time.sleep"):
+                resp = client.delete(f"/api/ready-clips/{folder_name}/{clip_id}")
+
+        assert resp.status_code == 409
+        assert "currently in use" in resp.json()["detail"]
+        assert sorted(os.listdir(clip_dir)) == ["thumbnail.jpg", "transcript.json", "video.mp4"]
+
+
