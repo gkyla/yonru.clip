@@ -76,6 +76,49 @@ describe('IngestionJobCoordinator Unit Tests', () => {
       expect(progressSpy).toHaveBeenCalledWith(45.0);
     });
 
+    it('defaults language to auto when omitted and forwards explicit language verbatim', async () => {
+      mockFetcher.mockResolvedValueOnce({
+        job_id: 'job-default-lang',
+        status: 'queued'
+      });
+
+      await coordinator.analyzeUrl({
+        url: 'https://youtube.com/watch?v=default123'
+      });
+
+      expect(mockFetcher).toHaveBeenCalledWith(
+        expect.stringContaining('/api/analyze-url'),
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.objectContaining({
+            url: 'https://youtube.com/watch?v=default123',
+            language: 'auto'
+          })
+        })
+      );
+
+      mockFetcher.mockResolvedValueOnce({
+        job_id: 'job-explicit-lang',
+        status: 'queued'
+      });
+
+      await coordinator.analyzeUrl({
+        url: 'https://youtube.com/watch?v=explicit123',
+        language: 'en'
+      });
+
+      expect(mockFetcher).toHaveBeenCalledWith(
+        expect.stringContaining('/api/analyze-url'),
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.objectContaining({
+            url: 'https://youtube.com/watch?v=explicit123',
+            language: 'en'
+          })
+        })
+      );
+    });
+
     it('handles analysis API errors gracefully', async () => {
       mockFetcher.mockRejectedValueOnce(new Error('Network error'));
       const statusSpy = vi.fn();

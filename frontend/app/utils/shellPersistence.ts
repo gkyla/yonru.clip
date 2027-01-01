@@ -36,7 +36,6 @@ export const SHELL_STORAGE_KEYS = {
   MAX_DURATION: 'yonru_max_duration',
   TRANSCRIPTION_ENGINE: 'yonru_transcription_engine',
   MODEL: 'yonru_model',
-  LANGUAGE: 'yonru_language',
   LAST_VIDEO: 'yonru_last_video',
   LAST_VIDEO_STORED: 'yonru_last_video_stored',
   LAST_CLIP: 'yonru_last_clip'
@@ -83,7 +82,6 @@ export interface ShellSettingsSchema {
   maxDuration?: number;
   transcriptionEngine?: TranscriptionEngineId;
   whisperModel?: string;
-  language?: string;
   lastVideoId?: string;
   lastVideoStored?: CachedVideo | null;
   lastClip?: LastAccessedClip | null;
@@ -102,7 +100,6 @@ export interface ShellPromptReactivityContext {
 export interface ShellLibraryReactivityContext {
   transcriptionEngine?: Ref<TranscriptionEngineId>;
   whisperModel?: Ref<string>;
-  language?: Ref<string>;
   lastAccessedVideoId?: Ref<string | null>;
   lastAccessedVideoStored?: Ref<CachedVideo | null>;
   lastAccessedClip?: Ref<LastAccessedClip | null>;
@@ -120,7 +117,6 @@ export interface ShellPersistenceContext {
   maxDuration?: Ref<number>;
   transcriptionEngine?: Ref<TranscriptionEngineId>;
   whisperModel?: Ref<string>;
-  language?: Ref<string>;
   lastAccessedVideoId?: Ref<string | null>;
   lastAccessedVideoStored?: Ref<CachedVideo | null>;
   lastAccessedClip?: Ref<LastAccessedClip | null>;
@@ -220,9 +216,6 @@ export function loadShellSettings(): ShellSettingsSchema {
       if (savedModel) settings.whisperModel = savedModel;
     }
 
-    const savedLanguage = localStorage.getItem(SHELL_STORAGE_KEYS.LANGUAGE);
-    if (savedLanguage) settings.language = savedLanguage;
-
     const savedLastVideo = localStorage.getItem(SHELL_STORAGE_KEYS.LAST_VIDEO);
     if (savedLastVideo) settings.lastVideoId = savedLastVideo;
 
@@ -297,7 +290,6 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
     transcriptionEngine:
       ctx.library?.transcriptionEngine ?? ctx.transcriptionEngine,
     whisperModel: ctx.library?.whisperModel ?? ctx.whisperModel,
-    language: ctx.library?.language ?? ctx.language,
     lastAccessedVideoId:
       ctx.library?.lastAccessedVideoId ?? ctx.lastAccessedVideoId,
     lastAccessedVideoStored:
@@ -348,9 +340,6 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
   if (saved.whisperModel !== undefined && library.whisperModel) {
     library.whisperModel.value = saved.whisperModel;
   }
-  if (saved.language !== undefined && library.language) {
-    library.language.value = saved.language;
-  }
   if (saved.lastVideoId !== undefined && library.lastAccessedVideoId) {
     library.lastAccessedVideoId.value = saved.lastVideoId;
   }
@@ -386,7 +375,6 @@ export function bindShellPersistence(ctx: ShellPersistenceContext): () => void {
       SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE
     );
     bindPersistedRef(library.whisperModel, SHELL_STORAGE_KEYS.MODEL);
-    bindPersistedRef(library.language, SHELL_STORAGE_KEYS.LANGUAGE);
   });
 
   return () => {

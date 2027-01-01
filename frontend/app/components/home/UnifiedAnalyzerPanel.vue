@@ -80,14 +80,9 @@
         </button>
       </div>
 
-      <!-- Subtle Divider (Desktop/Tablet sm:block) -->
-      <div
-        class="hidden sm:block border-t border-surface-border/50 my-2.5"
-      ></div>
-
       <!-- Tier 2: Dedicated Chips Toolbar (Desktop/Tablet sm:flex) -->
       <div
-        class="hidden sm:flex items-center justify-between gap-2 text-left select-none text-xs"
+        class="hidden sm:flex items-center gap-2 mt-2.5 text-left select-none text-xs"
       >
         <!-- Left: Dedicated Config Chips -->
         <div class="flex items-center gap-2 flex-wrap">
@@ -419,88 +414,7 @@
             </Transition>
           </div>
 
-          <!-- 2. Language Dropdown Chip -->
-          <div ref="langDropdownRef" class="relative">
-            <button
-              :disabled="isProcessing"
-              class="px-3 py-1.5 rounded-lg border transition-all duration-200 flex items-center gap-2 cursor-pointer disabled:opacity-50"
-              :class="[
-                isLangDropdownOpen
-                  ? 'bg-surface-panel border-accent-500/50 shadow-[0_0_10px_rgba(255,215,0,0.1)]'
-                  : state.language.value && state.language.value !== 'auto'
-                    ? 'bg-accent-500/10 border-accent-500/40 text-accent-400'
-                    : 'bg-surface-dark border-surface-border text-slate-300 hover:border-slate-600 hover:text-white'
-              ]"
-              @click="isLangDropdownOpen = !isLangDropdownOpen"
-            >
-              <Icon
-                :name="currentLanguageOption.icon"
-                class="text-sm text-slate-400"
-              />
-              <span class="font-semibold">{{
-                currentLanguageOption.label
-              }}</span>
-              <Icon
-                name="ri:arrow-down-s-line"
-                class="text-slate-500 text-xs transition-transform duration-200"
-                :class="{ 'rotate-180': isLangDropdownOpen }"
-              />
-            </button>
-
-            <!-- Language Popover -->
-            <Transition
-              enter-active-class="transition duration-150 ease-out"
-              enter-from-class="transform scale-95 opacity-0 -translate-y-1"
-              enter-to-class="transform scale-100 opacity-100 translate-y-0"
-              leave-active-class="transition duration-100 ease-in"
-              leave-from-class="transform scale-100 opacity-100 translate-y-0"
-              leave-to-class="transform scale-95 opacity-0 -translate-y-1"
-            >
-              <div
-                v-if="isLangDropdownOpen"
-                class="absolute top-full mt-2 left-0 w-48 bg-[#14171f] border border-surface-border rounded-xl shadow-2xl p-1.5 z-50 animate-in fade-in duration-150 flex flex-col gap-1"
-              >
-                <div
-                  class="text-[10px] font-black uppercase tracking-wider text-slate-400 px-2.5 py-1"
-                >
-                  Spoken Language
-                </div>
-                <button
-                  v-for="lang in languageOptions"
-                  :key="lang.id"
-                  class="w-full px-2.5 py-2 rounded-lg text-left transition-all flex items-center justify-between hover:bg-white/[0.04] cursor-pointer"
-                  :class="{
-                    'bg-accent-500/10 text-accent-400 font-bold':
-                      (state.language.value || 'auto') === lang.id
-                  }"
-                  @click="
-                    state.language.value = lang.id;
-                    isLangDropdownOpen = false;
-                  "
-                >
-                  <div class="flex items-center gap-2">
-                    <Icon
-                      :name="lang.icon"
-                      class="text-sm"
-                      :class="
-                        (state.language.value || 'auto') === lang.id
-                          ? 'text-accent-500'
-                          : 'text-slate-400'
-                      "
-                    />
-                    <span class="text-xs text-slate-200">{{ lang.label }}</span>
-                  </div>
-                  <Icon
-                    v-if="(state.language.value || 'auto') === lang.id"
-                    name="ri:check-line"
-                    class="text-accent-500 text-xs"
-                  />
-                </button>
-              </div>
-            </Transition>
-          </div>
-
-          <!-- 3. Target Duration Dropdown Chip -->
+          <!-- 2. Target Duration Dropdown Chip -->
           <div ref="durationDropdownRef" class="relative">
             <button
               :disabled="isProcessing"
@@ -714,135 +628,6 @@
             </Transition>
           </div>
         </div>
-
-        <!-- Right: Whisper Model Status & Settings Shortcut -->
-        <div class="flex items-center gap-1.5 shrink-0 justify-end">
-          <!-- Active Transcriber Interactive Pill Wrapper -->
-          <div class="relative group">
-            <button
-              type="button"
-              :disabled="isProcessing"
-              aria-label="Speech Transcriber settings and model information"
-              class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-dark border border-surface-border text-slate-400 text-[10px] font-bold tracking-wider uppercase hover:border-accent-500/50 hover:text-white hover:shadow-[0_0_12px_rgba(255,215,0,0.1)] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              @click="
-                state.settingsScrollTarget.value = 'settings-whisper';
-                navigateTo('/settings');
-              "
-            >
-              <Icon
-                name="ri:mic-line"
-                class="text-xs text-accent-500 shrink-0 group-hover:scale-110 transition-transform"
-              />
-              <span>{{ activeTranscriberPillLabel }}</span>
-              <span
-                v-if="activeTranscriberEstimate"
-                class="text-accent-400 font-bold"
-              >
-                (~{{ activeTranscriberEstimate.estimated_seconds }}s/60s)
-              </span>
-              <span v-else class="text-slate-500 font-normal font-mono">
-                (?/60s)
-              </span>
-              <Icon
-                name="ri:arrow-right-s-line"
-                class="text-slate-500 text-xs shrink-0 group-hover:text-accent-400 group-hover:translate-x-0.5 transition-all"
-              />
-            </button>
-
-            <!-- Transcription Model Tooltip Card (seamless hover bridge via pb-2.5) -->
-            <div
-              class="absolute bottom-full right-0 pb-2.5 w-72 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-all duration-200 translate-y-2 group-hover:translate-y-0 z-50"
-            >
-              <div
-                class="bg-[#0f1117] border border-accent-500/40 rounded-xl p-3.5 shadow-[0_0_24px_rgba(0,0,0,0.8),0_0_15px_rgba(255,215,0,0.12)] text-left cursor-pointer hover:border-accent-500/70 transition-all relative"
-                @click="
-                  state.settingsScrollTarget.value = 'settings-whisper';
-                  navigateTo('/settings');
-                "
-              >
-                <!-- Compact Header: Role + Model Name -->
-                <div
-                  class="flex items-center justify-between gap-2 mb-2 pb-2 border-b border-surface-border/60"
-                >
-                  <div
-                    class="flex items-center gap-1.5 text-xs font-bold text-white"
-                  >
-                    <Icon name="ri:mic-fill" class="text-accent-500 text-sm" />
-                    <span>{{ activeTranscriberTitle }}</span>
-                  </div>
-                  <span
-                    class="text-[9px] text-slate-500 font-mono uppercase tracking-wider"
-                  >
-                    Transcriber
-                  </span>
-                </div>
-
-                <!-- Clean Description matching /settings -->
-                <p class="text-[11px] leading-relaxed text-slate-300 mb-2.5">
-                  {{ activeTranscriberDesc }}
-                </p>
-
-                <!-- Metric Chips: Estimated Duration & Accuracy -->
-                <div class="flex items-center gap-1.5 mb-2.5 flex-wrap">
-                  <span
-                    v-if="activeTranscriberEstimate"
-                    class="text-[9px] px-2 py-0.5 rounded-md bg-surface-dark border border-accent-500/30 text-accent-400 font-mono font-bold flex items-center gap-1"
-                  >
-                    <Icon name="ri:timer-line" class="text-[10px]" />
-                    {{ activeTranscriberEstimate.display_text }}
-                  </span>
-                  <span
-                    v-else
-                    class="text-[9px] px-2 py-0.5 rounded-md bg-surface-dark border border-surface-border text-slate-400 font-bold flex items-center gap-1"
-                  >
-                    <Icon
-                      name="ri:timer-line"
-                      class="text-[10px] text-slate-500"
-                    />
-                    Not benchmarked
-                  </span>
-                  <span
-                    class="text-[9px] px-2 py-0.5 rounded-md bg-surface-dark border border-surface-border text-slate-300 font-bold uppercase tracking-tighter flex items-center gap-1"
-                  >
-                    <span class="text-slate-500 font-normal">Accuracy:</span>
-                    {{ activeTranscriberAccuracy }}
-                  </span>
-                </div>
-
-                <!-- Simple Click Hint Footer -->
-                <div
-                  class="pt-2 border-t border-surface-border/50 flex items-center justify-between text-[10px] text-slate-400 normal-case font-sans"
-                >
-                  <span
-                    class="flex items-center gap-1 text-slate-400 group-hover:text-accent-400 transition-colors"
-                  >
-                    <Icon
-                      :name="
-                        activeTranscriberEstimate
-                          ? 'ri:settings-3-line'
-                          : 'ri:timer-flash-line'
-                      "
-                      class="text-xs"
-                    />
-                    <span>{{
-                      activeTranscriberEstimate
-                        ? 'Click to change settings'
-                        : 'Click to calculate speed in settings'
-                    }}</span>
-                  </span>
-                  <Icon
-                    name="ri:arrow-right-s-line"
-                    class="text-xs text-slate-500 group-hover:text-accent-400 transition-colors"
-                  />
-                </div>
-
-                <div
-                  class="absolute -bottom-1.5 right-6 w-3 h-3 bg-[#0f1117] border-b border-r border-accent-500/40 transform rotate-45 z-40"
-                ></div>
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
     </div>
   </div>
@@ -1054,53 +839,34 @@
           </div>
         </div>
 
-        <!-- Section: Language & Duration in Grid -->
-        <div class="grid grid-cols-2 gap-3">
-          <!-- Language -->
-          <div class="flex flex-col gap-1.5">
-            <label
-              class="text-[10px] font-black uppercase tracking-wider text-slate-400"
-              >Language</label
+        <!-- Section: Target Duration -->
+        <div class="flex flex-col gap-1.5">
+          <label
+            for="mobile-duration-preset"
+            class="text-[10px] font-black uppercase tracking-wider text-slate-400"
+            >Target Duration</label
+          >
+          <select
+            id="mobile-duration-preset"
+            :value="`${state.minDuration.value}-${state.maxDuration.value}`"
+            class="w-full min-h-[44px] bg-surface-dark border border-surface-border text-white text-xs px-3 py-2.5 rounded-xl focus:outline-none focus:border-slate-500/60 focus:ring-1 focus:ring-slate-500/20"
+            @change="
+              e => {
+                const val = (e.target as HTMLSelectElement).value;
+                const [min, max] = val.split('-').map(Number);
+                if (min !== undefined && max !== undefined)
+                  selectDurationPreset(min, max);
+              }
+            "
+          >
+            <option
+              v-for="dp in durationPresets"
+              :key="dp.label"
+              :value="`${dp.min}-${dp.max}`"
             >
-            <select
-              v-model="state.language.value"
-              class="w-full bg-surface-dark border border-surface-border text-white text-xs px-3 py-2.5 rounded-xl focus:outline-none focus:border-slate-500/60 focus:ring-1 focus:ring-slate-500/20"
-            >
-              <option v-for="l in languageOptions" :key="l.id" :value="l.id">
-                {{ l.label }}
-              </option>
-            </select>
-          </div>
-
-          <!-- Duration -->
-          <div class="flex flex-col gap-1.5">
-            <label
-              for="mobile-duration-preset"
-              class="text-[10px] font-black uppercase tracking-wider text-slate-400"
-              >Target Duration</label
-            >
-            <select
-              id="mobile-duration-preset"
-              :value="`${state.minDuration.value}-${state.maxDuration.value}`"
-              class="w-full bg-surface-dark border border-surface-border text-white text-xs px-3 py-2.5 rounded-xl focus:outline-none focus:border-slate-500/60 focus:ring-1 focus:ring-slate-500/20"
-              @change="
-                e => {
-                  const val = (e.target as HTMLSelectElement).value;
-                  const [min, max] = val.split('-').map(Number);
-                  if (min !== undefined && max !== undefined)
-                    selectDurationPreset(min, max);
-                }
-              "
-            >
-              <option
-                v-for="dp in durationPresets"
-                :key="dp.label"
-                :value="`${dp.min}-${dp.max}`"
-              >
-                {{ dp.label }}
-              </option>
-            </select>
-          </div>
+              {{ dp.label }}
+            </option>
+          </select>
         </div>
 
         <!-- Mobile Custom Duration Bounds -->
@@ -1181,17 +947,10 @@
 </template>
 
 <script setup lang="ts">
-import {
-  getTranscriptionEngineOption,
-  isTinyASREngine,
-  TINYASR_BADGE_LABEL
-} from '../../utils/transcriptionEngines';
 import type {
   ContentMode,
   PromptTemplate,
-  WhisperModelOption,
-  HookIntentPreset,
-  HardwareModelEstimate
+  HookIntentPreset
 } from '../../types/clipper';
 import {
   CONTENT_MODE_OPTIONS,
@@ -1225,9 +984,6 @@ const presetDropdownRef = ref<HTMLElement | null>(null);
 
 const isPromptDropdownOpen = ref(false);
 const promptDropdownRef = ref<HTMLElement | null>(null);
-
-const isLangDropdownOpen = ref(false);
-const langDropdownRef = ref<HTMLElement | null>(null);
 
 const isDurationDropdownOpen = ref(false);
 const durationDropdownRef = ref<HTMLElement | null>(null);
@@ -1391,77 +1147,9 @@ const hasActiveAdvancedFilters = computed(() => {
     activeContentMode.value === 'gaming' ||
     state.focusTopic.value ||
     state.extractionMode.value === 'custom' ||
-    isNonDefaultDuration.value ||
-    (state.language.value && state.language.value !== 'auto')
+    isNonDefaultDuration.value
   );
 });
-
-interface LanguageOption {
-  id: string;
-  label: string;
-  icon: string;
-  badge: string;
-}
-
-const languageOptions: LanguageOption[] = [
-  { id: 'auto', label: 'Auto Detect', icon: 'ri:global-line', badge: 'AUTO' },
-  { id: 'id', label: 'Indonesian (ID)', icon: 'ri:translate-2', badge: 'ID' },
-  { id: 'en', label: 'English (EN)', icon: 'ri:translate', badge: 'EN' }
-];
-
-const currentLanguageOption = computed<LanguageOption>(() => {
-  const val = state.language.value || 'auto';
-  return languageOptions.find(l => l.id === val) || languageOptions[0]!;
-});
-
-const hardwareProfile = computed(() => state.hardwareProfile?.value || null);
-
-const activeWhisperMetadata = computed(() => {
-  const modelId = state.whisperModel.value || 'medium';
-  return (
-    state.whisperModels.find((m: WhisperModelOption) => m.id === modelId) ||
-    state.whisperModels[0]!
-  );
-});
-
-const isTinyASR = computed(() =>
-  isTinyASREngine(state?.transcriptionEngine?.value)
-);
-
-const activeWhisperEstimate = computed<HardwareModelEstimate | null>(() => {
-  const estimates = hardwareProfile.value?.model_estimates as
-    Record<string, HardwareModelEstimate> | undefined;
-  if (!estimates) return null;
-  const modelId = state.whisperModel.value || 'medium';
-  return estimates[modelId] || null;
-});
-
-const activeTranscriberEstimate = computed<HardwareModelEstimate | null>(() => {
-  if (isTinyASR.value) {
-    return hardwareProfile.value?.engine_estimates?.tinyasr ?? null;
-  }
-  return activeWhisperEstimate.value;
-});
-
-const activeTranscriberPillLabel = computed(() =>
-  isTinyASR.value
-    ? TINYASR_BADGE_LABEL
-    : (state?.whisperModel?.value || 'MEDIUM').toUpperCase()
-);
-
-const activeTranscriberTitle = computed(() =>
-  isTinyASR.value ? 'TinyASR' : `Whisper ${activeWhisperMetadata.value.name}`
-);
-
-const activeTranscriberDesc = computed(() =>
-  isTinyASR.value
-    ? getTranscriptionEngineOption('tinyasr').desc
-    : activeWhisperMetadata.value.desc
-);
-
-const activeTranscriberAccuracy = computed(() =>
-  isTinyASR.value ? 'High (75 langs)' : activeWhisperMetadata.value.acc
-);
 
 async function handlePasteUrl() {
   try {
@@ -1490,9 +1178,6 @@ function handleDocumentClick(e: MouseEvent) {
   }
   if (presetDropdownRef.value && !presetDropdownRef.value.contains(target)) {
     isPresetDropdownOpen.value = false;
-  }
-  if (langDropdownRef.value && !langDropdownRef.value.contains(target)) {
-    isLangDropdownOpen.value = false;
   }
   if (
     durationDropdownRef.value &&

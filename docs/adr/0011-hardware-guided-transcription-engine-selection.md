@@ -6,7 +6,7 @@ Date: 2026-08-29
 
 Accepted (Amended by [ADR 0054](./0054-tinyasr-wasm-coexisting-transcription-engine.md))
 
-> **Amendment (2026-12 / 2027-01, see [ADR 0054](./0054-tinyasr-wasm-coexisting-transcription-engine.md))**: First-time bootup now runs a single lightweight non-blocking hardware auto-scan when no profile is cached (keeping **TinyASR** active as default with zero surprise downloads). Legacy Faster-Whisper tiers (`tiny`, `base`, `small`) are retired and replaced by **TinyASR**; only optional `medium` and `large-v3` remain. NVIDIA GPU recommendations now require both an installed CUDA 12 runtime (`cublas64_12.dll` / `libcublas.so.12`) and Compute Capability `>= 6.1`.
+> **Amendment (2026-12 / 2027-01, see [ADR 0054](./0054-tinyasr-wasm-coexisting-transcription-engine.md))**: First-time bootup now runs a single lightweight non-blocking hardware auto-scan when no profile is cached (keeping **TinyASR** active as default with zero surprise downloads). Legacy Faster-Whisper tiers (`tiny`, `base`, `small`) are retired and replaced by **TinyASR**; only optional `medium` and `large-v3` remain. NVIDIA GPU recommendations now require both an installed CUDA 12 runtime (`cublas64_12.dll` / `libcublas.so.12`) and Compute Capability `>= 6.1`. The **Active Transcriber Interactive Pill** was subsequently removed from `UnifiedAnalyzerPanel` to keep the Home analyzer bar focused; engine selection remains in `/settings` and Command Palette, while hardware profiling and speed estimates remain in `/settings`.
 
 ## Context
 
@@ -29,8 +29,8 @@ Previous approaches considered:
    Users maintain full agency to select any Whisper model according to their specific accuracy and latency tolerance.
 5. **Memory-Safety Guardrails**:
    Presets that exceed the physical capacity of the detected system are marked with proactive safety warnings (`May be slow on your PC`) to prevent resource exhaustion and application stalls during clip rendering.
-6. **Cross-Surface Metric Visibility in Unified Analyzer**:
-   To ensure creators have continuous awareness of the compute trade-off prior to triggering video analysis without causing toolbar crowdedness, the **Active Transcriber Interactive Pill** on the Unified Analyzer panel displays the active model in a compact duration format with a semantic microphone icon (e.g., `🎙️ BASE (~6s/60s) ›` or `🎙️ BASE (?/60s) ›` when unscanned). The pill unifies model status and direct navigation to transcription settings while exposing a streamlined hover tooltip displaying model description matching `/settings` Whisper Engine, benchmark time estimate (or `Not benchmarked`), accuracy, and an action-oriented settings shortcut (keeping deep hardware diagnostics and capacity warnings encapsulated within `/settings`).
+6. **Cross-Surface Metric Visibility in Unified Analyzer (Superseded)**:
+   Originally, the **Active Transcriber Interactive Pill** on `UnifiedAnalyzerPanel` displayed the active model in a compact duration format (e.g., `BASE (~6s/60s)` or `BASE (?/60s)`) with a hover tooltip linking to `/settings`. This pill was later removed from `UnifiedAnalyzerPanel` to simplify the Home analyzer bar; engine selection remains in `/settings` and Command Palette, while hardware profiling and speed estimates remain in `/settings`.
 
 ## Consequences
 

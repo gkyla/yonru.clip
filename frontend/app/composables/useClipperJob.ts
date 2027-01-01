@@ -219,7 +219,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   const minDuration = useState<number>('minDuration', () => 30);
   const maxDuration = useState<number>('maxDuration', () => 180);
   const youtubeUrl = useState<string>('youtubeUrl', () => '');
-  const language = useState<string>('language', () => 'id');
+  const language = useState<string>('language', () => 'auto');
   const transcriptionEngine = useState<TranscriptionEngineId>(
     'transcriptionEngine',
     () => DEFAULT_TRANSCRIPTION_ENGINE

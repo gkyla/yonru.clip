@@ -23,7 +23,7 @@ describe('shellPersistence Unit Tests', () => {
     expect(loadShellSettings()).toEqual({});
   });
 
-  it('saves and loads all 11 shell storage keys and recovers from corrupt JSON', () => {
+  it('saves and loads shell storage keys and recovers from corrupt JSON', () => {
     saveShellSetting(SHELL_STORAGE_KEYS.PROMPT, 'viral-prompt.json');
     saveShellSetting(SHELL_STORAGE_KEYS.EXTRACTION_MODE, 'custom');
     saveShellSetting(SHELL_STORAGE_KEYS.PRESET_ID, 'humor');
@@ -31,7 +31,6 @@ describe('shellPersistence Unit Tests', () => {
     saveShellSetting(SHELL_STORAGE_KEYS.MIN_DURATION, 45);
     saveShellSetting(SHELL_STORAGE_KEYS.MAX_DURATION, 120);
     saveShellSetting(SHELL_STORAGE_KEYS.MODEL, 'large-v3');
-    saveShellSetting(SHELL_STORAGE_KEYS.LANGUAGE, 'en');
     saveShellSetting(SHELL_STORAGE_KEYS.LAST_VIDEO, 'vid-123');
     saveShellSetting(SHELL_STORAGE_KEYS.LAST_VIDEO_STORED, {
       folder_name: 'folder-a',
@@ -55,7 +54,6 @@ describe('shellPersistence Unit Tests', () => {
     expect(settings.minDuration).toBe(45);
     expect(settings.maxDuration).toBe(120);
     expect(settings.whisperModel).toBe('large-v3');
-    expect(settings.language).toBe('en');
     expect(settings.lastVideoId).toBe('vid-123');
     expect(settings.lastVideoStored?.title).toBe('Demo Video');
     expect(settings.lastClip?.clip_id).toBe('clip-1');
@@ -76,7 +74,6 @@ describe('shellPersistence Unit Tests', () => {
     localStorage.setItem(SHELL_STORAGE_KEYS.PROMPT, 'saved.json');
     localStorage.setItem(SHELL_STORAGE_KEYS.MIN_DURATION, '60');
     localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, 'large-v3');
-    localStorage.setItem(SHELL_STORAGE_KEYS.LANGUAGE, 'id');
 
     const selectedPrompt = ref('prompt.json');
     const extractionMode = ref<'preset' | 'custom'>('preset');
@@ -87,7 +84,6 @@ describe('shellPersistence Unit Tests', () => {
     const minDuration = ref(30);
     const maxDuration = ref(180);
     const whisperModel = ref('medium');
-    const language = ref('auto');
     const lastAccessedVideoId = ref<string | null>(null);
     const lastAccessedVideoStored = ref<CachedVideo | null>(null);
     const lastAccessedClip = ref<LastAccessedClip | null>(null);
@@ -103,7 +99,6 @@ describe('shellPersistence Unit Tests', () => {
       },
       library: {
         whisperModel,
-        language,
         lastAccessedVideoId,
         lastAccessedVideoStored,
         lastAccessedClip
@@ -113,7 +108,6 @@ describe('shellPersistence Unit Tests', () => {
     expect(selectedPrompt.value).toBe('saved.json');
     expect(minDuration.value).toBe(60);
     expect(whisperModel.value).toBe('large-v3');
-    expect(language.value).toBe('id');
 
     whisperModel.value = 'medium';
     focusTopic.value = 'Compilers';
@@ -246,5 +240,21 @@ describe('shellPersistence Unit Tests', () => {
     expect(gMin.value).toBe(15);
     expect(gMax.value).toBe(60);
     unbindGaming();
+  });
+
+  it('ignores legacy yonru_language in localStorage and does not persist it', () => {
+    localStorage.setItem('yonru_language', 'id');
+
+    const loaded = loadShellSettings();
+    expect('language' in loaded).toBe(false);
+    expect('LANGUAGE' in SHELL_STORAGE_KEYS).toBe(false);
+
+    const whisperModel = ref('medium');
+    const unbind = bindShellPersistence({
+      library: { whisperModel }
+    });
+
+    expect(localStorage.getItem('yonru_language')).toBe('id');
+    unbind();
   });
 });

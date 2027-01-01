@@ -180,7 +180,7 @@ function createWorkspaceShell() {
   const activeHook = useState<Hook | null>('activeHook', () => null);
 
   const youtubeUrl = useState<string>('youtubeUrl', () => '');
-  const language = useState<string>('language', () => 'id');
+  const language = useState<string>('language', () => 'auto');
   const transcriptionEngine = useState<TranscriptionEngineId>(
     'transcriptionEngine',
     () => DEFAULT_TRANSCRIPTION_ENGINE
@@ -244,7 +244,6 @@ function createWorkspaceShell() {
       library: {
         transcriptionEngine,
         whisperModel,
-        language,
         lastAccessedVideoId: library.lastAccessedVideoId,
         lastAccessedVideoStored: library.lastAccessedVideoStored,
         lastAccessedClip: library.lastAccessedClip
