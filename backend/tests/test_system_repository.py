@@ -829,7 +829,46 @@ def test_reveal_in_file_manager_existing_file_windows(temp_workspace):
 
         assert result["status"] == "ok"
         expected_path = os.path.normpath(os.path.abspath(video_file))
-        mock_run.assert_called_once_with(["explorer", f"/select,{expected_path}"], check=True)
+        mock_run.assert_called_once_with(["explorer", "/select,", expected_path])
+
+
+def test_reveal_in_file_manager_windows_explorer_exit_code_one(temp_workspace):
+    """Explorer's handoff exit code 1 is still a successful reveal."""
+    temp_dir, cookies_file = temp_workspace
+    repo = SystemRepository(config_store=InMemoryConfigStore(), cookies_path=cookies_file)
+
+    output_dir = os.path.join(temp_dir, "output")
+    os.makedirs(output_dir, exist_ok=True)
+    video_file = os.path.join(output_dir, "test_clip.mp4")
+    with open(video_file, "w") as f:
+        f.write("dummy")
+
+    with patch("sys.platform", "win32"), patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=1)
+        result = repo.reveal_in_file_manager("test_clip.mp4", base_dir=output_dir)
+
+        assert result["status"] == "ok"
+        expected_path = os.path.normpath(os.path.abspath(video_file))
+        mock_run.assert_called_once_with(["explorer", "/select,", expected_path])
+
+
+def test_reveal_in_file_manager_windows_unexpected_exit_code(temp_workspace):
+    """Unexpected Explorer exit codes are reported as errors."""
+    temp_dir, cookies_file = temp_workspace
+    repo = SystemRepository(config_store=InMemoryConfigStore(), cookies_path=cookies_file)
+
+    output_dir = os.path.join(temp_dir, "output")
+    os.makedirs(output_dir, exist_ok=True)
+    video_file = os.path.join(output_dir, "test_clip.mp4")
+    with open(video_file, "w") as f:
+        f.write("dummy")
+
+    with patch("sys.platform", "win32"), patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=2)
+        result = repo.reveal_in_file_manager("test_clip.mp4", base_dir=output_dir)
+
+        assert result["status"] == "error"
+        assert "returned non-zero exit status 2" in result["message"]
 
 
 def test_reveal_in_file_manager_missing_file_fallback(temp_workspace):
