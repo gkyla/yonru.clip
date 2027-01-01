@@ -20,6 +20,9 @@ const mockFolderName = ref<string | null>(null);
 const mockYoutubeUrl = ref('');
 const mockVideoUrl = ref<string | null>(null);
 const mockHasHeatmap = ref(false);
+const mockTranscriptionEngine = ref<'faster-whisper' | 'tinyasr'>(
+  'faster-whisper'
+);
 const mockWhisperModel = ref('base');
 const mockGeminiModel = ref('gemini-3.5-flash-lite');
 const mockGeminiThinkingLevel = ref('auto');
@@ -46,6 +49,7 @@ vi.mock('../../app/composables/useWorkspaceShell', () => ({
     youtubeUrl: mockYoutubeUrl,
     videoUrl: mockVideoUrl,
     hasHeatmap: mockHasHeatmap,
+    transcriptionEngine: mockTranscriptionEngine,
     whisperModel: mockWhisperModel,
     geminiModel: mockGeminiModel,
     geminiThinkingLevel: mockGeminiThinkingLevel,
@@ -100,6 +104,7 @@ describe('PipelineProgressStepper Component', () => {
     mockYoutubeUrl.value = '';
     mockVideoUrl.value = null;
     mockHasHeatmap.value = false;
+    mockTranscriptionEngine.value = 'faster-whisper';
     mockWhisperModel.value = 'base';
     mockGeminiModel.value = 'gemini-3.5-flash-lite';
     mockGeminiThinkingLevel.value = 'auto';
@@ -140,7 +145,7 @@ describe('PipelineProgressStepper Component', () => {
     expect(wrapper.text()).not.toContain('AUTOMATED WORKFLOW');
   });
 
-  it('renders rich source video metadata and config strip without fake Added date or slop chrome', () => {
+  it('renders rich source video metadata and config strip without fake Added date or slop chrome', async () => {
     mockVideoTitle.value = 'How to Master Machine Learning';
     mockVideoDuration.value = 754; // 12:34
     mockVideoFps.value = 60;
@@ -187,6 +192,13 @@ describe('PipelineProgressStepper Component', () => {
     expect(wrapper.text()).toContain('BASE');
     expect(wrapper.text()).toContain('Prompt Template');
     expect(wrapper.text()).toContain('Educational & Debunk');
+
+    mockTranscriptionEngine.value = 'tinyasr';
+    await nextTick();
+    expect(wrapper.text()).toContain('Transcription Engine');
+    expect(wrapper.text()).toContain('TINYASR');
+    mockTranscriptionEngine.value = 'faster-whisper';
+    await nextTick();
 
     // External link to YouTube has accessible name and opens in new tab
     const externalLink = wrapper.find(

@@ -75,7 +75,7 @@ describe('shellPersistence Unit Tests', () => {
   it('hydrates shell refs, persists mutations reactively, and stops on unbind', async () => {
     localStorage.setItem(SHELL_STORAGE_KEYS.PROMPT, 'saved.json');
     localStorage.setItem(SHELL_STORAGE_KEYS.MIN_DURATION, '60');
-    localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, 'small');
+    localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, 'large-v3');
     localStorage.setItem(SHELL_STORAGE_KEYS.LANGUAGE, 'id');
 
     const selectedPrompt = ref('prompt.json');
@@ -86,7 +86,7 @@ describe('shellPersistence Unit Tests', () => {
     const focusTopic = ref('');
     const minDuration = ref(30);
     const maxDuration = ref(180);
-    const whisperModel = ref('base');
+    const whisperModel = ref('medium');
     const language = ref('auto');
     const lastAccessedVideoId = ref<string | null>(null);
     const lastAccessedVideoStored = ref<CachedVideo | null>(null);
@@ -112,7 +112,7 @@ describe('shellPersistence Unit Tests', () => {
 
     expect(selectedPrompt.value).toBe('saved.json');
     expect(minDuration.value).toBe(60);
-    expect(whisperModel.value).toBe('small');
+    expect(whisperModel.value).toBe('large-v3');
     expect(language.value).toBe('id');
 
     whisperModel.value = 'medium';
@@ -125,9 +125,33 @@ describe('shellPersistence Unit Tests', () => {
     );
 
     unbind();
-    whisperModel.value = 'tiny';
+    whisperModel.value = 'large-v3';
     await nextTick();
     expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');
+  });
+
+  it('migrates legacy tiny/base/small localStorage entries to tinyasr + medium and preserves explicit medium/large-v3', () => {
+    for (const legacy of ['tiny', 'base', 'small']) {
+      localStorage.clear();
+      localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, legacy);
+      localStorage.setItem(
+        SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE,
+        'faster-whisper'
+      );
+      const migrated = loadShellSettings();
+      expect(migrated.transcriptionEngine).toBe('tinyasr');
+      expect(migrated.whisperModel).toBe('medium');
+      expect(
+        localStorage.getItem(SHELL_STORAGE_KEYS.TRANSCRIPTION_ENGINE)
+      ).toBe('tinyasr');
+      expect(localStorage.getItem(SHELL_STORAGE_KEYS.MODEL)).toBe('medium');
+    }
+
+    localStorage.clear();
+    localStorage.setItem(SHELL_STORAGE_KEYS.MODEL, 'large-v3');
+    const preserved = loadShellSettings();
+    expect(preserved.transcriptionEngine).toBe('faster-whisper');
+    expect(preserved.whisperModel).toBe('large-v3');
   });
 
   it('ignores invalid whisperModel values when loading shell settings', () => {

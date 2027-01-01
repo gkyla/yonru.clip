@@ -997,6 +997,106 @@ describe('TimelineFramingIndex module', () => {
       expect(unsorted.findActiveChunk(1.5)?.chunk.word).toBe('EARLY');
       expect(unsorted.findActiveChunk(5.5)?.chunk.word).toBe('LATE');
     });
+
+    it('prevents adjacent 40ms boundary words from bleeding across 1-word and 3-word chunks', () => {
+      const oneWordChunks = [
+        { start: 1.58, end: 1.74, word: 'Ke' },
+        { start: 1.74, end: 1.78, word: 'bawah' },
+        { start: 2.06, end: 2.54, word: 'sumpah.' }
+      ];
+      const oneWordTimings = [
+        { start: 1.58, end: 1.74, word: 'Ke' },
+        { start: 1.74, end: 1.78, word: 'bawah' },
+        { start: 2.06, end: 2.54, word: 'sumpah.' }
+      ];
+      const oneIdx = createSubtitleChunkIndex(oneWordChunks, oneWordTimings);
+      expect(oneIdx.findActiveChunk(1.65)?.words.map(w => w.word)).toEqual([
+        'Ke'
+      ]);
+      expect(oneIdx.findActiveChunk(1.76)?.words.map(w => w.word)).toEqual([
+        'bawah'
+      ]);
+
+      // Symmetric: preceding 40ms word does not bleed forward into the next chunk
+      const prevShortIdx = createSubtitleChunkIndex(
+        [
+          { start: 1.7, end: 1.74, word: 'prev' },
+          { start: 1.74, end: 2.0, word: 'next' }
+        ],
+        [
+          { start: 1.7, end: 1.74, word: 'prev' },
+          { start: 1.74, end: 2.0, word: 'next' }
+        ]
+      );
+      expect(prevShortIdx.findActiveChunk(1.8)?.words.map(w => w.word)).toEqual(
+        ['next']
+      );
+
+      // 3-word mode: touching 40ms word in chunk 2 must not bleed into chunk 1
+      const threeWordChunks = [
+        { start: 2.54, end: 3.7, word: 'Dulu Erica HR-V' },
+        { start: 3.7, end: 4.1, word: 'aku alpard.' }
+      ];
+      const threeWordTimings = [
+        { start: 2.54, end: 2.86, word: 'Dulu' },
+        { start: 2.86, end: 3.18, word: 'Erica' },
+        { start: 3.18, end: 3.7, word: 'HR-V' },
+        { start: 3.7, end: 3.74, word: 'aku' },
+        { start: 4.02, end: 4.1, word: 'alpard.' }
+      ];
+      const threeIdx = createSubtitleChunkIndex(
+        threeWordChunks,
+        threeWordTimings
+      );
+      expect(threeIdx.findActiveChunk(3.0)?.words.map(w => w.word)).toEqual([
+        'Dulu',
+        'Erica',
+        'HR-V'
+      ]);
+      expect(threeIdx.findActiveChunk(3.8)?.words.map(w => w.word)).toEqual([
+        'aku',
+        'alpard.'
+      ]);
+
+      // Unsorted fallback path must match the same non-bleeding behavior
+      const unsortedIdx = createSubtitleChunkIndex(
+        [...oneWordChunks].reverse(),
+        oneWordTimings
+      );
+      expect(unsortedIdx.findActiveChunk(1.65)?.words.map(w => w.word)).toEqual(
+        ['Ke']
+      );
+      expect(unsortedIdx.findActiveChunk(1.76)?.words.map(w => w.word)).toEqual(
+        ['bawah']
+      );
+
+      // Small rounding jitter stays inside the owning chunk via midpoint check
+      const jitterIdx = createSubtitleChunkIndex(
+        [{ start: 1.0, end: 2.0, word: 'WORD' }],
+        [{ start: 0.995, end: 1.45, word: 'WORD' }]
+      );
+      expect(jitterIdx.findActiveChunk(1.2)?.words.map(w => w.word)).toEqual([
+        'WORD'
+      ]);
+
+      // Zero-duration point word at exact boundary belongs only to the starting chunk
+      const pointIdx = createSubtitleChunkIndex(
+        [
+          { start: 1.0, end: 1.5, word: 'LEFT' },
+          { start: 1.5, end: 2.0, word: 'RIGHT' }
+        ],
+        [
+          { start: 1.0, end: 1.4, word: 'LEFT' },
+          { start: 1.5, end: 1.5, word: 'DOT' }
+        ]
+      );
+      expect(pointIdx.findActiveChunk(1.2)?.words.map(w => w.word)).toEqual([
+        'LEFT'
+      ]);
+      expect(pointIdx.findActiveChunk(1.7)?.words.map(w => w.word)).toEqual([
+        'DOT'
+      ]);
+    });
   });
 
   describe('AnimatedSubtitles rendering with SubtitleChunkIndex', () => {
@@ -1092,6 +1192,45 @@ describe('TimelineFramingIndex module', () => {
         for (const span of wordSpans) {
           expect((span as HTMLElement).style.transition).toBe('');
         }
+      } finally {
+        act(() => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    });
+
+    it('renders only the active 1-word chunk when the next word is 40ms long and touches the boundary', () => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      const chunks = [
+        { start: 1.58, end: 1.74, word: 'Ke' },
+        { start: 1.74, end: 1.78, word: 'bawah' }
+      ];
+
+      try {
+        act(() => {
+          root.render(
+            React.createElement(
+              SubtitleFrameContext.Provider,
+              { value: 50 },
+              React.createElement(AnimatedSubtitles, {
+                words: chunks,
+                wordTimings: chunks,
+                style: {
+                  ...DEFAULT_SUBTITLE_STYLE,
+                  animation: 'pop',
+                  highlightMode: 'color',
+                  highlightColor: '#CFFF50'
+                }
+              })
+            )
+          );
+        });
+        const wordSpans = Array.from(container.querySelectorAll('span span'));
+        expect(wordSpans.map(s => s.textContent)).toEqual(['Ke']);
       } finally {
         act(() => {
           root.unmount();

@@ -4,7 +4,9 @@ Date: 2026-08-29
 
 ## Status
 
-Accepted
+Accepted (Amended by [ADR 0054](./0054-tinyasr-wasm-coexisting-transcription-engine.md))
+
+> **Amendment (2026-12 / 2027-01, see [ADR 0054](./0054-tinyasr-wasm-coexisting-transcription-engine.md))**: First-time bootup now runs a single lightweight non-blocking hardware auto-scan when no profile is cached (keeping **TinyASR** active as default with zero surprise downloads). Legacy Faster-Whisper tiers (`tiny`, `base`, `small`) are retired and replaced by **TinyASR**; only optional `medium` and `large-v3` remain. NVIDIA GPU recommendations now require both an installed CUDA 12 runtime (`cublas64_12.dll` / `libcublas.so.12`) and Compute Capability `>= 6.1`.
 
 ## Context
 

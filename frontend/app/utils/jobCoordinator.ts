@@ -39,7 +39,8 @@ import type {
   HistorySnapshot,
   DownloadProgressTelemetry,
   HookExtractionMode,
-  HookIntentPreset
+  HookIntentPreset,
+  TranscriptionEngineId
 } from '../types/clipper';
 
 export interface PipelineRequestErrorInfo {
@@ -206,6 +207,7 @@ export interface ClipExtractSpec {
   endTime: number;
   theme?: string;
   whisperModel?: string;
+  transcriptionEngine?: TranscriptionEngineId;
   initialStatus?: 'fetching' | 'cutting';
   replaceClipId?: string;
   hookBoundsUpdate?: HookBoundsPersistencePayload;
@@ -738,7 +740,10 @@ export class IngestionJobCoordinator {
         start_time: spec.startTime,
         end_time: spec.endTime,
         theme: spec.theme,
-        whisper_model: spec.whisperModel || 'base'
+        whisper_model: spec.whisperModel || 'medium',
+        ...(spec.transcriptionEngine
+          ? { transcription_engine: spec.transcriptionEngine }
+          : {})
       };
       if (spec.replaceClipId) {
         requestBody.replace_clip_id = spec.replaceClipId;
@@ -1292,7 +1297,8 @@ export class IngestionJobCoordinator {
   public async loadReadyClip(
     folderName: string,
     clipId: string,
-    whisperModel: string = 'base'
+    whisperModel: string = 'medium',
+    transcriptionEngine?: TranscriptionEngineId
   ): Promise<HydratedClipBundle> {
     this.stopPolling();
     const res = await this.executeFetch<{
@@ -1319,7 +1325,10 @@ export class IngestionJobCoordinator {
       body: {
         folder_name: folderName,
         clip_id: clipId,
-        whisper_model: whisperModel
+        whisper_model: whisperModel,
+        ...(transcriptionEngine
+          ? { transcription_engine: transcriptionEngine }
+          : {})
       }
     });
 

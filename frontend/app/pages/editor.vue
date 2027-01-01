@@ -396,7 +396,8 @@ const isProcessing = computed(() => {
 const loadingLabel = computed(() => {
   return formatPipelineStatusLabel(
     state.jobStatus.value,
-    state.whisperModel.value
+    state.whisperModel.value,
+    state.transcriptionEngine?.value
   );
 });
 
@@ -781,6 +782,7 @@ onMounted(() => {
   }
   void syncEditorEntryData();
   state.initPersistence();
+  void state.ensureHardwareProfileDetected?.();
   attachGlobalKeydown();
   nextTick(() => {
     hasBeenMounted.value = true;

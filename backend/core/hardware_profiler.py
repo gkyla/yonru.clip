@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+import ctypes
 from dataclasses import dataclass
 import os
 import platform
@@ -6,7 +7,63 @@ import shutil
 import subprocess
 import sys
 import threading
-from typing import Optional, Dict, Any, List
+from typing import Callable, Optional, Dict, Any, List, Tuple
+
+
+_MIN_CUDA_COMPUTE_CAP = 6.1
+_TENSOR_CORE_COMPUTE_CAP = 7.0
+
+
+def _probe_cuda12_runtime() -> Tuple[bool, Optional[str]]:
+    """Fast (<5ms) probe verifying CTranslate2 CUDA visibility and CUDA 12 cuBLAS availability."""
+    try:
+        import ctranslate2  # type: ignore
+
+        cuda_count = int(ctranslate2.get_cuda_device_count())
+    except Exception:
+        return (
+            False,
+            "CUDA runtime is not available to CTranslate2. Install NVIDIA CUDA 12 Toolkit to enable GPU acceleration.",
+        )
+
+    if cuda_count <= 0:
+        return (
+            False,
+            "CUDA runtime is not available to CTranslate2. Install NVIDIA CUDA 12 Toolkit to enable GPU acceleration.",
+        )
+
+    if sys.platform == "win32":
+        try:
+            win_dll = getattr(ctypes, "WinDLL", None)
+            if win_dll is None:
+                return (
+                    False,
+                    "CUDA 12 runtime (cublas64_12.dll) was not detected. Install NVIDIA CUDA 12 Toolkit to enable GPU acceleration for Whisper.",
+                )
+            # Python 3.8+ restricts ctypes.CDLL search paths; winmode=0 searches PATH like CTranslate2.
+            win_dll("cublas64_12.dll", winmode=0)
+        except OSError:
+            return (
+                False,
+                "CUDA 12 runtime (cublas64_12.dll) was not detected. Install NVIDIA CUDA 12 Toolkit to enable GPU acceleration for Whisper.",
+            )
+    elif sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libcublas.so.12")
+        except OSError:
+            return (
+                False,
+                "CUDA 12 runtime (libcublas.so.12) was not detected. Install NVIDIA CUDA 12 Toolkit to enable GPU acceleration for Whisper.",
+            )
+
+    return (True, None)
+
+
+def _compute_cap_unsupported_reason(compute_cap: float) -> str:
+    return (
+        f"GPU compute capability {compute_cap:.1f} is below the minimum 6.1 "
+        "(GTX 10-series) required for Whisper CUDA acceleration."
+    )
 
 
 @dataclass
@@ -25,6 +82,9 @@ class GPUMetrics:
     type: str  # 'apple_silicon' | 'cuda' | 'cpu'
     name: str
     vram_gb: Optional[float] = None
+    compute_cap: Optional[float] = None
+    cuda_available: bool = False
+    cuda_unavailable_reason: Optional[str] = None
 
 
 @dataclass
@@ -46,6 +106,12 @@ class HardwareMetricsSource(ABC):
 
 class PlatformHardwareMetricsSource(HardwareMetricsSource):
     """Probes the live operating system (Darwin, Linux, Windows, NVIDIA CUDA) for host hardware metrics."""
+
+    def __init__(
+        self,
+        cuda_probe: Optional[Callable[[], Tuple[bool, Optional[str]]]] = None,
+    ):
+        self._cuda_probe = cuda_probe or _probe_cuda12_runtime
 
     def probe_metrics(self) -> HostHardwareMetrics:
         # 1. CPU detection
@@ -157,7 +223,11 @@ class PlatformHardwareMetricsSource(HardwareMetricsSource):
             if nvidia_smi:
                 try:
                     res = subprocess.run(
-                        [nvidia_smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                        [
+                            nvidia_smi,
+                            "--query-gpu=name,memory.total,compute_cap",
+                            "--format=csv,noheader,nounits",
+                        ],
                         capture_output=True,
                         text=True,
                         timeout=3,
@@ -168,10 +238,34 @@ class PlatformHardwareMetricsSource(HardwareMetricsSource):
                         gpu_name = parts[0].strip()
                         vram_mb = float(parts[1].strip()) if len(parts) > 1 else 0.0
                         vram_gb = round(vram_mb / 1024.0, 1)
+                        compute_cap: Optional[float] = None
+                        if len(parts) > 2:
+                            raw_cc = parts[2].strip()
+                            try:
+                                compute_cap = float(raw_cc)
+                            except ValueError:
+                                compute_cap = None
+
+                        if compute_cap is None:
+                            cuda_available = False
+                            cuda_unavailable_reason: Optional[str] = (
+                                "Could not verify GPU compute capability (minimum 6.1 required for Whisper CUDA)."
+                            )
+                        elif compute_cap < _MIN_CUDA_COMPUTE_CAP:
+                            cuda_available = False
+                            cuda_unavailable_reason = _compute_cap_unsupported_reason(
+                                compute_cap
+                            )
+                        else:
+                            cuda_available, cuda_unavailable_reason = self._cuda_probe()
+
                         gpu_info = GPUMetrics(
                             type="cuda",
                             name=gpu_name,
                             vram_gb=vram_gb,
+                            compute_cap=compute_cap,
+                            cuda_available=cuda_available,
+                            cuda_unavailable_reason=cuda_unavailable_reason,
                         )
                 except Exception:
                     pass
@@ -203,7 +297,28 @@ class FakeHardwareMetricsSource(HardwareMetricsSource):
         gpu_name: str = "Mock Integrated Graphics",
         gpu_vram_gb: Optional[float] = None,
         performance_cores: Optional[int] = None,
+        gpu_compute_cap: Optional[float] = None,
+        gpu_cuda_available: Optional[bool] = None,
+        gpu_cuda_unavailable_reason: Optional[str] = None,
     ):
+        effective_cc = gpu_compute_cap
+        effective_cuda = bool(gpu_cuda_available) if gpu_cuda_available is not None else False
+        effective_reason = gpu_cuda_unavailable_reason
+
+        if gpu_type == "cuda":
+            if effective_cc is None:
+                effective_cc = 7.5
+            if gpu_cuda_available is None:
+                effective_cuda = effective_cc >= _MIN_CUDA_COMPUTE_CAP
+            if not effective_cuda and effective_reason is None:
+                if effective_cc < _MIN_CUDA_COMPUTE_CAP:
+                    effective_reason = _compute_cap_unsupported_reason(effective_cc)
+                else:
+                    effective_reason = (
+                        "CUDA 12 runtime was not detected. Install NVIDIA CUDA 12 Toolkit "
+                        "to enable GPU acceleration for Whisper."
+                    )
+
         self.metrics = HostHardwareMetrics(
             cpu=CPUMetrics(
                 brand=cpu_brand,
@@ -217,6 +332,9 @@ class FakeHardwareMetricsSource(HardwareMetricsSource):
                 type=gpu_type,
                 name=gpu_name,
                 vram_gb=gpu_vram_gb,
+                compute_cap=effective_cc,
+                cuda_available=effective_cuda,
+                cuda_unavailable_reason=effective_reason,
             ),
         )
 
@@ -246,15 +364,7 @@ def _fallback_host_metrics() -> HostHardwareMetrics:
 class HardwareProfiler:
     """Evaluates and caches host hardware metrics for model, codec, and render policies."""
 
-    BASELINES: Dict[str, float] = {
-        "tiny": 4.0,
-        "base": 8.0,
-        "small": 22.0,
-        "medium": 55.0,
-        "large-v3": 120.0,
-    }
-
-    MODEL_KEYS: List[str] = ["tiny", "base", "small", "medium", "large-v3"]
+    MODEL_KEYS: List[str] = ["medium", "large-v3"]
 
     def __init__(self, metrics_source: Optional[HardwareMetricsSource] = None):
         self._metrics_source = metrics_source or PlatformHardwareMetricsSource()
@@ -277,7 +387,7 @@ class HardwareProfiler:
             return metrics
 
     def detect(self, *, refresh: bool = False) -> Dict[str, Any]:
-        """Detect local CPU, physical RAM, and GPU capability to recommend an optimal Whisper model."""
+        """Detect local CPU, physical RAM, and GPU/CUDA 12 capability for TinyASR and optional Whisper tiers."""
         metrics = self.get_metrics(refresh=refresh)
 
         cpu_brand = metrics.cpu.brand
@@ -288,164 +398,251 @@ class HardwareProfiler:
         gpu_type = metrics.gpu.type
         gpu_name = metrics.gpu.name
         cuda_vram = metrics.gpu.vram_gb or 0.0
+        compute_cap = metrics.gpu.compute_cap
+        cuda_available = bool(metrics.gpu.cuda_available)
+        cuda_unavailable_reason = metrics.gpu.cuda_unavailable_reason
 
         is_apple_silicon = gpu_type == "apple_silicon"
-        has_cuda = gpu_type == "cuda"
+        has_nvidia_gpu = gpu_type == "cuda"
+        can_use_cuda = (
+            has_nvidia_gpu
+            and cuda_available
+            and compute_cap is not None
+            and compute_cap >= _MIN_CUDA_COMPUTE_CAP
+        )
+        is_modern_cuda = can_use_cuda and (
+            compute_cap is not None and compute_cap >= _TENSOR_CORE_COMPUTE_CAP
+        )
 
-        # 1. Recommendation Heuristics
-        recommended_model = "base"
-        recommendation_reason = "Standard balanced configuration for clear audio."
-
+        # 1. Calibrated Duration Estimates per 60-Second Video Clip
         if is_apple_silicon:
-            if total_ram_gb >= 32.0:
-                recommended_model = "large-v3"
-                recommendation_reason = f"Your system has {total_ram_gb} GB unified memory, capable of running Large-v3 for state-of-the-art precision."
-            elif total_ram_gb >= 16.0:
-                recommended_model = "small"
-                recommendation_reason = f"Your system has {total_ram_gb} GB unified memory. 'Small' delivers superior multilingual accuracy with fast transcription."
-            else:
-                recommended_model = "base"
-                recommendation_reason = f"With {total_ram_gb} GB unified memory, 'Base' provides great speed and stability without memory pressure."
-        elif has_cuda:
-            if cuda_vram >= 10.0 and total_ram_gb >= 16.0:
-                recommended_model = "large-v3"
-                recommendation_reason = f"Dedicated GPU ({gpu_name} with {cuda_vram} GB VRAM) supports Large-v3 for maximum accuracy."
-            elif cuda_vram >= 6.0:
-                recommended_model = "medium"
-                recommendation_reason = f"Dedicated GPU ({cuda_vram} GB VRAM) supports Medium for high precision transcription."
+            tinyasr_sec = 4
+            medium_sec = 22 if total_ram_gb >= 16.0 else 30
+            large_sec = 45 if total_ram_gb >= 24.0 else 65
+        elif is_modern_cuda:
+            tinyasr_sec = 5 if (cpu_cores >= 6 and total_ram_gb >= 8.0) else 6
+            if cuda_vram >= 6.0:
+                medium_sec = 4
+                large_sec = 9
             elif cuda_vram >= 4.0:
-                recommended_model = "small"
-                recommendation_reason = f"Dedicated GPU ({cuda_vram} GB VRAM) is optimal for Small with enhanced multilingual vocabulary."
+                medium_sec = 5
+                large_sec = 18
             else:
-                recommended_model = "base"
-                recommendation_reason = f"Dedicated GPU ({cuda_vram} GB VRAM) is well-suited for Base model transcription."
+                medium_sec = 12
+                large_sec = 35
+        elif can_use_cuda:
+            # Pascal GTX 10-series (compute capability 6.1): int8 / int8_float32 only
+            tinyasr_sec = 5 if (cpu_cores >= 6 and total_ram_gb >= 8.0) else 6
+            if cuda_vram >= 8.0:
+                medium_sec = 8
+                large_sec = 16
+            elif cuda_vram >= 4.0:
+                medium_sec = 8
+                large_sec = 28
+            else:
+                medium_sec = 14
+                large_sec = 28
         else:
-            if total_ram_gb < 8.0 or cpu_cores < 4:
-                recommended_model = "tiny"
-                recommendation_reason = f"System has {total_ram_gb} GB RAM and {cpu_cores} CPU cores. 'Tiny' is recommended to avoid heavy CPU load."
-            elif total_ram_gb < 16.0:
-                recommended_model = "base"
-                recommendation_reason = f"System has {total_ram_gb} GB RAM. 'Base' offers the best balance of transcription speed and memory efficiency."
-            elif total_ram_gb < 32.0 and cpu_cores >= 6:
-                recommended_model = "small"
-                recommendation_reason = f"System has {total_ram_gb} GB RAM with {cpu_cores} cores. 'Small' provides significantly better multilingual accuracy."
+            if cpu_cores < 4 or total_ram_gb < 8.0:
+                tinyasr_sec = 8
+                medium_sec = 90
+                large_sec = 200
+            elif cpu_cores >= 8:
+                tinyasr_sec = 5
+                medium_sec = 45
+                large_sec = 110
+            elif cpu_cores >= 6:
+                tinyasr_sec = 5
+                medium_sec = 60
+                large_sec = 140
             else:
-                recommended_model = "small"
-                recommendation_reason = f"For CPU execution, 'Small' is recommended to preserve fast response times while delivering high accuracy."
+                tinyasr_sec = 6
+                medium_sec = 60
+                large_sec = 140
 
-        # 2. Estimated Transcription Time per 60-Second Video Clip
-        if has_cuda:
-            if cuda_vram >= 10.0:
-                speed_factor = 0.35
-            elif cuda_vram >= 6.0:
-                speed_factor = 0.45
-            else:
-                speed_factor = 0.60
-        elif is_apple_silicon:
-            if total_ram_gb >= 16.0:
-                speed_factor = 0.65
-            else:
-                speed_factor = 0.75
-        elif cpu_cores >= 8:
-            speed_factor = 0.85
-        elif cpu_cores >= 4 and total_ram_gb >= 8.0:
-            speed_factor = 1.0
-        else:
-            speed_factor = 1.5
-
-        model_estimates: Dict[str, Dict[str, Any]] = {}
-        for m, base_sec in self.BASELINES.items():
-            est_sec = max(1, round(base_sec * speed_factor))
-            model_estimates[m] = {
-                "estimated_seconds": est_sec,
-                "display_text": f"~{est_sec}s / 60s clip",
-            }
-
-        # 3. Top-3 Intent Tiers: Fastest Draft, Sweet Spot (Balanced), Best Accuracy
-        fastest_model = "tiny"
-        balanced_model = recommended_model
-
-        if is_apple_silicon:
-            if total_ram_gb >= 32.0:
-                accurate_model = "large-v3"
-            elif total_ram_gb >= 8.0:
-                accurate_model = "medium"
-            else:
-                accurate_model = "small"
-        elif has_cuda:
-            if cuda_vram >= 10.0:
-                accurate_model = "large-v3"
-            elif cuda_vram >= 5.0:
-                accurate_model = "medium"
-            else:
-                accurate_model = "small"
-        else:
-            if total_ram_gb >= 24.0 and cpu_cores >= 8:
-                accurate_model = "large-v3"
-            elif total_ram_gb >= 16.0:
-                accurate_model = "medium"
-            else:
-                accurate_model = "small"
-
-        top_intents = {
-            "fastest": {
-                "model": fastest_model,
-                "label": "Fastest Draft",
-                "tag": "Fastest",
-                "estimated_seconds": model_estimates[fastest_model]["estimated_seconds"],
-                "display_time": model_estimates[fastest_model]["display_text"],
-                "desc": "Ultra-fast preview transcription",
+        model_estimates: Dict[str, Dict[str, Any]] = {
+            "medium": {
+                "estimated_seconds": medium_sec,
+                "display_text": f"~{medium_sec}s / 60s clip",
             },
-            "balanced": {
-                "model": balanced_model,
-                "label": "Sweet Spot",
-                "tag": "Balanced",
-                "estimated_seconds": model_estimates[balanced_model]["estimated_seconds"],
-                "display_time": model_estimates[balanced_model]["display_text"],
-                "desc": "Best balance of speed and clear audio precision",
-            },
-            "accurate": {
-                "model": accurate_model,
-                "label": "Best Accuracy",
-                "tag": "Accurate",
-                "estimated_seconds": model_estimates[accurate_model]["estimated_seconds"],
-                "display_time": model_estimates[accurate_model]["display_text"],
-                "desc": "High precision for complex accents and dialogue",
+            "large-v3": {
+                "estimated_seconds": large_sec,
+                "display_text": f"~{large_sec}s / 60s clip",
             },
         }
 
-        # 4. Capacity and warnings per model
-        model_capacities: Dict[str, Dict[str, Any]] = {}
-        for m in self.MODEL_KEYS:
-            status = "supported"
-            warning = None
-            if m == "tiny":
-                status = "optimal" if recommended_model == "tiny" else "supported"
-            elif m == "base":
-                status = "optimal" if recommended_model == "base" else "supported"
-            elif m == "small":
-                if total_ram_gb < 8.0:
-                    status = "heavy"
-                    warning = "May cause high CPU usage or delays on low-RAM systems."
-                else:
-                    status = "optimal" if recommended_model == "small" else "supported"
-            elif m == "medium":
-                if (has_cuda and cuda_vram < 5.0) or (not has_cuda and total_ram_gb < 16.0):
-                    status = "heavy"
-                    warning = "Requires ~5 GB free memory; may be slow or cause lag on your PC."
-                else:
-                    status = "optimal" if recommended_model == "medium" else "supported"
-            elif m == "large-v3":
-                if (has_cuda and cuda_vram < 10.0) or (not has_cuda and total_ram_gb < 24.0):
-                    status = "heavy"
-                    warning = "Requires ~10 GB free memory; likely slow on standard systems."
-                else:
-                    status = "optimal" if recommended_model == "large-v3" else "supported"
+        engine_estimates = {
+            "tinyasr": {
+                "estimated_seconds": tinyasr_sec,
+                "display_text": f"~{tinyasr_sec}s / 60s clip",
+            },
+        }
 
-            model_capacities[m] = {
-                "status": status,
-                "warning": warning,
+        # 2. Classification & Safety Capacities (Q2 + Q10)
+        recommended_option = "tinyasr"
+        recommended_engine = "tinyasr"
+        recommended_model = "medium"
+        recommendation_reason = (
+            "TinyASR is active by default for fast CPU transcription with minimal disk and memory use."
+        )
+        model_capacities: Dict[str, Dict[str, Any]] = {}
+
+        if can_use_cuda and cuda_vram < 4.0:
+            recommended_option = "tinyasr"
+            recommended_engine = "tinyasr"
+            recommended_model = "medium"
+            recommendation_reason = (
+                f"{gpu_name} has {cuda_vram} GB VRAM (< 4 GB). TinyASR is recommended for fast, "
+                "reliable transcription."
+            )
+            model_capacities["medium"] = {
+                "status": "heavy",
+                "warning": "Needs at least 4 GB dedicated VRAM for smooth GPU acceleration.",
             }
+            model_capacities["large-v3"] = {
+                "status": "heavy",
+                "warning": (
+                    "Needs at least 6 GB dedicated VRAM for practical GPU speed."
+                    if is_modern_cuda
+                    else (
+                        "Pascal GPUs (GTX 10-series) lack native float16 Tensor Cores and need "
+                        "at least 8 GB VRAM for smooth Large-v3 runs."
+                    )
+                ),
+            }
+        elif is_modern_cuda:
+            if cuda_vram >= 6.0:
+                recommended_option = "large-v3"
+                recommended_engine = "faster-whisper"
+                recommended_model = "large-v3"
+                recommendation_reason = (
+                    f"{gpu_name} ({cuda_vram} GB VRAM, CUDA 12) supports optional Whisper Large-v3 "
+                    "for maximum accuracy while TinyASR remains default."
+                )
+                model_capacities["medium"] = {"status": "supported", "warning": None}
+                model_capacities["large-v3"] = {"status": "optimal", "warning": None}
+            else:
+                recommended_option = "medium"
+                recommended_engine = "faster-whisper"
+                recommended_model = "medium"
+                recommendation_reason = (
+                    f"{gpu_name} ({cuda_vram} GB VRAM, CUDA 12) supports optional Whisper Medium "
+                    "smoothly while TinyASR remains default."
+                )
+                model_capacities["medium"] = {"status": "optimal", "warning": None}
+                model_capacities["large-v3"] = {
+                    "status": "heavy",
+                    "warning": (
+                        "Requires ~6 GB dedicated VRAM for fast GPU runs; may spill to system RAM "
+                        "and slow down on 4-5 GB GPUs."
+                    ),
+                }
+        elif can_use_cuda:
+            # Pascal GTX 10-series (CC 6.1) with >= 4 GB VRAM
+            recommended_option = "medium"
+            recommended_engine = "faster-whisper"
+            recommended_model = "medium"
+            recommendation_reason = (
+                f"{gpu_name} ({cuda_vram} GB VRAM, CUDA 12) supports optional Whisper Medium. "
+                "TinyASR remains default."
+            )
+            model_capacities["medium"] = {"status": "optimal", "warning": None}
+            if cuda_vram >= 8.0:
+                model_capacities["large-v3"] = {"status": "supported", "warning": None}
+            else:
+                model_capacities["large-v3"] = {
+                    "status": "heavy",
+                    "warning": (
+                        "Pascal GPUs (GTX 10-series) lack native float16 Tensor Cores and need "
+                        "at least 8 GB VRAM for smooth Large-v3 runs."
+                    ),
+                }
+        elif is_apple_silicon:
+            recommended_option = "tinyasr"
+            recommended_engine = "tinyasr"
+            recommended_model = "medium"
+            recommendation_reason = (
+                f"TinyASR is recommended on {cpu_brand} for fast local CPU transcription. "
+                "Optional Whisper models run on CPU when downloaded."
+            )
+            model_capacities["medium"] = (
+                {"status": "supported", "warning": None}
+                if total_ram_gb >= 16.0
+                else {
+                    "status": "heavy",
+                    "warning": "May run slowly without CUDA GPU acceleration or 16+ GB RAM.",
+                }
+            )
+            model_capacities["large-v3"] = (
+                {"status": "supported", "warning": None}
+                if total_ram_gb >= 24.0
+                else {
+                    "status": "heavy",
+                    "warning": "Requires substantial memory and runs slower than TinyASR on CPU.",
+                }
+            )
+        else:
+            recommended_option = "tinyasr"
+            recommended_engine = "tinyasr"
+            recommended_model = "medium"
+            if has_nvidia_gpu and cuda_unavailable_reason:
+                recommendation_reason = (
+                    f"TinyASR is recommended because GPU acceleration is unavailable: "
+                    f"{cuda_unavailable_reason}"
+                )
+            else:
+                recommendation_reason = (
+                    f"No CUDA 12 NVIDIA GPU detected ({total_ram_gb} GB RAM, {cpu_cores} cores). "
+                    "TinyASR is recommended for fast CPU transcription."
+                )
+            model_capacities["medium"] = (
+                {"status": "supported", "warning": None}
+                if (total_ram_gb >= 16.0 and cpu_cores >= 8)
+                else {
+                    "status": "heavy",
+                    "warning": (
+                        "Without CUDA 12 GPU acceleration, Medium runs on CPU and takes "
+                        "significantly longer than TinyASR."
+                    ),
+                }
+            )
+            model_capacities["large-v3"] = {
+                "status": "heavy",
+                "warning": (
+                    "Requires an NVIDIA GPU with CUDA 12 and 6+ GB VRAM for practical speed; "
+                    "very slow on CPU."
+                ),
+            }
+
+        engine_estimates["faster-whisper"] = model_estimates[recommended_model]
+        engine_recommendation_reason = recommendation_reason
+
+        top_intents = {
+            "fastest": {
+                "model": "medium",
+                "label": "Medium",
+                "tag": "Balanced",
+                "estimated_seconds": model_estimates["medium"]["estimated_seconds"],
+                "display_time": model_estimates["medium"]["display_text"],
+                "desc": "Strong multilingual accuracy with modest VRAM use",
+            },
+            "balanced": {
+                "model": recommended_model,
+                "label": "Large-v3" if recommended_model == "large-v3" else "Medium",
+                "tag": "Recommended",
+                "estimated_seconds": model_estimates[recommended_model]["estimated_seconds"],
+                "display_time": model_estimates[recommended_model]["display_text"],
+                "desc": "Best optional Whisper tier for your hardware",
+            },
+            "accurate": {
+                "model": "large-v3",
+                "label": "Large-v3",
+                "tag": "Accurate",
+                "estimated_seconds": model_estimates["large-v3"]["estimated_seconds"],
+                "display_time": model_estimates["large-v3"]["display_text"],
+                "desc": "Maximum precision for accents and complex dialogue",
+            },
+        }
 
         return {
             "cpu": {
@@ -461,9 +658,16 @@ class HardwareProfiler:
                 "type": gpu_type,
                 "name": gpu_name,
                 "vram_gb": metrics.gpu.vram_gb,
+                "compute_cap": compute_cap,
+                "cuda_available": cuda_available,
+                "cuda_unavailable_reason": cuda_unavailable_reason,
             },
+            "recommended_option": recommended_option,
             "recommended_model": recommended_model,
             "recommendation_reason": recommendation_reason,
+            "recommended_engine": recommended_engine,
+            "engine_recommendation_reason": engine_recommendation_reason,
+            "engine_estimates": engine_estimates,
             "top_intents": top_intents,
             "model_estimates": model_estimates,
             "model_capacities": model_capacities,

@@ -407,7 +407,32 @@ export interface SubtitleStyleSettings {
   subtitlesEnabled?: boolean;
 }
 
-export type WhisperModelId = 'tiny' | 'base' | 'small' | 'medium' | 'large-v3';
+export type TranscriptionEngineId = 'faster-whisper' | 'tinyasr';
+
+export interface TranscriptionEngineOption {
+  id: TranscriptionEngineId;
+  name: string;
+  shortLabel: string;
+  summary: string;
+  desc: string;
+}
+
+export interface TinyASRCachePack {
+  file: string;
+  label: string;
+  kind: 'runtime' | 'language';
+  size_bytes: number;
+}
+
+export interface TinyASRCacheStatus {
+  cache_dir: string;
+  revision: string;
+  packs: TinyASRCachePack[];
+  pack_count: number;
+  total_size_bytes: number;
+}
+
+export type WhisperModelId = 'medium' | 'large-v3';
 
 export interface WhisperModelOption {
   id: WhisperModelId;
@@ -415,6 +440,34 @@ export interface WhisperModelOption {
   speed: string;
   acc: string;
   desc: string;
+  estimatedSizeLabel: string;
+}
+
+export interface WhisperModelCacheEntry {
+  model_id: WhisperModelId;
+  repo_id: string;
+  downloaded: boolean;
+  size_bytes: number;
+  estimated_size_bytes: number;
+}
+
+export type WhisperDownloadStatus =
+  'idle' | 'downloading' | 'activating' | 'completed' | 'cancelled' | 'error';
+
+export interface WhisperModelDownloadState {
+  status: WhisperDownloadStatus;
+  model_id: WhisperModelId | null;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  current_file: string | null;
+  error: string | null;
+  updated_at?: number;
+}
+
+export interface WhisperModelsStatus {
+  models: Record<WhisperModelId, WhisperModelCacheEntry>;
+  active_download: WhisperModelDownloadState;
 }
 
 export interface HardwareModelCapacity {
@@ -456,9 +509,18 @@ export interface HardwareProfile {
     type: 'apple_silicon' | 'cuda' | 'cpu';
     name: string;
     vram_gb?: number | null;
+    compute_cap?: number | null;
+    cuda_available?: boolean;
+    cuda_unavailable_reason?: string | null;
   };
+  recommended_option?: 'tinyasr' | WhisperModelId;
   recommended_model: WhisperModelId;
   recommendation_reason: string;
+  recommended_engine?: TranscriptionEngineId;
+  engine_recommendation_reason?: string;
+  engine_estimates?: Partial<
+    Record<TranscriptionEngineId, HardwareModelEstimate>
+  >;
   top_intents?: HardwareTopIntents;
   model_estimates?: Record<WhisperModelId, HardwareModelEstimate>;
   model_capacities: Record<WhisperModelId, HardwareModelCapacity>;

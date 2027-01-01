@@ -1,4 +1,3 @@
-import pytest
 from core.hardware_profiler import (
     HardwareProfiler,
     PlatformHardwareMetricsSource,
@@ -25,249 +24,242 @@ def test_platform_hardware_metrics_source_real():
 
 
 def test_hardware_profiler_real_detect():
-    """Verify HardwareProfiler produces a complete profile on the local host."""
+    """Verify HardwareProfiler produces the simplified catalog on the local host."""
     profiler = HardwareProfiler()
     profile = profiler.detect()
 
     assert "cpu" in profile
     assert "memory" in profile
     assert "gpu" in profile
-    assert "recommended_model" in profile
-    assert profile["recommended_model"] in ["tiny", "base", "small", "medium", "large-v3"]
+    assert "compute_cap" in profile["gpu"]
+    assert "cuda_available" in profile["gpu"]
+    assert "cuda_unavailable_reason" in profile["gpu"]
+    assert profile["recommended_option"] in ["tinyasr", "medium", "large-v3"]
+    assert profile["recommended_model"] in ["medium", "large-v3"]
+    assert profile["recommended_engine"] in ["tinyasr", "faster-whisper"]
     assert "recommendation_reason" in profile
     assert "top_intents" in profile
-    assert "fastest" in profile["top_intents"]
-    assert "balanced" in profile["top_intents"]
-    assert "accurate" in profile["top_intents"]
-    assert "model_estimates" in profile
-    assert "model_capacities" in profile
+    assert set(profile["model_estimates"].keys()) == {"medium", "large-v3"}
+    assert set(profile["model_capacities"].keys()) == {"medium", "large-v3"}
+    assert "tinyasr" in profile["engine_estimates"]
 
-    for m in ["tiny", "base", "small", "medium", "large-v3"]:
-        assert m in profile["model_capacities"]
+    for m in ["medium", "large-v3"]:
         assert profile["model_capacities"][m]["status"] in ["optimal", "supported", "heavy"]
-        assert m in profile["model_estimates"]
         assert profile["model_estimates"][m]["estimated_seconds"] >= 1
         assert "display_text" in profile["model_estimates"][m]
 
 
-def test_fake_metrics_apple_silicon_32gb():
-    """Test recommendation heuristics and duration estimates for high-memory Apple Silicon."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Apple M3 Max",
-        cpu_arch="arm64",
-        cpu_cores=14,
-        system_os="Darwin",
-        total_ram_gb=36.0,
-        gpu_type="apple_silicon",
-        gpu_name="Apple M3 Max (Unified Memory)",
-        gpu_vram_gb=36.0,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
-
-    assert profile["gpu"]["type"] == "apple_silicon"
-    assert profile["memory"]["total_gb"] == 36.0
-    assert profile["recommended_model"] == "large-v3"
-    assert "state-of-the-art precision" in profile["recommendation_reason"]
-    assert profile["top_intents"]["accurate"]["model"] == "large-v3"
-    assert profile["model_capacities"]["large-v3"]["status"] == "optimal"
-    # speed factor 0.65 -> base (8.0 * 0.65 = 5.2 -> 5s)
-    assert profile["model_estimates"]["base"]["estimated_seconds"] == 5
-    assert profile["model_estimates"]["base"]["display_text"] == "~5s / 60s clip"
-
-
-def test_fake_metrics_apple_silicon_16gb():
-    """Test recommendation heuristics for standard 16GB Apple Silicon."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Apple M2",
-        cpu_arch="arm64",
-        cpu_cores=8,
-        system_os="Darwin",
-        total_ram_gb=16.0,
-        gpu_type="apple_silicon",
-        gpu_name="Apple M2 (Unified Memory)",
-        gpu_vram_gb=16.0,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
-
-    assert profile["recommended_model"] == "small"
-    assert profile["top_intents"]["accurate"]["model"] == "medium"
-    assert profile["model_capacities"]["small"]["status"] == "optimal"
+def test_fake_metrics_apple_silicon_recommends_tinyasr():
+    """Apple Silicon recommends TinyASR by default (no CUDA 12)."""
+    for ram_gb, expected_med_status, expected_large_status in [
+        (36.0, "supported", "supported"),
+        (16.0, "supported", "heavy"),
+        (8.0, "heavy", "heavy"),
+    ]:
+        profiler = HardwareProfiler(
+            metrics_source=FakeHardwareMetricsSource(
+                cpu_brand="Apple M3",
+                cpu_arch="arm64",
+                cpu_cores=10,
+                system_os="Darwin",
+                total_ram_gb=ram_gb,
+                gpu_type="apple_silicon",
+                gpu_name="Apple M3 (Unified Memory)",
+                gpu_vram_gb=ram_gb,
+            )
+        )
+        profile = profiler.detect()
+        assert profile["gpu"]["type"] == "apple_silicon"
+        assert profile["recommended_option"] == "tinyasr"
+        assert profile["recommended_engine"] == "tinyasr"
+        assert profile["engine_estimates"]["tinyasr"]["estimated_seconds"] == 4
+        assert profile["model_capacities"]["medium"]["status"] == expected_med_status
+        assert profile["model_capacities"]["large-v3"]["status"] == expected_large_status
 
 
-def test_fake_metrics_apple_silicon_8gb():
-    """Test recommendation heuristics for baseline 8GB Apple Silicon."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Apple M1",
-        cpu_arch="arm64",
-        cpu_cores=8,
-        system_os="Darwin",
-        total_ram_gb=8.0,
-        gpu_type="apple_silicon",
-        gpu_name="Apple M1 (Unified Memory)",
-        gpu_vram_gb=8.0,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
+def test_fake_metrics_nvidia_turing_and_rtx_matrix():
+    """Test CC >= 7.0 NVIDIA GPUs with CUDA 12 installed."""
+    # RTX 2060 / 3060 6GB -> recommends large-v3, medium supported
+    rtx_6gb = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel Core i7-12700K",
+            cpu_cores=12,
+            system_os="Windows",
+            total_ram_gb=16.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce RTX 2060",
+            gpu_vram_gb=6.0,
+            gpu_compute_cap=7.5,
+            gpu_cuda_available=True,
+        )
+    ).detect()
+    assert rtx_6gb["gpu"]["cuda_available"] is True
+    assert rtx_6gb["recommended_option"] == "large-v3"
+    assert rtx_6gb["recommended_engine"] == "faster-whisper"
+    assert rtx_6gb["recommended_model"] == "large-v3"
+    assert rtx_6gb["model_capacities"]["medium"]["status"] == "supported"
+    assert rtx_6gb["model_capacities"]["large-v3"]["status"] == "optimal"
+    assert rtx_6gb["model_estimates"]["medium"]["estimated_seconds"] == 4
+    assert rtx_6gb["model_estimates"]["large-v3"]["estimated_seconds"] == 9
+    assert rtx_6gb["engine_estimates"]["tinyasr"]["estimated_seconds"] == 5
 
-    assert profile["recommended_model"] == "base"
-    assert "without memory pressure" in profile["recommendation_reason"]
-    # speed factor 0.75 -> base (8.0 * 0.75 = 6.0 -> 6s)
-    assert profile["model_estimates"]["base"]["estimated_seconds"] == 6
+    # GTX 1650 4GB (CC 7.5) -> recommends medium, large-v3 heavy
+    gtx_1650 = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel Core i5-11400",
+            cpu_cores=6,
+            system_os="Windows",
+            total_ram_gb=16.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce GTX 1650",
+            gpu_vram_gb=4.0,
+            gpu_compute_cap=7.5,
+            gpu_cuda_available=True,
+        )
+    ).detect()
+    assert gtx_1650["recommended_option"] == "medium"
+    assert gtx_1650["recommended_engine"] == "faster-whisper"
+    assert gtx_1650["recommended_model"] == "medium"
+    assert gtx_1650["model_capacities"]["medium"]["status"] == "optimal"
+    assert gtx_1650["model_capacities"]["large-v3"]["status"] == "heavy"
 
-
-def test_fake_metrics_nvidia_cuda_high_vram():
-    """Test recommendation heuristics for high-end NVIDIA GPU (>= 10GB VRAM)."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="AMD Ryzen 9 5950X",
-        cpu_arch="x86_64",
-        cpu_cores=16,
-        system_os="Linux",
-        total_ram_gb=32.0,
-        gpu_type="cuda",
-        gpu_name="NVIDIA GeForce RTX 4090",
-        gpu_vram_gb=24.0,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
-
-    assert profile["gpu"]["type"] == "cuda"
-    assert profile["gpu"]["name"] == "NVIDIA GeForce RTX 4090"
-    assert profile["recommended_model"] == "large-v3"
-    assert profile["top_intents"]["accurate"]["model"] == "large-v3"
-    assert profile["model_capacities"]["large-v3"]["status"] == "optimal"
-    # speed factor 0.35 -> large-v3 (120.0 * 0.35 = 42.0 -> 42s)
-    assert profile["model_estimates"]["large-v3"]["estimated_seconds"] == 42
-
-
-def test_fake_metrics_nvidia_cuda_mid_vram():
-    """Test recommendation heuristics for mid-tier NVIDIA GPU (6GB VRAM)."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Intel Core i7-12700K",
-        cpu_arch="x86_64",
-        cpu_cores=12,
-        system_os="Linux",
-        total_ram_gb=16.0,
-        gpu_type="cuda",
-        gpu_name="NVIDIA GeForce RTX 3060",
-        gpu_vram_gb=6.0,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
-
-    assert profile["gpu"]["type"] == "cuda"
-    assert profile["recommended_model"] == "medium"
-    assert profile["top_intents"]["accurate"]["model"] == "medium"
-    assert profile["model_capacities"]["medium"]["status"] == "optimal"
-    # speed factor 0.45 -> base (8.0 * 0.45 = 3.6 -> 4s)
-    assert profile["model_estimates"]["base"]["estimated_seconds"] == 4
+    # MX250 2GB (CC 6.1/7.x < 4GB) -> recommends tinyasr
+    low_vram = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel Core i5-8250U",
+            cpu_cores=4,
+            system_os="Windows",
+            total_ram_gb=8.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce MX250",
+            gpu_vram_gb=2.0,
+            gpu_compute_cap=7.5,
+            gpu_cuda_available=True,
+        )
+    ).detect()
+    assert low_vram["recommended_option"] == "tinyasr"
+    assert low_vram["recommended_engine"] == "tinyasr"
+    assert low_vram["model_capacities"]["medium"]["status"] == "heavy"
+    assert low_vram["model_capacities"]["large-v3"]["status"] == "heavy"
 
 
-def test_fake_metrics_nvidia_cuda_low_vram():
-    """Test recommendation heuristics for entry NVIDIA GPU (4GB VRAM)."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Intel Core i5-11400",
-        cpu_arch="x86_64",
-        cpu_cores=6,
-        system_os="Windows",
-        total_ram_gb=16.0,
-        gpu_type="cuda",
-        gpu_name="NVIDIA GeForce GTX 1650",
-        gpu_vram_gb=4.0,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
+def test_fake_metrics_nvidia_pascal_compute_cap_6_1_and_unsupported():
+    """Test Pascal GTX 10-series (CC 6.1), pre-Pascal (CC 5.2), and missing CUDA 12 runtime."""
+    # GTX 1060 6GB (CC 6.1) -> recommends medium, large-v3 heavy (< 8GB)
+    gtx_1060 = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel i5",
+            cpu_cores=6,
+            total_ram_gb=16.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce GTX 1060 6GB",
+            gpu_vram_gb=6.0,
+            gpu_compute_cap=6.1,
+            gpu_cuda_available=True,
+        )
+    ).detect()
+    assert gtx_1060["recommended_option"] == "medium"
+    assert gtx_1060["model_capacities"]["medium"]["status"] == "optimal"
+    assert gtx_1060["model_capacities"]["large-v3"]["status"] == "heavy"
+    assert "Pascal" in (gtx_1060["model_capacities"]["large-v3"]["warning"] or "")
 
-    assert profile["recommended_model"] == "small"
-    assert profile["top_intents"]["accurate"]["model"] == "small"
-    assert profile["model_capacities"]["small"]["status"] == "optimal"
-    assert profile["model_capacities"]["medium"]["status"] == "heavy"
-    assert "Requires ~5 GB free memory" in (profile["model_capacities"]["medium"]["warning"] or "")
+    # GTX 1080 8GB (CC 6.1) -> recommends medium, large-v3 supported
+    gtx_1080 = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel i7",
+            cpu_cores=8,
+            total_ram_gb=16.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce GTX 1080",
+            gpu_vram_gb=8.0,
+            gpu_compute_cap=6.1,
+            gpu_cuda_available=True,
+        )
+    ).detect()
+    assert gtx_1080["recommended_option"] == "medium"
+    assert gtx_1080["model_capacities"]["medium"]["status"] == "optimal"
+    assert gtx_1080["model_capacities"]["large-v3"]["status"] == "supported"
+
+    # GTX 1050 2GB (CC 6.1) -> recommends tinyasr
+    gtx_1050 = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel i5",
+            cpu_cores=4,
+            total_ram_gb=8.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce GTX 1050",
+            gpu_vram_gb=2.0,
+            gpu_compute_cap=6.1,
+            gpu_cuda_available=True,
+        )
+    ).detect()
+    assert gtx_1050["recommended_option"] == "tinyasr"
+
+    # GTX 970 (CC 5.2) -> cuda_available False, recommends tinyasr with CC reason
+    gtx_970 = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel i5",
+            cpu_cores=4,
+            total_ram_gb=16.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce GTX 970",
+            gpu_vram_gb=4.0,
+            gpu_compute_cap=5.2,
+        )
+    ).detect()
+    assert gtx_970["gpu"]["cuda_available"] is False
+    assert gtx_970["recommended_option"] == "tinyasr"
+    assert "6.1" in (gtx_970["gpu"]["cuda_unavailable_reason"] or "")
+
+    # RTX 2060 with CUDA 12 missing -> recommends tinyasr with CUDA 12 reason
+    no_cuda12 = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel i7",
+            cpu_cores=8,
+            total_ram_gb=16.0,
+            gpu_type="cuda",
+            gpu_name="NVIDIA GeForce RTX 2060",
+            gpu_vram_gb=6.0,
+            gpu_compute_cap=7.5,
+            gpu_cuda_available=False,
+            gpu_cuda_unavailable_reason="CUDA 12 runtime (cublas64_12.dll) was not detected.",
+        )
+    ).detect()
+    assert no_cuda12["gpu"]["cuda_available"] is False
+    assert no_cuda12["recommended_option"] == "tinyasr"
+    assert "CUDA 12" in (no_cuda12["gpu"]["cuda_unavailable_reason"] or "")
+    assert "CUDA 12" in no_cuda12["recommendation_reason"]
 
 
-def test_fake_metrics_nvidia_cuda_minimum_vram():
-    """Test recommendation heuristics for sub-4GB NVIDIA GPU."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Intel Core i5-8250U",
-        cpu_arch="x86_64",
-        cpu_cores=4,
-        system_os="Windows",
-        total_ram_gb=8.0,
-        gpu_type="cuda",
-        gpu_name="NVIDIA GeForce MX250",
-        gpu_vram_gb=2.0,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
+def test_fake_metrics_cpu_only_all_tiers_recommend_tinyasr():
+    """All CPU-only hosts recommend TinyASR with calibrated estimates."""
+    low = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="Intel Celeron N4020",
+            cpu_cores=2,
+            total_ram_gb=4.0,
+            gpu_type="cpu",
+        )
+    ).detect()
+    assert low["recommended_option"] == "tinyasr"
+    assert low["recommended_engine"] == "tinyasr"
+    assert low["engine_estimates"]["tinyasr"]["estimated_seconds"] == 8
+    assert low["model_capacities"]["medium"]["status"] == "heavy"
+    assert low["model_capacities"]["large-v3"]["status"] == "heavy"
 
-    assert profile["recommended_model"] == "base"
-    assert "well-suited for Base model" in profile["recommendation_reason"]
-
-
-def test_fake_metrics_cpu_low_spec():
-    """Test CPU heuristics for low-spec machine (<8GB RAM or <4 cores)."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Intel Celeron N4020",
-        cpu_arch="x86_64",
-        cpu_cores=2,
-        system_os="Linux",
-        total_ram_gb=4.0,
-        gpu_type="cpu",
-        gpu_name="Intel UHD Graphics 600",
-        gpu_vram_gb=None,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
-
-    assert profile["gpu"]["type"] == "cpu"
-    assert profile["recommended_model"] == "tiny"
-    assert profile["model_capacities"]["small"]["status"] == "heavy"
-    assert profile["model_capacities"]["medium"]["status"] == "heavy"
-    assert profile["model_capacities"]["large-v3"]["status"] == "heavy"
-    # speed factor 1.5 -> base (8.0 * 1.5 = 12s)
-    assert profile["model_estimates"]["base"]["estimated_seconds"] == 12
-
-
-def test_fake_metrics_cpu_high_spec():
-    """Test CPU heuristics for high-spec multi-core CPU (>=24GB RAM, >=8 cores)."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="AMD Ryzen 7 5800X",
-        cpu_arch="x86_64",
-        cpu_cores=8,
-        system_os="Linux",
-        total_ram_gb=32.0,
-        gpu_type="cpu",
-        gpu_name="Standard CPU / Integrated Graphics",
-        gpu_vram_gb=None,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
-
-    assert profile["recommended_model"] == "small"
-    assert profile["top_intents"]["accurate"]["model"] == "large-v3"
-    # speed factor 0.85 -> base (8.0 * 0.85 = 6.8 -> 7s)
-    assert profile["model_estimates"]["base"]["estimated_seconds"] == 7
-
-
-def test_fake_metrics_cpu_standard():
-    """Test CPU heuristics for standard desktop CPU (8GB RAM, 4 cores)."""
-    source = FakeHardwareMetricsSource(
-        cpu_brand="Intel Core i3-10100",
-        cpu_arch="x86_64",
-        cpu_cores=4,
-        system_os="Linux",
-        total_ram_gb=8.0,
-        gpu_type="cpu",
-        gpu_name="Standard CPU / Integrated Graphics",
-        gpu_vram_gb=None,
-    )
-    profiler = HardwareProfiler(metrics_source=source)
-    profile = profiler.detect()
-
-    assert profile["recommended_model"] == "base"
-    # speed factor 1.0 -> base (8.0 * 1.0 = 8s)
-    assert profile["model_estimates"]["base"]["estimated_seconds"] == 8
+    high = HardwareProfiler(
+        FakeHardwareMetricsSource(
+            cpu_brand="AMD Ryzen 7 5800X",
+            cpu_cores=8,
+            total_ram_gb=32.0,
+            gpu_type="cpu",
+        )
+    ).detect()
+    assert high["recommended_option"] == "tinyasr"
+    assert high["recommended_engine"] == "tinyasr"
+    assert high["engine_estimates"]["tinyasr"]["estimated_seconds"] == 5
+    assert high["model_capacities"]["medium"]["status"] == "supported"
+    assert high["model_capacities"]["large-v3"]["status"] == "heavy"
 
 
 def test_hardware_profiler_memoizes_probes_thread_safely_and_supports_refresh():
@@ -311,10 +303,8 @@ def test_hardware_profiler_memoizes_probes_thread_safely_and_supports_refresh():
     source.block_first = True
     profiler = HardwareProfiler(metrics_source=source)
 
-    # Zero startup work before first get_metrics() call
     assert source.calls == 0
 
-    # Concurrent callers share a single OS probe
     results = []
     errors = []
 
@@ -337,19 +327,16 @@ def test_hardware_profiler_memoizes_probes_thread_safely_and_supports_refresh():
     assert len(results) == 6
     assert all(r is results[0] for r in results)
 
-    # Repeated get_metrics() and detect() reuse cached metrics without re-probing
     source.ram_gb = 32.0
     profiler.detect()
     assert source.calls == 1
     assert profiler.get_metrics().total_ram_gb == 16.0
 
-    # refresh=True re-probes live source and updates cache
     refreshed = profiler.detect(refresh=True)
     assert source.calls == 2
     assert refreshed["memory"]["total_gb"] == 32.0
     assert profiler.get_metrics().total_ram_gb == 32.0
 
-    # Probe exception falls back safely without crashing and recovers when refresh=True succeeds
     failing_source = SequenceMetricsSource()
     failing_source.fail_next = True
     fallback_profiler = HardwareProfiler(metrics_source=failing_source)
@@ -400,3 +387,50 @@ def test_platform_hardware_metrics_source_probes_apple_silicon_performance_cores
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
     linux_metrics = PlatformHardwareMetricsSource().probe_metrics()
     assert linux_metrics.cpu.performance_cores is None
+
+
+def test_platform_hardware_metrics_source_nvidia_compute_cap_probe(monkeypatch):
+    """Verify nvidia-smi parses compute_cap and gates CUDA 12 probe."""
+    import os
+    import platform
+    import subprocess
+    from types import SimpleNamespace
+
+    probe_calls = []
+
+    def fake_cuda_probe():
+        probe_calls.append(True)
+        return (True, None)
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr("shutil.which", lambda _cmd: "/usr/bin/nvidia-smi")
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=0,
+            stdout="NVIDIA GeForce RTX 2060, 6144, 7.5\n",
+        ),
+    )
+    metrics_ok = PlatformHardwareMetricsSource(cuda_probe=fake_cuda_probe).probe_metrics()
+    assert metrics_ok.gpu.compute_cap == 7.5
+    assert metrics_ok.gpu.cuda_available is True
+    assert len(probe_calls) == 1
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=0,
+            stdout="NVIDIA GeForce GTX 970, 4096, 5.2\n",
+        ),
+    )
+    metrics_old = PlatformHardwareMetricsSource(cuda_probe=fake_cuda_probe).probe_metrics()
+    assert metrics_old.gpu.compute_cap == 5.2
+    assert metrics_old.gpu.cuda_available is False
+    assert "6.1" in (metrics_old.gpu.cuda_unavailable_reason or "")
+    # Does not even invoke CUDA probe when compute cap < 6.1
+    assert len(probe_calls) == 1

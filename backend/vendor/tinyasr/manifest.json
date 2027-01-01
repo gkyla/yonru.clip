@@ -1,0 +1,17 @@
+{
+  "upstream_repo": "https://github.com/dkaraush/tinyasr",
+  "github_commit_sha": "c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
+  "hf_repo": "https://huggingface.co/TelegramMessenger/TinyASR",
+  "hf_revision_sha": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "license": "Apache-2.0",
+  "files": {
+    "tinyasr-relaxed.wasm": {
+      "sha256": "02f5b68c069a71596817992adfdfeb1657e979b39fdb9463c48ecbef7acf1e1d",
+      "size_bytes": 881201
+    },
+    "tinyasr.wasm": {
+      "sha256": "feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7",
+      "size_bytes": 885977
+    }
+  }
+}

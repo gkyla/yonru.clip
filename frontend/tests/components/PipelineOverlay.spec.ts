@@ -12,6 +12,7 @@ const mockState = {
   downloadPercent: ref(0),
   fetchEtaSeconds: ref<number | null>(null),
   fetchFromCache: ref<boolean | null>(null),
+  transcriptionEngine: ref<'faster-whisper' | 'tinyasr'>('faster-whisper'),
   whisperModel: ref('base'),
   isMediaLoading: ref(false),
   activeHook: ref<{ theme: string; start: number; end: number } | null>({
@@ -43,6 +44,7 @@ describe('PipelineOverlay Component', () => {
     mockState.downloadPercent.value = 0;
     mockState.fetchEtaSeconds.value = null;
     mockState.fetchFromCache.value = null;
+    mockState.transcriptionEngine.value = 'faster-whisper';
     mockState.whisperModel.value = 'base';
     mockState.isMediaLoading.value = false;
     mockState.activeHook.value = {
@@ -106,6 +108,21 @@ describe('PipelineOverlay Component', () => {
     expect(stages[1]!.attributes('aria-current')).toBe('step');
     expect(stages[1]!.classes()).toContain('border-accent-500/70');
     expect(stages[2]!.attributes('aria-current')).toBeUndefined();
+  });
+
+  it('displays TINYASR heading and description during transcribing when TinyASR is active', () => {
+    mockState.jobStatus.value = 'transcribing';
+    mockState.transcriptionEngine.value = 'tinyasr';
+
+    const wrapper = mount(PipelineOverlay, {
+      props: { pipelineStep: 'transcribing', pipelineStepIdx: 1 },
+      global: { stubs: { Icon: true, NuxtIcon: true, Transition: false } }
+    });
+
+    expect(wrapper.text()).toContain('Transcribing (TINYASR)');
+    expect(wrapper.text()).toContain(
+      'Running TinyASR for word-level timestamps...'
+    );
   });
 
   it('renders closed Brand Gold check badge and active Ready pill when ready', () => {

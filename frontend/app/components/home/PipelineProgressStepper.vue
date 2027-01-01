@@ -451,13 +451,13 @@
 
             <div class="flex items-center justify-between gap-3 min-w-0">
               <span class="text-xs text-slate-400 shrink-0">
-                Whisper Model
+                {{ isTinyASR ? 'Transcription Engine' : 'Whisper Model' }}
                 <span class="font-normal text-slate-400">(for clips)</span>
               </span>
               <span
                 class="text-xs font-mono font-semibold text-slate-100 uppercase px-2 py-0.5 bg-surface-dark border border-surface-border/70 shrink-0"
               >
-                {{ (state.whisperModel?.value || 'base').toUpperCase() }}
+                {{ transcriberBadgeText }}
               </span>
             </div>
           </div>
@@ -509,6 +509,10 @@ import {
 } from '../../utils/pipelineProgress';
 import { resolveSourceThumbnailUrl } from '../../utils/pipelineStatus';
 import { formatPromptPresetLabel } from '../../utils/promptPresets';
+import {
+  formatActiveTranscriberBadge,
+  isTinyASREngine
+} from '../../utils/transcriptionEngines';
 
 const props = defineProps<{
   stages: PipelineStepperStage[];
@@ -523,6 +527,16 @@ defineEmits<{
 }>();
 
 const state = useWorkspaceShell();
+const isTinyASR = computed(() =>
+  isTinyASREngine(state.transcriptionEngine?.value)
+);
+const transcriberBadgeText = computed(() =>
+  formatActiveTranscriberBadge(
+    state.transcriptionEngine?.value,
+    state.whisperModel?.value,
+    state.hardwareProfile?.value?.engine_estimates?.tinyasr?.estimated_seconds
+  )
+);
 const API_BASE = resolveApiBase();
 const thumbnailLoadError = ref(false);
 defineExpose({ thumbnailLoadError });

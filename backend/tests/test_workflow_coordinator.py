@@ -2611,7 +2611,7 @@ def test_load_ready_clip_preserves_empty_theme_for_two_part_clip_id(mock_depende
         0.0,
         10.0,
         "",
-        "base",
+        "medium",
     )
 
     # 2. Valid transcript for 0_10 also keeps theme=""

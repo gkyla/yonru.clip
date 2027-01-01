@@ -23,6 +23,8 @@ import {
   resolveCanonicalActiveHook
 } from '../utils/hookClipMatcher';
 import { getDefaultPresetIdForMode } from '../utils/promptPresets';
+import { DEFAULT_TRANSCRIPTION_ENGINE } from '../utils/transcriptionEngines';
+import { DEFAULT_WHISPER_MODEL } from '../utils/whisperModels';
 import {
   isAnalysisStatus,
   resetPipelineTelemetryRefs,
@@ -68,6 +70,7 @@ import type {
   PipelineStageTelemetry,
   PromptTemplate,
   TimelineTrackItem,
+  TranscriptionEngineId,
   HydratedClipSessionRef
 } from '../types/clipper';
 
@@ -217,7 +220,14 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
   const maxDuration = useState<number>('maxDuration', () => 180);
   const youtubeUrl = useState<string>('youtubeUrl', () => '');
   const language = useState<string>('language', () => 'id');
-  const whisperModel = useState<string>('whisperModel', () => 'base');
+  const transcriptionEngine = useState<TranscriptionEngineId>(
+    'transcriptionEngine',
+    () => DEFAULT_TRANSCRIPTION_ENGINE
+  );
+  const whisperModel = useState<string>(
+    'whisperModel',
+    () => DEFAULT_WHISPER_MODEL
+  );
   const startSafetyBuffer = useState<number>('startSafetyBuffer', () => 2.0);
 
   // Subtitle positions / styling
@@ -1236,6 +1246,7 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
           endTime,
           theme: hook.theme,
           whisperModel: whisperModel.value,
+          transcriptionEngine: transcriptionEngine.value,
           initialStatus: hasLocalVideo.value ? 'cutting' : 'fetching',
           replaceClipId: resolvedOptions?.replaceClipId ?? undefined,
           hookBoundsUpdate: resolvedOptions?.hookBoundsUpdate ?? undefined
@@ -1338,7 +1349,8 @@ export const useClipperJob = (deps: ClipperJobDependencies = {}) => {
       const bundle = await coordinator.loadReadyClip(
         folder,
         id,
-        whisperModel.value
+        whisperModel.value,
+        transcriptionEngine.value
       );
       if (seq !== readyClipLoadSeq) return;
 

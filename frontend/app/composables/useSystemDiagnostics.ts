@@ -5,6 +5,7 @@ import type {
   HardwareProfile,
   HookDiscoveryModelId,
   HookDiscoveryThinkingLevel,
+  TranscriptionEngineId,
   WhisperModelId
 } from '../types/clipper';
 import {
@@ -13,6 +14,10 @@ import {
   normalizeHookDiscoveryModel,
   normalizeHookDiscoveryThinkingLevel
 } from '../utils/hookDiscoveryModels';
+import {
+  DEFAULT_TRANSCRIPTION_ENGINE,
+  parseTranscriptionEngine
+} from '../utils/transcriptionEngines';
 import {
   DEFAULT_WHISPER_MODEL,
   parseWhisperModel
@@ -53,6 +58,14 @@ export const useSystemDiagnostics = () => {
     'geminiThinkingLevel',
     () => DEFAULT_HOOK_DISCOVERY_THINKING_LEVEL
   );
+  const transcriptionEngine = useState<TranscriptionEngineId>(
+    'transcriptionEngine',
+    () => DEFAULT_TRANSCRIPTION_ENGINE
+  );
+  const transcriptionEngineSyncVersion = useState<number>(
+    'transcriptionEngineSyncVersion',
+    () => 0
+  );
   const whisperModel = useState<WhisperModelId>(
     'whisperModel',
     () => DEFAULT_WHISPER_MODEL
@@ -68,7 +81,15 @@ export const useSystemDiagnostics = () => {
   );
   const detectingHardware = useState<boolean>('detectingHardware', () => false);
   const hardwareError = useState<string | null>('hardwareError', () => null);
+  const hardwareAutoScanAttempted = useState<boolean>(
+    'hardwareAutoScanAttempted',
+    () => false
+  );
   const activeHealthChecks = useState<number>('activeHealthChecks', () => 0);
+  const inFlightHealthEngineVersion = useState<number | null>(
+    'inFlightHealthEngineVersion',
+    () => null
+  );
   const inFlightHealthWhisperVersion = useState<number | null>(
     'inFlightHealthWhisperVersion',
     () => null
@@ -78,12 +99,53 @@ export const useSystemDiagnostics = () => {
     return isPrerequisiteMissing(systemHealth.value);
   });
 
-  // Initialize cached hardware profile from localStorage on client
+  function isValidCurrentHardwareProfile(
+    profile: unknown
+  ): profile is HardwareProfile {
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
+      return false;
+    }
+    if (
+      !('gpu' in profile) ||
+      !profile.gpu ||
+      typeof profile.gpu !== 'object'
+    ) {
+      return false;
+    }
+    if (
+      !('cuda_available' in profile.gpu) ||
+      typeof profile.gpu.cuda_available !== 'boolean'
+    ) {
+      return false;
+    }
+    if (
+      !('recommended_option' in profile) ||
+      typeof profile.recommended_option !== 'string'
+    ) {
+      return false;
+    }
+    if (
+      'model_estimates' in profile &&
+      profile.model_estimates &&
+      typeof profile.model_estimates === 'object' &&
+      'base' in profile.model_estimates
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Initialize cached hardware profile from localStorage on client (discard stale legacy schemas)
   if (import.meta.client && !hardwareProfile.value) {
     try {
       const cached = localStorage.getItem('yonru_hardware_profile');
       if (cached) {
-        hardwareProfile.value = JSON.parse(cached);
+        const parsed: unknown = JSON.parse(cached);
+        if (isValidCurrentHardwareProfile(parsed)) {
+          hardwareProfile.value = parsed;
+        } else {
+          localStorage.removeItem('yonru_hardware_profile');
+        }
       }
     } catch {
       // ignore JSON parse or storage errors
@@ -97,6 +159,7 @@ export const useSystemDiagnostics = () => {
     const isFreshHit =
       !force &&
       cache.hasFresh(CATALOG_KEYS.systemHealth, CATALOG_TTLS.systemHealth);
+    const engineVersionBeforeCall = transcriptionEngineSyncVersion.value;
     const whisperVersionBeforeCall = whisperModelSyncVersion.value;
 
     if (!isFreshHit) {
@@ -109,6 +172,8 @@ export const useSystemDiagnostics = () => {
       const result = await cache.loadWithMeta<SystemHealth>(
         CATALOG_KEYS.systemHealth,
         async () => {
+          inFlightHealthEngineVersion.value =
+            transcriptionEngineSyncVersion.value;
           inFlightHealthWhisperVersion.value = whisperModelSyncVersion.value;
           const payload = await $fetch<SystemHealth>(
             `${API_BASE}/api/system-health`
@@ -145,6 +210,19 @@ export const useSystemDiagnostics = () => {
           res.gemini_api.model ?? geminiModel.value
         );
       }
+      const startedEngineVersion =
+        inFlightHealthEngineVersion.value ?? engineVersionBeforeCall;
+      if (
+        res?.transcription_engine?.configured &&
+        transcriptionEngineSyncVersion.value === startedEngineVersion
+      ) {
+        const configuredEngine = parseTranscriptionEngine(
+          res.transcription_engine.engine
+        );
+        if (configuredEngine) {
+          transcriptionEngine.value = configuredEngine;
+        }
+      }
       const startedWhisperVersion =
         inFlightHealthWhisperVersion.value ?? whisperVersionBeforeCall;
       if (
@@ -166,6 +244,7 @@ export const useSystemDiagnostics = () => {
       }
       if (activeHealthChecks.value === 0) {
         checkingHealth.value = false;
+        inFlightHealthEngineVersion.value = null;
         inFlightHealthWhisperVersion.value = null;
       }
     }
@@ -193,6 +272,15 @@ export const useSystemDiagnostics = () => {
     }
   }
 
+  async function ensureHardwareProfileDetected(): Promise<HardwareProfile | null> {
+    if (hardwareProfile.value) return hardwareProfile.value;
+    if (detectingHardware.value || hardwareAutoScanAttempted.value) {
+      return null;
+    }
+    hardwareAutoScanAttempted.value = true;
+    return detectHardwareProfile();
+  }
+
   return {
     systemHealth,
     checkingHealth,
@@ -200,6 +288,8 @@ export const useSystemDiagnostics = () => {
     settingsScrollTarget,
     geminiModel,
     geminiThinkingLevel,
+    transcriptionEngine,
+    transcriptionEngineSyncVersion,
     whisperModel,
     whisperModelSyncVersion,
     isAnyPrerequisiteMissing,
@@ -208,6 +298,7 @@ export const useSystemDiagnostics = () => {
     hardwareProfile,
     detectingHardware,
     hardwareError,
-    detectHardwareProfile
+    detectHardwareProfile,
+    ensureHardwareProfileDetected
   };
 };

@@ -2046,6 +2046,23 @@ function buildFallbackSplitWords(chunk: SubtitleWord): SubtitleWord[] {
   }));
 }
 
+function isWordInChunk(word: SubtitleWord, chunk: SubtitleWord): boolean {
+  if (
+    word.start < chunk.start - WORD_TIMING_EPSILON ||
+    word.end > chunk.end + WORD_TIMING_EPSILON
+  ) {
+    return false;
+  }
+  if (word.end > word.start) {
+    const mid = (word.start + word.end) * 0.5;
+    return mid > chunk.start && mid < chunk.end;
+  }
+  if (chunk.end > chunk.start) {
+    return word.start >= chunk.start && word.start < chunk.end;
+  }
+  return Math.abs(word.start - chunk.start) <= 1e-3;
+}
+
 /**
  * Pre-indexed subtitle chunk and word-timing store with O(1) cursor and O(log N) lookup.
  */
@@ -2130,7 +2147,7 @@ export class SubtitleChunkIndex {
           if (w.start > maxBound) {
             break;
           }
-          if (w.end <= maxBound) {
+          if (w.end <= maxBound && isWordInChunk(w, chunk)) {
             matched.push(w);
           }
         }
@@ -2145,11 +2162,7 @@ export class SubtitleChunkIndex {
         const chunk = chunks[i]!;
         const matched =
           wordTimings && wordTimings.length > 0
-            ? wordTimings.filter(
-                w =>
-                  w.start >= chunk.start - WORD_TIMING_EPSILON &&
-                  w.end <= chunk.end + WORD_TIMING_EPSILON
-              )
+            ? wordTimings.filter(w => isWordInChunk(w, chunk))
             : [];
         entries[i] = {
           chunk,

@@ -1,5 +1,13 @@
 import type { Ref } from 'vue';
-import type { PipelineStageTelemetry } from '../types/clipper';
+import type {
+  PipelineStageTelemetry,
+  TranscriptionEngineId
+} from '../types/clipper';
+import {
+  DEFAULT_TRANSCRIPTION_ENGINE,
+  isTinyASREngine,
+  TINYASR_BADGE_LABEL
+} from './transcriptionEngines';
 
 export const ANALYSIS_ACTIVE_STATUSES: readonly string[] = [
   'queued',
@@ -32,14 +40,18 @@ export function isProcessingStatus(status: string): boolean {
 
 export function formatPipelineStatusLabel(
   status: string,
-  whisperModel = 'base'
+  whisperModel = 'medium',
+  transcriptionEngine: TranscriptionEngineId = DEFAULT_TRANSCRIPTION_ENGINE
 ): string {
+  const transcribingLabel = isTinyASREngine(transcriptionEngine)
+    ? `TRANSCRIBING WITH ${TINYASR_BADGE_LABEL}...`
+    : `TRANSCRIBING WITH WHISPER (${(whisperModel || 'medium').toUpperCase()})...`;
   const map: Record<string, string> = {
     queued: 'STARTING PIPELINE...',
     checking_transcript: 'VERIFYING TRANSCRIPT ACCESSIBILITY...',
     downloading_video: 'CHECKING STREAM FORMATS...',
     downloading_ai_models: 'FETCHING AI MODELS (FIRST RUN)...',
-    transcribing: `TRANSCRIBING WITH WHISPER (${(whisperModel || 'base').toUpperCase()})...`,
+    transcribing: transcribingLabel,
     generating_hooks: 'GEMINI AI ANALYZING...',
     extracting_previews: 'EXTRACTING HOOK THUMBNAILS...',
     fetching: 'FETCHING 1080p CLIP...',
