@@ -160,7 +160,6 @@ export interface WorkspaceReactivityContext {
   minDuration?: Ref<number>;
   maxDuration?: Ref<number>;
   whisperModel?: Ref<string>;
-  language?: Ref<string>;
   lastAccessedVideoId?: Ref<string | null>;
   lastAccessedVideoStored?: Ref<CachedVideo | null>;
   lastAccessedClip?: Ref<LastAccessedClip | null>;

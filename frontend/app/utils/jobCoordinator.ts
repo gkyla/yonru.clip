@@ -610,7 +610,7 @@ export class IngestionJobCoordinator {
           method: 'POST',
           body: {
             url: spec.url,
-            language: spec.language || 'id',
+            language: spec.language || 'auto',
             content_mode: spec.contentMode ?? 'podcast',
             prompt_file: spec.promptFile || 'prompt.json',
             num_hooks: spec.numHooks ?? 10,

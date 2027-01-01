@@ -6104,6 +6104,79 @@ def test_replay_cached_analysis_gates_force_and_missing_hooks_only(
     assert background_tasks.add_task.call_count == tasks_before_force
 
 
+def test_start_url_analysis_defaults_language_to_auto(mock_dependencies):
+    """start_url_analysis defaults source_language to 'auto' when language is omitted."""
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    background_tasks = MagicMock()
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    res = coordinator.start_url_analysis(
+        url="https://youtube.com/watch?v=defauto1234",
+        background_tasks=background_tasks,
+    )
+    assert mock_dependencies["job_store"][res["job_id"]]["source_language"] == "auto"
+
+
+def test_start_url_analysis_preserves_explicit_language(mock_dependencies):
+    """start_url_analysis forwards an explicit language argument to job source_language."""
+    mock_dependencies["asset_repository"].get_cached_video.return_value = None
+    background_tasks = MagicMock()
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    res = coordinator.start_url_analysis(
+        url="https://youtube.com/watch?v=expen123456",
+        language="en",
+        background_tasks=background_tasks,
+    )
+    assert mock_dependencies["job_store"][res["job_id"]]["source_language"] == "en"
+
+
+def test_replay_cached_analysis_defaults_language_to_auto(mock_dependencies, tmp_path):
+    """replay_cached_analysis enqueues re-analysis with source_language='auto'."""
+    background_tasks = MagicMock()
+    cached_dir = tmp_path / "cached_replay_auto"
+    cached_dir.mkdir()
+    mock_dependencies["asset_repository"].get_cached_video.return_value = {
+        "video_id": "repauto1234",
+        "folder_name": "cached_replay_auto",
+        "folder_path": str(cached_dir),
+        "duration": 90.0,
+        "fps": 30.0,
+    }
+
+    coordinator = ClipWorkflowCoordinator(
+        job_store=mock_dependencies["job_store"],
+        asset_repository=mock_dependencies["asset_repository"],
+        youtube_client=mock_dependencies["youtube_client"],
+        speech_transcriber=mock_dependencies["speech_transcriber"],
+        prompt_repository=mock_dependencies["prompt_repository"],
+        config_store=mock_dependencies["config_store"],
+    )
+
+    res = coordinator.replay_cached_analysis(
+        video_id="repauto1234",
+        background_tasks=background_tasks,
+        force=True,
+    )
+    assert mock_dependencies["job_store"][res["job_id"]]["source_language"] == "auto"
+
+
 def test_run_full_analysis_fails_before_ingestion_when_api_key_missing(
     mock_dependencies, monkeypatch
 ):

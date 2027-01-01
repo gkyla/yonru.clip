@@ -1320,7 +1320,7 @@ class ClipWorkflowCoordinator:
     def start_url_analysis(
         self,
         url: str,
-        language: str = "id",
+        language: str = "auto",
         background_tasks: Any = None,
         force: bool = False,
         prompt_file: Optional[str] = "prompt.json",
@@ -1425,7 +1425,7 @@ class ClipWorkflowCoordinator:
 
         return self._enqueue_analysis_job(
             url=url,
-            language="id",
+            language="auto",
             background_tasks=background_tasks,
             force=force,
             cached=cached,

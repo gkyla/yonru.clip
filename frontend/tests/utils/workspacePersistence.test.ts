@@ -80,7 +80,6 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
       minDuration: ref(30),
       maxDuration: ref(180),
       whisperModel: ref('base'),
-      language: ref('id'),
       lastAccessedVideoId: ref(null),
       lastAccessedVideoStored: ref(null),
       lastAccessedClip: ref(null),
@@ -143,7 +142,6 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
       minDuration: ref(30),
       maxDuration: ref(180),
       whisperModel: ref('base'),
-      language: ref('id'),
       lastAccessedVideoId: ref(null),
       lastAccessedVideoStored: ref(null),
       lastAccessedClip: ref(null),
@@ -209,7 +207,6 @@ describe('WorkspacePersistenceCoordinator Unit Tests', () => {
       },
       library: {
         whisperModel: ref('base'),
-        language: ref('id'),
         lastAccessedVideoId: ref(null),
         lastAccessedVideoStored: ref(null),
         lastAccessedClip: ref(null)

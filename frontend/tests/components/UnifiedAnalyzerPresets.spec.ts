@@ -16,7 +16,6 @@ if (typeof window !== 'undefined')
   (window as any).requestAnimationFrame = mockRaf;
 if (typeof global !== 'undefined')
   (global as any).requestAnimationFrame = mockRaf;
-(globalThis as any).navigateTo = vi.fn();
 
 if (typeof global.history === 'undefined') {
   global.history = {
@@ -57,19 +56,7 @@ const mockState = {
   focusTopic: ref(''),
   minDuration: ref(30),
   maxDuration: ref(180),
-  transcriptionEngine: ref<'faster-whisper' | 'tinyasr'>('faster-whisper'),
-  whisperModel: ref('base'),
   language: ref('auto'),
-  hardwareProfile: ref<any>(null),
-  whisperModels: [
-    {
-      id: 'base',
-      name: 'Base',
-      speed: 'Very Fast',
-      acc: 'Good',
-      desc: 'Default choice.'
-    }
-  ],
   jobError: ref(null),
   hooks: ref([
     {
@@ -140,7 +127,6 @@ const mockState = {
   systemHealth: ref({}),
   checkingHealth: ref(false),
   isAnyPrerequisiteMissing: ref(false),
-  settingsScrollTarget: ref(''),
   saveTranscript: vi.fn().mockResolvedValue({}),
   saveStyleSettings: vi.fn().mockResolvedValue({}),
   saveDefaultStyleSettings: vi.fn().mockResolvedValue({}),
@@ -167,8 +153,6 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     mockState.focusTopic.value = '';
     mockState.minDuration.value = 30;
     mockState.maxDuration.value = 180;
-    mockState.transcriptionEngine.value = 'faster-whisper';
-    mockState.hardwareProfile.value = null;
   });
 
   it('renders active preset in chip and opens dropdown with all 5 smart intent presets', async () => {
@@ -335,7 +319,8 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     expect(text).toContain('Relatable humor with strong comedic timing');
   });
 
-  it('selects language option from language dropdown chip', async () => {
+  it('does not render Spoken Language controls or Active Transcriber pill and ignores language in active filter state', async () => {
+    mockState.language.value = 'id';
     const wrapper = mount(UnifiedAnalyzerPanel, {
       global: {
         stubs: {
@@ -349,22 +334,28 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
       }
     });
 
-    const vm = wrapper.vm as any;
-    expect(vm.currentLanguageOption.badge).toBe('AUTO');
+    expect(wrapper.text()).not.toContain('Spoken Language');
+    expect(wrapper.text()).not.toContain('Auto Detect');
+    expect(wrapper.text()).not.toContain('Indonesian (ID)');
+    expect(
+      wrapper
+        .find(
+          'button[aria-label="Speech Transcriber settings and model information"]'
+        )
+        .exists()
+    ).toBe(false);
 
-    // Open language dropdown
-    vm.isLangDropdownOpen = true;
-    await wrapper.vm.$nextTick();
+    const mobileOptionsBtn = wrapper.find('button[title="Analyzer Settings"]');
+    expect(mobileOptionsBtn.exists()).toBe(true);
+    expect(mobileOptionsBtn.find('span.rounded-full').exists()).toBe(false);
 
-    const idBtn = wrapper
-      .findAll('button')
-      .find(b => b.text().includes('Indonesian (ID)'));
-    expect(idBtn).toBeDefined();
-    await idBtn!.trigger('click');
+    // Open mobile options via real button click and verify only Target Duration select remains
+    await mobileOptionsBtn.trigger('click');
 
-    expect(mockState.language.value).toBe('id');
-    expect(vm.currentLanguageOption.badge).toBe('ID');
-    expect(vm.isLangDropdownOpen).toBe(false);
+    const selects = wrapper.findAll('select');
+    expect(selects).toHaveLength(1);
+    expect(selects[0]!.attributes('id')).toBe('mobile-duration-preset');
+    expect(wrapper.text()).not.toContain('Indonesian (ID)');
   });
 
   it('selects target duration preset from duration dropdown chip', async () => {
@@ -462,139 +453,6 @@ describe('Unified Analyzer Panel - Modular Presets & Virality Score', () => {
     expect(mockState.youtubeUrl.value).toBe(
       'https://youtube.com/watch?v=pasted123'
     );
-  });
-
-  it('renders Active Transcriber Metadata Badge with (?/60s) and Not benchmarked chip when hardware profile is unscanned', () => {
-    mockState.whisperModel.value = 'base';
-    mockState.hardwareProfile.value = null;
-    const wrapper = mount(UnifiedAnalyzerPanel, {
-      global: {
-        stubs: {
-          NuxtLayout: { template: '<div><slot /></div>' },
-          Icon: {
-            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
-          },
-          NuxtLink: { template: '<a><slot /></a>' },
-          Transition: { template: '<div><slot /></div>' }
-        }
-      }
-    });
-
-    expect(wrapper.text()).toContain('BASE');
-    expect(wrapper.text()).toContain('(?/60s)');
-    expect(wrapper.text()).toContain('Not benchmarked');
-    expect(wrapper.text()).toContain('Click to calculate speed in settings');
-  });
-
-  it('renders Active Transcriber Metadata Badge with normalized time estimate when hardware profile is detected', () => {
-    mockState.whisperModel.value = 'base';
-    mockState.hardwareProfile.value = {
-      cpu: { brand: 'Apple M3', arch: 'arm64', cores: 8, os: 'Darwin' },
-      memory: { total_gb: 16.0 },
-      gpu: {
-        type: 'apple_silicon',
-        name: 'Apple M3 (Unified Memory)',
-        vram_gb: 16.0
-      },
-      model_estimates: {
-        base: { estimated_seconds: 6, display_text: '~6s / 60s clip' }
-      },
-      model_capacities: {
-        base: { status: 'supported' }
-      }
-    };
-
-    const wrapper = mount(UnifiedAnalyzerPanel, {
-      global: {
-        stubs: {
-          NuxtLayout: { template: '<div><slot /></div>' },
-          Icon: {
-            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
-          },
-          NuxtLink: { template: '<a><slot /></a>' },
-          Transition: { template: '<div><slot /></div>' }
-        }
-      }
-    });
-
-    expect(wrapper.text()).toContain('BASE');
-    expect(wrapper.text()).toContain('(~6s/60s)');
-    expect(wrapper.text()).toContain('Whisper Base');
-    expect(wrapper.text()).toContain('Transcriber');
-    expect(wrapper.text()).toContain('Default choice.'); // from model.desc
-    expect(wrapper.text()).toContain('~6s / 60s clip'); // verified in tooltip estimate chip
-    expect(wrapper.text()).not.toContain('Apple Silicon');
-    expect(wrapper.text()).toContain('Click to change settings');
-  });
-
-  it('navigates to settings whisper section when transcriber interactive pill is clicked', async () => {
-    mockState.whisperModel.value = 'base';
-    const wrapper = mount(UnifiedAnalyzerPanel, {
-      global: {
-        stubs: {
-          NuxtLayout: { template: '<div><slot /></div>' },
-          Icon: {
-            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
-          },
-          NuxtLink: { template: '<a><slot /></a>' },
-          Transition: { template: '<div><slot /></div>' }
-        }
-      }
-    });
-
-    const pillButton = wrapper.find(
-      'button[aria-label="Speech Transcriber settings and model information"]'
-    );
-    expect(pillButton.exists()).toBe(true);
-    await pillButton.trigger('click');
-    expect(mockState.settingsScrollTarget.value).toBe('settings-whisper');
-  });
-
-  it('renders TINYASR label and estimate in Active Transcriber pill when TinyASR is active', () => {
-    mockState.transcriptionEngine.value = 'tinyasr';
-    mockState.hardwareProfile.value = null;
-    const unscanned = mount(UnifiedAnalyzerPanel, {
-      global: {
-        stubs: {
-          NuxtLayout: { template: '<div><slot /></div>' },
-          Icon: {
-            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
-          },
-          NuxtLink: { template: '<a><slot /></a>' },
-          Transition: { template: '<div><slot /></div>' }
-        }
-      }
-    });
-    expect(unscanned.text()).toContain('TINYASR');
-    expect(unscanned.text()).toContain('(?/60s)');
-    expect(unscanned.text()).toContain('High (75 langs)');
-
-    mockState.hardwareProfile.value = {
-      cpu: { brand: 'Intel i3', arch: 'x86_64', cores: 4, os: 'Windows' },
-      memory: { total_gb: 8 },
-      gpu: { type: 'cpu', name: 'Integrated' },
-      recommended_model: 'base',
-      recommendation_reason: 'Standard',
-      engine_estimates: {
-        tinyasr: { estimated_seconds: 2, display_text: '~2s / 60s clip' }
-      },
-      model_capacities: {}
-    };
-    const scanned = mount(UnifiedAnalyzerPanel, {
-      global: {
-        stubs: {
-          NuxtLayout: { template: '<div><slot /></div>' },
-          Icon: {
-            template: '<span class="icon-stub" :data-icon="$attrs.name"></span>'
-          },
-          NuxtLink: { template: '<a><slot /></a>' },
-          Transition: { template: '<div><slot /></div>' }
-        }
-      }
-    });
-    expect(scanned.text()).toContain('TINYASR');
-    expect(scanned.text()).toContain('(~2s/60s)');
-    expect(scanned.text()).toContain('~2s / 60s clip');
   });
 
   it('switches to Gaming mode with 15-60s defaults, filters presets, keeps custom templates, and allows 5s min duration', async () => {
