@@ -592,10 +592,11 @@ class SystemRepository:
                     subprocess.run(["open", path_to_open], check=True)
             elif current_platform == "win32":
                 norm_path = os.path.normpath(path_to_open)
-                if is_file:
-                    subprocess.run(["explorer", f"/select,{norm_path}"], check=True)
-                else:
-                    subprocess.run(["explorer", norm_path], check=True)
+                cmd = ["explorer", "/select,", norm_path] if is_file else ["explorer", norm_path]
+                # Windows explorer.exe delegates to the running desktop shell and normally exits with status 1 even on success.
+                proc = subprocess.run(cmd, check=False)
+                if proc.returncode not in (0, 1):
+                    raise subprocess.CalledProcessError(proc.returncode, cmd)
             else:
                 # Linux or other POSIX
                 open_target = os.path.dirname(path_to_open) if is_file else path_to_open
