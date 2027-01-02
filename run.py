@@ -1536,6 +1536,17 @@ class ServiceCoordinator:
         if service.env:
             env.update(service.env)
 
+        use_shell = IS_WIN
+        if (
+            IS_WIN
+            and isinstance(service.cmd, (list, tuple))
+            and service.cmd
+            and isinstance(service.cmd[0], str)
+            and service.cmd[0].lower().endswith(".exe")
+            and os.path.isfile(service.cmd[0])
+        ):
+            use_shell = False
+
         proc = subprocess.Popen(
             service.cmd,
             cwd=service.cwd,
@@ -1546,7 +1557,7 @@ class ServiceCoordinator:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-            shell=IS_WIN,
+            shell=use_shell,
             creationflags=creation_flags,
             preexec_fn=preexec
         )
@@ -1777,6 +1788,7 @@ class BootstrappedLauncher:
         self._warnings: list[LauncherWarning] = []
         self._warning_codes: set[str] = set()
         self._resolved_tool_dirs: list[str] = []
+        self._resolved_node_bin: str | None = None
         self._exporter_browser_failed = False
         self._backend_did_work = False
         self._frontend_did_work = False
@@ -2136,6 +2148,7 @@ class BootstrappedLauncher:
                 action_lines=self._node_install_lines(),
                 log_summary="Node.js (18+) was not detected on this machine.",
             )
+        self._resolved_node_bin = node_bin
 
         node_ver = _get_node_version(node_bin)
         if node_ver is not None and node_ver[0] < MIN_NODE_MAJOR:
@@ -3675,6 +3688,15 @@ class BootstrappedLauncher:
                     ],
                 )
 
+    def _build_dev_frontend_cmd(self) -> list[str]:
+        """Return direct Node/Nuxt dev command when available, falling back to npm."""
+        nuxt_rel = os.path.join("node_modules", "nuxt", "bin", "nuxt.mjs")
+        nuxt_abs = os.path.join(self.workspace_root, "frontend", nuxt_rel)
+        node_bin = self._resolved_node_bin or self._resolve_runtime_tool("node")
+        if node_bin and os.path.isfile(nuxt_abs):
+            return [node_bin, nuxt_rel, "dev", "--no-qr"]
+        return ["npm", "run", "dev", "--", "--no-qr"]
+
     def run(self):
         global coordinator, active_display
 
@@ -3780,8 +3802,6 @@ class BootstrappedLauncher:
                     "--reload-exclude", "static"
                 ])
 
-            frontend_cmd = ["npm", "run", "dev", "--", "--no-qr"]
-
             backend_env = self._service_env_overrides({
                 "PYTHONUNBUFFERED": "1",
                 "YONRU_SUPERVISOR_PID": str(os.getpid()),
@@ -3841,7 +3861,7 @@ class BootstrappedLauncher:
                 if self.dev and self.target in ["all", "frontend"]:
                     frontend_def = ServiceDef(
                         name="Frontend",
-                        cmd=frontend_cmd,
+                        cmd=self._build_dev_frontend_cmd(),
                         cwd="frontend",
                         prefix="[FRONTEND]",
                         color_code="32",
