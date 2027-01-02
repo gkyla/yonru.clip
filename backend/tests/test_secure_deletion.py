@@ -1,56 +1,52 @@
-import unittest
-from unittest.mock import patch, MagicMock
 import os
 import sys
+import tempfile
+import unittest
 
 # Dynamic path resolution to root of backend
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.asset_repository import AssetRepository
 
+
 class TestSecureDeletion(unittest.TestCase):
     def test_invalid_folder_names(self):
-        repo = AssetRepository(output_dir="temp_assets")
-        
-        # Test directory traversal characters
-        with self.assertRaises(ValueError):
-            repo.delete_cached_video("../../some_folder")
-            
-        with self.assertRaises(ValueError):
-            repo.delete_cached_video("some_folder/../other")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = AssetRepository(output_dir=tmp_dir)
 
-        # Test invalid characters
-        with self.assertRaises(ValueError):
-            repo.delete_cached_video("invalid@folder")
-            
-        with self.assertRaises(ValueError):
-            repo.delete_cached_video("")
+            # Test directory traversal characters
+            with self.assertRaises(ValueError):
+                repo.delete_cached_video("../../some_folder")
 
-    @patch('shutil.rmtree')
-    @patch('os.path.exists')
-    @patch('os.path.isdir')
-    def test_valid_deletion(self, mock_isdir, mock_exists, mock_rmtree):
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        
-        repo = AssetRepository(output_dir="temp_assets")
-        
-        # Clean alphanumeric and underscore name should succeed
-        count = repo.delete_cached_video("Valid_Title_abc123-456")
-        self.assertEqual(count, 1)
-        
-        # Folder names containing spaces and non-breaking spaces should also succeed
-        count_with_spaces = repo.delete_cached_video("Valid Title\u00a0abc123-456")
-        self.assertEqual(count_with_spaces, 1)
+            with self.assertRaises(ValueError):
+                repo.delete_cached_video("some_folder/../other")
 
-        # Folder names containing brackets [Channel] should also succeed
-        count_with_brackets = repo.delete_cached_video("[Raditya Dika] Valid_Title_abc123-456")
-        self.assertEqual(count_with_brackets, 1)
-        
-        self.assertEqual(mock_rmtree.call_count, 3)
-        
-        print("\n[OK] delete_cached_video securely validated name (including spaces) and cleared folders successfully!")
+            # Test invalid characters
+            with self.assertRaises(ValueError):
+                repo.delete_cached_video("invalid@folder")
 
-if __name__ == '__main__':
+            with self.assertRaises(ValueError):
+                repo.delete_cached_video("")
+
+    def test_valid_deletion(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = AssetRepository(output_dir=tmp_dir)
+            valid_names = [
+                "Valid_Title_abc123-456",
+                "Valid Title\u00a0abc123-456",
+                "[Raditya Dika] Valid_Title_abc123-456",
+            ]
+
+            for name in valid_names:
+                folder_path = os.path.join(repo.source_dir, name)
+                os.makedirs(folder_path, exist_ok=True)
+                with open(os.path.join(folder_path, "video.mp4"), "w", encoding="utf-8") as f:
+                    f.write("placeholder")
+
+                count = repo.delete_cached_video(name)
+                self.assertEqual(count, 1)
+                self.assertFalse(os.path.exists(folder_path))
+
+
+if __name__ == "__main__":
     unittest.main()
-
