@@ -14,7 +14,12 @@ export default defineNuxtConfig({
       typescript: true
     }
   },
-  css: ['@yonru/remotion/ui-fonts.css', '~/assets/css/main.css'],
+  tailwindcss: {
+    cssPath: ['~/assets/css/main.css', { injectPosition: 'last' }],
+    viewer: false,
+    exposeConfig: false
+  },
+  css: ['@yonru/remotion/ui-fonts.css'],
   app: {
     pageTransition: { name: 'page', mode: 'out-in' },
     head: {

@@ -3853,6 +3853,111 @@ def test_inspect_port_ownership_skips_api_probe_when_free_and_on_frontend_port(m
     mock_probe.assert_not_called()
 
 
+def _spawn_dev_frontend_service(mocker, workspace_root, *, create_nuxt_bin: bool, node_bin: str | None):
+    """Run BootstrappedLauncher in dev frontend mode and return the spawned Frontend ServiceDef."""
+    (workspace_root / "backend" / "temp_assets").mkdir(parents=True, exist_ok=True)
+    if create_nuxt_bin:
+        nuxt_bin = workspace_root / "frontend" / "node_modules" / "nuxt" / "bin" / "nuxt.mjs"
+        nuxt_bin.parent.mkdir(parents=True, exist_ok=True)
+        nuxt_bin.write_text("", encoding="utf-8")
+
+    launcher = run.BootstrappedLauncher(
+        target="frontend",
+        dev=True,
+        workspace_root=str(workspace_root),
+        log_dir=str(workspace_root / "logs"),
+        ipc_dir=str(workspace_root / "ipc"),
+        sweeper=run.MockPortSweeper(),
+        browser_opener=run.MockBrowserOpener(),
+    )
+    mocker.patch.object(
+        launcher,
+        "_inspect_bootstrap_plan",
+        return_value=("Starting up", [run.StageSpec("requirements", "Req", 5)]),
+    )
+    mocker.patch.object(launcher, "_check_dependencies")
+    mocker.patch.object(launcher, "_bootstrap_backend", return_value="python")
+    mocker.patch.object(launcher, "_bootstrap_fonts")
+    mocker.patch.object(launcher, "_bootstrap_node_project")
+    mocker.patch.object(launcher, "_setup_remotion_browser", return_value=True)
+    mocker.patch.object(launcher, "_inspect_port_ownership", return_value=("free", None))
+    mocker.patch.object(launcher, "_resolve_runtime_tool", return_value=node_bin)
+
+    spawned = []
+    mock_coord = mocker.MagicMock()
+    mock_coord.spawn.side_effect = spawned.append
+    mock_coord.run_loop.side_effect = KeyboardInterrupt
+    mocker.patch("run.ServiceCoordinator", return_value=mock_coord)
+
+    launcher.run()
+    return next(svc for svc in spawned if svc.name == "Frontend")
+
+
+def test_dev_frontend_spawns_direct_nuxt_bin_when_present(mocker, tmp_path):
+    """Spawn direct node + nuxt.mjs dev command when both binaries are present."""
+    node_bin = r"C:\Program Files\nodejs\node.exe"
+    frontend_def = _spawn_dev_frontend_service(
+        mocker, tmp_path, create_nuxt_bin=True, node_bin=node_bin
+    )
+    expected_nuxt = os.path.join("node_modules", "nuxt", "bin", "nuxt.mjs")
+    assert frontend_def.cmd == [node_bin, expected_nuxt, "dev", "--no-qr"]
+
+
+def test_dev_frontend_falls_back_to_npm_when_nuxt_bin_or_node_missing(mocker, tmp_path):
+    """Fall back to npm run dev when nuxt.mjs or node cannot be resolved."""
+    no_nuxt_def = _spawn_dev_frontend_service(
+        mocker,
+        tmp_path / "no_nuxt",
+        create_nuxt_bin=False,
+        node_bin=r"C:\Program Files\nodejs\node.exe",
+    )
+    assert no_nuxt_def.cmd == ["npm", "run", "dev", "--", "--no-qr"]
+
+    no_node_def = _spawn_dev_frontend_service(
+        mocker, tmp_path / "no_node", create_nuxt_bin=True, node_bin=None
+    )
+    assert no_node_def.cmd == ["npm", "run", "dev", "--", "--no-qr"]
+
+
+def test_service_coordinator_spawn_uses_shell_false_for_direct_exe_on_windows(mocker, tmp_path):
+    """Avoid cmd.exe wrapper on Windows when spawning an existing .exe directly."""
+    mocker.patch("run.IS_WIN", True)
+    mocker.patch("run.log_system")
+    mock_popen = mocker.patch("run.subprocess.Popen")
+    mock_proc = mock_popen.return_value
+    mock_proc.stdout.readline.return_value = ""
+    mock_proc.poll.return_value = None
+    mock_proc.pid = 4321
+    mocker.patch("run.threading.Thread")
+
+    fake_node = tmp_path / "node.exe"
+    fake_node.write_text("", encoding="utf-8")
+
+    coordinator = run.ServiceCoordinator("frontend", dev=True)
+    direct_service = run.ServiceDef(
+        name="Frontend",
+        cmd=[str(fake_node), os.path.join("node_modules", "nuxt", "bin", "nuxt.mjs"), "dev", "--no-qr"],
+        cwd=str(tmp_path),
+        prefix="[FE]",
+        color_code="32",
+        ready_signal="ready",
+    )
+    coordinator.spawn(direct_service)
+    assert mock_popen.call_args.kwargs["shell"] is False
+
+    mock_popen.reset_mock()
+    npm_service = run.ServiceDef(
+        name="FrontendFallback",
+        cmd=["npm", "run", "dev", "--", "--no-qr"],
+        cwd=str(tmp_path),
+        prefix="[FE]",
+        color_code="32",
+        ready_signal="ready",
+    )
+    coordinator.spawn(npm_service)
+    assert mock_popen.call_args.kwargs["shell"] is True
+
+
 
 
 
